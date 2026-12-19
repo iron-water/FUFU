@@ -140,6 +140,9 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
     /// <summary>压缩后到下一次真实 usage 返回前，不再重复压缩。</summary>
     private bool _compactionDeferred;
 
+    /// <summary>同回合内自动压缩连续失败次数（达上限熔断，避免每步反复打失败请求；不阻挡手动压缩或超窗恢复）。</summary>
+    private int _consecutiveAutoCompactionFailures;
+
     private long? _resolvedContextTokens;
     private string? _resolvedContextModel;
     private bool _contextResolved;
@@ -194,6 +197,7 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
                 _resolvedContextModel = null;
                 _contextResolved = false;
                 _compactionDeferred = false;
+                _consecutiveAutoCompactionFailures = 0;
             }
         }
         finally { _turnGate.Release(); }
@@ -396,6 +400,7 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
             {
                 if (_isRunning) throw new InvalidOperationException("已有回合在运行。");
                 _isRunning = true;
+                _consecutiveAutoCompactionFailures = 0;
                 ActivatePendingClient();
                 var effectiveRequestModel = string.IsNullOrWhiteSpace(request.ModelId) ? _modelId : request.ModelId;
                 var modelSwitched = !string.IsNullOrWhiteSpace(_modelId) &&
@@ -507,6 +512,10 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
                     _history.Clear();
                     _history.AddRange(fallback);
                 }
+            }
+            else if (result.Status == PureAgentTurnStatus.Completed && !cancellationToken.IsCancellationRequested)
+            {
+                await TryPostTurnPreCompactAsync(effectiveModel, cancellationToken).ConfigureAwait(false);
             }
             return result;
         }

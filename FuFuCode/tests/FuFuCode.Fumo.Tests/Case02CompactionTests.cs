@@ -50,6 +50,7 @@ internal static class Case02CompactionTests
         await NoProgressOverflowDoesNotLoopAsync(checks);
         await PrefixForkCacheReuseAndFallbacksAsync(checks);
         await OversizedFirstPromptDoesNotDropLaterCorrectionsOrInvertOrderAsync(checks);
+        await LocalizedP0ToP2CompactionSuiteAsync(checks);
     }
 
     private static async Task CoveredPrefixOnlyAsync(Checks checks)
@@ -180,7 +181,7 @@ internal static class Case02CompactionTests
         var changed = await CompactAsync(engine);
 
         checks.Check(changed, "有效压缩不以消息条数变化为前提");
-        checks.Equal(beforeCount, live.Count, "摘要/台账/pinned 插入可使消息条数不变");
+        checks.Equal(beforeCount, live.Count, "摘要+台账替换 2 条消息可使消息条数不变");
         checks.Check(Chars(live) < beforeChars, "压缩后字符量确实缩小");
         checks.Check(!live.Any(message => Content(message).Contains("COVERED-BIG", StringComparison.Ordinal)),
             "被摘要的大工具结果已移除");
@@ -403,28 +404,30 @@ internal static class Case02CompactionTests
                                              m.Content.Contains("[上下文摘要", StringComparison.Ordinal));
         var ledgerIdx = live.FindIndex(m => m.Role == PureAgentRole.Assistant &&
                                             m.Content.Contains("[压缩时保留的状态台账]", StringComparison.Ordinal));
-        var firstUserIdx = live.FindIndex(m => m.Role == PureAgentRole.User &&
-                                               m.Content.StartsWith("整理为markdown放入文档", StringComparison.Ordinal));
+        var firstIdx = live.FindIndex(m => m.Role == PureAgentRole.User &&
+                                           m.Content.StartsWith("整理为markdown放入文档", StringComparison.Ordinal));
         var corr1Idx = live.FindIndex(m => m.Role == PureAgentRole.User && m.Content == correction1);
         var corr2Idx = live.FindIndex(m => m.Role == PureAgentRole.User && m.Content == correction2);
 
-        checks.Check(summaryIdx > 0 && ledgerIdx > summaryIdx, "摘要与台账按顺序存在");
-        checks.Check(firstUserIdx == 1, "首轮指令锚点留在 System 之后、摘要之前");
-        checks.Check(live[firstUserIdx].Content.Length <= 1_500 &&
-                     live[firstUserIdx].Content.Contains("早先指令已截断", StringComparison.Ordinal),
+        checks.Check(firstIdx == 1 && corr1Idx == 2 && corr2Idx == 3 && summaryIdx == 4 && ledgerIdx == 5,
+            "历史用户指令按真实时间顺序置于 [上下文摘要] 与台账之前，绝不倒置在摘要之后");
+        checks.Check(live[firstIdx].Content.Length <= 1_500 &&
+                     live[firstIdx].Content.Contains("早先指令已截断", StringComparison.Ordinal),
             "超大首轮指令按锚点上限截断并显式标明省略量");
-        checks.Check(corr1Idx > firstUserIdx && corr2Idx > corr1Idx,
-            "后续所有用户纠偏指令完整逐字保留且保持严格时间先后顺序");
-        checks.Check(corr2Idx < summaryIdx,
-            "被压缩前缀中的历史用户指令全部排在 [上下文摘要] 之前，不倒置在摘要之后");
         checks.Check(!live.Skip(summaryIdx).Any(m => m.Role == PureAgentRole.User &&
                                                      m.Content.StartsWith("整理为markdown放入文档", StringComparison.Ordinal)),
-            "摘要之后绝不再出现旧的首轮 User 指令");
+            "早先首轮指令绝不倒置出现在 [上下文摘要] 之后");
+        var ledgerText = live[ledgerIdx].Content;
+        checks.Check(ledgerText.Contains("[早先首轮]", StringComparison.Ordinal) &&
+                     ledgerText.Contains("[最新指令]", StringComparison.Ordinal) &&
+                     ledgerText.Contains("以最新一条为准", StringComparison.Ordinal),
+            "台账附带精简演进索引并显式标明最新指令优先规则");
         AssertToolPairing(live, checks);
 
-        // 连续第二轮压缩：已截断的首轮锚点必须保持幂等（不重复追加截断标记），且最新纠偏与新增指令仍在摘要前。
+        // 连续第二轮压缩：已截断的首轮锚点必须保持幂等（不重复追加截断标记），且最新纠偏与新增指令按顺序保留。
         const string correction3 = "继续把阶段 4 单页访存写完";
         live.Add(new PureAgentMessage(PureAgentRole.User, correction3));
+        engine.Events.Append(new KernelEvent("message", Message: live[^1]));
         for (var i = 6; i < 14; i++)
         {
             var id = $"work-{i}";
@@ -439,10 +442,9 @@ internal static class Case02CompactionTests
         var live2 = History(engine);
         var summaryIdx2 = live2.FindIndex(m => m.Role == PureAgentRole.Assistant &&
                                                m.Content.Contains("[上下文摘要", StringComparison.Ordinal));
-        var firstAnchor2 = live2.FirstOrDefault(m => m.Role == PureAgentRole.User &&
-                                                     m.Content.StartsWith("整理为markdown放入文档", StringComparison.Ordinal));
-        checks.Check(firstAnchor2 is not null &&
-                     Regex.Matches(firstAnchor2.Content, "早先指令已截断").Count == 1,
+        var first2 = live2.First(m => m.Role == PureAgentRole.User &&
+                                      m.Content.StartsWith("整理为markdown放入文档", StringComparison.Ordinal));
+        checks.Check(Regex.Matches(first2.Content, "早先指令已截断").Count == 1,
             "多轮压缩下已截断的首轮锚点保持幂等，不叠加多重截断标记");
         var corr2Idx2 = live2.FindIndex(m => m.Role == PureAgentRole.User && m.Content == correction2);
         var corr3Idx2 = live2.FindIndex(m => m.Role == PureAgentRole.User && m.Content == correction3);
@@ -450,7 +452,7 @@ internal static class Case02CompactionTests
             "多轮压缩后最新纠偏指令均按时间顺序保留在摘要之前");
         AssertToolPairing(live2, checks);
 
-        // 若最新一条用户指令就在 kept 尾部中，不应在 pinned 中重复出现。
+        // 若最新一条用户指令就在 kept 尾部中，不应在摘要之前或台账中重复出现。
         var keptUserEngine = newEngine(new CapturingClient(() => "## 1. 用户目标\n继续"));
         var keptHistory = new List<PureAgentMessage>
         {
@@ -472,11 +474,304 @@ internal static class Case02CompactionTests
         checks.Check(await CompactAsync(keptUserEngine), "尾部含最新 User 指令的历史成功压缩");
         var keptLive = History(keptUserEngine);
         var keptSummaryIdx = keptLive.FindIndex(m => m.Content.Contains("[上下文摘要", StringComparison.Ordinal));
-        checks.Equal(1, keptLive.Count(m => m.Content == latestInKept), "已在 kept 中的最新用户指令不重复钉选");
-        checks.Check(keptLive.FindIndex(m => m.Content == latestInKept) > keptSummaryIdx,
+        var keptLedger = keptLive.First(m => m.Content.Contains("[压缩时保留的状态台账]", StringComparison.Ordinal)).Content;
+        checks.Equal(1, keptLive.Count(m => m.Content.Contains(latestInKept, StringComparison.Ordinal)),
+            "已在 kept 中的最新用户指令不重复钉选或重复写入台账");
+        checks.Check(keptLive.FindIndex(m => m.Role == PureAgentRole.User && m.Content == latestInKept) > keptSummaryIdx,
             "仍在 kept 中的最新用户指令保持在摘要之后的真实时间位置");
-        checks.Check(keptLive.FindIndex(m => m.Content == "旧任务一") < keptSummaryIdx,
-            "早先被压缩的用户指令保持在摘要之前");
+        checks.Check(keptLive.FindIndex(m => m.Role == PureAgentRole.User && m.Content == "旧任务一") < keptSummaryIdx &&
+                     keptLedger.Contains("旧任务一", StringComparison.Ordinal),
+            "早先被压缩的用户指令位于摘要之前且收入台账演进索引");
+    }
+
+    private static async Task LocalizedP0ToP2CompactionSuiteAsync(Checks checks)
+    {
+        // 1) P0: 有效触发阈值三约束（大/小窗口均保留输出余量）+ 批量 files[] 与 skill 推拉台账。
+        var thresholdEngine = new PureCSharpAgentEngine(modelClient: new CapturingClient(() => "## 1. 用户目标\n继续"))
+        {
+            CompactionThreshold = 0.95,
+        };
+        checks.Equal(28_672L, thresholdEngine.ComputeEffectiveTriggerTokens(32_768),
+            "P0: 32k 窗口下即便高比例阈值仍硬兜住 4096 输出余量");
+        checks.Equal(170_000L, new PureCSharpAgentEngine().ComputeEffectiveTriggerTokens(200_000),
+            "P0: 200k 窗口默认 0.85 比例正常生效");
+
+        var batchClient = new CapturingClient(() => "## 1. 用户目标\n完成批量改造");
+        var batchEngine = newEngine(batchClient);
+        var batchHistory = new List<PureAgentMessage>
+        {
+            new(PureAgentRole.System, "系统"),
+            new(PureAgentRole.User, "改引擎和证明"),
+            new(PureAgentRole.Assistant, "", ToolCalls:
+            [
+                new PureToolCall("b1", "edit_file", """{"files":[{"path":"tools/aot/aot_dynjit.h"},{"path":"tools/aot/aot_runtime.h"}]}"""),
+                new PureToolCall("b2", "read_file", """{"files":["native/x64/Engine.cs","README.md"]}"""),
+                new PureToolCall("b3", "skill", """{"name":"workers-profiling"}"""),
+            ]),
+            new(PureAgentRole.Tool, new string('e', 3_000), ToolCallId: "b1"),
+            new(PureAgentRole.Tool, new string('r', 3_000), ToolCallId: "b2"),
+            new(PureAgentRole.Tool, "skill body", ToolCallId: "b3"),
+        };
+        for (var i = 0; i < 4; i++)
+        {
+            var id = $"t-{i}";
+            batchHistory.Add(new PureAgentMessage(PureAgentRole.Assistant, "", ToolCalls: [new PureToolCall(id, "read_file", $"{{\"path\":\"tail_{i}.cs\"}}")]));
+            batchHistory.Add(new PureAgentMessage(PureAgentRole.Tool, $"tail-{i}", ToolCallId: id));
+        }
+        batchEngine.RestoreHistory(batchHistory);
+        checks.Check(await CompactAsync(batchEngine), "P0: 含批量工具调用的历史压缩成功");
+        var batchLedger = History(batchEngine).First(m => m.Content.Contains("[压缩时保留的状态台账]", StringComparison.Ordinal)).Content;
+        checks.Check(batchLedger.Contains("tools/aot/aot_dynjit.h", StringComparison.Ordinal) &&
+                     batchLedger.Contains("tools/aot/aot_runtime.h", StringComparison.Ordinal),
+            "P0: 台账完整识别批量 edit_file.files[]，不再误报已改文件无");
+        checks.Check(batchLedger.Contains("已读文件（按需 read_file 拉取）：", StringComparison.Ordinal) &&
+                     batchLedger.Contains("native/x64/Engine.cs", StringComparison.Ordinal),
+            "P0: 台账区分写/读文件并识别批量 read_file.files[]");
+        checks.Check(batchLedger.Contains("已激活技能（按需 skill 拉取）：workers-profiling", StringComparison.Ordinal),
+            "P0: 台账记录已激活技能拉式索引");
+
+        // 2) P0: 并行工具尾窗口按组数（而非原始条数）计算，10 路并行工具 = 1 组不会挤掉前一组。
+        var parEngine = new PureCSharpAgentEngine(modelClient: new CapturingClient(() => "## 1. 用户目标\n继续"));
+        ResolvedField.SetValue(parEngine, true);
+        ContextTokensField.SetValue(parEngine, (long?)200_000);
+        var parHistory = new List<PureAgentMessage>
+        {
+            new(PureAgentRole.System, "系统"),
+            new(PureAgentRole.User, "并行读"),
+            new(PureAgentRole.Assistant, "", ToolCalls: [new PureToolCall("old", "read_file", "{\"path\":\"old.cs\"}")]),
+            new(PureAgentRole.Tool, new string('o', 50_000), ToolCallId: "old"),
+            new(PureAgentRole.Assistant, "", ToolCalls: [new PureToolCall("prev", "read_file", "{\"path\":\"prev.cs\"}")]),
+            new(PureAgentRole.Tool, "PREV-KEEP-ME", ToolCallId: "prev"),
+        };
+        var tenCalls = Enumerable.Range(0, 10).Select(i => new PureToolCall($"p{i}", "read_file", $"{{\"path\":\"p{i}.cs\"}}")).ToArray();
+        parHistory.Add(new PureAgentMessage(PureAgentRole.Assistant, "", ToolCalls: tenCalls));
+        foreach (var c in tenCalls) parHistory.Add(new PureAgentMessage(PureAgentRole.Tool, $"short-{c.Id}", ToolCallId: c.Id));
+        parEngine.RestoreHistory(parHistory);
+        checks.Check(await CompactAsync(parEngine), "P0: 含 10 路并行工具的历史成功压缩");
+        checks.Check(History(parEngine).Any(m => m.Content == "PREV-KEEP-ME"),
+            "P0: 10 路并行工具作为 1 组保留，不再挤掉预算内的前一组上下文");
+        AssertToolPairing(History(parEngine), checks);
+
+        // 3) P1: 严格前缀不破坏的 L1 确定性旧工具结果裁剪（零 LLM 摘要调用，带 recall 序列号拉式锚点）。
+        var l1Client = new UsageReportingClient(fixedInputTokens: null);
+        var l1Engine = new PureCSharpAgentEngine(modelClient: l1Client)
+        {
+            ContextLengthResolver = (_, _) => Task.FromResult<long?>(200_000),
+        };
+        var l1History = new List<PureAgentMessage>
+        {
+            new(PureAgentRole.System, "系统"),
+            new(PureAgentRole.User, "分析大日志后继续改代码"),
+        };
+        for (var i = 0; i < 12; i++)
+        {
+            var id = $"big-tool-{i}";
+            var call = new PureToolCall(id, "run_command", $"{{\"command\":\"dotnet test #{i}\"}}");
+            var asst = new PureAgentMessage(PureAgentRole.Assistant, $"执行第 {i} 步测试", ToolCalls: [call]);
+            var tool = new PureAgentMessage(PureAgentRole.Tool, $"ExitCode: 0\n" + new string('L', 30_000), ToolCallId: id) { ToolExitCode = 0 };
+            l1History.Add(asst);
+            l1History.Add(tool);
+        }
+        l1History.Add(new PureAgentMessage(PureAgentRole.Assistant, "近期推理保持完整"));
+        l1Engine.RestoreHistory(l1History);
+        // 写入对应 result 事件以便验证 recall 序列号绑定。
+        for (var i = 0; i < 12; i++)
+        {
+            var asst = l1History[2 + i * 2];
+            l1Engine.Events.Append(new KernelEvent("result", Call: asst.ToolCalls![0], Result: new PureToolResult($"big-tool-{i}", true, "ok"))
+            {
+                BatchId = asst.EntryId,
+            });
+        }
+        var l1Result = await l1Engine.RunTurnAsync(new PureModelRequest(
+            [new PureAgentMessage(PureAgentRole.User, "继续下一步")],
+            Array.Empty<string>(), "big-model"));
+        checks.Equal(PureAgentTurnStatus.Completed, l1Result.Status, "P1: L1 裁剪后主回合正常完成");
+        checks.Equal(0, l1Client.SummaryCalls, "P1: 旧工具结果占比足够大时直接由 L1 裁剪换代，0 次 LLM 摘要调用");
+        var l1Live = History(l1Engine);
+        checks.Check(l1Live.Any(m => m.Role == PureAgentRole.Tool &&
+                                     m.Content.StartsWith("[早先工具输出已折叠：run_command(", StringComparison.Ordinal) &&
+                                     m.Content.Contains("recall from=", StringComparison.Ordinal)),
+            "P1: L1 被折叠旧工具结果生成带 recall 序列号的拉式占位");
+        checks.Check(l1Live.Any(m => m.Role == PureAgentRole.Assistant && m.Content == "执行第 0 步测试"),
+            "P1: L1 保留完整对话与推理链不丢失");
+        AssertToolPairing(l1Live, checks);
+
+        // 4) P2: 摘要瞬时 502 自动重试恢复 + 自动压缩连续失败熔断器 + 换小窗口模型前预压 + 回合末预压。
+        using var noDelay = ModelRetryPolicy.UseDelayOverrideForTesting((_, ct) => { ct.ThrowIfCancellationRequested(); return Task.CompletedTask; });
+        var flakySummary = new FlakySummarizerClient(failuresBeforeSuccess: 1);
+        var flakyEngine = newEngine(flakySummary);
+        flakyEngine.RestoreHistory(BuildHistory(12, 7_000));
+        checks.Check(await CompactAsync(flakyEngine), "P2: 摘要偶发 502 后自动重试成功");
+        checks.Equal(2, flakySummary.Calls, "P2: 502 失败 1 次后重试第 2 次成功");
+
+        // 回合末预压：本轮返回 usage 达触发线 92% 以上且前部有大量可裁旧工具输出 -> 回合末顺手用 L1 压回安全区。
+        var postTurnClient = new UsageReportingClient(fixedInputTokens: 162_000); // trigger=170k, 92%=156.4k
+        var postTurnEngine = new PureCSharpAgentEngine(modelClient: postTurnClient)
+        {
+            ContextLengthResolver = (_, _) => Task.FromResult<long?>(200_000),
+        };
+        var ptHistory = new List<PureAgentMessage>
+        {
+            new(PureAgentRole.System, "系统"),
+            new(PureAgentRole.User, "首轮任务"),
+        };
+        for (var i = 0; i < 6; i++)
+        {
+            var id = $"pt-{i}";
+            ptHistory.Add(new PureAgentMessage(PureAgentRole.Assistant, "", ToolCalls: [new PureToolCall(id, "read_file", $"{{\"path\":\"f{i}.cs\"}}")]));
+            ptHistory.Add(new PureAgentMessage(PureAgentRole.Tool, new string('d', 25_000), ToolCallId: id));
+        }
+        postTurnEngine.RestoreHistory(ptHistory);
+        // 先压低首轮前估算（让 PrepareRequestAsync 不触发，等到本轮模型返回 162k usage 触发回合末预压）。
+        var postRes = await postTurnEngine.RunTurnAsync(new PureModelRequest(
+            [new PureAgentMessage(PureAgentRole.User, "收尾")],
+            Array.Empty<string>(), "big-model"));
+        checks.Equal(PureAgentTurnStatus.Completed, postRes.Status, "P2: 回合末预压不影响正常 Completed 终态");
+        checks.Check(History(postTurnEngine).Any(m => m.Role == PureAgentRole.Tool &&
+                                                      m.Content.StartsWith("[早先工具输出已折叠：", StringComparison.Ordinal)),
+            "P2: 回合末自然边界触发 L1 预压缩清理早先大工具输出");
+        checks.Equal(0, postTurnClient.SummaryCalls, "P2: 回合末 L1 足够释放空间时不发 LLM 摘要请求");
+
+        // 换小窗口模型前主动预压：850k 历史切到 16k 模型 -> 发首个新模型请求前先完成压缩。
+        var switchClient = new CapturingClient(() => "## 1. 用户目标\n切小模型续跑");
+        var switchEngine = new PureCSharpAgentEngine(modelClient: switchClient)
+        {
+            ContextLengthResolver = (m, _) => Task.FromResult<long?>(m == "small-16k" ? 16_000 : 200_000),
+        };
+        var swHistory = new List<PureAgentMessage>
+        {
+            new(PureAgentRole.System, "系统"),
+            new(PureAgentRole.User, "在大模型上先做调研"),
+        };
+        for (var i = 0; i < 10; i++)
+        {
+            var id = $"sw-{i}";
+            swHistory.Add(new PureAgentMessage(PureAgentRole.Assistant, new string('a', 4_000), ToolCalls: [new PureToolCall(id, "read_file", $"{{\"path\":\"s{i}.cs\"}}")]));
+            swHistory.Add(new PureAgentMessage(PureAgentRole.Tool, new string('b', 4_000), ToolCallId: id));
+        }
+        switchEngine.RestoreHistory(swHistory);
+        var swRes = await switchEngine.RunTurnAsync(new PureModelRequest(
+            [new PureAgentMessage(PureAgentRole.User, "现在换小模型继续")],
+            Array.Empty<string>(), "small-16k"));
+        checks.Equal(PureAgentTurnStatus.Completed, swRes.Status, "P2: 切到小窗口模型前预压并正常完成回合");
+        checks.Check(History(switchEngine).Any(m => m.Content.Contains("[上下文摘要", StringComparison.Ordinal)),
+            "P2: 切到小窗口模型时先压缩再发新模型请求");
+
+        // 5) P0: 异步摘要期间尾部新增消息在提交时被保留，不会静默丢失。
+        var casHistory = BuildHistory(12, 7_000);
+        PureCSharpAgentEngine? casEngineRef = null;
+        var casClient = new CallbackClient(() =>
+        {
+            // 模拟异步摘要期间外部向尾部追加一条新 steer 消息
+            History(casEngineRef!).Add(new PureAgentMessage(PureAgentRole.User, "异步摘要中途插话"));
+            return "## 1. 用户目标\n继续";
+        });
+        casEngineRef = newEngine(casClient);
+        casEngineRef.RestoreHistory(casHistory);
+        checks.Check(await CompactAsync(casEngineRef), "P0-CAS: 覆盖前缀未变时允许提交");
+        checks.Check(History(casEngineRef).Any(m => m.Role == PureAgentRole.User && m.Content == "异步摘要中途插话"),
+            "P0-CAS: 异步摘要期间追加到尾部的新消息完整保留不丢失");
+
+        // 6) P0-自愈：即使上一代旧压缩已把纠偏指令从 View 抹掉，下一轮压缩也能从不可变事件日志自动恢复完整指令演变时间线。
+        var healEngine = newEngine(new CapturingClient(() => "## 1. 用户目标\n直接修改源码并跑测试"));
+        var lostTurn1 = new PureAgentMessage(PureAgentRole.User, "首轮：整理 PDF 文档与证据清单");
+        var lostTurn2 = new PureAgentMessage(PureAgentRole.User, "纠偏：不要再搞文档了，直接动手改代码跑真机测试");
+        healEngine.Events.Append(new KernelEvent("generation", Detail: "start") { View = Array.Empty<PureAgentMessage>() });
+        healEngine.Events.Append(new KernelEvent("message", Message: new PureAgentMessage(PureAgentRole.System, "系统")));
+        healEngine.Events.Append(new KernelEvent("message", Message: lostTurn1));
+        healEngine.Events.Append(new KernelEvent("message", Message: new PureAgentMessage(PureAgentRole.Assistant, "已整理文档")));
+        healEngine.Events.Append(new KernelEvent("message", Message: lostTurn2));
+        // 模拟旧版有 bug 的 gen=6 压缩：View 里仅剩首轮旧任务，Turn 2 已被抹掉。
+        var corruptedView = new List<PureAgentMessage>
+        {
+            new(PureAgentRole.System, "系统"),
+            new(PureAgentRole.Assistant, "[上下文摘要：旧代]\n完成了文档整理"),
+            lostTurn1,
+        };
+        for (var i = 0; i < 6; i++)
+        {
+            var id = $"hl-{i}";
+            corruptedView.Add(new PureAgentMessage(PureAgentRole.Assistant, "", ToolCalls: [new PureToolCall(id, "read_file", $"{{\"path\":\"h{i}.cs\"}}")]));
+            corruptedView.Add(new PureAgentMessage(PureAgentRole.Tool, new string('h', 4_000), ToolCallId: id));
+        }
+        History(healEngine).AddRange(corruptedView);
+        checks.Check(await CompactAsync(healEngine), "P0-自愈: 受损旧历史再次压缩成功");
+        var healLedger = History(healEngine).First(m => m.Content.Contains("[压缩时保留的状态台账]", StringComparison.Ordinal)).Content;
+        checks.Check(healLedger.Contains("纠偏：不要再搞文档了，直接动手改代码跑真机测试", StringComparison.Ordinal) &&
+                     healLedger.Contains("[最新指令]", StringComparison.Ordinal),
+            "P0-自愈: 从不可变事件日志自动找回被前代旧压缩抹掉的纠偏指令并标为最新指令");
+
+        // 7) P2-熔断器：自动压缩连续失败 3 次后熔断，第 4 次不再重复调摘要模型；显式 /compact 不受熔断阻拦。
+        var alwaysFail = new AlwaysFailSummarizerClient();
+        var breakerEngine = new PureCSharpAgentEngine(modelClient: alwaysFail)
+        {
+            ContextLengthResolver = (_, _) => Task.FromResult<long?>(16_000),
+        };
+        var brHistory = new List<PureAgentMessage>
+        {
+            new(PureAgentRole.System, "系统"),
+            new(PureAgentRole.User, "连续任务"),
+        };
+        for (var i = 0; i < 10; i++)
+        {
+            brHistory.Add(new PureAgentMessage(PureAgentRole.Assistant, new string('x', 4_000)));
+            brHistory.Add(new PureAgentMessage(PureAgentRole.User, $"追问 {i}"));
+        }
+        breakerEngine.RestoreHistory(brHistory);
+        var prepareMethod = typeof(PureCSharpAgentEngine).GetMethod("PrepareRequestAsync",
+            BindingFlags.Instance | BindingFlags.NonPublic)!;
+        for (var attempt = 0; attempt < 4; attempt++)
+            await ((Task)prepareMethod.Invoke(breakerEngine, new object?[] { "small-model", CancellationToken.None })!).ConfigureAwait(false);
+        checks.Equal(3, alwaysFail.Calls, "P2-熔断: 自动压缩连续失败 3 次后熔断，第 4 次跳过摘要调用");
+        var manualOutcome = await breakerEngine.CompactNowDetailedAsync("small-model");
+        checks.Check(!manualOutcome.Compacted && alwaysFail.Calls == 4,
+            "P2-熔断: 显式 /compact 不受自动压缩熔断阻拦");
+    }
+
+    private sealed class AlwaysFailSummarizerClient : IPureModelClient
+    {
+        public int Calls { get; private set; }
+        public Task<PureModelResponse> GenerateAsync(PureModelRequest request, CancellationToken cancellationToken = default)
+        {
+            Calls++;
+            throw new InvalidOperationException("permanent test failure");
+        }
+    }
+
+    private sealed class UsageReportingClient(long? fixedInputTokens) : IPureModelClient
+    {
+        public int SummaryCalls { get; private set; }
+        public Task<PureModelResponse> GenerateAsync(PureModelRequest request, CancellationToken cancellationToken = default)
+        {
+            if (request.Messages.Any(m => m.Role == PureAgentRole.System && m.Content.Contains("上下文压缩器", StringComparison.Ordinal)) ||
+                (request.Messages.Count > 0 && request.Messages[^1].Content.Contains("[系统内部指令：上下文压缩]", StringComparison.Ordinal)))
+            {
+                SummaryCalls++;
+                return Task.FromResult(PureModelResponse.FromText("## 1. 用户目标\n摘要"));
+            }
+            var inputTokens = fixedInputTokens ?? request.Messages.Sum(m => (long)NativeHistoryGroups.SizeOf(m)) / 2;
+            return Task.FromResult(new PureModelResponse("完成", Array.Empty<PureToolCall>(),
+                Usage: new PureUsage(inputTokens, 200, inputTokens + 200)));
+        }
+    }
+
+    private sealed class FlakySummarizerClient(int failuresBeforeSuccess) : IPureModelClient
+    {
+        public int Calls { get; private set; }
+        public Task<PureModelResponse> GenerateAsync(PureModelRequest request, CancellationToken cancellationToken = default)
+        {
+            Calls++;
+            if (Calls <= failuresBeforeSuccess)
+                throw new ModelClientException(ModelClientErrorKind.ServerError, "502 temporary gateway error", 502);
+            return Task.FromResult(PureModelResponse.FromText("## 1. 用户目标\n重试成功"));
+        }
+    }
+
+    private sealed class CallbackClient(Func<string> reply) : IPureModelClient
+    {
+        public Task<PureModelResponse> GenerateAsync(PureModelRequest request, CancellationToken cancellationToken = default) =>
+            Task.FromResult(PureModelResponse.FromText(reply()));
     }
 
     private static PureCSharpAgentEngine newEngine(IPureModelClient client)
@@ -526,22 +821,19 @@ internal static class Case02CompactionTests
     }
 
     /// <summary>
-    /// 覆盖 5 条消息（3 条 pinned user + 完整工具组），插入摘要+台账+3 条 pinned 也是 5 条：
+    /// 覆盖 2 条消息（1 组大工具调用），插入摘要 + 台账也是 2 条：
     /// 条数不变但字符量显著缩小；总条数须高于 keepRecent+1 才会进入压缩。
     /// </summary>
     private static List<PureAgentMessage> BuildCountStableHistory()
     {
         var history = new List<PureAgentMessage> { new(PureAgentRole.System, "系统") };
-        for (var i = 0; i < 3; i++)
-            history.Add(new PureAgentMessage(PureAgentRole.User,
-                $"PIN-{i}-" + new string((char)('a' + i), 300)));
         history.Add(new PureAgentMessage(PureAgentRole.Assistant, "", ToolCalls: new[]
         {
             new PureToolCall("covered", "read_file", "{\"path\":\"big.cs\"}"),
         }));
         history.Add(new PureAgentMessage(PureAgentRole.Tool,
             "COVERED-BIG-" + new string('t', 2_000), ToolCallId: "covered"));
-        for (var i = 0; i < 3; i++)
+        for (var i = 0; i < 4; i++)
         {
             var id = $"tail-{i}";
             history.Add(new PureAgentMessage(PureAgentRole.Assistant, "", ToolCalls: new[]
