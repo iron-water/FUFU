@@ -58,7 +58,8 @@ public class DeadZoneGridSplitter : GridSplitter
     private void UpdateGripWidth()
     {
         if (_grip is null) return;
-        var width = 4 / (_topLevel?.RenderScaling ?? 1);
+        // 2 DIP 居中叠在 1 DIP 面板真实分割线上，在 100%/150%/200% DPI 下均完整覆盖原线且不显笨重。
+        const double width = 2;
         if (ResizeDirection == GridResizeDirection.Rows) _grip.Height = width;
         else _grip.Width = width;
     }

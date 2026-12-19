@@ -152,7 +152,7 @@
                    TextWrapping="Wrap"/>
         <Button Grid.Column="2" Classes="iconButton toolButton" VerticalAlignment="Top" Margin="0,-4,-8,0" Click="NotificationPromptDismiss_Click" AutomationProperties.Name="关闭通知"><PathIcon Data="{StaticResource Icon.Dismiss}" Width="12" Height="12"/></Button>
         <TextBlock Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding Message}" TextWrapping="Wrap" Classes="caption"/>
-        <Button Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Classes="subtle" Padding="0,2" HorizontalAlignment="Left"
+        <Button Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Classes="textLink" Padding="2,2" MinHeight="0" HorizontalAlignment="Left"
                 Content="{Binding RouteLabel}" Click="NotificationPromptOpen_Click"/>
       </Grid>
     </Border>

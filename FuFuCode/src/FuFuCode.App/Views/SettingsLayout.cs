@@ -206,15 +206,31 @@ internal static class SettingsLayout
             Grid.SetColumn(host, 2); grid.Children.Add(host);
         }
 
-        var row = new Border { Child = grid };
+        var row = new Border();
+        var isCompact = string.IsNullOrEmpty(description);
+        if (open is not null)
+        {
+            grid.Margin = isCompact ? new Thickness(16, 8) : new Thickness(16, 12);
+            var innerStroke = new Border();
+            innerStroke.Classes.Add("jumpHoverInner");
+            var host = new Panel();
+            host.Children.Add(innerStroke);
+            host.Children.Add(grid);
+            row.Child = host;
+        }
+        else
+        {
+            row.Child = grid;
+        }
         SetSearchTerms(row, string.Join(" ", new[] { title, description }
             .Where(value => !string.IsNullOrWhiteSpace(value))));
         row.Classes.Add("settingsRow");
         // Win11 行高：带说明 64，仅标题 52。compact 只给无说明行。
-        if (string.IsNullOrEmpty(description)) row.Classes.Add("compact");
+        if (isCompact) row.Classes.Add("compact");
         if (open is not null)
         {
             row.Classes.Add("clickable");
+            row.Classes.Add("jumpRow");
             row.Focusable = true;
             KeyboardNavigation.SetIsTabStop(row, true);
             row.KeyDown += (_, e) =>

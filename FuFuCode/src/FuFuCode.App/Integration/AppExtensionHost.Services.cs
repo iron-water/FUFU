@@ -409,5 +409,11 @@ public sealed partial class AppExtensionHost
 
         public Task DeleteSessionAsync(string sessionId, CancellationToken cancellationToken = default) =>
             Active()?.DeleteSessionAsync(sessionId, cancellationToken) ?? Task.CompletedTask;
+
+        public IReadOnlyList<SessionContextAction> GetSessionActions(string sessionId) =>
+            Active()?.GetSessionActions(sessionId) ?? [];
+
+        public Task ExecuteSessionActionAsync(string sessionId, string actionId, CancellationToken cancellationToken = default) =>
+            Active()?.ExecuteSessionActionAsync(sessionId, actionId, cancellationToken) ?? Task.CompletedTask;
     }
 }

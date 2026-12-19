@@ -552,5 +552,210 @@ internal sealed class AppWindowExtensionBridges : IDisposable
             Dispatcher.UIThread.Post(() => Integration.SessionChangeBus.Publish(this));
             Changed?.Invoke();
         }
+
+        public IReadOnlyList<SessionContextAction> GetSessionActions(string sessionId)
+        {
+            if (shell.Host is not { HasLiveSession: true } host || string.IsNullOrWhiteSpace(sessionId))
+                return [];
+
+            var isCurrent = string.Equals(host.Current.Session.Id, sessionId, StringComparison.Ordinal);
+            var idle = shell.ViewModel?.Input.IsTurnActive != true && !shell.Switching;
+            var hasFile = TryGetSessionRecord(host, sessionId)?.FilePath is { Length: > 0 };
+            var actions = new List<SessionContextAction>(10);
+            if (!isCurrent)
+                actions.Add(new("switch", "切换", IsEnabled: !shell.Switching));
+            actions.Add(new("open-window", "在新窗口打开"));
+            actions.Add(new("fork", "分叉", IsEnabled: isCurrent ? idle : !shell.Switching));
+            if (isCurrent)
+            {
+                actions.Add(new("export-md", "导出为 Markdown"));
+                actions.Add(new("export-pdf", "导出为 PDF"));
+            }
+            actions.Add(new("copy-id", "复制会话 ID", StartsGroup: true));
+            actions.Add(new("copy-cmd", "复制恢复命令"));
+            actions.Add(new("copy-deeplink", "复制深度链接"));
+            if (hasFile)
+                actions.Add(new("copy-path", "复制会话文件路径"));
+            actions.Add(new("open-folder", "在资源管理器中打开项目", StartsGroup: true));
+            return actions;
+        }
+
+        public async Task ExecuteSessionActionAsync(string sessionId, string actionId, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (shell.Host is not { HasLiveSession: true } host)
+                throw new InvalidOperationException("当前无活跃会话。");
+
+            var isCurrent = string.Equals(host.Current.Session.Id, sessionId, StringComparison.Ordinal);
+            switch (actionId)
+            {
+                case "switch":
+                    await SwitchSessionAsync(sessionId, cancellationToken).ConfigureAwait(false);
+                    return;
+
+                case "open-window":
+                    await Dispatcher.UIThread.InvokeAsync(async () =>
+                    {
+                        if (isCurrent)
+                        {
+                            await shell.Commands.OpenSessionInSharedWindowAsync();
+                            return;
+                        }
+                        var shared = await host.CreateWindowViewAsync(cancellationToken);
+                        try
+                        {
+                            await shared.SwitchToAsync(sessionId, cancellationToken);
+                            new MainWindow(shell.Options with
+                            {
+                                ProjectPath = shared.ProjectPath,
+                                SessionId = shared.Current.Session.Id,
+                                NewSession = false,
+                                ShareSession = true,
+                            }, shared).Show();
+                        }
+                        catch
+                        {
+                            await shared.DisposeAsync();
+                            throw;
+                        }
+                    });
+                    return;
+
+                case "fork":
+                    if (isCurrent)
+                    {
+                        await ForkCurrentAsync(cancellationToken).ConfigureAwait(false);
+                        return;
+                    }
+                    await ForkOtherSessionAsync(host, sessionId, cancellationToken).ConfigureAwait(false);
+                    return;
+
+                case "export-md":
+                    await RunHostActionAsync("session.export");
+                    return;
+
+                case "export-pdf":
+                    await RunHostActionAsync("session.export.pdf");
+                    return;
+
+                case "copy-id":
+                    await CopyTextAsync(sessionId);
+                    return;
+
+                case "copy-cmd":
+                {
+                    var projectPath = TryGetProjectPath(host, sessionId) ?? host.ProjectPath;
+                    var cmd = FormatResumeCommand(sessionId, projectPath);
+                    await CopyTextAsync(cmd);
+                    return;
+                }
+
+                case "copy-deeplink":
+                {
+                    var projectPath = TryGetProjectPath(host, sessionId) ?? host.ProjectPath;
+                    await CopyTextAsync(SessionDeepLink.Create(sessionId, projectPath));
+                    return;
+                }
+
+                case "copy-path":
+                {
+                    var filePath = TryGetSessionRecord(host, sessionId)?.FilePath
+                        ?? throw new InvalidOperationException("会话尚未落盘。");
+                    await CopyTextAsync(filePath);
+                    return;
+                }
+
+                case "open-folder":
+                {
+                    var projectPath = TryGetProjectPath(host, sessionId) ?? host.ProjectPath;
+                    await Dispatcher.UIThread.InvokeAsync(() => MainWindow.OpenExternal(projectPath));
+                    return;
+                }
+            }
+        }
+
+        private async Task RunHostActionAsync(string actionId)
+        {
+            var result = await Dispatcher.UIThread.InvokeAsync(() => shell.Actions.ExecuteAsync(actionId));
+            if (!result.Executed)
+                throw new InvalidOperationException(result.Reason ?? $"无法执行动作：{actionId}");
+        }
+
+        private Task CopyTextAsync(string text) => Dispatcher.UIThread.InvokeAsync(async () =>
+        {
+            if (shell.Window.Clipboard is { } clipboard)
+                await Avalonia.Input.Platform.ClipboardExtensions.SetTextAsync(clipboard, text);
+            shell.ViewModel?.Timeline.AddNotification("已复制：" + (text.Length > 64 ? text[..64] + "…" : text));
+        });
+
+        private async Task ForkOtherSessionAsync(RealSessionHost host, string sessionId, CancellationToken ct)
+        {
+            var points = await host.Host.ForkPointsAsync(sessionId, ct).ConfigureAwait(false);
+            if (points.Count == 0)
+                throw new InvalidOperationException("该会话暂无可分叉的消息节点。");
+
+            var choice = await Dispatcher.UIThread.InvokeAsync(async () =>
+            {
+                var picker = new ListBox
+                {
+                    ItemsSource = points.Select(p => p.Text).ToArray(),
+                    SelectedIndex = points.Count - 1,
+                };
+                var confirm = new Button { Content = "创建分叉并打开", IsEnabled = points.Count > 0 };
+                confirm.Classes.Add("accent");
+                var cancel = new Button { Content = "取消", IsCancel = true };
+                picker.SelectionChanged += (_, _) => confirm.IsEnabled = picker.SelectedIndex >= 0;
+                var dialog = new Window
+                {
+                    Title = "选择对话分叉点",
+                    Width = 620,
+                    Height = 420,
+                    WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                };
+                var grid = new Grid { RowDefinitions = new RowDefinitions("*,Auto"), Margin = new Avalonia.Thickness(20), RowSpacing = 12 };
+                grid.Children.Add(picker);
+                var row = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 8,
+                    HorizontalAlignment = HorizontalAlignment.Right,
+                    Children = { cancel, confirm },
+                };
+                Grid.SetRow(row, 1);
+                grid.Children.Add(row);
+                dialog.Content = grid;
+                cancel.Click += (_, _) => dialog.Close(-1);
+                confirm.Click += (_, _) => dialog.Close(picker.SelectedIndex);
+                return await SkinDialog.ShowAsync<int?>(dialog, shell.Window);
+            });
+
+            if (choice is not { } index || index < 0 || index >= points.Count) return;
+            var forked = await host.Host.ForkSessionAsync(sessionId, points[index].EntryId, ct).ConfigureAwait(false);
+            await SwitchSessionAsync(forked.Session.Id, ct).ConfigureAwait(false);
+            Changed?.Invoke();
+        }
+
+        private static SessionRecord? TryGetSessionRecord(RealSessionHost host, string sessionId)
+        {
+            try { return host.Manager.Metadata.GetSession(sessionId); }
+            catch (KeyNotFoundException) { return null; }
+        }
+
+        private static string? TryGetProjectPath(RealSessionHost host, string sessionId)
+        {
+            try
+            {
+                var record = host.Manager.Metadata.GetSession(sessionId);
+                return host.Manager.Metadata.GetProject(record.ProjectId).Path;
+            }
+            catch (KeyNotFoundException) { return null; }
+        }
+
+        private static string FormatResumeCommand(string sessionId, string projectPath)
+        {
+            static string Quote(string value) =>
+                value.Any(c => char.IsWhiteSpace(c) || c == '"') ? $"\"{value.Replace("\"", "\\\"")}\"" : value;
+            return $"fufucode --project {Quote(projectPath)} --session {Quote(sessionId)}";
+        }
     }
 }

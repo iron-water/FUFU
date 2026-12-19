@@ -61,7 +61,8 @@ internal sealed class SessionIsland(
     Func<AppExtensionHost?>? extensionHost = null,
     Func<string?>? dataRootProvider = null,
     Func<string?>? projectRootProvider = null,
-    Action? openContextPanel = null)
+    Action? openContextPanel = null,
+    Action<string>? openSettingsCategory = null)
 {
     private const int MaxDynamicCards = 3;
 
@@ -77,6 +78,7 @@ internal sealed class SessionIsland(
     private readonly Func<string?>? _dataRootProvider = dataRootProvider;
     private readonly Func<string?>? _projectRootProvider = projectRootProvider;
     private readonly Action? _openContextPanel = openContextPanel;
+    private readonly Action<string>? _openSettingsCategory = openSettingsCategory;
 
     private Border? _islandPill;
     private Border? _islandDot;
@@ -732,7 +734,8 @@ internal sealed class SessionIsland(
         openSettingsBtn.Click += (_, _) =>
         {
             Collapse();
-            _command("settings")?.Execute(null);
+            if (_openSettingsCategory is not null) _openSettingsCategory("advanced");
+            else _command("settings")?.Execute(null);
         };
         stack.Children.Add(openSettingsBtn);
 

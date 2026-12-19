@@ -35,6 +35,8 @@
                     <StaticResource x:Key="AppContentBackground"  ResourceKey="SolidBackgroundFillColorTertiaryBrush"/>
                     <StaticResource x:Key="AppCardBackground"     ResourceKey="CardBackgroundFillColorDefaultBrush"/>
                     <SolidColorBrush x:Key="AppCardStroke" Color="#24000000"/>
+                    <!-- 二级跳转卡悬停内描边（仅 pointerover 显出，位于暗色外轮廓之内）。 -->
+                    <SolidColorBrush x:Key="AppJumpHoverInnerStroke" Color="#1F000000"/>
                     <LinearGradientBrush x:Key="AppCardStrokeHover" StartPoint="0%,0%" EndPoint="0%,100%">
                         <GradientStop Offset="0" Color="#CCFFFFFF"/>
                         <GradientStop Offset="0.5" Color="#66000000"/>
@@ -142,6 +144,14 @@
                     <StaticResource x:Key="ComboBoxDropDownGlyphForegroundFocused" ResourceKey="TextFillColorSecondaryBrush"/>
                     <StaticResource x:Key="ComboBoxDropDownGlyphForegroundPointerOver" ResourceKey="TextFillColorPrimaryBrush"/>
                     <StaticResource x:Key="ComboBoxDropDownGlyphForegroundPressed" ResourceKey="TextFillColorSecondaryBrush"/>
+                    <!-- TreeViewItem 同样改为中性填充，防止回落到 Fluent 默认主题色实心块。 -->
+                    <StaticResource x:Key="TreeViewItemBackgroundSelected"            ResourceKey="SubtleFillColorSecondaryBrush"/>
+                    <StaticResource x:Key="TreeViewItemBackgroundPointerOver"         ResourceKey="SubtleFillColorSecondaryBrush"/>
+                    <StaticResource x:Key="TreeViewItemBackgroundPressed"             ResourceKey="SubtleFillColorTertiaryBrush"/>
+                    <StaticResource x:Key="TreeViewItemBackgroundSelectedPointerOver" ResourceKey="SubtleFillColorTertiaryBrush"/>
+                    <StaticResource x:Key="TreeViewItemBackgroundSelectedPressed"     ResourceKey="SubtleFillColorTertiaryBrush"/>
+                    <StaticResource x:Key="TreeViewItemForegroundSelected"            ResourceKey="TextFillColorPrimaryBrush"/>
+                    <StaticResource x:Key="TreeViewItemForegroundSelectedPointerOver" ResourceKey="TextFillColorPrimaryBrush"/>
                     <StaticResource x:Key="ListBoxItemForegroundSelectedPointerOver" ResourceKey="TextFillColorPrimaryBrush"/>
                     <StaticResource x:Key="ListBoxItemForegroundSelectedDisabled"    ResourceKey="TextFillColorDisabledBrush"/>
                 </ResourceDictionary>
@@ -162,6 +172,8 @@
                     <StaticResource x:Key="AppSurfaceBackground"  ResourceKey="LayerFillColorDefaultBrush"/>
                     <StaticResource x:Key="AppCardBackground"     ResourceKey="CardBackgroundFillColorDefaultBrush"/>
                     <StaticResource x:Key="AppCardStroke"         ResourceKey="CardStrokeColorDefaultBrush"/>
+                    <!-- 二级跳转卡悬停内描边（仅 pointerover 显出，位于暗色外轮廓之内）。 -->
+                    <SolidColorBrush x:Key="AppJumpHoverInnerStroke" Color="#29FFFFFF"/>
                     <LinearGradientBrush x:Key="AppCardStrokeHover" StartPoint="0,0" EndPoint="0,3">
                         <GradientStop Offset="0.33" Color="#26FFFFFF"/>
                         <GradientStop Offset="1.0" Color="#14FFFFFF"/>
@@ -258,6 +270,14 @@
                     <StaticResource x:Key="ComboBoxDropDownGlyphForegroundPressed" ResourceKey="TextFillColorSecondaryBrush"/>
                     <StaticResource x:Key="ListBoxItemBackgroundSelectedDisabled"    ResourceKey="SubtleFillColorDisabledBrush"/>
                     <StaticResource x:Key="ListBoxItemForegroundSelected"            ResourceKey="TextFillColorPrimaryBrush"/>
+                    <!-- TreeViewItem 同样改为中性填充，防止回落到 Fluent 默认主题色实心块。 -->
+                    <StaticResource x:Key="TreeViewItemBackgroundSelected"            ResourceKey="SubtleFillColorSecondaryBrush"/>
+                    <StaticResource x:Key="TreeViewItemBackgroundPointerOver"         ResourceKey="SubtleFillColorSecondaryBrush"/>
+                    <StaticResource x:Key="TreeViewItemBackgroundPressed"             ResourceKey="SubtleFillColorTertiaryBrush"/>
+                    <StaticResource x:Key="TreeViewItemBackgroundSelectedPointerOver" ResourceKey="SubtleFillColorTertiaryBrush"/>
+                    <StaticResource x:Key="TreeViewItemBackgroundSelectedPressed"     ResourceKey="SubtleFillColorTertiaryBrush"/>
+                    <StaticResource x:Key="TreeViewItemForegroundSelected"            ResourceKey="TextFillColorPrimaryBrush"/>
+                    <StaticResource x:Key="TreeViewItemForegroundSelectedPointerOver" ResourceKey="TextFillColorPrimaryBrush"/>
                     <StaticResource x:Key="ListBoxItemForegroundSelectedPointerOver" ResourceKey="TextFillColorPrimaryBrush"/>
                     <StaticResource x:Key="ListBoxItemForegroundSelectedDisabled"    ResourceKey="TextFillColorDisabledBrush"/>
                 </ResourceDictionary>
@@ -866,10 +886,41 @@
 
     <!-- ================= Fluent 控件几何补齐（对齐 UniGetUI Styles.Common） ================= -->
 
-    <!-- WinUI 选中面用圆角而非方形高亮 -->
+    <!-- WinUI 选中面用圆角而非方形高亮；全局覆盖模板 ContentPresenter，
+         避免命令面板、字体选择器、分叉对话框、扩展选择框等任意 ListBox 回落到 Fluent 实心主题色块。 -->
     <Style Selector="ListBoxItem">
         <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
         <Setter Property="MinHeight" Value="{DynamicResource AppRowHeight}"/>
+        <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
+    </Style>
+    <Style Selector="ListBoxItem /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="CornerRadius" Value="{TemplateBinding CornerRadius}"/>
+    </Style>
+    <Style Selector="ListBoxItem:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource AppListHover}"/>
+        <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
+    </Style>
+    <Style Selector="ListBoxItem:pressed /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
+        <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
+    </Style>
+    <Style Selector="ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter,
+                     ListBoxItem:selected:focus /template/ ContentPresenter#PART_ContentPresenter,
+                     ListBoxItem:selected:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource AppListSelected}"/>
+        <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
+    </Style>
+    <Style Selector="ListBoxItem:selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource AppListSelected}"/>
+        <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
+    </Style>
+    <Style Selector="ListBoxItem:selected:pressed /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
+        <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
+    </Style>
+    <Style Selector="ListBoxItem:disabled /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Foreground" Value="{DynamicResource TextFillColorDisabledBrush}"/>
     </Style>
 
     <!-- ComboBox：对齐 Windows 11 下拉列表（圆角 4、行间留隙、Opacity 悬停淡入防闪白、左侧 3×16 主题色选中条），
@@ -918,9 +969,9 @@
             <ControlTemplate TargetType="ComboBoxItem">
                 <Panel Background="Transparent">
                     <Border Name="ItemFill"
-                            Background="{DynamicResource AppListSelected}"
-                            BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}"
-                            BorderThickness="0"
+                            Background="{DynamicResource ControlFillColorSecondaryBrush}"
+                            BorderBrush="{DynamicResource ControlElevationBorderBrush}"
+                            BorderThickness="1"
                             CornerRadius="{TemplateBinding CornerRadius}"
                             Opacity="0">
                         <Border.Transitions>
@@ -969,12 +1020,10 @@
     </Style>
     <Style Selector="ComboBoxItem:pointerover /template/ Border#ItemFill">
         <Setter Property="Opacity" Value="1"/>
-        <Setter Property="BorderThickness" Value="1"/>
     </Style>
     <Style Selector="ComboBoxItem:selected /template/ Border#ItemFill,
                      ComboBoxItem:selected:pointerover /template/ Border#ItemFill">
         <Setter Property="Opacity" Value="1"/>
-        <Setter Property="BorderThickness" Value="1"/>
     </Style>
     <Style Selector="ComboBoxItem:selected /template/ Border#SelectionPill">
         <Setter Property="Opacity" Value="1"/>
@@ -982,7 +1031,6 @@
     <Style Selector="ComboBoxItem:pressed /template/ Border#ItemFill,
                      ComboBoxItem:selected:pressed /template/ Border#ItemFill">
         <Setter Property="Opacity" Value="0.82"/>
-        <Setter Property="BorderThickness" Value="1"/>
     </Style>
     <Style Selector="ComboBoxItem:disabled">
         <Setter Property="Foreground" Value="{DynamicResource TextFillColorDisabledBrush}"/>

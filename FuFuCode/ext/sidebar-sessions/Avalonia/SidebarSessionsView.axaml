@@ -20,9 +20,9 @@
           <ControlTemplate>
             <Panel Background="Transparent">
               <Border x:Name="SessionRowHoverFill"
-                      Background="{DynamicResource AppListHover}"
-                      BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}"
-                      BorderThickness="0"
+                      Background="{DynamicResource ControlFillColorSecondaryBrush}"
+                      BorderBrush="{DynamicResource ControlElevationBorderBrush}"
+                      BorderThickness="1"
                       CornerRadius="{DynamicResource ControlCornerRadius}"
                       Opacity="0">
                 <Border.Transitions>
@@ -32,8 +32,8 @@
                 </Border.Transitions>
               </Border>
               <Border x:Name="SessionRowSelectedFill"
-                      Background="{DynamicResource AppListSelected}"
-                      BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}"
+                      Background="{DynamicResource ControlFillColorDefaultBrush}"
+                      BorderBrush="{DynamicResource ControlElevationBorderBrush}"
                       BorderThickness="1"
                       CornerRadius="{DynamicResource ControlCornerRadius}"
                       Opacity="0">
@@ -58,6 +58,9 @@
       </Style>
       <Style Selector="Button.sessionRow.active /template/ Border#SessionRowSelectedFill">
         <Setter Property="Opacity" Value="1"/>
+      </Style>
+      <Style Selector="Button.sessionRow.active:pointerover /template/ Border#SessionRowSelectedFill">
+        <Setter Property="Opacity" Value="0"/>
       </Style>
       <Style Selector="Button.sessionRow:pressed /template/ Border#SessionRowHoverFill">
         <Setter Property="Opacity" Value="0.72"/>

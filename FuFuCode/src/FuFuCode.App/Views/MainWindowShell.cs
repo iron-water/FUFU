@@ -135,6 +135,7 @@ internal interface IMainWindowShell
     Views.NotificationCenterView NotificationsView { get; }
     void OnCustomizedTurnSettled(MainViewModel vm);
     void OpenDockPage(string id, DockZone target);
+    Task OpenSettingsCategoryAsync(string categoryId);
     Task OpenExtensionMarketAsync();
     Task OpenProjectAsync();
     AppOptions Options { get; set; }

@@ -337,6 +337,8 @@ public partial class SidebarSessionsView : UserControl
             };
         }
 
+        rowBtn.ContextMenu = BuildSessionContextMenu(entry);
+
         if (!isRunning) return rowBtn;
 
         // 找回旧版 SessionOrbit：运行中会话用中性白/银色旋转圆角框包裹（不使用主题色）。
@@ -347,6 +349,74 @@ public partial class SidebarSessionsView : UserControl
         host.Children.Add(rowBtn);
         host.Children.Add(orbit);
         return host;
+    }
+
+    private ContextMenu BuildSessionContextMenu(SessionListEntry entry)
+    {
+        var menu = new ContextMenu();
+        menu.Opening += (_, _) => PopulateSessionContextMenu(menu, entry);
+        PopulateSessionContextMenu(menu, entry);
+        return menu;
+    }
+
+    private void PopulateSessionContextMenu(ContextMenu menu, SessionListEntry entry)
+    {
+        menu.Items.Clear();
+
+        void AddItem(string header, bool isEnabled, bool isDestructive, Action onClick)
+        {
+            var item = new MenuItem { Header = header, IsEnabled = isEnabled };
+            if (isDestructive) item.Foreground = this.TryFindResource("AppCriticalForeground", out var b) ? b as IBrush : null;
+            item.Click += (_, _) => onClick();
+            menu.Items.Add(item);
+        }
+
+        var hostActions = _sessionHost?.GetSessionActions(entry.Id) ?? [];
+        var renameInserted = false;
+
+        foreach (var action in hostActions)
+        {
+            if (action.StartsGroup && !renameInserted)
+            {
+                AddItem("重命名", true, false, () =>
+                {
+                    _confirmDeleteSessionId = null;
+                    _editingSessionId = entry.Id;
+                    RenderList(animateReveal: false);
+                });
+                renameInserted = true;
+            }
+            if (action.StartsGroup && menu.Items.Count > 0)
+                menu.Items.Add(new Separator());
+            var captured = action;
+            AddItem(captured.Label, captured.IsEnabled && !_busy, captured.IsDestructive, () =>
+            {
+                if (_sessionHost is null || _busy) return;
+                _ = RunHostActionAsync(captured.Label + "失败",
+                    ct => _sessionHost.ExecuteSessionActionAsync(entry.Id, captured.Id, ct));
+            });
+        }
+
+        if (!renameInserted)
+        {
+            AddItem("重命名", true, false, () =>
+            {
+                _confirmDeleteSessionId = null;
+                _editingSessionId = entry.Id;
+                RenderList(animateReveal: false);
+            });
+        }
+
+        if (!entry.IsCurrent)
+        {
+            if (menu.Items.Count > 0) menu.Items.Add(new Separator());
+            AddItem("删除会话", !_busy, true, () =>
+            {
+                _editingSessionId = null;
+                _confirmDeleteSessionId = entry.Id;
+                RenderList(animateReveal: false);
+            });
+        }
     }
 
     private Control BuildRenameRow(SessionListEntry entry)

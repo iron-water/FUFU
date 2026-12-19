@@ -234,6 +234,7 @@ public partial class MainWindow : IMainWindowShell
     Views.NotificationCenterView IMainWindowShell.NotificationsView => Overlays.NotificationsView;
     void IMainWindowShell.OnCustomizedTurnSettled(MainViewModel vm) => TurnCompletion.OnCustomizedTurnSettled(vm);
     void IMainWindowShell.OpenDockPage(string id, DockZone target) => Dock.OpenDockPage(id, target);
+    Task IMainWindowShell.OpenSettingsCategoryAsync(string categoryId) => OpenSettingsCategoryAsync(categoryId);
     Task IMainWindowShell.OpenExtensionMarketAsync() => OpenExtensionMarketAsync();
     Task IMainWindowShell.OpenProjectAsync() => OpenProjectAsync();
     AppOptions IMainWindowShell.Options { get => _options; set => _options = value; }

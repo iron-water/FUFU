@@ -22,6 +22,14 @@ public sealed record SessionHostSnapshot(
     public static SessionHostSnapshot Empty { get; } = new(null, null, []);
 }
 
+/// <summary>会话右键菜单动作描述（由宿主按能力动态提供，App / FUI 各自实现）。</summary>
+public sealed record SessionContextAction(
+    string Id,
+    string Label,
+    bool IsDestructive = false,
+    bool StartsGroup = false,
+    bool IsEnabled = true);
+
 /// <summary>
 /// 通用会话目录与生命周期宿主契约（App / FUI 各自实现并注入扩展运行时）：
 /// 支持查询当前项目可恢复会话列表、新建、切换、重命名、分叉与删除，与具体扩展 ID 完全解耦。
@@ -41,4 +49,9 @@ public interface ISessionHostService
     Task ForkCurrentAsync(CancellationToken cancellationToken = default);
 
     Task DeleteSessionAsync(string sessionId, CancellationToken cancellationToken = default);
+
+    IReadOnlyList<SessionContextAction> GetSessionActions(string sessionId) => [];
+
+    Task ExecuteSessionActionAsync(string sessionId, string actionId, CancellationToken cancellationToken = default) =>
+        Task.CompletedTask;
 }

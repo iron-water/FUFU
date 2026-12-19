@@ -293,7 +293,7 @@ public sealed class SettingsModelsView : UserControl
         var chevron = new PathIcon { Width = 12, Height = 12, VerticalAlignment = VerticalAlignment.Center };
         IconResources.Apply(chevron, "Icon.ChevronRight");
 
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto"), ColumnSpacing = 10 };
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto"), ColumnSpacing = 10, Margin = new Thickness(16, 12) };
         Grid.SetColumn(icon, 0);
         Grid.SetColumn(text, 1);
         Grid.SetColumn(remove, 2);
@@ -303,10 +303,17 @@ public sealed class SettingsModelsView : UserControl
         grid.Children.Add(remove);
         grid.Children.Add(chevron);
 
-        var row = new Border { Child = grid, Focusable = true };
+        var innerStroke = new Border();
+        innerStroke.Classes.Add("jumpHoverInner");
+        var host = new Panel();
+        host.Children.Add(innerStroke);
+        host.Children.Add(grid);
+
+        var row = new Border { Child = host, Focusable = true };
         KeyboardNavigation.SetIsTabStop(row, true);
         row.Classes.Add("settingsRow");
         row.Classes.Add("clickable");
+        row.Classes.Add("jumpRow");
         row.KeyDown += (_, e) =>
         {
             if (e.Key is not (Key.Enter or Key.Space) || e.Handled) return;

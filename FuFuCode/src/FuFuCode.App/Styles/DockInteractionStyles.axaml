@@ -26,8 +26,8 @@
   <Style Selector="Grid.dockTabRow.fluentDockRow:pointerover">
     <Setter Property="Background" Value="{DynamicResource AppHover}"/>
   </Style>
-  <!-- Keep native resize controls and their transparent target; only an active
-       four-pixel grip is painted, centered on the actual layout boundary. -->
+  <!-- Keep native resize controls and their transparent hit target; the 2 DIP
+       active grip is centered directly over the panel's real 1 DIP divider edge. -->
   <Style Selector="GridSplitter.dockSplitter">
     <Setter Property="Template">
       <ControlTemplate>
@@ -41,11 +41,11 @@
     <Setter Property="Background" Value="Transparent"/>
   </Style>
   <Style Selector="GridSplitter.dockSplitter[ResizeDirection=Columns] /template/ Border#SplitGrip">
-    <Setter Property="Width" Value="4"/>
+    <Setter Property="Width" Value="2"/>
     <Setter Property="HorizontalAlignment" Value="Center"/>
   </Style>
   <Style Selector="GridSplitter.dockSplitter[ResizeDirection=Rows] /template/ Border#SplitGrip">
-    <Setter Property="Height" Value="4"/>
+    <Setter Property="Height" Value="2"/>
     <Setter Property="VerticalAlignment" Value="Center"/>
   </Style>
   <Style Selector="GridSplitter.dockSplitter.interactionActive /template/ Border#SplitGrip, GridSplitter.dockSplitter.dragging /template/ Border#SplitGrip, GridSplitter.dockSplitter:pointerover /template/ Border#SplitGrip, GridSplitter.dockSplitter:focus-visible /template/ Border#SplitGrip">

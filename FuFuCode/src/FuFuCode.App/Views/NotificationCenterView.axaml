@@ -131,7 +131,7 @@
                           <Button Classes="subtle" Content="拒绝" MinHeight="30"
                                   IsEnabled="{Binding CanAct}" Click="DenyTeam_Click"/>
                         </StackPanel>
-                        <Button Classes="subtle" Content="核对封存版本" HorizontalAlignment="Left" MinHeight="30"
+                        <Button Classes="textLink" Content="核对封存版本" HorizontalAlignment="Left" MinHeight="28"
                                 IsVisible="{Binding CanReviewPublish}" IsEnabled="{Binding CanAct}"
                                 Click="ReviewPublish_Click"/>
                         <Border Classes="card" Padding="8" BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="1"
@@ -154,8 +154,8 @@
                         <TextBlock Classes="caption" Foreground="{DynamicResource AppCriticalForeground}"
                                    Text="{Binding ActionError}" TextWrapping="Wrap"
                                    IsVisible="{Binding HasActionError}"/>
-                        <Button Classes="subtle" Content="{Binding RouteLabel}" Click="Activate_Click"
-                                HorizontalAlignment="Left" MinHeight="30"/>
+                        <Button Classes="textLink" Content="{Binding RouteLabel}" Click="Activate_Click"
+                                HorizontalAlignment="Left" MinHeight="28"/>
                       </StackPanel>
                     </Grid>
                   </Border>

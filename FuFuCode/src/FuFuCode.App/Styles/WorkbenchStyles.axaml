@@ -17,9 +17,9 @@
       <ControlTemplate TargetType="MenuItem">
         <Panel Name="PART_LayoutRoot" Background="Transparent">
           <Border Name="ItemFill"
-                  Background="{DynamicResource AppListSelected}"
-                  BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}"
-                  BorderThickness="0"
+                  Background="{DynamicResource ControlFillColorSecondaryBrush}"
+                  BorderBrush="{DynamicResource ControlElevationBorderBrush}"
+                  BorderThickness="1"
                   CornerRadius="{TemplateBinding CornerRadius}"
                   Opacity="0">
             <Border.Transitions>
@@ -67,14 +67,12 @@
                    MenuItem.pickerItem:selected /template/ Border#ItemFill,
                    MenuItem.pickerItem.permissionSelected /template/ Border#ItemFill">
     <Setter Property="Opacity" Value="1"/>
-    <Setter Property="BorderThickness" Value="1"/>
   </Style>
   <Style Selector="MenuItem.pickerItem.permissionSelected /template/ Border#SelectionPill">
     <Setter Property="Opacity" Value="1"/>
   </Style>
   <Style Selector="MenuItem.pickerItem:pressed /template/ Border#ItemFill">
     <Setter Property="Opacity" Value="0.82"/>
-    <Setter Property="BorderThickness" Value="1"/>
   </Style>
   <Style Selector="MenuItem.pickerItem:disabled">
     <Setter Property="Foreground" Value="{DynamicResource TextFillColorDisabledBrush}"/>
@@ -93,6 +91,33 @@
   </Style>
   <Style Selector="Button.subtle:pressed /template/ ContentPresenter#PART_ContentPresenter">
     <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
+  </Style>
+  <!-- WinUI 3 HyperlinkButton：纯文字跳转/展开入口，常态无按钮底框、主题色文字；
+       仅悬停/按压带极轻透明底与主题色阶变化，用于“再显示…”、“查看变更 ↗”、“展开/收起”等文字交互。 -->
+  <Style Selector="Button.textLink">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
+    <Setter Property="Padding" Value="6,2"/>
+    <Setter Property="MinHeight" Value="24"/>
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="Foreground" Value="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+  </Style>
+  <Style Selector="Button.textLink /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="Foreground" Value="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+  </Style>
+  <Style Selector="Button.textLink:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource AppHover}"/>
+    <Setter Property="Foreground" Value="{DynamicResource AccentTextFillColorSecondaryBrush}"/>
+  </Style>
+  <Style Selector="Button.textLink:pressed /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
+    <Setter Property="Foreground" Value="{DynamicResource AccentTextFillColorTertiaryBrush}"/>
+  </Style>
+  <Style Selector="Button.textLink:disabled /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Foreground" Value="{DynamicResource TextFillColorDisabledBrush}"/>
   </Style>
 
   <!-- 外框：标题栏与状态栏同属 chrome 层，与停靠区同底；分隔降为发丝细线，
@@ -772,7 +797,7 @@
     </Style>
     <!-- 逐行 diff：底色表达增删，行号列固定宽度避免滚动时跳动。 -->
     <Style Selector="Border.diffRow">
-      <Setter Property="Padding" Value="0,0,4,0"/>
+      <Setter Property="Padding" Value="0,0,12,0"/>
       <Setter Property="MinHeight" Value="19"/>
     </Style>
     <Style Selector="Border.diffRow.added">
@@ -785,13 +810,13 @@
       <Setter Property="FontSize" Value="12"/>
       <Setter Property="Padding" Value="0,0,6,0"/>
       <Setter Property="Foreground" Value="{DynamicResource AppDiffLineNumber}"/>
-      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="VerticalAlignment" Value="Top"/>
     </Style>
     <Style Selector="TextBlock.diffMarker">
       <!-- 增删符号沿用继承字号，不单独定义字阶。 -->
       <Setter Property="Width" Value="12"/>
       <Setter Property="Foreground" Value="{DynamicResource AppTextDim}"/>
-      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="VerticalAlignment" Value="Top"/>
     </Style>
     <Style Selector="TextBlock.diffMarker.added">
     <Setter Property="Foreground" Value="{DynamicResource AppDiffAddedForeground}"/>
@@ -1400,9 +1425,10 @@
     <Setter Property="BorderThickness" Value="1"/>
     <Setter Property="CornerRadius" Value="{DynamicResource AppCornerCard}"/>
   </Style>
-  <!-- 同心圆角：变更卡外圆角 8、内缩 12，内联 diff 区圆角钳到 0。 -->
+  <!-- 同心圆角：变更卡外圆角 8、内缩 0，内联 diff 区与文件行左右齐平，仅保留顶部分隔线。 -->
   <Style Selector="Border.changeCard Border.diffWell">
     <Setter Property="CornerRadius" Value="0"/>
+    <Setter Property="BorderThickness" Value="0,1,0,0"/>
   </Style>
   <Style Selector="Border.changeIcon">
     <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>

@@ -166,6 +166,13 @@ internal sealed class CustomizationModule(IMainWindowShell shell)
         _shell.Window.Resources["SystemControlRevealFocusVisualBrush"] = new SolidColorBrush(darkTheme ? Colors.White : Colors.Black);
         _shell.Window.Resources["SystemControlFocusVisualPrimaryBrush"] = new SolidColorBrush(darkTheme ? Colors.White : Colors.Black);
         _shell.Window.Resources["SystemControlFocusVisualSecondaryBrush"] = new SolidColorBrush(darkTheme ? Colors.Black : Colors.White);
+        // 列表/下拉选中高亮统一走中性半透明层，防止 Avalonia Fluent 默认按 SystemAccentColor 刷成整块主题色。
+        _shell.Window.Resources["SystemControlHighlightListAccentLowBrush"] = new SolidColorBrush(darkTheme ? Color.FromArgb(0x15, 255, 255, 255) : Color.FromArgb(0x0D, 0, 0, 0));
+        _shell.Window.Resources["SystemControlHighlightListAccentMediumBrush"] = new SolidColorBrush(darkTheme ? Color.FromArgb(0x1E, 255, 255, 255) : Color.FromArgb(0x14, 0, 0, 0));
+        _shell.Window.Resources["SystemControlHighlightListAccentHighBrush"] = new SolidColorBrush(darkTheme ? Color.FromArgb(0x28, 255, 255, 255) : Color.FromArgb(0x1C, 0, 0, 0));
+        _shell.Window.Resources["SystemControlHighlightListLowBrush"] = new SolidColorBrush(darkTheme ? Color.FromArgb(0x0F, 255, 255, 255) : Color.FromArgb(0x09, 0, 0, 0));
+        _shell.Window.Resources["SystemControlHighlightListMediumBrush"] = new SolidColorBrush(darkTheme ? Color.FromArgb(0x15, 255, 255, 255) : Color.FromArgb(0x10, 0, 0, 0));
+        _shell.Window.Resources["SystemControlHighlightListHighBrush"] = new SolidColorBrush(darkTheme ? Color.FromArgb(0x1E, 255, 255, 255) : Color.FromArgb(0x18, 0, 0, 0));
         _shell.Window.Resources["TextControlBorderBrushFocused"] = new SolidColorBrush(darkTheme ? Color.FromArgb(0x18, 255, 255, 255) : Color.FromArgb(0x29, 0, 0, 0));
         _shell.Window.Resources["TabItemHeaderSelectedPipeFill"] = new SolidColorBrush(darkTheme ? Colors.White : Colors.Black);
         _shell.Window.Resources["SystemAccentColor"] = accent;

@@ -486,9 +486,9 @@ internal sealed class DockWorkspace(IMainWindowShell shell)
 
             Grid.SetColumn(_shell.LeftPanelSplitter, 1);
             Grid.SetColumnSpan(_shell.LeftPanelSplitter, 1);
-            _shell.LeftPanelSplitter.Margin = new Thickness(-8, 0);
+            _shell.LeftPanelSplitter.Margin = new Thickness(-MainWindow.DockSplitterHitSize / 2, 0, 0, 0);
             _shell.LeftPanelSplitter.Width = MainWindow.DockSplitterHitSize;
-            _shell.LeftPanelSplitter.HorizontalAlignment = HorizontalAlignment.Center;
+            _shell.LeftPanelSplitter.HorizontalAlignment = HorizontalAlignment.Left;
             _shell.LeftPanelSplitter.ZIndex = 5;
 
             Grid.SetColumn(_shell.WorkspaceShell, 2);
@@ -519,9 +519,9 @@ internal sealed class DockWorkspace(IMainWindowShell shell)
             _shell.RightDrawerScrim.Margin = _shell.RightPanelBorder.Margin;
             Grid.SetColumn(_shell.RightPanelSplitter, 1);
             Grid.SetColumnSpan(_shell.RightPanelSplitter, 1);
-            _shell.RightPanelSplitter.Margin = new Thickness(-8, 0);
+            _shell.RightPanelSplitter.Margin = new Thickness(0, 0, -MainWindow.DockSplitterHitSize / 2, 0);
             _shell.RightPanelSplitter.Width = MainWindow.DockSplitterHitSize;
-            _shell.RightPanelSplitter.HorizontalAlignment = HorizontalAlignment.Center;
+            _shell.RightPanelSplitter.HorizontalAlignment = HorizontalAlignment.Right;
             _shell.RightPanelSplitter.ZIndex = 5;
 
             var bottom = !settings && !_shell.DockLayout.Hidden[DockZone.Bottom];
@@ -542,9 +542,9 @@ internal sealed class DockWorkspace(IMainWindowShell shell)
             Grid.SetColumn(_shell.TerminalSplitter, 0);
             Grid.SetRow(_shell.TerminalSplitter, 1);
             Grid.SetRowSpan(_shell.TerminalSplitter, 1);
-            _shell.TerminalSplitter.Margin = new Thickness(0, -8);
+            _shell.TerminalSplitter.Margin = new Thickness(0, 0, 0, -MainWindow.DockSplitterHitSize / 2);
             _shell.TerminalSplitter.Height = MainWindow.DockSplitterHitSize;
-            _shell.TerminalSplitter.VerticalAlignment = VerticalAlignment.Center;
+            _shell.TerminalSplitter.VerticalAlignment = VerticalAlignment.Bottom;
             _shell.TerminalSplitter.ZIndex = 5;
 
             var drawerVisible = narrow && (left || right);

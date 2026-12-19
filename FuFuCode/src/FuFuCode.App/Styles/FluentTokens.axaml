@@ -24,6 +24,12 @@
             <SolidColorBrush x:Key="SystemControlRevealFocusVisualBrush" Color="{DynamicResource SystemAccentColor}"/>
             <SolidColorBrush x:Key="SystemControlFocusVisualPrimaryBrush"   Color="#FF000000"/>
             <SolidColorBrush x:Key="SystemControlFocusVisualSecondaryBrush" Color="#FFFFFFFF"/>
+            <SolidColorBrush x:Key="SystemControlHighlightListAccentLowBrush"    Color="#0D000000"/>
+            <SolidColorBrush x:Key="SystemControlHighlightListAccentMediumBrush" Color="#14000000"/>
+            <SolidColorBrush x:Key="SystemControlHighlightListAccentHighBrush"   Color="#1C000000"/>
+            <SolidColorBrush x:Key="SystemControlHighlightListLowBrush"          Color="#09000000"/>
+            <SolidColorBrush x:Key="SystemControlHighlightListMediumBrush"       Color="#10000000"/>
+            <SolidColorBrush x:Key="SystemControlHighlightListHighBrush"         Color="#18000000"/>
             <StaticResource x:Key="TextControlBorderBrushFocused"           ResourceKey="ControlStrokeColorSecondaryBrush"/>
             <Thickness x:Key="TextControlBorderThemeThicknessFocused">1</Thickness>
             <!-- Hyperlinks: fixed blue, decoupled from the accent -->
@@ -144,6 +150,12 @@
             <SolidColorBrush x:Key="SystemControlRevealFocusVisualBrush" Color="{DynamicResource SystemAccentColorLight2}"/>
             <SolidColorBrush x:Key="SystemControlFocusVisualPrimaryBrush"   Color="#FFFFFFFF"/>
             <SolidColorBrush x:Key="SystemControlFocusVisualSecondaryBrush" Color="#FF000000"/>
+            <SolidColorBrush x:Key="SystemControlHighlightListAccentLowBrush"    Color="#15FFFFFF"/>
+            <SolidColorBrush x:Key="SystemControlHighlightListAccentMediumBrush" Color="#1EFFFFFF"/>
+            <SolidColorBrush x:Key="SystemControlHighlightListAccentHighBrush"   Color="#28FFFFFF"/>
+            <SolidColorBrush x:Key="SystemControlHighlightListLowBrush"          Color="#0FFFFFFF"/>
+            <SolidColorBrush x:Key="SystemControlHighlightListMediumBrush"       Color="#15FFFFFF"/>
+            <SolidColorBrush x:Key="SystemControlHighlightListHighBrush"         Color="#1EFFFFFF"/>
             <StaticResource x:Key="TextControlBorderBrushFocused"           ResourceKey="ControlStrokeColorSecondaryBrush"/>
             <Thickness x:Key="TextControlBorderThemeThicknessFocused">1</Thickness>
             <SolidColorBrush x:Key="HyperlinkForegroundBrush"            Color="{DynamicResource SystemAccentColorLight2}"/>

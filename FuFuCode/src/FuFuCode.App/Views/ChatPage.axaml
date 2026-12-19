@@ -86,7 +86,7 @@
                       ScrollChanged="TimelineScroller_ScrollChanged">
           <StackPanel>
             <!-- 只实例化最近一段；更早的条目仍在 Timeline.Entries 中，点击后向前展开。 -->
-            <Button x:Name="LoadEarlierButton" Classes="subtle"
+            <Button x:Name="LoadEarlierButton" Classes="textLink"
                     Content="{Binding Timeline.LoadEarlierLabel}"
                     IsVisible="{Binding Timeline.HasHiddenEntries}"
                     Click="OnLoadEarlierClicked"
@@ -186,7 +186,7 @@
                                     </Border>
                                     <views:HighlightedCodeView Code="{Binding Code}" Language="{Binding Language}"
                                                                IsExpanded="{Binding IsExpanded}" Margin="12,8" />
-                                    <Button Classes="subtle" Content="{Binding ExpandLabel}"
+                                    <Button Classes="textLink" Content="{Binding ExpandLabel}"
                                             Command="{Binding ToggleExpandCommand}"
                                             Click="OnBlockLayoutToggled"
                                             IsVisible="{Binding CanCollapse}" Margin="6,0,6,6"
@@ -331,7 +331,7 @@
                                   <views:ToolOutputView FontSize="12" Foreground="{DynamicResource AppTextSecondary}" IsExpanded="{Binding IsExpanded}" Output="{Binding Output}"/>
                                 </ScrollViewer>
                               </Border>
-                              <Button Classes="subtle" Content="{Binding OutputToggleLabel}"
+                              <Button Classes="textLink" Content="{Binding OutputToggleLabel}"
                                       Command="{Binding ToggleOutputCommand}"
                                       IsVisible="{Binding CanCollapseOutput}"
                                       Margin="6,0,6,6" HorizontalAlignment="Left"/>
@@ -402,8 +402,8 @@
                               </DataTemplate>
                             </ItemsControl.ItemTemplate>
                           </ItemsControl>
-                          <Button Classes="subtle" Content="{Binding MoreRelatedFilesLabel}" IsVisible="{Binding HasMoreRelatedFiles}"
-                                  Click="OnToggleMoreRelatedFiles" HorizontalAlignment="Left" Margin="0,2,0,4"/>
+                          <Button Classes="textLink" Content="{Binding MoreRelatedFilesLabel}" IsVisible="{Binding HasMoreRelatedFiles}"
+                                  Click="OnToggleMoreRelatedFiles" HorizontalAlignment="Left" Margin="6,2,6,6"/>
                         </StackPanel>
                       </views:CollapsiblePanel>
                     </StackPanel>
@@ -427,9 +427,9 @@
                           </Border>
                           <StackPanel Grid.Column="1" VerticalAlignment="Center">
                             <TextBlock Classes="metaName" Text="{Binding ChangeCard.HeaderText}"/>
-                            <Button Classes="subtle" Padding="0,2" HorizontalAlignment="Left"
+                            <Button Classes="textLink" Padding="2,1" MinHeight="0" HorizontalAlignment="Left"
                                     Click="OnViewChanges">
-                              <TextBlock Classes="meta" Text="查看变更 ↗"/>
+                              <TextBlock FontSize="12" Text="查看变更 ↗"/>
                             </Button>
                           </StackPanel>
                           <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6"
@@ -471,12 +471,12 @@
                                   </Grid>
                                 </Button>
                                 <!-- 与变更面板同一套行模型：行号、增删底色、语法着色一致。 -->
-                                <views:CollapsiblePanel IsExpanded="{Binding IsExpanded}" Margin="12,0,12,8">
+                                <views:CollapsiblePanel IsExpanded="{Binding IsExpanded}" Margin="0">
                                 <StackPanel>
-                                <!-- 内层圆角钳 0，与 8px 的 changeCard 同心。 -->
+                                <!-- 与上方文件行左右齐平，仅保留顶部分隔线，避免嵌套内缩框。 -->
                                 <Border Classes="diffWell" CornerRadius="0">
                                   <ScrollViewer MaxHeight="320" HorizontalScrollBarVisibility="Disabled"
-                                                VerticalScrollBarVisibility="Auto" Padding="6,4">
+                                                VerticalScrollBarVisibility="Auto" Padding="0,4">
                                     <ItemsControl ItemsSource="{Binding DiffModel.Rows}">
                                       <ItemsControl.DataTemplates>
                                         <DataTemplate DataType="vm:DiffRowViewModel" x:DataType="vm:DiffRowViewModel">
@@ -491,7 +491,7 @@
                                                 <TextBlock Grid.Column="2" Classes="mono diffMarker" Text="{Binding Marker}"
                                                            Classes.added="{Binding IsAdded}" Classes.removed="{Binding IsRemoved}"/>
                                                 <views:DiffLineText Grid.Column="3" Classes="mono diffText" FontSize="12"
-                                                                    VerticalAlignment="Center" Wrap="True"
+                                                                    VerticalAlignment="Top" Wrap="True"
                                                                     Runs="{Binding Runs}" IsAddedRow="{Binding IsAdded}"/>
                                               </Grid>
                                             </Border>
@@ -504,16 +504,16 @@
                                   </ScrollViewer>
                                 </Border>
                                 <TextBlock Classes="meta" Text="{Binding DiffNote}" IsVisible="{Binding HasNote}"
-                                           Margin="24,0,12,8"/>
+                                           Margin="12,4,12,8"/>
                                 </StackPanel>
                                 </views:CollapsiblePanel>
                               </StackPanel>
                             </DataTemplate>
                           </ItemsControl.DataTemplates>
                         </ItemsControl>
-                        <Button Classes="subtle" Content="{Binding ChangeCard.MoreLabel}"
+                        <Button Classes="textLink" Content="{Binding ChangeCard.MoreLabel}"
                                 Click="OnToggleChangeList" HorizontalAlignment="Left"
-                                Margin="8,0,8,6" IsVisible="{Binding ChangeCard.HasHiddenFiles}"/>
+                                Margin="8,2,8,6" IsVisible="{Binding ChangeCard.HasHiddenFiles}"/>
                         <TextBlock Classes="meta" Text="{Binding ChangeCard.UndoFeedback}"
                                    IsVisible="{Binding ChangeCard.HasUndoFeedback}" Margin="12,0,12,8"/>
                       </StackPanel>
@@ -700,7 +700,7 @@
                 <TextBlock.Effect><BlurEffect Radius="2"/></TextBlock.Effect>
               </TextBlock>
             </Border>
-            <Button x:Name="DraftFoldButton" Grid.Row="1" Classes="subtle" Content="展开"
+            <Button x:Name="DraftFoldButton" Grid.Row="1" Classes="textLink" Content="展开"
                     HorizontalAlignment="Left" IsVisible="False" Click="DraftFoldButton_Click"/>
           </Grid>
 
@@ -791,8 +791,8 @@
                           <Setter Property="CornerRadius" Value="4"/>
                         </Style>
                         <Style Selector="Border.modelChoiceFill">
-                          <Setter Property="Background" Value="{DynamicResource AppListSelected}"/>
-                          <Setter Property="BorderBrush" Value="{DynamicResource ControlStrokeColorDefaultBrush}"/>
+                          <Setter Property="Background" Value="{DynamicResource ControlFillColorSecondaryBrush}"/>
+                          <Setter Property="BorderBrush" Value="{DynamicResource ControlElevationBorderBrush}"/>
                           <Setter Property="BorderThickness" Value="1"/>
                           <Setter Property="CornerRadius" Value="4"/>
                           <Setter Property="Opacity" Value="0"/>
@@ -855,7 +855,7 @@
                           </ItemsControl.ItemTemplate>
                         </ItemsControl>
                         <!-- 统一字阶：模型选择器操作 11 归入 12。 -->
-                        <Button Classes="subtle" Content="恢复已关闭的关键字" FontSize="12" Padding="8,2" MinHeight="24"
+                        <Button Classes="textLink" Content="恢复已关闭的关键字" FontSize="12" Padding="4,2" MinHeight="24"
                                 HorizontalAlignment="Left"
                                 IsVisible="{Binding Settings.HasDismissedKeywords}"
                                 Command="{Binding Settings.RestoreSearchKeywordsCommand}"/>
@@ -865,7 +865,7 @@
                         <TextBlock Classes="meta" Text="{Binding Settings.ModelsError}"
                                    Foreground="{DynamicResource AppCriticalForeground}"
                                    IsVisible="{Binding Settings.HasModelsError}" TextWrapping="Wrap"/>
-                        <Button Classes="subtle" Content="刷新模型" FontSize="12" Padding="8,2" MinHeight="24"
+                        <Button Classes="textLink" Content="刷新模型" FontSize="12" Padding="4,2" MinHeight="24"
                                 HorizontalAlignment="Left"
                                 IsVisible="{Binding Settings.HasModelsError}"
                                 Command="{Binding Settings.RefreshModelsCommand}"/>

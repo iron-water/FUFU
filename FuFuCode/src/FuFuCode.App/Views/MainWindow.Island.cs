@@ -29,7 +29,8 @@ public partial class MainWindow
                 Dock.OpenDockPage("context", DockZone.Right);
             else
                 _actions.GetCommand("commands")?.Execute(null);
-        })).Build();
+        },
+        categoryId => _ = OpenSettingsCategoryAsync(categoryId))).Build();
 
     private void RefreshIsland() => _island?.Refresh();
 
