@@ -115,19 +115,33 @@
                     <StaticResource x:Key="ListBoxItemBackgroundSelectedPressed"     ResourceKey="SubtleFillColorTertiaryBrush"/>
                     <StaticResource x:Key="ListBoxItemBackgroundSelectedDisabled"    ResourceKey="SubtleFillColorDisabledBrush"/>
                     <StaticResource x:Key="ListBoxItemForegroundSelected"            ResourceKey="TextFillColorPrimaryBrush"/>
-                    <!-- ComboBox 下拉项与列表项同色：否则回落到 Fluent 默认暗色，高亮变"高黑"。 -->
-                    <StaticResource x:Key="ComboBoxItemBackgroundSelected"            ResourceKey="ListBoxItemBackgroundSelected"/>
-                    <StaticResource x:Key="ComboBoxItemBackgroundSelectedPointerOver" ResourceKey="ListBoxItemBackgroundSelectedPointerOver"/>
-                    <StaticResource x:Key="ComboBoxItemBackgroundSelectedPressed"     ResourceKey="ListBoxItemBackgroundSelectedPressed"/>
-                    <StaticResource x:Key="ComboBoxItemBackgroundPointerOver"         ResourceKey="SubtleFillColorSecondaryBrush"/>
-                    <StaticResource x:Key="ComboBoxItemBackgroundPressed"             ResourceKey="SubtleFillColorTertiaryBrush"/>
+                    <!-- ComboBox 下拉项底色统一交给模板内 Border#ItemFill，禁止 Fluent 模板再叠一层矩形底色。 -->
+                    <StaticResource x:Key="ComboBoxItemBackgroundSelected"            ResourceKey="SubtleFillColorTransparentBrush"/>
+                    <StaticResource x:Key="ComboBoxItemBackgroundSelectedPointerOver" ResourceKey="SubtleFillColorTransparentBrush"/>
+                    <StaticResource x:Key="ComboBoxItemBackgroundSelectedPressed"     ResourceKey="SubtleFillColorTransparentBrush"/>
+                    <StaticResource x:Key="ComboBoxItemBackgroundPointerOver"         ResourceKey="SubtleFillColorTransparentBrush"/>
+                    <StaticResource x:Key="ComboBoxItemBackgroundPressed"             ResourceKey="SubtleFillColorTransparentBrush"/>
                     <StaticResource x:Key="ComboBoxItemForegroundSelected"            ResourceKey="TextFillColorPrimaryBrush"/>
-                    <!-- 闭合态 ComboBox 也用同一套底色，避免 Fluent 默认暗底。 -->
-                    <StaticResource x:Key="ComboBoxBackground"            ResourceKey="CardBackgroundFillColorDefaultBrush"/>
-                    <StaticResource x:Key="ComboBoxBackgroundPointerOver" ResourceKey="CardBackgroundFillColorSecondaryBrush"/>
-                    <StaticResource x:Key="ComboBoxBackgroundPressed"     ResourceKey="SubtleFillColorTertiaryBrush"/>
-                    <StaticResource x:Key="ComboBoxBorderBrush"           ResourceKey="CardStrokeColorDefaultSolidBrush"/>
-                    <StaticResource x:Key="ComboBoxForeground"            ResourceKey="TextFillColorPrimaryBrush"/>
+                    <!-- 闭合态 ComboBox 全状态中性填充，覆盖 Fluent 默认聚焦主题色高亮。 -->
+                    <StaticResource x:Key="ComboBoxBackground"                     ResourceKey="CardBackgroundFillColorDefaultBrush"/>
+                    <StaticResource x:Key="ComboBoxBackgroundUnfocused"            ResourceKey="CardBackgroundFillColorDefaultBrush"/>
+                    <StaticResource x:Key="ComboBoxBackgroundFocused"              ResourceKey="CardBackgroundFillColorDefaultBrush"/>
+                    <StaticResource x:Key="ComboBoxBackgroundFocusedPointerOver"   ResourceKey="CardBackgroundFillColorSecondaryBrush"/>
+                    <StaticResource x:Key="ComboBoxBackgroundFocusedPressed"       ResourceKey="SubtleFillColorTertiaryBrush"/>
+                    <StaticResource x:Key="ComboBoxBackgroundPointerOver"          ResourceKey="CardBackgroundFillColorSecondaryBrush"/>
+                    <StaticResource x:Key="ComboBoxBackgroundPressed"              ResourceKey="SubtleFillColorTertiaryBrush"/>
+                    <StaticResource x:Key="ComboBoxBorderBrush"                    ResourceKey="CardStrokeColorDefaultSolidBrush"/>
+                    <StaticResource x:Key="ComboBoxBorderBrushPointerOver"         ResourceKey="CardStrokeColorDefaultSolidBrush"/>
+                    <StaticResource x:Key="ComboBoxBorderBrushPressed"             ResourceKey="CardStrokeColorDefaultSolidBrush"/>
+                    <StaticResource x:Key="ComboBoxBorderBrushFocused"             ResourceKey="CardStrokeColorDefaultSolidBrush"/>
+                    <StaticResource x:Key="ComboBoxBackgroundBorderBrushUnfocused" ResourceKey="CardStrokeColorDefaultSolidBrush"/>
+                    <StaticResource x:Key="ComboBoxBackgroundBorderBrushFocused"   ResourceKey="CardStrokeColorDefaultSolidBrush"/>
+                    <StaticResource x:Key="ComboBoxForeground"                     ResourceKey="TextFillColorPrimaryBrush"/>
+                    <StaticResource x:Key="ComboBoxForegroundFocused"              ResourceKey="TextFillColorPrimaryBrush"/>
+                    <StaticResource x:Key="ComboBoxDropDownGlyphForeground"        ResourceKey="TextFillColorSecondaryBrush"/>
+                    <StaticResource x:Key="ComboBoxDropDownGlyphForegroundFocused" ResourceKey="TextFillColorSecondaryBrush"/>
+                    <StaticResource x:Key="ComboBoxDropDownGlyphForegroundPointerOver" ResourceKey="TextFillColorPrimaryBrush"/>
+                    <StaticResource x:Key="ComboBoxDropDownGlyphForegroundPressed" ResourceKey="TextFillColorSecondaryBrush"/>
                     <StaticResource x:Key="ListBoxItemForegroundSelectedPointerOver" ResourceKey="TextFillColorPrimaryBrush"/>
                     <StaticResource x:Key="ListBoxItemForegroundSelectedDisabled"    ResourceKey="TextFillColorDisabledBrush"/>
                 </ResourceDictionary>
@@ -217,17 +231,31 @@
                     <StaticResource x:Key="ListBoxItemBackgroundPressed"     ResourceKey="SubtleFillColorTertiaryBrush"/>
                     <StaticResource x:Key="ListBoxItemBackgroundSelectedPointerOver" ResourceKey="SubtleFillColorTertiaryBrush"/>
                     <StaticResource x:Key="ListBoxItemBackgroundSelectedPressed"     ResourceKey="SubtleFillColorTertiaryBrush"/>
-                    <StaticResource x:Key="ComboBoxItemBackgroundSelected"            ResourceKey="SubtleFillColorSecondaryBrush"/>
-                    <StaticResource x:Key="ComboBoxItemBackgroundSelectedPointerOver" ResourceKey="SubtleFillColorSecondaryBrush"/>
-                    <StaticResource x:Key="ComboBoxItemBackgroundSelectedPressed"     ResourceKey="SubtleFillColorTertiaryBrush"/>
-                    <StaticResource x:Key="ComboBoxItemBackgroundPointerOver"         ResourceKey="SubtleFillColorSecondaryBrush"/>
-                    <StaticResource x:Key="ComboBoxItemBackgroundPressed"             ResourceKey="SubtleFillColorTertiaryBrush"/>
+                    <StaticResource x:Key="ComboBoxItemBackgroundSelected"            ResourceKey="SubtleFillColorTransparentBrush"/>
+                    <StaticResource x:Key="ComboBoxItemBackgroundSelectedPointerOver" ResourceKey="SubtleFillColorTransparentBrush"/>
+                    <StaticResource x:Key="ComboBoxItemBackgroundSelectedPressed"     ResourceKey="SubtleFillColorTransparentBrush"/>
+                    <StaticResource x:Key="ComboBoxItemBackgroundPointerOver"         ResourceKey="SubtleFillColorTransparentBrush"/>
+                    <StaticResource x:Key="ComboBoxItemBackgroundPressed"             ResourceKey="SubtleFillColorTransparentBrush"/>
                     <StaticResource x:Key="ComboBoxItemForegroundSelected"            ResourceKey="TextFillColorPrimaryBrush"/>
-                    <StaticResource x:Key="ComboBoxBackground"            ResourceKey="ControlFillColorDefaultBrush"/>
-                    <StaticResource x:Key="ComboBoxBackgroundPointerOver" ResourceKey="ControlFillColorSecondaryBrush"/>
-                    <StaticResource x:Key="ComboBoxBackgroundPressed"     ResourceKey="ControlFillColorTertiaryBrush"/>
-                    <StaticResource x:Key="ComboBoxBorderBrush"           ResourceKey="ControlElevationBorderBrush"/>
-                    <StaticResource x:Key="ComboBoxForeground"            ResourceKey="TextFillColorPrimaryBrush"/>
+                    <StaticResource x:Key="ComboBoxBackground"                     ResourceKey="ControlFillColorDefaultBrush"/>
+                    <StaticResource x:Key="ComboBoxBackgroundUnfocused"            ResourceKey="ControlFillColorDefaultBrush"/>
+                    <StaticResource x:Key="ComboBoxBackgroundFocused"              ResourceKey="ControlFillColorDefaultBrush"/>
+                    <StaticResource x:Key="ComboBoxBackgroundFocusedPointerOver"   ResourceKey="ControlFillColorSecondaryBrush"/>
+                    <StaticResource x:Key="ComboBoxBackgroundFocusedPressed"       ResourceKey="ControlFillColorTertiaryBrush"/>
+                    <StaticResource x:Key="ComboBoxBackgroundPointerOver"          ResourceKey="ControlFillColorSecondaryBrush"/>
+                    <StaticResource x:Key="ComboBoxBackgroundPressed"              ResourceKey="ControlFillColorTertiaryBrush"/>
+                    <StaticResource x:Key="ComboBoxBorderBrush"                    ResourceKey="ControlElevationBorderBrush"/>
+                    <StaticResource x:Key="ComboBoxBorderBrushPointerOver"         ResourceKey="ControlElevationBorderBrush"/>
+                    <StaticResource x:Key="ComboBoxBorderBrushPressed"             ResourceKey="ControlElevationBorderBrush"/>
+                    <StaticResource x:Key="ComboBoxBorderBrushFocused"             ResourceKey="ControlElevationBorderBrush"/>
+                    <StaticResource x:Key="ComboBoxBackgroundBorderBrushUnfocused" ResourceKey="ControlElevationBorderBrush"/>
+                    <StaticResource x:Key="ComboBoxBackgroundBorderBrushFocused"   ResourceKey="ControlElevationBorderBrush"/>
+                    <StaticResource x:Key="ComboBoxForeground"                     ResourceKey="TextFillColorPrimaryBrush"/>
+                    <StaticResource x:Key="ComboBoxForegroundFocused"              ResourceKey="TextFillColorPrimaryBrush"/>
+                    <StaticResource x:Key="ComboBoxDropDownGlyphForeground"        ResourceKey="TextFillColorSecondaryBrush"/>
+                    <StaticResource x:Key="ComboBoxDropDownGlyphForegroundFocused" ResourceKey="TextFillColorSecondaryBrush"/>
+                    <StaticResource x:Key="ComboBoxDropDownGlyphForegroundPointerOver" ResourceKey="TextFillColorPrimaryBrush"/>
+                    <StaticResource x:Key="ComboBoxDropDownGlyphForegroundPressed" ResourceKey="TextFillColorSecondaryBrush"/>
                     <StaticResource x:Key="ListBoxItemBackgroundSelectedDisabled"    ResourceKey="SubtleFillColorDisabledBrush"/>
                     <StaticResource x:Key="ListBoxItemForegroundSelected"            ResourceKey="TextFillColorPrimaryBrush"/>
                     <StaticResource x:Key="ListBoxItemForegroundSelectedPointerOver" ResourceKey="TextFillColorPrimaryBrush"/>
@@ -260,14 +288,16 @@
         <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}"/>
     </Style>
 
-    <!-- WinUI 圆角双层焦点框（外 2px 圆角 6 + 内 1px 圆角 4，Margin=-2 向外撑开避免盖住控件内容与 1px 自身描边） -->
+    <!-- WinUI 3 双层键盘焦点框（对齐 Windows 11 Settings：FocusVisualMargin=-3，外 2px 对比色 + 内 1px 反向间隔，禁止 AdornerLayer 裁剪）。 -->
     <Style Selector="avaprimitives|AdornerLayer">
         <Setter Property="DefaultFocusAdorner">
             <FocusAdornerTemplate>
-                <Border BorderBrush="{DynamicResource SystemControlFocusVisualPrimaryBrush}"
-                        BorderThickness="2" Margin="-2" CornerRadius="6" IsHitTestVisible="False">
+                <Border Classes="focusAdorner"
+                        avaprimitives:AdornerLayer.IsClipEnabled="False"
+                        BorderBrush="{DynamicResource SystemControlFocusVisualPrimaryBrush}"
+                        BorderThickness="2" Margin="-3" CornerRadius="7" IsHitTestVisible="False">
                     <Border BorderBrush="{DynamicResource SystemControlFocusVisualSecondaryBrush}"
-                            BorderThickness="1" CornerRadius="4" IsHitTestVisible="False"/>
+                            BorderThickness="1" CornerRadius="5" IsHitTestVisible="False"/>
                 </Border>
             </FocusAdornerTemplate>
         </Setter>
@@ -775,7 +805,10 @@
         <Setter Property="Background" Value="{DynamicResource AppHover}"/>
         <Setter Property="BorderThickness" Value="0"/>
     </Style>
-    <Style Selector="Border.composerCard ComboBox:pressed /template/ Border#Background">
+    <Style Selector="Border.composerCard ComboBox:pressed /template/ Border#Background,
+                     Border.composerCard ComboBox:focus /template/ Border#Background,
+                     Border.composerCard ComboBox:focus-visible /template/ Border#Background,
+                     Border.composerCard ComboBox:dropdownopen /template/ Border#Background">
         <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
         <Setter Property="BorderThickness" Value="0"/>
     </Style>
@@ -839,9 +872,38 @@
         <Setter Property="MinHeight" Value="{DynamicResource AppRowHeight}"/>
     </Style>
 
-    <!-- ComboBox：对齐 Windows 11 下拉列表（圆角 4、行间留隙、Opacity 悬停淡入防闪白、左侧 3×16 主题色选中条） -->
+    <!-- ComboBox：对齐 Windows 11 下拉列表（圆角 4、行间留隙、Opacity 悬停淡入防闪白、左侧 3×16 主题色选中条），
+         并禁用 Fluent 遗留 HighlightBackground 主题色覆盖。 -->
     <Style Selector="ComboBox">
         <Setter Property="VerticalContentAlignment" Value="Center"/>
+    </Style>
+    <Style Selector="ComboBox /template/ Border#HighlightBackground,
+                     ComboBox:focus /template/ Border#HighlightBackground,
+                     ComboBox:focus-visible /template/ Border#HighlightBackground,
+                     ComboBox:pointerover /template/ Border#HighlightBackground,
+                     ComboBox:pressed /template/ Border#HighlightBackground,
+                     ComboBox:dropdownopen /template/ Border#HighlightBackground">
+        <Setter Property="IsVisible" Value="False"/>
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="BorderThickness" Value="0"/>
+    </Style>
+    <Style Selector="ComboBox:focus /template/ Border#Background,
+                     ComboBox:focus-visible /template/ Border#Background,
+                     ComboBox:dropdownopen /template/ Border#Background">
+        <Setter Property="Background" Value="{DynamicResource ComboBoxBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource ComboBoxBorderBrush}"/>
+    </Style>
+    <Style Selector="ComboBox:focus /template/ ContentControl#ContentPresenter,
+                     ComboBox:focus-visible /template/ ContentControl#ContentPresenter">
+        <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
+    </Style>
+    <Style Selector="ComboBox:focus /template/ TextBlock#PlaceholderTextBlock,
+                     ComboBox:focus-visible /template/ TextBlock#PlaceholderTextBlock">
+        <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
+    </Style>
+    <Style Selector="ComboBox:focus /template/ PathIcon#DropDownGlyph,
+                     ComboBox:focus-visible /template/ PathIcon#DropDownGlyph">
+        <Setter Property="Foreground" Value="{DynamicResource AppTextSecondary}"/>
     </Style>
     <Style Selector="ComboBoxItem">
         <Setter Property="Margin" Value="4,2"/>
@@ -883,6 +945,7 @@
                         </Border>
                         <ContentPresenter Name="PART_ContentPresenter"
                                           Grid.Column="1"
+                                          Background="Transparent"
                                           ContentTemplate="{TemplateBinding ContentTemplate}"
                                           Content="{TemplateBinding Content}"
                                           Margin="{TemplateBinding Padding}"
@@ -893,6 +956,16 @@
                 </Panel>
             </ControlTemplate>
         </Setter>
+    </Style>
+    <Style Selector="ComboBoxItem /template/ ContentPresenter#PART_ContentPresenter,
+                     ComboBoxItem:pointerover /template/ ContentPresenter#PART_ContentPresenter,
+                     ComboBoxItem:pressed /template/ ContentPresenter#PART_ContentPresenter,
+                     ComboBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter,
+                     ComboBoxItem:selected:pointerover /template/ ContentPresenter#PART_ContentPresenter,
+                     ComboBoxItem:selected:pressed /template/ ContentPresenter#PART_ContentPresenter,
+                     ComboBoxItem:focus /template/ ContentPresenter#PART_ContentPresenter,
+                     ComboBoxItem:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="Transparent"/>
     </Style>
     <Style Selector="ComboBoxItem:pointerover /template/ Border#ItemFill">
         <Setter Property="Opacity" Value="1"/>
@@ -915,17 +988,17 @@
         <Setter Property="Foreground" Value="{DynamicResource TextFillColorDisabledBrush}"/>
     </Style>
 
-    <!-- WinUI 菜单几何：项内缩、分隔线跨整宽 -->
+    <!-- WinUI 菜单几何：项内缩与 ComboBoxItem 对齐（4px 外留白、36px 行高、分隔线跨整宽）。 -->
     <Style Selector="MenuFlyoutPresenter">
         <Setter Property="Background" Value="{DynamicResource MenuSurfaceBrush}"/>
         <Setter Property="BorderBrush" Value="{DynamicResource SurfaceStrokeColorFlyoutBrush}"/>
         <Setter Property="BorderThickness" Value="1"/>
-        <Setter Property="Padding" Value="0,2"/>
+        <Setter Property="Padding" Value="0,4"/>
     </Style>
     <Style Selector="MenuFlyoutPresenter MenuItem">
-        <Setter Property="Margin" Value="4,0"/>
-        <Setter Property="Padding" Value="8,4"/>
-        <Setter Property="MinHeight" Value="32"/>
+        <Setter Property="Margin" Value="4,2"/>
+        <Setter Property="Padding" Value="8,6,12,6"/>
+        <Setter Property="MinHeight" Value="36"/>
         <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
     </Style>
     <Style Selector="ContextMenu">
@@ -935,9 +1008,9 @@
         <Setter Property="Padding" Value="0,4"/>
     </Style>
     <Style Selector="ContextMenu MenuItem">
-        <Setter Property="Margin" Value="4,0"/>
-        <Setter Property="Padding" Value="8,4"/>
-        <Setter Property="MinHeight" Value="32"/>
+        <Setter Property="Margin" Value="4,2"/>
+        <Setter Property="Padding" Value="8,6,12,6"/>
+        <Setter Property="MinHeight" Value="36"/>
         <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
     </Style>
 

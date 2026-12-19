@@ -157,10 +157,20 @@ public partial class ChatPage
 
         var menu = new MenuFlyout();
         var live = new MenuItem { Header = "Markdown 即时预览" };
-        live.Click += (_, _) => { _livePreview = !_livePreview; RefreshComposerTools(); };
+        live.Classes.Add("pickerItem");
+        live.Click += (_, _) =>
+        {
+            _livePreview = !_livePreview;
+            live.Classes.Set("permissionSelected", _livePreview);
+            RefreshComposerTools();
+        };
         var commands = new MenuItem { Header = "命令与技能" };
+        commands.Classes.Add("pickerItem");
         commands.Click += (_, _) => CommandFlyoutButton.Flyout?.ShowAt(ComposerMoreButton);
-        var hide = new MenuItem { Header = "隐藏输入区" }; hide.Click += (_, _) => ToggleComposer();
+        var hide = new MenuItem { Header = "隐藏输入区" };
+        hide.Classes.Add("pickerItem");
+        hide.Click += (_, _) => ToggleComposer();
+        menu.Opening += (_, _) => live.Classes.Set("permissionSelected", _livePreview);
         menu.Items.Add(live); menu.Items.Add(commands); menu.Items.Add(hide);
         // 记住固定项数量，插件项必须追加在它们之后，不能靠硬编码下标裁剪。
         _composerBaseMenuItemCount = menu.Items.Count;

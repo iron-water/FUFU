@@ -71,7 +71,7 @@
         </StackPanel>
       </Grid>
     </Border>
-    <ProgressBar x:Name="NavigationProgress" Grid.Row="0" Height="2" VerticalAlignment="Bottom"
+    <ProgressBar x:Name="NavigationProgress" Grid.Row="0" Height="4" MinHeight="4" VerticalAlignment="Bottom"
                  IsIndeterminate="True" IsVisible="False" IsHitTestVisible="False" ZIndex="30"/>
     <Grid x:Name="ShellGrid" Grid.Row="1" ColumnDefinitions="224,8,*">
       <Border x:Name="SidebarBorder" Classes="dockHost dockLeft"><views:DockRegionView x:Name="LeftDock"/></Border>
@@ -93,7 +93,7 @@
         <Grid>
         <!-- 进行中：Store 式页面骨架 + 顶边细进度条；失败与选项目时才显示中央卡片。骨架由代码填充。 -->
         <Border x:Name="StartupSkeletonHost"/>
-        <ProgressBar x:Name="StartupProgress" IsIndeterminate="True" Height="2" MinHeight="2" VerticalAlignment="Top"/>
+        <ProgressBar x:Name="StartupProgress" IsIndeterminate="True" Height="4" MinHeight="4" VerticalAlignment="Top"/>
         <Border x:Name="StartupCard" Classes="startupCard" HorizontalAlignment="Center" VerticalAlignment="Center" Width="400">
         <StackPanel x:Name="StartupSummary" HorizontalAlignment="Stretch" Spacing="12">
           <Image x:Name="StartupArt" Source="{DynamicResource StartupArtBitmap}" Width="200" Height="125" IsVisible="False"/>

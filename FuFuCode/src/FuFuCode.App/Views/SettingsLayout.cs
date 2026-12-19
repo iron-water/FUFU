@@ -212,9 +212,19 @@ internal static class SettingsLayout
         row.Classes.Add("settingsRow");
         // Win11 行高：带说明 64，仅标题 52。compact 只给无说明行。
         if (string.IsNullOrEmpty(description)) row.Classes.Add("compact");
-        if (open is not null) row.Classes.Add("clickable");
         if (open is not null)
         {
+            row.Classes.Add("clickable");
+            row.Focusable = true;
+            KeyboardNavigation.SetIsTabStop(row, true);
+            row.KeyDown += (_, e) =>
+            {
+                if (e.Key is not (Key.Enter or Key.Space) || e.Handled) return;
+                if (e.Source is Button or ComboBox or ToggleSwitch or TextBox or Slider or CheckBox
+                    || (e.Source is Visual visual && visual.GetVisualAncestors().Any(a => a is Button or ComboBox or ToggleSwitch or TextBox or Slider or CheckBox))) return;
+                open();
+                e.Handled = true;
+            };
             row.PointerPressed += (_, e) =>
             {
                 if (!e.GetCurrentPoint(row).Properties.IsLeftButtonPressed) return;

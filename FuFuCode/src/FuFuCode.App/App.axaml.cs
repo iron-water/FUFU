@@ -45,8 +45,9 @@ public partial class App : Application
                 ToolTip.SetServiceEnabled(control, false));
         }
         Infrastructure.AppTypography.Initialize();
-        // 2026-12-19：外框仅在选中/键盘聚焦时通过 AdornerLayer.DefaultFocusAdorner（白色双层框）呈现，
-        // 不再由 InteractiveFocusRing 在鼠标悬停时无差别绘制外框。
+        // 2026-12-20：焦点外框仅在键盘聚焦时通过 AdornerLayer.DefaultFocusAdorner（关闭裁剪、同心圆角）呈现，
+        // 并为 TextBox 聚焦态叠画 WinUI 3 底边 2px 主题色指示线；不恢复全局鼠标悬停外框。
+        Infrastructure.FocusVisualSupport.Install();
         AvaloniaXamlLoader.Load(this);
         FuFuCode.Core.Diagnostics.StartupProbe.Mark("app.xaml", "Avalonia XAML loaded");
         // 扩展对话框经宿主展示以继承当前皮肤；扩展只依赖 ExtensionUi 契约，不引用宿主内部类型。

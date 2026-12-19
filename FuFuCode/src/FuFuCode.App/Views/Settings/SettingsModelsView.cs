@@ -9,6 +9,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Templates;
 using Avalonia.Data;
 using Avalonia.Data.Converters;
+using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.LogicalTree;
@@ -302,9 +303,17 @@ public sealed class SettingsModelsView : UserControl
         grid.Children.Add(remove);
         grid.Children.Add(chevron);
 
-        var row = new Border { Child = grid };
+        var row = new Border { Child = grid, Focusable = true };
+        KeyboardNavigation.SetIsTabStop(row, true);
         row.Classes.Add("settingsRow");
         row.Classes.Add("clickable");
+        row.KeyDown += (_, e) =>
+        {
+            if (e.Key is not (Key.Enter or Key.Space) || e.Handled) return;
+            if (e.Source is Button || (e.Source is Visual visual && visual.GetVisualAncestors().Any(a => a is Button))) return;
+            vm.EditProviderCommand.Execute(item);
+            e.Handled = true;
+        };
         row.PointerPressed += (_, e) =>
         {
             if (!e.GetCurrentPoint(row).Properties.IsLeftButtonPressed) return;

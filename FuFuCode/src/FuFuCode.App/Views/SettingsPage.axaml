@@ -35,7 +35,7 @@
       <!-- 一级导航 -->
       <Border Grid.Column="0" Classes="settingsNavHost" Margin="0,8,0,24">
         <Grid x:Name="SettingsNavigationTrack" ClipToBounds="True">
-          <ListBox x:Name="SettingsCategoryList" Classes="settingsNav"
+          <ListBox x:Name="SettingsCategoryList" Classes="settingsNav" Margin="4,4,4,4"
                    ItemsSource="{Binding FilteredCategories}">
             <ListBox.ItemTemplate>
               <DataTemplate x:DataType="vm:SettingsCategoryViewModel">
@@ -94,7 +94,7 @@
           </ItemsControl>
 
           <ScrollViewer x:Name="SettingsScroller" Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
-            <StackPanel x:Name="SettingsScrollContent" MaxWidth="1000" Margin="4,0,8,32" Spacing="0" HorizontalAlignment="Stretch">
+            <StackPanel x:Name="SettingsScrollContent" MaxWidth="1000" Margin="4,4,8,32" Spacing="0" HorizontalAlignment="Stretch">
               <StackPanel IsVisible="{Binding !HasSearchResults}" Spacing="8" Margin="12,20">
                 <TextBlock Classes="subtitle" Text="没有匹配的设置"/>
               </StackPanel>

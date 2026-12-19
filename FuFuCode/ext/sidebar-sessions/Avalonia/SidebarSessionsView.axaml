@@ -95,7 +95,7 @@
 
       <!-- 侧栏会话滚动条贴右缘、细滑块无重轨道，与其他 Fluent 2 列表保持一致。 -->
       <Style Selector="ScrollViewer.sessionScroller /template/ ScrollContentPresenter#PART_ContentPresenter">
-        <Setter Property="Padding" Value="8,0,4,8"/>
+        <Setter Property="Padding" Value="8,4,4,8"/>
       </Style>
     </Grid.Styles>
 

@@ -164,7 +164,9 @@ internal sealed class CustomizationModule(IMainWindowShell shell)
         // 气泡、聚焦外框、diff 新增绿与卡片边框均回到中性或各自语义色。
         _shell.Window.Resources["AppUserBubble"] = new SolidColorBrush(darkTheme ? Color.FromArgb(0x14, 255, 255, 255) : Color.FromArgb(0x0D, 0, 0, 0));
         _shell.Window.Resources["SystemControlRevealFocusVisualBrush"] = new SolidColorBrush(darkTheme ? Colors.White : Colors.Black);
-        _shell.Window.Resources["TextControlBorderBrushFocused"] = new SolidColorBrush(darkTheme ? Color.FromArgb(0x40, 255, 255, 255) : Color.FromArgb(0x40, 0, 0, 0));
+        _shell.Window.Resources["SystemControlFocusVisualPrimaryBrush"] = new SolidColorBrush(darkTheme ? Colors.White : Colors.Black);
+        _shell.Window.Resources["SystemControlFocusVisualSecondaryBrush"] = new SolidColorBrush(darkTheme ? Colors.Black : Colors.White);
+        _shell.Window.Resources["TextControlBorderBrushFocused"] = new SolidColorBrush(darkTheme ? Color.FromArgb(0x18, 255, 255, 255) : Color.FromArgb(0x29, 0, 0, 0));
         _shell.Window.Resources["TabItemHeaderSelectedPipeFill"] = new SolidColorBrush(darkTheme ? Colors.White : Colors.Black);
         _shell.Window.Resources["SystemAccentColor"] = accent;
         _shell.Window.Resources["AppAccent"] = new SolidColorBrush(fill);

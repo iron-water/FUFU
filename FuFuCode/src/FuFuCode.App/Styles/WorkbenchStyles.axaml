@@ -44,6 +44,7 @@
             </Border>
             <ContentPresenter Name="PART_HeaderPresenter"
                               Grid.Column="1"
+                              Background="Transparent"
                               Content="{TemplateBinding Header}"
                               ContentTemplate="{TemplateBinding HeaderTemplate}"
                               Margin="{TemplateBinding Padding}"
@@ -54,6 +55,13 @@
         </Panel>
       </ControlTemplate>
     </Setter>
+  </Style>
+  <Style Selector="MenuItem.pickerItem /template/ ContentPresenter#PART_HeaderPresenter,
+                   MenuItem.pickerItem:pointerover /template/ ContentPresenter#PART_HeaderPresenter,
+                   MenuItem.pickerItem:selected /template/ ContentPresenter#PART_HeaderPresenter,
+                   MenuItem.pickerItem:pressed /template/ ContentPresenter#PART_HeaderPresenter,
+                   MenuItem.pickerItem.permissionSelected /template/ ContentPresenter#PART_HeaderPresenter">
+    <Setter Property="Background" Value="Transparent"/>
   </Style>
   <Style Selector="MenuItem.pickerItem:pointerover /template/ Border#ItemFill,
                    MenuItem.pickerItem:selected /template/ Border#ItemFill,
@@ -245,6 +253,12 @@
   </Style>
   <Style Selector="Border.settingsRow ComboBox:pressed /template/ Border#Background">
     <Setter Property="Background" Value="{DynamicResource ControlFillColorTertiaryBrush}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource ControlElevationBorderBrush}"/>
+  </Style>
+  <Style Selector="Border.settingsRow ComboBox:focus /template/ Border#Background,
+                   Border.settingsRow ComboBox:focus-visible /template/ Border#Background,
+                   Border.settingsRow ComboBox:dropdownopen /template/ Border#Background">
+    <Setter Property="Background" Value="{DynamicResource ControlFillColorDefaultBrush}"/>
     <Setter Property="BorderBrush" Value="{DynamicResource ControlElevationBorderBrush}"/>
   </Style>
   <Style Selector="Button.fontPickerButton">
