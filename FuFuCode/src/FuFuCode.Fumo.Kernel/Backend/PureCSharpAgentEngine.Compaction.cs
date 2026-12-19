@@ -21,7 +21,7 @@ public sealed partial class PureCSharpAgentEngine
 {
     private const string SummarySectionsPrompt =
         "必须按以下标题输出，信息不足时写“无”，不要编造：\n" +
-        "## 1. 用户目标与硬约束\n逐条列出，用户明确给出的路径/命名/格式/禁止事项保留原文。\n" +
+        "## 1. 用户目标与硬约束\n逐条列出，用户明确给出的路径/命名/格式/禁止事项保留原文；若后续用户指令纠正或覆盖了早先目标，以最新用户指令为准，明确标出当前有效目标与已废止的旧范围。\n" +
         "## 2. 已完成工作\n已创建/修改/删除的文件，以及每个文件的关键改动点。\n" +
         "## 3. 关键决策与理由\n选择了什么方案，放弃了什么，为什么。\n" +
         "## 4. 错误与修复\n遇到的报错、失败命令、被拒绝的工具调用，以及是否已修复。\n" +
@@ -208,10 +208,6 @@ public sealed partial class PureCSharpAgentEngine
         var system = history.Count > 0 && history[0].Role == PureAgentRole.System ? history[0] : null;
         var start = system is null ? 0 : 1;
 
-        // 用户指令是最容易在压缩中丢失、又最昂贵的信息：目标与硬约束一旦丢失，
-        // 后续所有工作都会偏离。它们在预算内逐字保留，不交给摘要模型改写。
-        var pinned = FindPinnedInstructions(history, start);
-
         var groups = NativeHistoryGroups.Enumerate(history, start);
         if (groups.Count < 2) return new(false);
         if (groups.Any(group => !group.Complete))
@@ -291,6 +287,11 @@ public sealed partial class PureCSharpAgentEngine
         }
         kept.AddRange(history.Skip(coveredThrough));
 
+        // 用户指令是最容易在压缩中丢失、又最昂贵的信息：仅对被压缩前缀 [start, coveredThrough)
+        // 提取并排除已在 kept 中保留的消息，避免大首条挤掉后续纠偏指令或重复插入。
+        var keptEntryIds = new HashSet<string>(kept.Select(m => m.EntryId), StringComparer.Ordinal);
+        var pinned = FindPinnedInstructionsRange(history, start, coveredThrough, keptEntryIds);
+
         // 计划是结构化待办，且不在对话文本里——摘要模型看不到它。
         // 压缩后必须原样保留，否则模型会忘记剩余步骤并重复已完成的工作。
         var planSnapshot = CurrentPlanSnippet;
@@ -300,14 +301,14 @@ public sealed partial class PureCSharpAgentEngine
         {
             history.Clear();
             if (system is not null) history.Add(GenerationPrefix?.Invoke() ?? system);
+            // 严格保持时间顺序：早先回合被压缩前缀里的用户指令必须放在摘要/台账/计划之前，
+            // 绝不能倒置放在摘要之后，否则模型会把首轮旧范围误认成用户刚发来的最新指令。
+            foreach (var instruction in pinned)
+                history.Add(instruction);
             history.Add(note);
             // 台账用 Assistant 角色：它是内核自己记录的状态，不是用户新指令，
             // 避免模型把台账内容误当成用户要求。
             history.Add(new PureAgentMessage(PureAgentRole.Assistant, ledger!));
-            foreach (var instruction in pinned)
-            {
-                if (!kept.Contains(instruction)) history.Add(instruction);
-            }
             if (!string.IsNullOrWhiteSpace(planSnapshot))
                 history.Add(new PureAgentMessage(PureAgentRole.Assistant,
                     $"[压缩时保留的计划快照]\n{planSnapshot}"));
@@ -599,22 +600,35 @@ public sealed partial class PureCSharpAgentEngine
     }
 
     /// <summary>
-    /// 收集需要逐字保留的用户指令。
+    /// 收集需要保留的用户指令（保持时间正序）。
     ///
-    /// 只钉住"第一条足够长的用户消息"是不够的：用户常在后续回合追加硬约束
-    /// （"不要动 main 分支"、"只用标准库"），这些恰恰是压缩后最容易丢失的信息。
-    /// 这里按顺序保留所有用户消息，总量受字符预算约束，不做内容判断——
-    /// 判断"哪句重要"需要语义理解，而代码只能保证不丢。
+    /// 总量在预算内时全部逐字保留；超出预算时，首轮指令最多占有限锚点配额，
+    /// 剩余预算从最新往回分配，绝不允许一条携带大附件预览的首轮消息吃光预算、
+    /// 把后续纠偏与最新目标全部挤掉。
     /// </summary>
-    private List<PureAgentMessage> FindPinnedInstructions(List<PureAgentMessage> history, int start)
+    private List<PureAgentMessage> FindPinnedInstructions(List<PureAgentMessage> history, int start) =>
+        FindPinnedInstructionsRange(history, start, history.Count, excludedEntryIds: null);
+
+    private List<PureAgentMessage> FindPinnedInstructionsRange(
+        List<PureAgentMessage> history,
+        int start,
+        int endExclusive,
+        HashSet<string>? excludedEntryIds)
     {
         const int budgetChars = 8_000;
-        var pinned = new List<PureAgentMessage>();
-        var used = 0;
-        for (var i = start; i < history.Count; i++)
+        const int firstAnchorCap = 1_500;
+        const int latestCap = 3_000;
+        const int perRecentCap = 1_500;
+        const int minFragmentChars = 200;
+
+        var limit = Math.Min(endExclusive, history.Count);
+        var candidates = new List<PureAgentMessage>();
+        long totalChars = 0;
+        for (var i = start; i < limit; i++)
         {
             var message = history[i];
             if (message.Role != PureAgentRole.User) continue;
+            if (excludedEntryIds is not null && excludedEntryIds.Contains(message.EntryId)) continue;
             if (message.Origin is PureAgentMessage.OriginKernelNote or PureAgentMessage.OriginBackgroundNotification)
                 continue;
             if (string.IsNullOrWhiteSpace(message.Content)) continue;
@@ -629,11 +643,77 @@ public sealed partial class PureCSharpAgentEngine
                 content.StartsWith("[预算提示]", StringComparison.Ordinal) ||
                 content.StartsWith("[压缩时保留的计划快照]", StringComparison.Ordinal))) continue;
 
-            if (used + content.Length > budgetChars && pinned.Count > 0) break;
-            pinned.Add(message);
-            used += content.Length;
+            candidates.Add(message);
+            totalChars += content.Length;
         }
+
+        if (candidates.Count == 0) return candidates;
+        if (totalChars <= budgetChars) return candidates;
+        if (candidates.Count == 1)
+            return [ClipPinnedInstruction(candidates[0], budgetChars)];
+
+        var firstAnchor = ClipPinnedInstruction(candidates[0], firstAnchorCap);
+        var remaining = budgetChars - firstAnchor.Content.Length;
+
+        long tailChars = 0;
+        for (var i = 1; i < candidates.Count; i++) tailChars += candidates[i].Content.Length;
+        if (tailChars <= remaining)
+        {
+            var all = new List<PureAgentMessage>(candidates.Count) { firstAnchor };
+            for (var i = 1; i < candidates.Count; i++) all.Add(candidates[i]);
+            return all;
+        }
+
+        var recentReversed = new List<PureAgentMessage>();
+        for (var i = candidates.Count - 1; i >= 1; i--)
+        {
+            if (remaining < minFragmentChars && recentReversed.Count > 0) break;
+            var cap = i == candidates.Count - 1
+                ? Math.Min(latestCap, remaining)
+                : Math.Min(perRecentCap, remaining);
+            if (cap <= 0) break;
+            var clipped = ClipPinnedInstruction(candidates[i], cap);
+            recentReversed.Add(clipped);
+            remaining -= clipped.Content.Length;
+        }
+
+        recentReversed.Reverse();
+        var pinned = new List<PureAgentMessage>(1 + recentReversed.Count) { firstAnchor };
+        pinned.AddRange(recentReversed);
         return pinned;
+    }
+
+    private static PureAgentMessage ClipPinnedInstruction(PureAgentMessage message, int maxChars)
+    {
+        var content = message.Content ?? string.Empty;
+        if (content.Length <= maxChars || maxChars <= 0) return message;
+        const int maxSuffixReserve = 32;
+        if (maxChars <= maxSuffixReserve)
+        {
+            var cut = Math.Max(1, maxChars);
+            if (cut < content.Length && char.IsHighSurrogate(content[cut - 1])) cut--;
+            return message with { Content = content[..Math.Max(1, cut)], Images = null };
+        }
+
+        var keep = Math.Max(1, maxChars - maxSuffixReserve);
+        if (keep < content.Length && char.IsHighSurrogate(content[keep - 1])) keep--;
+        var suffix = $"\n…[早先指令已截断 {content.Length - keep} 字符]";
+        var extra = maxChars - (keep + suffix.Length);
+        if (extra > 0 && keep + extra < content.Length)
+        {
+            var nextKeep = keep + extra;
+            if (char.IsHighSurrogate(content[nextKeep - 1])) nextKeep--;
+            if (nextKeep > keep)
+            {
+                var nextSuffix = $"\n…[早先指令已截断 {content.Length - nextKeep} 字符]";
+                if (nextKeep + nextSuffix.Length <= maxChars)
+                {
+                    keep = nextKeep;
+                    suffix = nextSuffix;
+                }
+            }
+        }
+        return message with { Content = string.Concat(content.AsSpan(0, keep), suffix), Images = null };
     }
 
     /// <summary>

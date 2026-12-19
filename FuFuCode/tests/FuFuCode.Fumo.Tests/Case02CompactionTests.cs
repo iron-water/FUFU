@@ -49,6 +49,7 @@ internal static class Case02CompactionTests
         await OverflowRecoveryUsesCompactedProgressAsync(checks);
         await NoProgressOverflowDoesNotLoopAsync(checks);
         await PrefixForkCacheReuseAndFallbacksAsync(checks);
+        await OversizedFirstPromptDoesNotDropLaterCorrectionsOrInvertOrderAsync(checks);
     }
 
     private static async Task CoveredPrefixOnlyAsync(Checks checks)
@@ -356,6 +357,126 @@ internal static class Case02CompactionTests
                      failedNormal.FailureReason!.Contains("502", StringComparison.Ordinal) &&
                      !failedNormal.FailureReason.Contains("/compact force", StringComparison.Ordinal),
             "摘要失败如实返回上游错误原因，不引导奇怪的假回退参数");
+    }
+
+    private static async Task OversizedFirstPromptDoesNotDropLaterCorrectionsOrInvertOrderAsync(Checks checks)
+    {
+        // 复现真实事故：首轮消息携带 >8000 字符的文档附件预览且限定为“只做文档与取证”，
+        // 后续用户多次纠偏要求“直接写代码、严禁停下来测试取证”。
+        // 压缩后必须：
+        // 1. 保留所有后续纠偏指令（不被首条 8322 字符吃光预算）；
+        // 2. 所有压缩前缀里的 pinned User 指令排在 [上下文摘要] 之前（严禁倒置在摘要后让模型误判为最新指令）；
+        // 3. 多轮连续压缩幂等，不会反复叠加截断标记，也不会丢掉最新纠偏或首轮锚点；
+        // 4. kept 中已保留的最新用户消息不被重复钉选，也不挤占 pinned 预算。
+        var client = new CapturingClient(() => "## 1. 用户目标与硬约束\n直接实现代码，旧的只做文档范围已废止。");
+        var engine = newEngine(client);
+        var oversizedFirst = "整理为markdown放入文档，只要数据取证。\n\n[文档附件：plan.pdf]\n" + new string('P', 8_500);
+        const string correction1 = "我说的是直接让你照着这个开始干活，不要在文本里转圈";
+        const string correction2 = "直接全部做完。严禁停下来测试取证";
+
+        var history = new List<PureAgentMessage>
+        {
+            new(PureAgentRole.System, "系统"),
+            new(PureAgentRole.User, oversizedFirst),
+            new(PureAgentRole.Assistant, "", ToolCalls: [new PureToolCall("t0", "read_file", "{\"path\":\"a.cs\"}")]),
+            new(PureAgentRole.Tool, new string('x', 4_000), ToolCallId: "t0"),
+            new(PureAgentRole.User, correction1),
+            new(PureAgentRole.Assistant, "", ToolCalls: [new PureToolCall("t1", "edit_file", "{\"path\":\"b.cs\"}")]),
+            new(PureAgentRole.Tool, new string('y', 4_000), ToolCallId: "t1"),
+            new(PureAgentRole.User, correction2),
+        };
+        for (var i = 0; i < 6; i++)
+        {
+            var id = $"work-{i}";
+            history.Add(new PureAgentMessage(PureAgentRole.Assistant, "", ToolCalls:
+            [
+                new PureToolCall(id, "edit_file", $"{{\"path\":\"engine_{i}.h\"}}"),
+            ]));
+            history.Add(new PureAgentMessage(PureAgentRole.Tool, $"WORK-OUT-{i}-" + new string('z', 2_000), ToolCallId: id));
+        }
+
+        engine.RestoreHistory(history);
+        checks.Check(await CompactAsync(engine), "含超大首轮消息与多轮纠偏的长历史成功压缩");
+
+        var live = History(engine);
+        var summaryIdx = live.FindIndex(m => m.Role == PureAgentRole.Assistant &&
+                                             m.Content.Contains("[上下文摘要", StringComparison.Ordinal));
+        var ledgerIdx = live.FindIndex(m => m.Role == PureAgentRole.Assistant &&
+                                            m.Content.Contains("[压缩时保留的状态台账]", StringComparison.Ordinal));
+        var firstUserIdx = live.FindIndex(m => m.Role == PureAgentRole.User &&
+                                               m.Content.StartsWith("整理为markdown放入文档", StringComparison.Ordinal));
+        var corr1Idx = live.FindIndex(m => m.Role == PureAgentRole.User && m.Content == correction1);
+        var corr2Idx = live.FindIndex(m => m.Role == PureAgentRole.User && m.Content == correction2);
+
+        checks.Check(summaryIdx > 0 && ledgerIdx > summaryIdx, "摘要与台账按顺序存在");
+        checks.Check(firstUserIdx == 1, "首轮指令锚点留在 System 之后、摘要之前");
+        checks.Check(live[firstUserIdx].Content.Length <= 1_500 &&
+                     live[firstUserIdx].Content.Contains("早先指令已截断", StringComparison.Ordinal),
+            "超大首轮指令按锚点上限截断并显式标明省略量");
+        checks.Check(corr1Idx > firstUserIdx && corr2Idx > corr1Idx,
+            "后续所有用户纠偏指令完整逐字保留且保持严格时间先后顺序");
+        checks.Check(corr2Idx < summaryIdx,
+            "被压缩前缀中的历史用户指令全部排在 [上下文摘要] 之前，不倒置在摘要之后");
+        checks.Check(!live.Skip(summaryIdx).Any(m => m.Role == PureAgentRole.User &&
+                                                     m.Content.StartsWith("整理为markdown放入文档", StringComparison.Ordinal)),
+            "摘要之后绝不再出现旧的首轮 User 指令");
+        AssertToolPairing(live, checks);
+
+        // 连续第二轮压缩：已截断的首轮锚点必须保持幂等（不重复追加截断标记），且最新纠偏与新增指令仍在摘要前。
+        const string correction3 = "继续把阶段 4 单页访存写完";
+        live.Add(new PureAgentMessage(PureAgentRole.User, correction3));
+        for (var i = 6; i < 14; i++)
+        {
+            var id = $"work-{i}";
+            live.Add(new PureAgentMessage(PureAgentRole.Assistant, "", ToolCalls:
+            [
+                new PureToolCall(id, "edit_file", $"{{\"path\":\"engine_{i}.h\"}}"),
+            ]));
+            live.Add(new PureAgentMessage(PureAgentRole.Tool, $"WORK-OUT-{i}-" + new string('w', 2_000), ToolCallId: id));
+        }
+
+        checks.Check(await CompactAsync(engine), "连续第二轮压缩成功");
+        var live2 = History(engine);
+        var summaryIdx2 = live2.FindIndex(m => m.Role == PureAgentRole.Assistant &&
+                                               m.Content.Contains("[上下文摘要", StringComparison.Ordinal));
+        var firstAnchor2 = live2.FirstOrDefault(m => m.Role == PureAgentRole.User &&
+                                                     m.Content.StartsWith("整理为markdown放入文档", StringComparison.Ordinal));
+        checks.Check(firstAnchor2 is not null &&
+                     Regex.Matches(firstAnchor2.Content, "早先指令已截断").Count == 1,
+            "多轮压缩下已截断的首轮锚点保持幂等，不叠加多重截断标记");
+        var corr2Idx2 = live2.FindIndex(m => m.Role == PureAgentRole.User && m.Content == correction2);
+        var corr3Idx2 = live2.FindIndex(m => m.Role == PureAgentRole.User && m.Content == correction3);
+        checks.Check(corr2Idx2 > 0 && corr3Idx2 > corr2Idx2 && corr3Idx2 < summaryIdx2,
+            "多轮压缩后最新纠偏指令均按时间顺序保留在摘要之前");
+        AssertToolPairing(live2, checks);
+
+        // 若最新一条用户指令就在 kept 尾部中，不应在 pinned 中重复出现。
+        var keptUserEngine = newEngine(new CapturingClient(() => "## 1. 用户目标\n继续"));
+        var keptHistory = new List<PureAgentMessage>
+        {
+            new(PureAgentRole.System, "系统"),
+            new(PureAgentRole.User, "旧任务一"),
+        };
+        for (var i = 0; i < 6; i++)
+        {
+            var id = $"k-{i}";
+            keptHistory.Add(new PureAgentMessage(PureAgentRole.Assistant, "", ToolCalls:
+            [
+                new PureToolCall(id, "read_file", $"{{\"path\":\"k{i}.cs\"}}"),
+            ]));
+            keptHistory.Add(new PureAgentMessage(PureAgentRole.Tool, new string('q', 2_500), ToolCallId: id));
+        }
+        const string latestInKept = "刚发出的当前回合最新指令";
+        keptHistory.Add(new PureAgentMessage(PureAgentRole.User, latestInKept));
+        keptUserEngine.RestoreHistory(keptHistory);
+        checks.Check(await CompactAsync(keptUserEngine), "尾部含最新 User 指令的历史成功压缩");
+        var keptLive = History(keptUserEngine);
+        var keptSummaryIdx = keptLive.FindIndex(m => m.Content.Contains("[上下文摘要", StringComparison.Ordinal));
+        checks.Equal(1, keptLive.Count(m => m.Content == latestInKept), "已在 kept 中的最新用户指令不重复钉选");
+        checks.Check(keptLive.FindIndex(m => m.Content == latestInKept) > keptSummaryIdx,
+            "仍在 kept 中的最新用户指令保持在摘要之后的真实时间位置");
+        checks.Check(keptLive.FindIndex(m => m.Content == "旧任务一") < keptSummaryIdx,
+            "早先被压缩的用户指令保持在摘要之前");
     }
 
     private static PureCSharpAgentEngine newEngine(IPureModelClient client)
