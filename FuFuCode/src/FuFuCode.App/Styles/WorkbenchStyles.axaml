@@ -672,8 +672,10 @@
     <Setter Property="Background" Value="{DynamicResource ControlFillColorSecondaryBrush}"/>
     <Setter Property="BorderBrush" Value="{DynamicResource ControlElevationBorderBrush}"/>
   </Style>
-  <Style Selector="Button.islandTileSmall:pointerover PathIcon,
-                   Button.islandTileSmall:pointerover TextBlock">
+  <Style Selector="Button.islandTileSmall:pointerover PathIcon">
+    <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
+  </Style>
+  <Style Selector="Button.islandTileSmall:pointerover TextBlock">
     <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
   </Style>
   <Style Selector="Button.islandTileSmall:pressed /template/ ContentPresenter#PART_ContentPresenter">

@@ -447,10 +447,10 @@ public partial class SidebarSessionsView : UserControl
         var imeGuard = new FuFuCode.App.Infrastructure.ImeEnterGuard();
         input.AttachedToVisualTree += (_, _) =>
         {
-            if (input.GetVisualDescendants().OfType<Avalonia.Controls.Presenters.TextPresenter>().FirstOrDefault() is { } presenter)
+            if (input.GetVisualDescendants().OfType<global::Avalonia.Controls.Presenters.TextPresenter>().FirstOrDefault() is { } presenter)
                 presenter.PropertyChanged += (_, args) =>
                 {
-                    if (args.Property == Avalonia.Controls.Presenters.TextPresenter.PreeditTextProperty)
+                    if (args.Property == global::Avalonia.Controls.Presenters.TextPresenter.PreeditTextProperty)
                         imeGuard.OnPreeditChanged(presenter.PreeditText);
                 };
         };

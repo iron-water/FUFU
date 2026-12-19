@@ -14,8 +14,6 @@ internal sealed partial class LabmenView
     private sealed class Overview : Control
     {
         private readonly LabmenView _view;
-        private IBrush? ResolveBrush(string key) =>
-            this.TryFindResource(key, ActualThemeVariant, out var value) && value is IBrush brush ? brush : null;
 
         internal Overview(LabmenView view)
         {
