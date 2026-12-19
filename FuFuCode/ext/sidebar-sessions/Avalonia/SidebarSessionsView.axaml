@@ -139,9 +139,10 @@
                  Foreground="{DynamicResource AppTextSecondary}"/>
     </StackPanel>
 
-    <!-- 列表主体：滚动条紧贴右缘，内部列表留足行距 -->
+    <!-- 列表主体：独立滚动槽避免滑条压住会话行，内部列表留足行距 -->
     <ScrollViewer Grid.Row="1"
                   Classes="sessionScroller"
+                  AllowAutoHide="False"
                   HorizontalScrollBarVisibility="Disabled"
                   VerticalScrollBarVisibility="Auto"
                   Margin="0,0,0,4">

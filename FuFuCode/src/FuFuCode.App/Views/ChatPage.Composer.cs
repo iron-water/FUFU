@@ -322,13 +322,16 @@ public partial class ChatPage
         var files = await owner.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions { Title = "添加" + filter.Name, AllowMultiple = true, FileTypeFilter = [filter] });
         await AttachFilesAsync(files.Select(f => f.TryGetLocalPath()).OfType<string>());
     }
-    /// <summary>每次打开模型选择器都从空搜索开始，避免上次的关键字把新提供商的模型全部过滤掉。</summary>
+    /// <summary>每次打开模型选择器都从空搜索开始；已有模型且无错误时不再每次弹出都重新拉取以免列表闪烁跳动。</summary>
     private void ModelPicker_Opened(object? sender, EventArgs e)
     {
         if (DataContext is MainViewModel vm)
         {
-            vm.Settings.ModelPickerFilter = string.Empty;
-            if (!vm.Settings.IsModelsLoading && vm.Settings.RefreshModelsCommand.CanExecute(null))
+            if (vm.Settings.ModelPickerFilter.Length > 0)
+                vm.Settings.ModelPickerFilter = string.Empty;
+            if (!vm.Settings.IsModelsLoading &&
+                (vm.Settings.ModelChoices.Count <= 1 || vm.Settings.HasModelsError) &&
+                vm.Settings.RefreshModelsCommand.CanExecute(null))
                 vm.Settings.RefreshModelsCommand.Execute(null);
         }
     }

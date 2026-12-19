@@ -1,6 +1,9 @@
 <Styles xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:infra="using:FuFuCode.App.Infrastructure">
-  <!-- 正文始终止于滚动槽左侧；只在滚动/操作时显出滑块，不绘制轨道。 -->
+  <!-- 正文始终止于滚动槽左侧；禁用自动隐藏覆盖以杜绝滑条压住行内容，只在滚动/操作时淡入滑块，不绘制轨道。 -->
+  <Style Selector="ScrollViewer">
+    <Setter Property="AllowAutoHide" Value="False"/>
+  </Style>
   <Style Selector="ScrollViewer /template/ ScrollContentPresenter#PART_ContentPresenter">
     <Setter Property="Grid.ColumnSpan" Value="1"/>
   </Style>
@@ -34,8 +37,8 @@
               <Thumb.Template>
                 <ControlTemplate>
                   <Border Background="Transparent">
-                    <Border Name="SlimScrollThumbPaint" Width="4" Margin="0,2"
-                            HorizontalAlignment="Center" CornerRadius="{DynamicResource AppRadiusSmall}"
+                    <Border Name="SlimScrollThumbPaint" Width="4" Margin="0,2,2,2"
+                            HorizontalAlignment="Right" CornerRadius="2"
                             Background="{DynamicResource ScrollBarThumbFill}"/>
                   </Border>
                 </ControlTemplate>
@@ -48,11 +51,11 @@
   </Style>
   <Style Selector="ScrollBar:vertical /template/ Thumb#SlimScrollThumb /template/ Border#SlimScrollThumbPaint">
     <Setter Property="Background" Value="{DynamicResource ScrollBarThumbFill}"/>
-    <Setter Property="Opacity" Value="0.65"/>
+    <Setter Property="Opacity" Value="0.9"/>
   </Style>
   <Style Selector="ScrollBar:vertical:pointerover /template/ Thumb#SlimScrollThumb /template/ Border#SlimScrollThumbPaint">
     <Setter Property="Background" Value="{DynamicResource ScrollBarThumbFillPointerOver}"/>
-    <Setter Property="Opacity" Value="0.85"/>
+    <Setter Property="Opacity" Value="1"/>
   </Style>
   <Style Selector="ScrollBar:vertical /template/ Thumb#SlimScrollThumb:pressed /template/ Border#SlimScrollThumbPaint">
     <Setter Property="Background" Value="{DynamicResource ScrollBarThumbFillPressed}"/>

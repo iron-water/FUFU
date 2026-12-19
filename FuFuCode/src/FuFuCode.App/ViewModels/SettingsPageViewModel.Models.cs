@@ -60,7 +60,9 @@ public sealed partial class SettingsPageViewModel
     [NotifyPropertyChangedFor(nameof(HasModelsError))]
     private string? _modelsError;
 
-    [ObservableProperty] private bool _isModelsLoading;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowModelsLoadingBanner))]
+    private bool _isModelsLoading;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasModelsInfo))]
@@ -70,6 +72,7 @@ public sealed partial class SettingsPageViewModel
     public bool HasModelsInfo => ModelsInfo is not null;
     public bool HasModelRows => ModelRows.Count > 0;
     public bool ModelSectionAvailable => !IsMock;
+    public bool ShowModelsLoadingBanner => IsModelsLoading && !HasFilteredModelChoices;
 
     [ObservableProperty] private string _modelPickerFilter = string.Empty;
     public ObservableCollection<ModelPickerItem> FilteredModelChoices { get; } = new();
@@ -630,14 +633,45 @@ public sealed partial class SettingsPageViewModel
         if (!string.IsNullOrWhiteSpace(ConfirmedModel) && !items.Any(item => item.Value == ConfirmedModel))
             items.Add(new ModelPickerItem(ConfirmedModel, ConfirmedModel,
                 pinned.Contains(ConfirmedModel, StringComparer.Ordinal)) { IsConfirmed = true });
-        FilteredModelChoices.Clear();
-        foreach (var item in items
-                     .OrderByDescending(item => item.IsPinned)
-                     .ThenByDescending(item => item.IsConfirmed)
-                     .ThenBy(item => item.Label, StringComparer.OrdinalIgnoreCase))
-            FilteredModelChoices.Add(item);
+        var ordered = items
+            .OrderByDescending(item => item.IsPinned)
+            .ThenByDescending(item => item.IsConfirmed)
+            .ThenBy(item => item.Label, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        // 原地对账刷新：避免每次打开/筛选/置顶/后台刷新时 Clear+Add 销毁重建整列行而闪烁跳动。
+        var desiredValues = new HashSet<string>(ordered.Select(item => item.Value), StringComparer.Ordinal);
+        for (var i = FilteredModelChoices.Count - 1; i >= 0; i--)
+            if (!desiredValues.Contains(FilteredModelChoices[i].Value))
+                FilteredModelChoices.RemoveAt(i);
+
+        var existing = new Dictionary<string, ModelPickerItem>(StringComparer.Ordinal);
+        foreach (var current in FilteredModelChoices)
+            existing.TryAdd(current.Value, current);
+
+        for (var i = 0; i < ordered.Count; i++)
+        {
+            var desired = ordered[i];
+            if (existing.TryGetValue(desired.Value, out var current) &&
+                string.Equals(current.Label, desired.Label, StringComparison.Ordinal))
+            {
+                current.IsPinned = desired.IsPinned;
+                current.IsConfirmed = desired.IsConfirmed;
+                var oldIndex = FilteredModelChoices.IndexOf(current);
+                if (oldIndex != i)
+                    FilteredModelChoices.Move(oldIndex, i);
+            }
+            else
+            {
+                if (current is not null)
+                    FilteredModelChoices.Remove(current);
+                FilteredModelChoices.Insert(i, desired);
+                existing[desired.Value] = desired;
+            }
+        }
 
         OnPropertyChanged(nameof(HasFilteredModelChoices));
+        OnPropertyChanged(nameof(ShowModelsLoadingBanner));
         OnPropertyChanged(nameof(ModelPickerSummary));
     }
 

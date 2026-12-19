@@ -54,9 +54,9 @@
             <StaticResource x:Key="TextControlBackgroundDisabled"    ResourceKey="SolidBackgroundFillColorSecondaryBrush"/>
             <StaticResource x:Key="TextControlBorderBrush"           ResourceKey="ControlStrokeColorDefaultBrush"/>
             <StaticResource x:Key="TextControlBorderBrushPointerOver" ResourceKey="ControlStrokeColorSecondaryBrush"/>
-            <StaticResource x:Key="ScrollBarThumbFill"               ResourceKey="ControlStrokeColorSecondaryBrush"/>
-            <StaticResource x:Key="ScrollBarThumbFillPointerOver"    ResourceKey="ControlStrokeColorSecondaryBrush"/>
-            <StaticResource x:Key="ScrollBarThumbFillPressed"        ResourceKey="ControlStrokeColorDefaultBrush"/>
+            <SolidColorBrush x:Key="ScrollBarThumbFill"            Color="#72000000"/>
+            <SolidColorBrush x:Key="ScrollBarThumbFillPointerOver" Color="#99000000"/>
+            <SolidColorBrush x:Key="ScrollBarThumbFillPressed"     Color="#B3000000"/>
             <StaticResource x:Key="MenuFlyoutPresenterBackground"    ResourceKey="MenuSurfaceBrush"/>
             <StaticResource x:Key="MenuFlyoutPresenterBorderBrush"   ResourceKey="SurfaceStrokeColorFlyoutBrush"/>
             <StaticResource x:Key="ComboBoxDropDownBackground"       ResourceKey="MenuSurfaceBrush"/>
@@ -170,9 +170,9 @@
             <StaticResource x:Key="TextControlBackgroundDisabled"    ResourceKey="ControlFillColorDisabledBrush"/>
             <StaticResource x:Key="TextControlBorderBrush"           ResourceKey="ControlStrokeColorDefaultBrush"/>
             <StaticResource x:Key="TextControlBorderBrushPointerOver" ResourceKey="ControlStrokeColorSecondaryBrush"/>
-            <StaticResource x:Key="ScrollBarThumbFill"               ResourceKey="ControlStrokeColorSecondaryBrush"/>
-            <StaticResource x:Key="ScrollBarThumbFillPointerOver"    ResourceKey="ControlStrokeColorSecondaryBrush"/>
-            <StaticResource x:Key="ScrollBarThumbFillPressed"        ResourceKey="ControlStrokeColorDefaultBrush"/>
+            <SolidColorBrush x:Key="ScrollBarThumbFill"            Color="#8BFFFFFF"/>
+            <SolidColorBrush x:Key="ScrollBarThumbFillPointerOver" Color="#A6FFFFFF"/>
+            <SolidColorBrush x:Key="ScrollBarThumbFillPressed"     Color="#C5FFFFFF"/>
             <StaticResource x:Key="MenuFlyoutPresenterBackground"    ResourceKey="MenuSurfaceBrush"/>
             <StaticResource x:Key="MenuFlyoutPresenterBorderBrush"   ResourceKey="SurfaceStrokeColorFlyoutBrush"/>
             <StaticResource x:Key="ComboBoxDropDownBackground"       ResourceKey="MenuSurfaceBrush"/>

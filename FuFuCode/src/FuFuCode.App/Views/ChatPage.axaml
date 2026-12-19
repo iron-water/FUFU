@@ -771,22 +771,52 @@
                   <Flyout Placement="TopEdgeAlignedRight" Opened="ModelPickerNavigation_Opened" Closed="ModelPickerNavigation_Closed" FlyoutPresenterClasses="modelPickerFlyout">
                     <Border Width="380" Classes="modelPickerSurface" Padding="10" Background="Transparent">
                       <Border.Styles>
-                        <!-- Override the actual Fluent presenter states only inside this picker. -->
+                        <!-- 对齐思考等级下拉（MenuItem.pickerItem）：柔和填充 + 1px 细边 + 左侧 3×16 主题色选中条，
+                             无常驻纯白硬边框；键盘焦点外框统一由 DefaultFocusAdorner 提供。 -->
                         <Style Selector="Button.modelChoiceRow">
                           <Setter Property="Background" Value="Transparent"/>
+                          <Setter Property="BorderThickness" Value="0"/>
                         </Style>
-                        <Style Selector="Button.modelChoiceRow /template/ ContentPresenter#PART_ContentPresenter">
+                        <Style Selector="Button.modelChoiceRow /template/ ContentPresenter#PART_ContentPresenter,
+                                         Button.modelChoiceRow:pointerover /template/ ContentPresenter#PART_ContentPresenter,
+                                         Button.modelChoiceRow:pressed /template/ ContentPresenter#PART_ContentPresenter,
+                                         Button.modelChoiceRow.pointerHover /template/ ContentPresenter#PART_ContentPresenter,
+                                         Button.modelChoiceRow:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
                           <Setter Property="Background" Value="Transparent"/>
                         </Style>
-                        <Style Selector="Button.modelChoiceRow:pointerover /template/ ContentPresenter#PART_ContentPresenter, Button.modelChoiceRow.pointerHover /template/ ContentPresenter#PART_ContentPresenter, Button.modelChoiceRow:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
-                          <Setter Property="Background" Value="{DynamicResource AppListHover}"/>
-                        </Style>
                         <Style Selector="Border.modelChoiceOutline">
+                          <Setter Property="Background" Value="Transparent"/>
                           <Setter Property="BorderBrush" Value="Transparent"/>
+                          <Setter Property="BorderThickness" Value="0"/>
                           <Setter Property="CornerRadius" Value="4"/>
                         </Style>
-                        <Style Selector="Border.modelChoiceOutline.confirmed">
-                          <Setter Property="BorderBrush" Value="{DynamicResource SystemControlFocusVisualPrimaryBrush}"/>
+                        <Style Selector="Border.modelChoiceFill">
+                          <Setter Property="Background" Value="{DynamicResource AppListSelected}"/>
+                          <Setter Property="BorderBrush" Value="{DynamicResource ControlStrokeColorDefaultBrush}"/>
+                          <Setter Property="BorderThickness" Value="1"/>
+                          <Setter Property="CornerRadius" Value="4"/>
+                          <Setter Property="Opacity" Value="0"/>
+                          <Setter Property="Transitions">
+                            <Transitions>
+                              <DoubleTransition Property="Opacity" Duration="0:0:0.083" Easing="LinearEasing"/>
+                            </Transitions>
+                          </Setter>
+                        </Style>
+                        <Style Selector="Border.modelChoiceOutline:pointerover Border.modelChoiceFill,
+                                         Border.modelChoiceOutline.navSelected Border.modelChoiceFill,
+                                         Border.modelChoiceOutline.confirmed Border.modelChoiceFill">
+                          <Setter Property="Opacity" Value="1"/>
+                        </Style>
+                        <Style Selector="Border.modelSelectionPill">
+                          <Setter Property="Opacity" Value="0"/>
+                          <Setter Property="Transitions">
+                            <Transitions>
+                              <DoubleTransition Property="Opacity" Duration="0:0:0.167" Easing="0,0,0,1"/>
+                            </Transitions>
+                          </Setter>
+                        </Style>
+                        <Style Selector="Border.modelChoiceOutline.confirmed Border.modelSelectionPill">
+                          <Setter Property="Opacity" Value="1"/>
                         </Style>
                         <Style Selector="Border.keywordChip">
                           <Setter Property="Background" Value="Transparent"/>
@@ -831,7 +861,7 @@
                                 Command="{Binding Settings.RestoreSearchKeywordsCommand}"/>
                         <TextBlock Classes="meta" Text="{Binding Settings.ModelPickerSummary}"/>
                         <TextBlock Classes="meta" Text="正在加载模型…"
-                                   IsVisible="{Binding Settings.IsModelsLoading}"/>
+                                   IsVisible="{Binding Settings.ShowModelsLoadingBanner}"/>
                         <TextBlock Classes="meta" Text="{Binding Settings.ModelsError}"
                                    Foreground="{DynamicResource AppCriticalForeground}"
                                    IsVisible="{Binding Settings.HasModelsError}" TextWrapping="Wrap"/>
@@ -839,35 +869,48 @@
                                 HorizontalAlignment="Left"
                                 IsVisible="{Binding Settings.HasModelsError}"
                                 Command="{Binding Settings.RefreshModelsCommand}"/>
-                        <!-- 右侧预留滚轮宽度：否则 Pin 按钮会被滚动条压住。 -->
-                        <ScrollViewer MaxHeight="320" Padding="0,0,12,0">
+                        <!-- 独立滚动槽已预留滑条宽度，右侧只需轻留 4px 呼吸位。 -->
+                        <ScrollViewer MaxHeight="320" Padding="0,0,4,0">
                           <ItemsControl ItemsSource="{Binding Settings.FilteredModelChoices}">
                             <ItemsControl.ItemTemplate>
                               <DataTemplate x:DataType="vm:ModelPickerItem">
-                                <views:ModelChoiceBorder Classes="modelChoiceOutline" Classes.confirmed="{Binding IsOutlined}" Margin="0,1">
-                                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
-                                    <Button Grid.Column="0" Classes="commandFlyoutItem modelChoiceRow" Padding="8,4"
-                                            HorizontalContentAlignment="Stretch"
-                                            HorizontalAlignment="Stretch"
-                                            IsEnabled="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).Settings.CanChangeModel}"
-                                            Command="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).Settings.ChooseModelCommand}"
-                                            CommandParameter="{Binding}">
-                                      <!-- 统一字阶：模型名 11 归入 12。 -->
-                                      <TextBlock Text="{Binding Label}" FontSize="12" TextTrimming="CharacterEllipsis"/>
-                                    </Button>
-                                    <!-- 纯图形不靠字号撑大小：置顶状态改用 12×12 的 PathIcon，不再用 ★/☆ 字号表达。 -->
-                                    <Button Grid.Column="1" Classes="iconButton" Width="24" Height="24"
-                                            AutomationProperties.Name="置顶模型"
-                                            Command="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).Settings.ToggleModelPinCommand}"
-                                            CommandParameter="{Binding}">
-                                      <Panel>
-                                        <PathIcon Data="{StaticResource Icon.PinFilled}" Width="12" Height="12"
-                                                  Foreground="{DynamicResource AppTextPrimary}" IsVisible="{Binding IsPinned}"/>
-                                        <PathIcon Data="{StaticResource Icon.Pin}" Width="12" Height="12"
-                                                  Foreground="{DynamicResource AppTextPrimary}" IsVisible="{Binding !IsPinned}"/>
-                                      </Panel>
-                                    </Button>
-                                  </Grid>
+                                <views:ModelChoiceBorder Classes="modelChoiceOutline"
+                                                         Classes.confirmed="{Binding IsConfirmed}"
+                                                         Classes.navSelected="{Binding IsOutlined}"
+                                                         Margin="0,2" MinHeight="36">
+                                  <Panel>
+                                    <Border Classes="modelChoiceFill" IsHitTestVisible="False"/>
+                                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="4" MinHeight="36">
+                                      <Border Grid.Column="0" Classes="modelSelectionPill"
+                                              Width="3" Height="16" CornerRadius="1.5" Margin="4,0,0,0"
+                                              Background="{DynamicResource AppAccent}"
+                                              HorizontalAlignment="Left" VerticalAlignment="Center"
+                                              IsHitTestVisible="False"/>
+                                      <Button Grid.Column="1" Classes="commandFlyoutItem modelChoiceRow" Padding="8,6"
+                                              MinHeight="36"
+                                              HorizontalContentAlignment="Stretch"
+                                              HorizontalAlignment="Stretch"
+                                              VerticalContentAlignment="Center"
+                                              IsEnabled="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).Settings.CanChangeModel}"
+                                              Command="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).Settings.ChooseModelCommand}"
+                                              CommandParameter="{Binding}">
+                                        <!-- 统一字阶：模型名 11 归入 12。 -->
+                                        <TextBlock Text="{Binding Label}" FontSize="12" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                      </Button>
+                                      <!-- 纯图形不靠字号撑大小：置顶状态改用 12×12 的 PathIcon，不再用 ★/☆ 字号表达。 -->
+                                      <Button Grid.Column="2" Classes="iconButton" Width="28" Height="28" Margin="0,0,4,0"
+                                              AutomationProperties.Name="置顶模型"
+                                              Command="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).Settings.ToggleModelPinCommand}"
+                                              CommandParameter="{Binding}">
+                                        <Panel>
+                                          <PathIcon Data="{StaticResource Icon.PinFilled}" Width="12" Height="12"
+                                                    Foreground="{DynamicResource AppTextPrimary}" IsVisible="{Binding IsPinned}"/>
+                                          <PathIcon Data="{StaticResource Icon.Pin}" Width="12" Height="12"
+                                                    Foreground="{DynamicResource AppTextPrimary}" IsVisible="{Binding !IsPinned}"/>
+                                        </Panel>
+                                      </Button>
+                                    </Grid>
+                                  </Panel>
                                 </views:ModelChoiceBorder>
                               </DataTemplate>
                             </ItemsControl.ItemTemplate>
