@@ -94,7 +94,7 @@
           </ItemsControl>
 
           <ScrollViewer x:Name="SettingsScroller" Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
-            <StackPanel x:Name="SettingsScrollContent" MaxWidth="1000" Margin="4,4,8,32" Spacing="0" HorizontalAlignment="Stretch">
+            <StackPanel x:Name="SettingsScrollContent" MaxWidth="1000" Margin="8,8,12,32" Spacing="0" HorizontalAlignment="Stretch">
               <StackPanel IsVisible="{Binding !HasSearchResults}" Spacing="8" Margin="12,20">
                 <TextBlock Classes="subtitle" Text="没有匹配的设置"/>
               </StackPanel>
@@ -155,6 +155,7 @@
                       <TextBlock Classes="settingsRowTitle" Text="显示为一级侧栏分类"/>
                     </StackPanel>
                     <ToggleSwitch Grid.Column="2" VerticalAlignment="Center" MinHeight="20"
+                                  OnContent="" OffContent=""
                                   IsChecked="{Binding CurrentCategoryIsPinned}"
                                   Command="{Binding ToggleCurrentPinCommand}"
                                   AutomationProperties.Name="显示为一级侧栏分类"/>

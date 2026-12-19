@@ -38,66 +38,107 @@ internal static class SettingsLayout
     }
 
     /// <summary>
-    /// 可折叠的分组标题：标题 + 右侧计数 + 展开箭头。
-    /// 对应 Windows 设置里长列表分组（如"多显示器"）的收起/展开。
+    /// Windows 11 SettingsExpander 折叠收纳卡：顶部为「浮条」头部（可点展开/收起，带右箭头旋转），
+    /// 展开后子条目平铺于同一张无缝圆角卡内，由 1px 发丝横线分隔（禁止嵌套卡片框，也禁止把分组小标题做成下拉框）。
     /// </summary>
-    public static Control CollapsibleGroupHeader(string text, Control body, int count, bool first = false)
+    public static Border ExpanderCard(string title, string? description, string? summary,
+        Control[] children, string? iconKey = null, bool expanded = false, string? automationId = null)
     {
-        var chevronRotate = new RotateTransform(0);
+        var chevronRotate = new RotateTransform(expanded ? 180 : 0);
         var chevron = new PathIcon
         {
             Width = 12, Height = 12, VerticalAlignment = VerticalAlignment.Center,
             RenderTransformOrigin = new RelativePoint(0.5, 0.5, RelativeUnit.Relative),
             RenderTransform = chevronRotate,
         };
-        TryGeometry("Icon.ChevronUp", chevron);
-        var countText = new TextBlock { Text = $"{count} 项", VerticalAlignment = VerticalAlignment.Center };
-        countText.Classes.Add("meta");
+        TryGeometry("Icon.ChevronDown", chevron);
+        chevron.Classes.Add("meta");
 
-        var content = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), ColumnSpacing = 8 };
-        // 标题在按钮内部：显式清掉 settingsGroupHeader 自带的外部组间隔，
-        // 组间隔只由按钮自身的 Margin 提供，避免 32 + 32 叠加。
-        var title = new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0) };
-        title.Classes.Add("settingsGroupHeader");
-        content.Children.Add(title);
-        Grid.SetColumn(countText, 1); content.Children.Add(countText);
-        Grid.SetColumn(chevron, 2); content.Children.Add(chevron);
-
-        var header = new Button
+        var right = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
+        if (!string.IsNullOrWhiteSpace(summary))
         {
-            Padding = new Thickness(0), Margin = new Thickness(0, first ? 0 : 28, 0, 8), MinHeight = 24,
-            HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            Background = null, BorderThickness = new Thickness(0), Content = content,
-        };
-        header.Classes.Add("settingsGroupToggle");
-        AutomationProperties.SetName(header, "折叠或展开分组 " + text);
-        AutomationProperties.SetAutomationId(header, "settings-collapsible-" + text);
-        AutomationProperties.SetAutomationId(body, "settings-collapsible-body-" + text);
+            var summaryText = new TextBlock { Text = summary, VerticalAlignment = VerticalAlignment.Center };
+            summaryText.Classes.Add("settingsRowDesc");
+            right.Children.Add(summaryText);
+        }
+        right.Children.Add(chevron);
 
-        var expanded = true;
+        var body = new StackPanel { Spacing = 0, IsVisible = expanded };
+        foreach (var child in children)
+        {
+            child.Classes.Add("expanderChild");
+            body.Children.Add(child);
+        }
+
+        var card = new Border();
+        card.Classes.Add("expanderCard");
+
+        var header = Build(title, description, right, iconKey, null);
+        header.Classes.Add("clickable");
+        header.Classes.Add("jumpRow");
+        header.Classes.Add("expanderHeader");
+        if (expanded) header.Classes.Add("expanded");
+        if (header.Child is Grid headerGrid)
+        {
+            header.Child = null;
+            headerGrid.Margin = string.IsNullOrEmpty(description) ? new Thickness(16, 8) : new Thickness(16, 12);
+            var innerStroke = new Border();
+            innerStroke.Classes.Add("jumpHoverInner");
+            var host = new Panel();
+            host.Children.Add(innerStroke);
+            host.Children.Add(headerGrid);
+            header.Child = host;
+        }
+        header.Focusable = true;
+        KeyboardNavigation.SetIsTabStop(header, true);
+        AutomationProperties.SetName(header, "展开或折叠 " + title);
+        if (!string.IsNullOrWhiteSpace(automationId))
+        {
+            AutomationProperties.SetAutomationId(header, automationId);
+            AutomationProperties.SetAutomationId(body, automationId + "-body");
+        }
+
+        var isExpanded = expanded;
         IDisposable? chevronAnim = null;
-        void Apply(bool animate)
+        void Toggle()
         {
-            var targetAngle = expanded ? 0 : 180;
+            isExpanded = !isExpanded;
+            header.Classes.Set("expanded", isExpanded);
+            var targetAngle = isExpanded ? 180 : 0;
             chevronAnim?.Dispose();
             chevronAnim = null;
-            if (!animate || Motion.Reduced)
+            if (Motion.Reduced)
             {
                 chevronRotate.Angle = targetAngle;
-                body.IsVisible = expanded;
+                body.IsVisible = isExpanded;
             }
             else
             {
                 chevronAnim = Motion.AnimateValue(chevronRotate.Angle, targetAngle, Motion.Base,
                     angle => chevronRotate.Angle = angle, frameOwner: TopLevel.GetTopLevel(header),
                     easing: Motion.Decelerate);
-                Motion.SetVisible(body, expanded, offsetY: -6);
+                Motion.SetVisible(body, isExpanded, offsetY: -4);
             }
-            countText.IsVisible = !expanded;
         }
-        header.Click += (_, _) => { expanded = !expanded; Apply(animate: true); };
-        Apply(animate: false);
-        return header;
+        header.KeyDown += (_, e) =>
+        {
+            if (e.Key is not (Key.Enter or Key.Space) || e.Handled) return;
+            Toggle();
+            e.Handled = true;
+        };
+        header.PointerPressed += (_, e) =>
+        {
+            if (!e.GetCurrentPoint(header).Properties.IsLeftButtonPressed) return;
+            Toggle();
+        };
+
+        var stack = new StackPanel { Spacing = 0 };
+        stack.Children.Add(header);
+        stack.Children.Add(body);
+        card.Child = stack;
+        SetSearchTerms(card, string.Join(" ", new[] { title, description, summary }
+            .Where(value => !string.IsNullOrWhiteSpace(value))));
+        return card;
     }
 
     private static void TryGeometry(string key, PathIcon icon)
@@ -153,7 +194,7 @@ internal static class SettingsLayout
         host.Children.Add(state); host.Children.Add(toggle);
 
         var row = Build(title, description, host, iconKey, null);
-        row.Classes.Add("clickable");
+        // 静条：右侧已承载开关控件，整行不悬浮不高亮不变形，仅点击空白区同步切换开关。
         row.PointerPressed += (_, e) =>
         {
             if (!e.GetCurrentPoint(row).Properties.IsLeftButtonPressed) return;
@@ -175,6 +216,10 @@ internal static class SettingsLayout
         AutomationProperties.SetName(row, "打开：" + title);
         return row;
     }
+
+    /// <summary>带行内操作控件的二级跳转行（点击行空白处触发 open，点右侧控件由控件自行处理）。</summary>
+    public static Border JumpRowWithControls(string title, string? description, Control controls, Action open, string? iconKey = null)
+        => Build(title, description, controls, iconKey, open);
 
     private static Border Build(string title, string? description, Control? control, string? iconKey, Action? open)
     {

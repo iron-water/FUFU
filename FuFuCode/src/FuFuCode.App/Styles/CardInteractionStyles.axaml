@@ -1,10 +1,11 @@
 <Styles xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-  <!-- Layer 3 — 卡片容器与双层高亮体系（单一事实源）：
-       所有卡片基础外观、状态色描边与两档悬停高亮均仅在此处定义，禁止在 FuFuCodeTheme / WorkbenchStyles 重复声明。
-       - 1) 二级菜单直接跳转卡（Border.settingsRow.jumpRow / Button.settingsRow）：
-            常态保持 1px 暗色外轮廓 + FluentCardShadow；仅 pointerover 时微放大并显出外轮廓之内的 1px 浅白内描边 + 近扁平浅底。
-       - 2) 立体高亮（非跳转设置卡、toolGroupCard、toolCard、changeCard、下拉框、菜单项、侧栏会话行）：
-            使用 ControlFillColorSecondaryBrush + ControlElevationBorderBrush（3-DIP 顶部亮边渐变）营造微立体感，不缩放。 -->
+  <!-- Layer 3 — 卡片容器与「静条 / 浮条」双轨体系（单一事实源）：
+       - 静条（Border.settingsRow:not(.jumpRow)）：右侧已有独立控件（按钮、开关、下拉、滑块、输入框等），
+            或纯展示信息行；悬停无高亮、无描边变化、无阴影抬升、无位移。
+       - 浮条（Border.settingsRow.jumpRow / Button.settingsRow / SettingsExpander 头部）：
+            点击整条本身完成交互（二级跳转、跨页导航、展开下方收纳条）；常态与静条完全一致，
+            仅 pointerover 时浮起（FluentPillShadow，禁横向 scale 溢出裁剪）并淡入外轮廓内 1px 浅白描边（AppJumpHoverInnerStroke）。
+       - 其余交互卡片（toolGroupCard、toolCard、changeCard）沿用立体描边，不缩放。 -->
 
   <!-- 通用卡片 / 内凹 well / 单闭合边框内填充 -->
   <Style Selector="Border.card">
@@ -58,34 +59,24 @@
   <Style Selector="Border.settingsRow.clickable">
     <Setter Property="Cursor" Value="Hand"/>
   </Style>
-  <Style Selector="Border.settingsRow:not(.jumpRow):pointerover">
-    <Setter Property="Background" Value="{DynamicResource ControlFillColorSecondaryBrush}"/>
-    <Setter Property="BorderBrush" Value="{DynamicResource ControlElevationBorderBrush}"/>
-  </Style>
-  <Style Selector="Border.settingsRow.clickable:not(.jumpRow):pressed">
-    <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
-  </Style>
 
-  <!-- 二级跳转行：外轮廓保持 AppCardStroke + 阴影，内描边 Border.jumpHoverInner 仅悬停淡入。 -->
+  <!-- 浮条：常态与静条完全一致；悬停时阴影浮起 + 淡入 1px 浅白内描边（不做横向 scale 避免边缘裁剪）。 -->
   <Style Selector="Border.settingsRow.jumpRow">
     <Setter Property="Padding" Value="0"/>
-    <Setter Property="RenderTransformOrigin" Value="50%,50%"/>
     <Setter Property="Transitions">
       <Transitions>
         <BrushTransition Property="Background" Duration="0:0:0.083" Easing="LinearEasing"/>
-        <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.083" Easing="0,0,0,1"/>
       </Transitions>
     </Setter>
   </Style>
-  <Style Selector="Border.settingsRow.jumpRow:pointerover,
-                   Border.settingsRow.jumpRow.pointerHover">
+  <Style Selector="Border.settingsRow.jumpRow:pointerover">
     <Setter Property="Background" Value="{DynamicResource AppListHover}"/>
     <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
-    <Setter Property="RenderTransform" Value="scale(1.006)"/>
+    <Setter Property="BoxShadow" Value="{DynamicResource FluentPillShadow}"/>
   </Style>
   <Style Selector="Border.settingsRow.jumpRow:pressed">
     <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
-    <Setter Property="RenderTransform" Value="scale(0.998)"/>
+    <Setter Property="BoxShadow" Value="{DynamicResource FluentCardShadow}"/>
   </Style>
   <Style Selector="Border.jumpHoverInner">
     <Setter Property="BorderBrush" Value="{DynamicResource AppJumpHoverInnerStroke}"/>
@@ -99,12 +90,11 @@
       </Transitions>
     </Setter>
   </Style>
-  <Style Selector="Border.settingsRow.jumpRow:pointerover Border.jumpHoverInner,
-                   Border.settingsRow.jumpRow.pointerHover Border.jumpHoverInner">
+  <Style Selector="Border.settingsRow.jumpRow:pointerover Border.jumpHoverInner">
     <Setter Property="Opacity" Value="1"/>
   </Style>
 
-  <!-- Button 版二级跳转卡（其他 / 相关设置）：同款外轮廓阴影 + 悬停内白描边与微放大。 -->
+  <!-- Button 版浮条（其他 / 相关设置）：同款浮起阴影 + 悬停内白描边，不缩放。 -->
   <Style Selector="Button.settingsRow">
     <Setter Property="Background" Value="{DynamicResource AppCardBackground}"/>
     <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
@@ -117,11 +107,9 @@
     <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
     <Setter Property="VerticalContentAlignment" Value="Center"/>
     <Setter Property="Cursor" Value="Hand"/>
-    <Setter Property="RenderTransformOrigin" Value="50%,50%"/>
     <Setter Property="Transitions">
       <Transitions>
         <BrushTransition Property="Background" Duration="0:0:0.083" Easing="LinearEasing"/>
-        <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.083" Easing="0,0,0,1"/>
       </Transitions>
     </Setter>
     <Setter Property="Template">
@@ -151,14 +139,56 @@
   <Style Selector="Button.settingsRow:pointerover">
     <Setter Property="Background" Value="{DynamicResource AppListHover}"/>
     <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
-    <Setter Property="RenderTransform" Value="scale(1.006)"/>
+  </Style>
+  <Style Selector="Button.settingsRow:pointerover /template/ Border#JumpOuter">
+    <Setter Property="BoxShadow" Value="{DynamicResource FluentPillShadow}"/>
   </Style>
   <Style Selector="Button.settingsRow:pointerover /template/ Border#JumpHoverInner">
     <Setter Property="Opacity" Value="1"/>
   </Style>
   <Style Selector="Button.settingsRow:pressed">
     <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
-    <Setter Property="RenderTransform" Value="scale(0.998)"/>
+  </Style>
+  <Style Selector="Button.settingsRow:pressed /template/ Border#JumpOuter">
+    <Setter Property="BoxShadow" Value="{DynamicResource FluentCardShadow}"/>
+  </Style>
+
+  <!-- WinUI 3 SettingsExpander 无缝折叠收纳卡：头部沿用完全一致的浮条视觉/阴影/内白描边，
+       展开子行平铺于同一张卡内以 1px 发丝线分隔，禁止框里套框。 -->
+  <Style Selector="Border.expanderCard">
+    <Setter Property="Background" Value="{DynamicResource AppCardBackground}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
+    <Setter Property="BoxShadow" Value="{DynamicResource FluentCardShadow}"/>
+  </Style>
+  <Style Selector="Border.settingsRow.jumpRow.expanderHeader">
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BoxShadow" Value="0 0 0 0 #00000000"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
+  </Style>
+  <Style Selector="Border.settingsRow.jumpRow.expanderHeader:pointerover">
+    <Setter Property="Background" Value="{DynamicResource AppListHover}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
+    <Setter Property="BoxShadow" Value="{DynamicResource FluentPillShadow}"/>
+  </Style>
+  <Style Selector="Border.settingsRow.jumpRow.expanderHeader:pressed">
+    <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
+    <Setter Property="BoxShadow" Value="{DynamicResource FluentCardShadow}"/>
+  </Style>
+  <Style Selector="Border.settingsRow.jumpRow.expanderHeader.expanded">
+    <Setter Property="CornerRadius" Value="4,4,0,0"/>
+  </Style>
+  <Style Selector="Border.settingsRow.jumpRow.expanderHeader.expanded Border.jumpHoverInner">
+    <Setter Property="CornerRadius" Value="4,4,0,0"/>
+  </Style>
+  <Style Selector="Border.settingsRow.expanderChild">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppDividerSubtle}"/>
+    <Setter Property="BorderThickness" Value="0,1,0,0"/>
+    <Setter Property="CornerRadius" Value="0"/>
+    <Setter Property="BoxShadow" Value="0 0 0 0 #00000000"/>
   </Style>
 
   <!-- 工具组卡 / 工具卡 / 回合变更卡（立体高亮体系，不缩放） -->

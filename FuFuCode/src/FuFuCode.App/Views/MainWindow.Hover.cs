@@ -14,7 +14,7 @@ public partial class MainWindow
 
     private static readonly string[] RowClasses =
     [
-        "settingsRow", "changeFileRow", "modelChoiceRow", "toolCard",
+        "changeFileRow", "modelChoiceRow", "toolCard",
     ];
 
     private void InitializeRowHover()

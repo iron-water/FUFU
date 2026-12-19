@@ -143,24 +143,45 @@ internal sealed class CustomizationModule(IMainWindowShell shell)
             if (palette.TryGetResource(key, _shell.Window.ActualThemeVariant, out var color)) _shell.Window.Resources[key] = color;
         Color AccentColor(string key) => _shell.Window.Resources[key] is Color color ? color : accent;
         var darkTheme = _shell.Window.ActualThemeVariant == ThemeVariant.Dark;
-        // 交互线和主色填充使用原始主题色，深色模式也不混白变成另一种颜色。
+        // 主题色色阶统一单源：常态保持鲜亮主题色，悬停与按压逐级变暗，绝不混白变淡或遗留旧 OS 系统色引用。
         var fill = accent;
-        var textFill = AccentColor(darkTheme ? "SystemAccentColorLight3" : "SystemAccentColorDark2");
-        // 深色主题下强调色文字（链接、选中项）实际观感偏暗；向白色提亮一档，保持可读性。
-        if (darkTheme) textFill = Blend(textFill, Colors.White, 0.18);
-        var contrast = (fill.R * .2126 + fill.G * .7152 + fill.B * .0722) > 155 ? Colors.Black : Colors.White;
+        var fillHover = Blend(fill, Colors.Black, 0.14);
+        var fillPressed = Blend(fill, Colors.Black, 0.26);
+        var fillDisabled = darkTheme ? Color.FromArgb(0x28, 255, 255, 255) : Color.FromArgb(0x37, 0, 0, 0);
+        var luminance = fill.R * .2126 + fill.G * .7152 + fill.B * .0722;
+        var textFill = darkTheme
+            ? (luminance > 110 ? fill : AccentColor("SystemAccentColorLight2"))
+            : AccentColor("SystemAccentColorDark2");
+        var textHover = Blend(textFill, Colors.Black, 0.15);
+        var textPressed = Blend(textFill, Colors.Black, 0.28);
+        var contrast = luminance > 155 ? Colors.Black : Colors.White;
+        var contrastPressed = Color.FromArgb(0xB3, contrast.R, contrast.G, contrast.B);
+        var contrastDisabled = darkTheme ? Color.FromArgb(0x87, 255, 255, 255) : Color.FromArgb(0x87, 0, 0, 0);
 
         static Color Blend(Color from, Color to, double amount) => Color.FromArgb(255,
             (byte)(from.R + (to.R - from.R) * amount),
             (byte)(from.G + (to.G - from.G) * amount),
             (byte)(from.B + (to.B - from.B) * amount));
-        foreach (var key in new[] { "AccentFillColorDefaultBrush", "SystemControlBackgroundAccentBrush", "SystemControlForegroundAccentBrush", "SystemControlHighlightAccentBrush", "SystemControlHighlightAltAccentBrush", "AccentButtonBackground" })
+        // 同步覆盖 FluentTokens 中的 StaticResource 别名，杜绝悬停/按压回退到旧的 OS 系统主题色（如绿色）。
+        foreach (var key in new[] { "AccentFillColorDefaultBrush", "SystemControlBackgroundAccentBrush", "SystemControlForegroundAccentBrush", "SystemControlHighlightAccentBrush", "SystemControlHighlightAltAccentBrush", "AccentButtonBackground", "AccentFillColorSelectedTextBackgroundBrush", "AppAccent" })
             _shell.Window.Resources[key] = new SolidColorBrush(fill);
-        _shell.Window.Resources["AccentTextFillColorPrimaryBrush"] = new SolidColorBrush(textFill);
-        _shell.Window.Resources["AccentFillColorSecondaryBrush"] = new SolidColorBrush(AccentColor(darkTheme ? "SystemAccentColorLight1" : "SystemAccentColorDark1"));
-        _shell.Window.Resources["AccentFillColorTertiaryBrush"] = new SolidColorBrush(darkTheme ? accent : AccentColor("SystemAccentColorDark2"));
-        _shell.Window.Resources["AccentButtonForeground"] = new SolidColorBrush(contrast);
-        // 2026-12-19：主题色仅用于确认/发送等主操作实心按钮及勾选/开关/小指示条；
+        foreach (var key in new[] { "AccentFillColorSecondaryBrush", "AccentButtonBackgroundPointerOver" })
+            _shell.Window.Resources[key] = new SolidColorBrush(fillHover);
+        foreach (var key in new[] { "AccentFillColorTertiaryBrush", "AccentButtonBackgroundPressed" })
+            _shell.Window.Resources[key] = new SolidColorBrush(fillPressed);
+        foreach (var key in new[] { "AccentFillColorDisabledBrush", "AccentButtonBackgroundDisabled" })
+            _shell.Window.Resources[key] = new SolidColorBrush(fillDisabled);
+        foreach (var key in new[] { "TextOnAccentFillColorPrimaryBrush", "AccentButtonForeground", "AccentButtonForegroundPointerOver", "AppAccentForeground" })
+            _shell.Window.Resources[key] = new SolidColorBrush(contrast);
+        foreach (var key in new[] { "TextOnAccentFillColorSecondaryBrush", "AccentButtonForegroundPressed" })
+            _shell.Window.Resources[key] = new SolidColorBrush(contrastPressed);
+        foreach (var key in new[] { "TextOnAccentFillColorDisabledBrush", "AccentButtonForegroundDisabled" })
+            _shell.Window.Resources[key] = new SolidColorBrush(contrastDisabled);
+        foreach (var key in new[] { "AccentTextFillColorPrimaryBrush", "AppAccentText", "HyperlinkForegroundBrush", "AppNavAccentBrush" })
+            _shell.Window.Resources[key] = new SolidColorBrush(textFill);
+        _shell.Window.Resources["AccentTextFillColorSecondaryBrush"] = new SolidColorBrush(textHover);
+        _shell.Window.Resources["AccentTextFillColorTertiaryBrush"] = new SolidColorBrush(textPressed);
+        // 2026-12-19：主题色仅用于确认/发送等主操作实心按钮、纯文字链接及勾选/开关/滑块/小指示条；
         // 气泡、聚焦外框、diff 新增绿与卡片边框均回到中性或各自语义色。
         _shell.Window.Resources["AppUserBubble"] = new SolidColorBrush(darkTheme ? Color.FromArgb(0x14, 255, 255, 255) : Color.FromArgb(0x0D, 0, 0, 0));
         _shell.Window.Resources["SystemControlRevealFocusVisualBrush"] = new SolidColorBrush(darkTheme ? Colors.White : Colors.Black);
@@ -176,10 +197,7 @@ internal sealed class CustomizationModule(IMainWindowShell shell)
         _shell.Window.Resources["TextControlBorderBrushFocused"] = new SolidColorBrush(darkTheme ? Color.FromArgb(0x18, 255, 255, 255) : Color.FromArgb(0x29, 0, 0, 0));
         _shell.Window.Resources["TabItemHeaderSelectedPipeFill"] = new SolidColorBrush(darkTheme ? Colors.White : Colors.Black);
         _shell.Window.Resources["SystemAccentColor"] = accent;
-        _shell.Window.Resources["AppAccent"] = new SolidColorBrush(fill);
-        _shell.Window.Resources["AppAccentText"] = new SolidColorBrush(textFill);
-        _shell.Window.Resources["AppAccentForeground"] = new SolidColorBrush(contrast);
-        _shell.Window.Resources["AppAccentSubtle"] = new SolidColorBrush(Color.FromArgb(30, accent.R, accent.G, accent.B));
+        _shell.Window.Resources["AppAccentSubtle"] = new SolidColorBrush(Color.FromArgb(30, fill.R, fill.G, fill.B));
         _shell.Window.Resources["AppAccentBorder"] = new SolidColorBrush(darkTheme ? Color.FromArgb(0x26, 255, 255, 255) : Color.FromArgb(0x24, 0, 0, 0));
         _shell.Window.Resources["UiUserName"] = settings.UserName; _shell.Window.Resources["UiAssistantName"] = settings.AssistantName;
         _shell.Window.Resources["UiShowUserNames"] = settings.ShowUserNames; _shell.Window.Resources["UiShowAssistantNames"] = settings.ShowAssistantNames;

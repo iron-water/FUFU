@@ -33,7 +33,6 @@ internal static class SettingsLockControl
             VerticalAlignment = VerticalAlignment.Center,
             IsEnabled = locks is not null && entry.Lockable,
         };
-        button.Classes.Add("subtle");
         if (!string.IsNullOrWhiteSpace(automationId))
             AutomationProperties.SetAutomationId(button, automationId);
 
@@ -281,7 +280,7 @@ internal static class SettingsLockControl
                 Minimum = (decimal)schemaMin,
                 Maximum = (decimal)schemaMax,
                 Value = (decimal)Math.Clamp(curMin, schemaMin, schemaMax),
-                Width = 110,
+                Width = 128,
                 FormatString = kind == "integer" ? "0" : "0.##",
             };
             var maxBox = new NumericUpDown
@@ -289,7 +288,7 @@ internal static class SettingsLockControl
                 Minimum = (decimal)schemaMin,
                 Maximum = (decimal)schemaMax,
                 Value = (decimal)Math.Clamp(curMax, schemaMin, schemaMax),
-                Width = 110,
+                Width = 128,
                 FormatString = kind == "integer" ? "0" : "0.##",
             };
             panel.Children.Add(new StackPanel

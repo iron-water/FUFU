@@ -82,20 +82,22 @@ internal static class FocusVisualSupport
         if (layer is null) return;
 
         var state = Underlines.GetOrCreateValue(textBox);
+        var r = textBox.CornerRadius;
         if (state.Bar is not null && ReferenceEquals(state.Layer, layer))
         {
-            state.Bar.CornerRadius = textBox.CornerRadius;
+            state.Bar.CornerRadius = new CornerRadius(0, 0, r.BottomRight, r.BottomLeft);
             return;
         }
 
         DetachUnderline(textBox);
         var bar = new Border
         {
-            BorderThickness = new Thickness(0, 0, 0, 2),
-            CornerRadius = textBox.CornerRadius,
+            Height = 2,
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Bottom,
+            CornerRadius = new CornerRadius(0, 0, r.BottomRight, r.BottomLeft),
             IsHitTestVisible = false,
         };
-        bar.Bind(Border.BorderBrushProperty, new DynamicResourceExtension("AccentFillColorDefaultBrush"));
+        bar.Bind(Border.BackgroundProperty, new DynamicResourceExtension("AccentFillColorDefaultBrush"));
 
         AdornerLayer.SetAdornedElement(bar, textBox);
         AdornerLayer.SetIsClipEnabled(bar, true);

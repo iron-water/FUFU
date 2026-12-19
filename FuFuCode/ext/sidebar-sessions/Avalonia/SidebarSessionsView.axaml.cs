@@ -367,7 +367,11 @@ public partial class SidebarSessionsView : UserControl
         void AddItem(string header, bool isEnabled, bool isDestructive, Action onClick)
         {
             var item = new MenuItem { Header = header, IsEnabled = isEnabled };
-            if (isDestructive) item[!MenuItem.ForegroundProperty] = new DynamicResourceExtension("AppCriticalForeground");
+            if (isDestructive)
+            {
+                item.Classes.Add("destructive");
+                item[!MenuItem.ForegroundProperty] = new DynamicResourceExtension("AppCriticalForeground");
+            }
             item.Click += (_, _) => onClick();
             menu.Items.Add(item);
         }

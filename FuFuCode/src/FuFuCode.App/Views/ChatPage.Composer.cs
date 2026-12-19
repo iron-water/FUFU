@@ -205,6 +205,7 @@ public partial class ChatPage
             foreach (var file in vm.Input.Attachments)
             {
                 var remove = new MenuItem { Header = "移除 " + file.Name };
+            remove.Classes.Add("destructive");
                 remove.Click += (_, _) => vm.Input.RemoveAttachmentCommand.Execute(file);
                 menu.Items.Add(remove);
             }

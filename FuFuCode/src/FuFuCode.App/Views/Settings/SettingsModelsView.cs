@@ -398,15 +398,12 @@ public sealed class SettingsModelsView : UserControl
         section.Children.Add(SettingsLayout.GroupHeader("模型"));
 
         var refresh = new Button { Content = "刷新" };
-        refresh.Classes.Add("subtle");
         refresh.Bind(Button.CommandProperty, new Binding("LoadEndpointModelsCommand"));
         refresh.Bind(IsEnabledProperty, new Binding("!IsLoadingEndpointModels"));
         var selectAll = new Button { Content = "全选" };
-        selectAll.Classes.Add("subtle");
         selectAll.Bind(Button.CommandProperty, new Binding("SelectAllEndpointModelsCommand"));
         selectAll.Bind(IsEnabledProperty, new Binding("HasAvailableEndpointModels"));
         var clearAll = new Button { Content = "全不选" };
-        clearAll.Classes.Add("subtle");
         clearAll.Bind(Button.CommandProperty, new Binding("ClearEndpointModelsCommand"));
         clearAll.Bind(IsEnabledProperty, new Binding("HasAvailableEndpointModels"));
         var selectedCount = MetaText("EndpointSelectedCountText");
@@ -435,10 +432,8 @@ public sealed class SettingsModelsView : UserControl
             return box;
         });
         var scroll = new ScrollViewer { Content = options };
-        var well = new Border { Child = scroll, BorderThickness = new Thickness(1), MaxHeight = 320 };
-        well.Classes.Add("innerWell");
+        var well = new Border { Child = scroll, BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(0, 8, 0, 0), MaxHeight = 320, Background = Brushes.Transparent };
         well.Bind(Border.BorderBrushProperty, new DynamicResourceExtension("AppDividerSubtle"));
-        well.Bind(Border.CornerRadiusProperty, new DynamicResourceExtension("ControlCornerRadius"));
         well.Bind(IsVisibleProperty, new Binding("HasAvailableEndpointModels"));
 
         var modelId = new TextBox { PlaceholderText = "provider/model" };
@@ -465,7 +460,6 @@ public sealed class SettingsModelsView : UserControl
         save.Classes.Add("accent");
         save.Click += OnSaveEndpointClick;
         var back = new Button { Content = "返回" };
-        back.Classes.Add("subtle");
         back.Bind(Button.CommandProperty, new Binding("CancelEditProviderCommand"));
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(2, 10, 0, 0) };
         actions.Children.Add(save);
@@ -502,7 +496,6 @@ public sealed class SettingsModelsView : UserControl
     private static StackPanel BackActions()
     {
         var back = new Button { Content = "返回" };
-        back.Classes.Add("subtle");
         back.Bind(Button.CommandProperty, new Binding("CancelEditProviderCommand"));
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(2, 10, 0, 0) };
         row.Children.Add(back);

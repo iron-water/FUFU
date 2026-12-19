@@ -50,8 +50,13 @@
             <SolidColorBrush x:Key="ControlFillColorTertiaryBrush"   Color="#4DF9F9F9"/>
             <SolidColorBrush x:Key="ControlFillColorDisabledBrush"   Color="#4DF9F9F9"/>
             <SolidColorBrush x:Key="ControlFillColorInputActiveBrush" Color="#FFFFFFFF"/>
+            <SolidColorBrush x:Key="ControlSolidFillColorDefaultBrush" Color="#FFFFFFFF"/>
+            <SolidColorBrush x:Key="ControlStrongFillColorDefaultBrush" Color="#72000000"/>
+            <SolidColorBrush x:Key="ControlStrongFillColorDisabledBrush" Color="#51000000"/>
             <SolidColorBrush x:Key="ControlStrokeColorDefaultBrush"   Color="#0F000000"/>
             <SolidColorBrush x:Key="ControlStrokeColorSecondaryBrush" Color="#29000000"/>
+            <SolidColorBrush x:Key="ControlStrongStrokeColorDefaultBrush" Color="#9C000000"/>
+            <SolidColorBrush x:Key="ControlStrongStrokeColorDisabledBrush" Color="#37000000"/>
             <!-- 三档底色规范：输入框/滚动条/菜单等 Fluent 默认面统一归到语义底色，
                  避免出现规范外的近黑（如 #111111）。 -->
             <StaticResource x:Key="TextControlBackground"            ResourceKey="SolidBackgroundFillColorTertiaryBrush"/>
@@ -133,15 +138,15 @@
             <BoxShadows x:Key="FluentCardShadow">0 0 2 0 #1F000000, 0 1 2 0 #24000000</BoxShadows>
         </ResourceDictionary>
         <ResourceDictionary x:Key="Dark">
-            <!-- Accent fills (lighter accents on dark bg) -->
-            <SolidColorBrush x:Key="AccentFillColorDefaultBrush"   Color="{DynamicResource SystemAccentColorLight2}"/>
-            <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="{DynamicResource SystemAccentColorLight1}"/>
-            <SolidColorBrush x:Key="AccentFillColorTertiaryBrush"  Color="{DynamicResource SystemAccentColor}"/>
+            <!-- Accent fills (dark mode: bright theme color -> darker on hover/pressed) -->
+            <SolidColorBrush x:Key="AccentFillColorDefaultBrush"   Color="{DynamicResource SystemAccentColor}"/>
+            <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="{DynamicResource SystemAccentColorDark1}"/>
+            <SolidColorBrush x:Key="AccentFillColorTertiaryBrush"  Color="{DynamicResource SystemAccentColorDark2}"/>
             <SolidColorBrush x:Key="AccentFillColorDisabledBrush"  Color="#28FFFFFF"/>
             <SolidColorBrush x:Key="AccentFillColorSelectedTextBackgroundBrush" Color="{DynamicResource SystemAccentColor}"/>
-            <SolidColorBrush x:Key="AccentTextFillColorPrimaryBrush"   Color="{DynamicResource SystemAccentColorLight3}"/>
-            <SolidColorBrush x:Key="AccentTextFillColorSecondaryBrush" Color="{DynamicResource SystemAccentColorLight3}"/>
-            <SolidColorBrush x:Key="AccentTextFillColorTertiaryBrush"  Color="{DynamicResource SystemAccentColorLight2}"/>
+            <SolidColorBrush x:Key="AccentTextFillColorPrimaryBrush"   Color="{DynamicResource SystemAccentColorLight2}"/>
+            <SolidColorBrush x:Key="AccentTextFillColorSecondaryBrush" Color="{DynamicResource SystemAccentColorLight1}"/>
+            <SolidColorBrush x:Key="AccentTextFillColorTertiaryBrush"  Color="{DynamicResource SystemAccentColor}"/>
             <SolidColorBrush x:Key="AccentTextFillColorDisabledBrush"  Color="#5CFFFFFF"/>
             <SolidColorBrush x:Key="SystemControlBackgroundAccentBrush"  Color="{DynamicResource SystemAccentColorLight2}"/>
             <SolidColorBrush x:Key="SystemControlForegroundAccentBrush"  Color="{DynamicResource SystemAccentColorLight2}"/>
@@ -174,8 +179,13 @@
             <SolidColorBrush x:Key="ControlFillColorTertiaryBrush"   Color="#08FFFFFF"/>
             <SolidColorBrush x:Key="ControlFillColorDisabledBrush"   Color="#0BFFFFFF"/>
             <SolidColorBrush x:Key="ControlFillColorInputActiveBrush" Color="#B31E1E1E"/>
+            <SolidColorBrush x:Key="ControlSolidFillColorDefaultBrush" Color="#FF454545"/>
+            <SolidColorBrush x:Key="ControlStrongFillColorDefaultBrush" Color="#8BFFFFFF"/>
+            <SolidColorBrush x:Key="ControlStrongFillColorDisabledBrush" Color="#3FFFFFFF"/>
             <SolidColorBrush x:Key="ControlStrokeColorDefaultBrush"   Color="#12FFFFFF"/>
             <SolidColorBrush x:Key="ControlStrokeColorSecondaryBrush" Color="#18FFFFFF"/>
+            <SolidColorBrush x:Key="ControlStrongStrokeColorDefaultBrush" Color="#9AFFFFFF"/>
+            <SolidColorBrush x:Key="ControlStrongStrokeColorDisabledBrush" Color="#28FFFFFF"/>
             <StaticResource x:Key="TextControlBackground"            ResourceKey="ControlFillColorDefaultBrush"/>
             <StaticResource x:Key="TextControlBackgroundPointerOver" ResourceKey="ControlFillColorSecondaryBrush"/>
             <StaticResource x:Key="TextControlBackgroundFocused"     ResourceKey="ControlFillColorInputActiveBrush"/>

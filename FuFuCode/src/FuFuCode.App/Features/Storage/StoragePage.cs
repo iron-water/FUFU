@@ -65,7 +65,7 @@ public sealed class StoragePage : UserControl
             Minimum = StorageRetentionPolicy.MinLogRetentionDays,
             Maximum = StorageRetentionPolicy.MaxLogRetentionDays,
             FormatString = "0",
-            Width = 104,
+            Width = 128,
             VerticalAlignment = VerticalAlignment.Center,
         };
         retention.Bind(NumericUpDown.ValueProperty,

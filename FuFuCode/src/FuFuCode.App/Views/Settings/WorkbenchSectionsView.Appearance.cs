@@ -93,11 +93,18 @@ public sealed partial class WorkbenchSectionsView
             () => PageRequested?.Invoke("appearance.arrange.aux"), "AppsList");
         rows.Children.Add(SettingsLayout.Group(auxEntry));
 
-        var entryRows = vm.Actions.Select(action => PlacementRow(vm, action)).Cast<Control>().ToArray();
-        var entryBody = SettingsLayout.Group(entryRows);
-        rows.Children.Add(SettingsLayout.CollapsibleGroupHeader("入口位置", entryBody, entryRows.Length, _firstGroup));
-        _firstGroup = false;
-        rows.Children.Add(entryBody);
+        rows.Children.Add(SettingsLayout.GroupHeader("入口位置"));
+        var entryCards = vm.Actions
+            .GroupBy(action => action.Group)
+            .OrderBy(group => group.Key, StringComparer.CurrentCulture)
+            .Select(group =>
+            {
+                var groupRows = group.Select(action => PlacementRow(vm, action)).ToArray();
+                return (Control)SettingsLayout.ExpanderCard(group.Key, null, $"{groupRows.Length} 项",
+                    groupRows, iconKey: "AppsList", expanded: false, automationId: "settings-expander-entry-" + group.Key);
+            })
+            .ToArray();
+        rows.Children.Add(SettingsLayout.Group(entryCards));
     }
 
     private void RenderAuxiliary(WorkbenchCustomizationViewModel vm, StackPanel rows)
@@ -161,8 +168,8 @@ public sealed partial class WorkbenchSectionsView
     {
         var positions = Enum.GetValues<UiActionPosition>();
         var titles = positions.Select(WorkbenchActionDefaults.PositionTitle).ToArray();
-        var selector = new ComboBox { ItemsSource = titles, MinWidth = 125, MaxWidth = 180, VerticalAlignment = VerticalAlignment.Center };
-        var order = new NumericUpDown { Minimum = -1000, Maximum = 1000, Width = 80, FormatString = "0", VerticalAlignment = VerticalAlignment.Center };
+        var selector = new ComboBox { ItemsSource = titles, MinWidth = 160, MaxWidth = 220, VerticalAlignment = VerticalAlignment.Center };
+        var order = new NumericUpDown { Minimum = -1000, Maximum = 1000, Width = 128, MinWidth = 128, FormatString = "0", VerticalAlignment = VerticalAlignment.Center };
         var applying = false;
         void Apply()
         {

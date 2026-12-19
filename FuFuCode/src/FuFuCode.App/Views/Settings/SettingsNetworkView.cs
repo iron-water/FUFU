@@ -67,11 +67,9 @@ public sealed class SettingsNetworkView : UserControl
             if (!_syncing && _model is not null) _model.ProxyInput = _proxyInput.Text;
         };
         var saveProxy = new Button { Content = "保存", VerticalAlignment = VerticalAlignment.Center };
-        saveProxy.Classes.Add("subtle");
         AutomationProperties.SetAutomationId(saveProxy, "network-proxy-save");
         saveProxy.Click += (_, _) => { if (!_syncing) _model?.SaveProxyCommand.Execute(null); };
         var clearProxy = new Button { Content = "清除", VerticalAlignment = VerticalAlignment.Center };
-        clearProxy.Classes.Add("subtle");
         AutomationProperties.SetAutomationId(clearProxy, "network-proxy-clear");
         clearProxy.Click += (_, _) => { if (!_syncing) _model?.ClearProxyCommand.Execute(null); };
         var proxyControls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
@@ -84,11 +82,9 @@ public sealed class SettingsNetworkView : UserControl
 
         // ── 自定义端点行 ──
         _removeEndpoint = new Button { Content = "移除端点", VerticalAlignment = VerticalAlignment.Center };
-        _removeEndpoint.Classes.Add("subtle");
         AutomationProperties.SetAutomationId(_removeEndpoint, "network-endpoint-remove");
         _removeEndpoint.Click += (_, _) => { if (!_syncing) _model?.RemoveEndpointCommand.Execute(null); };
         var openEndpoint = new Button { Content = "配置…", VerticalAlignment = VerticalAlignment.Center };
-        openEndpoint.Classes.Add("subtle");
         AutomationProperties.SetAutomationId(openEndpoint, "network-endpoint-configure");
         openEndpoint.Click += (_, _) => { if (!_syncing) _model?.OpenEndpointProvidersCommand.Execute(null); };
         var endpointControls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };

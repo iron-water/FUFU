@@ -35,7 +35,6 @@ public sealed class SettingsAboutView : UserControl
         noticeText.Classes.Add("caption");
         noticeText.Bind(TextBlock.TextProperty, new Binding("UpdateInterruptedNotice"));
         var dismiss = new Button { Content = "知道了", VerticalAlignment = VerticalAlignment.Center };
-        dismiss.Classes.Add("subtle");
         dismiss.Bind(Button.CommandProperty, new Binding("DismissInterruptedNoticeCommand"));
         var noticeGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 10 };
         noticeGrid.Children.Add(warnIcon);
@@ -126,7 +125,6 @@ public sealed class SettingsAboutView : UserControl
         workspace.Classes.Add("meta");
         workspace.Bind(TextBlock.TextProperty, new Binding("WorkspaceStatus"));
         var workspaceSettings = new Button { Content = "设置", VerticalAlignment = VerticalAlignment.Center };
-        workspaceSettings.Classes.Add("subtle");
         workspaceSettings.Click += OnWorkspaceSettingsClick;
         paths.Children.Add(PathRow("工作区", workspace, workspaceSettings));
 
@@ -164,7 +162,6 @@ public sealed class SettingsAboutView : UserControl
     private static Button FolderButton(string property)
     {
         var button = new Button { Content = "打开", VerticalAlignment = VerticalAlignment.Center };
-        button.Classes.Add("subtle");
         button.Bind(Button.CommandProperty, new Binding("OpenFolderCommand"));
         button.Bind(Button.CommandParameterProperty, new Binding(property));
         button.Bind(IsEnabledProperty, new Binding("CanOpenFolders"));
@@ -176,12 +173,10 @@ public sealed class SettingsAboutView : UserControl
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
 
         var copy = new Button();
-        copy.Classes.Add("subtle");
         copy.Bind(Button.CommandProperty, new Binding("CopyDiagnosticsCommand"));
         copy.Content = IconLabel("Icon.Copy", "复制诊断摘要");
 
         var export = new Button();
-        export.Classes.Add("subtle");
         export.Click += OnExportDiagnosticsClick;
         export.Content = IconLabel("Icon.Share", "导出完整诊断包");
 
@@ -256,16 +251,13 @@ public sealed class SettingsAboutView : UserControl
         manifestCard.Classes.Add("subtle");
 
         var download = new Button { Content = "下载更新" };
-        download.Classes.Add("subtle");
         download.Bind(Button.CommandProperty, new Binding("DownloadUpdateCommand"));
         download.Bind(IsVisibleProperty, new Binding("!IsDownloadingUpdate"));
         download.Bind(IsEnabledProperty, new Binding("!CanApplyUpdate"));
         var cancel = new Button { Content = "取消下载" };
-        cancel.Classes.Add("subtle");
         cancel.Bind(Button.CommandProperty, new Binding("CancelDownloadCommand"));
         cancel.Bind(IsVisibleProperty, new Binding("IsDownloadingUpdate"));
         var apply = new Button { Content = "立即安装并重启" };
-        apply.Classes.Add("subtle");
         apply.Bind(Button.CommandProperty, new Binding("ApplyUpdateCommand"));
         apply.Bind(IsVisibleProperty, new Binding("CanApplyUpdate"));
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };

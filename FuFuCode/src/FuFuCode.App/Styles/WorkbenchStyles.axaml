@@ -27,46 +27,7 @@
     <Setter Property="BorderThickness" Value="0,1,0,0"/>
   </Style>
 
-  <!-- 设置行卡/跳转卡定义已统一收口至 Styles/CardInteractionStyles.axaml（唯一真源）。 -->
-  <!-- 设置行内输入框/下拉保留 Fluent 外描边（用户 2026-12-19 明确要求恢复组件外框）。 -->
-  <Style Selector="Border.settingsRow TextBox">
-    <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
-    <Setter Property="BorderBrush" Value="{DynamicResource ControlStrokeColorDefaultBrush}"/>
-    <Setter Property="BorderThickness" Value="1"/>
-  </Style>
-  <Style Selector="Border.settingsRow TextBox:focus /template/ Border#PART_BorderElement">
-    <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
-    <Setter Property="BorderBrush" Value="{DynamicResource ControlStrokeColorSecondaryBrush}"/>
-    <Setter Property="BorderThickness" Value="1"/>
-  </Style>
-  <Style Selector="Border.settingsRow TextBox:pointerover /template/ Border#PART_BorderElement">
-    <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
-    <Setter Property="BorderBrush" Value="{DynamicResource ControlStrokeColorSecondaryBrush}"/>
-    <Setter Property="BorderThickness" Value="1"/>
-  </Style>
-  <Style Selector="Border.settingsRow ComboBox">
-    <Setter Property="Background" Value="{DynamicResource ControlFillColorDefaultBrush}"/>
-    <Setter Property="BorderBrush" Value="{DynamicResource ControlElevationBorderBrush}"/>
-    <Setter Property="BorderThickness" Value="1"/>
-    <Setter Property="MinHeight" Value="{DynamicResource AppSizeMedium}"/>
-    <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
-    <Setter Property="Padding" Value="10,4,28,4"/>
-    <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
-  </Style>
-  <Style Selector="Border.settingsRow ComboBox:pointerover /template/ Border#Background">
-    <Setter Property="Background" Value="{DynamicResource ControlFillColorSecondaryBrush}"/>
-    <Setter Property="BorderBrush" Value="{DynamicResource ControlElevationBorderBrush}"/>
-  </Style>
-  <Style Selector="Border.settingsRow ComboBox:pressed /template/ Border#Background">
-    <Setter Property="Background" Value="{DynamicResource ControlFillColorTertiaryBrush}"/>
-    <Setter Property="BorderBrush" Value="{DynamicResource ControlElevationBorderBrush}"/>
-  </Style>
-  <Style Selector="Border.settingsRow ComboBox:focus /template/ Border#Background,
-                   Border.settingsRow ComboBox:focus-visible /template/ Border#Background,
-                   Border.settingsRow ComboBox:dropdownopen /template/ Border#Background">
-    <Setter Property="Background" Value="{DynamicResource ControlFillColorDefaultBrush}"/>
-    <Setter Property="BorderBrush" Value="{DynamicResource ControlElevationBorderBrush}"/>
-  </Style>
+  <!-- 设置行卡/跳转卡定义在 Styles/CardInteractionStyles.axaml；基础 TextBox/ComboBox/NumericUpDown 外描边在 Styles/ControlStyles.axaml。 -->
   <Style Selector="Button.fontPickerButton">
     <Setter Property="Background" Value="{DynamicResource ControlFillColorDefaultBrush}"/>
     <Setter Property="BorderBrush" Value="{DynamicResource ControlElevationBorderBrush}"/>
@@ -257,26 +218,6 @@
   <Style Selector="TextBlock.settingsGroupHeader.first">
     <Setter Property="Margin" Value="0,0,0,8"/>
   </Style>
-  <!-- 可折叠组头按钮：透明底、悬停弱填充，无透明刷子插值闪白。 -->
-  <Style Selector="Button.settingsGroupToggle">
-    <Setter Property="Background" Value="Transparent"/>
-    <Setter Property="BorderThickness" Value="0"/>
-    <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
-    <Setter Property="Padding" Value="12,8"/>
-    <Setter Property="HorizontalAlignment" Value="Stretch"/>
-    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-    <Setter Property="Cursor" Value="Hand"/>
-  </Style>
-  <Style Selector="Button.settingsGroupToggle /template/ ContentPresenter#PART_ContentPresenter">
-    <Setter Property="Background" Value="Transparent"/>
-  </Style>
-  <Style Selector="Button.settingsGroupToggle:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-    <Setter Property="Background" Value="{DynamicResource AppListHover}"/>
-  </Style>
-  <Style Selector="Button.settingsGroupToggle:pressed /template/ ContentPresenter#PART_ContentPresenter">
-    <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
-  </Style>
-  <!-- 页面标题：Windows 设置的面包屑用 20px，父级次级色、当前页主色 -->
   <!-- 模型选择器关键字胶囊：标签按钮 + 右侧关闭键，统一外框与底色。 -->
   <Style Selector="Border.keywordChip">
     <Setter Property="Background" Value="Transparent"/>
@@ -942,6 +883,16 @@
         </Panel>
       </ControlTemplate>
     </Setter>
+  </Style>
+  <Style Selector="ListBox.paletteList ListBoxItem /template/ ContentPresenter#PART_ContentPresenter,
+                   ListBox.paletteList ListBoxItem:pointerover /template/ ContentPresenter#PART_ContentPresenter,
+                   ListBox.paletteList ListBoxItem:pressed /template/ ContentPresenter#PART_ContentPresenter,
+                   ListBox.paletteList ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter,
+                   ListBox.paletteList ListBoxItem:selected:focus /template/ ContentPresenter#PART_ContentPresenter,
+                   ListBox.paletteList ListBoxItem:selected:focus-visible /template/ ContentPresenter#PART_ContentPresenter,
+                   ListBox.paletteList ListBoxItem:selected:pointerover /template/ ContentPresenter#PART_ContentPresenter,
+                   ListBox.paletteList ListBoxItem:selected:pressed /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="Transparent"/>
   </Style>
   <Style Selector="ListBox.paletteList ListBoxItem:pointerover /template/ Border#ItemFill,
                    ListBox.paletteList ListBoxItem:selected /template/ Border#ItemFill,

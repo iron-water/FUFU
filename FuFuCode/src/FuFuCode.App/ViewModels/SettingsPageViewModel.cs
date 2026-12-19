@@ -143,14 +143,18 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
                 crumbs.Add(new(CategoryTitle, "", true));
                 return crumbs;
             }
+            var rootId = SelectedCategory?.Id ?? "";
             crumbs.Add(new(CategoryTitle, "", false));
             var prefix = "";
             foreach (var segment in CurrentPageId.Split('.'))
             {
                 prefix = prefix.Length == 0 ? segment : prefix + "." + segment;
+                if (string.Equals(prefix, rootId, StringComparison.Ordinal)) continue;
                 var title = SubPages.FirstOrDefault(p => p.Id == prefix)?.Title
                     ?? SubPageFallbackTitle(prefix);
-                if (title is { Length: > 0 }) crumbs.Add(new(title, prefix, false));
+                if (title is { Length: > 0 } &&
+                    !string.Equals(title, crumbs[^1].Title, StringComparison.Ordinal))
+                    crumbs.Add(new(title, prefix, false));
             }
             if (crumbs.Count > 1) crumbs[^1] = crumbs[^1] with { IsCurrent = true };
             return crumbs;

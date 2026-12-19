@@ -5,10 +5,9 @@
          Every Avalonia base control override and canonical button/input/list/menu/toggle primitive
          lives here ONCE. Loaded from FuFuCodeTheme.axaml so App and test hosts share one source. -->
 
-    <!-- WinUI 3 双层键盘焦点框（FocusVisualMargin=-3，外 2px 对比色 + 内 1px 反向间隔，禁止 AdornerLayer 裁剪）。 -->
-    <Style Selector="avaprimitives|AdornerLayer">
-        <Setter Property="DefaultFocusAdorner">
-            <FocusAdornerTemplate>
+    <Styles.Resources>
+        <ResourceDictionary>
+            <FocusAdornerTemplate x:Key="AppFocusAdornerTemplate">
                 <Border Classes="focusAdorner"
                         avaprimitives:AdornerLayer.IsClipEnabled="False"
                         BorderBrush="{DynamicResource SystemControlFocusVisualPrimaryBrush}"
@@ -17,38 +16,67 @@
                             BorderThickness="1" CornerRadius="5" IsHitTestVisible="False"/>
                 </Border>
             </FocusAdornerTemplate>
-        </Setter>
+        </ResourceDictionary>
+    </Styles.Resources>
+
+    <!-- WinUI 3 双层键盘焦点框（FocusVisualMargin=-3，外 2px 对比色 + 内 1px 反向间隔，禁止 AdornerLayer 裁剪）。 -->
+    <Style Selector="avaprimitives|AdornerLayer">
+        <Setter Property="DefaultFocusAdorner" Value="{StaticResource AppFocusAdornerTemplate}"/>
     </Style>
 
     <!-- ================= 按钮原语（每类唯一真源） ================= -->
 
-    <!-- 主操作实心按钮（确认/发送）：前景走 TextOnAccentFillColor*，内部图标与文字同步跟随状态。 -->
+    <!-- 主操作实心按钮（确认/发送）：直接绑定语义 AccentFillColor* 与 TextOnAccentFillColor*，
+         常态鲜亮主题色、悬停与按压逐级变暗，杜绝回落到 Fluent 旧 StaticResource（Windows 绿）。 -->
     <Style Selector="Button.accent">
-        <Setter Property="Foreground" Value="{DynamicResource AccentButtonForeground}"/>
+        <Setter Property="Background" Value="{DynamicResource AccentFillColorDefaultBrush}"/>
+        <Setter Property="BorderBrush" Value="Transparent"/>
+        <Setter Property="BorderThickness" Value="0"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextOnAccentFillColorPrimaryBrush}"/>
+    </Style>
+    <Style Selector="Button.accent /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource AccentFillColorDefaultBrush}"/>
+        <Setter Property="BorderBrush" Value="Transparent"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextOnAccentFillColorPrimaryBrush}"/>
     </Style>
     <Style Selector="Button.accent PathIcon">
-        <Setter Property="Foreground" Value="{DynamicResource AccentButtonForeground}"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextOnAccentFillColorPrimaryBrush}"/>
     </Style>
     <Style Selector="Button.accent TextBlock">
-        <Setter Property="Foreground" Value="{DynamicResource AccentButtonForeground}"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextOnAccentFillColorPrimaryBrush}"/>
+    </Style>
+    <Style Selector="Button.accent:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource AccentFillColorSecondaryBrush}"/>
+        <Setter Property="BorderBrush" Value="Transparent"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextOnAccentFillColorPrimaryBrush}"/>
     </Style>
     <Style Selector="Button.accent:pointerover PathIcon">
-        <Setter Property="Foreground" Value="{DynamicResource AccentButtonForegroundPointerOver}"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextOnAccentFillColorPrimaryBrush}"/>
     </Style>
     <Style Selector="Button.accent:pointerover TextBlock">
-        <Setter Property="Foreground" Value="{DynamicResource AccentButtonForegroundPointerOver}"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextOnAccentFillColorPrimaryBrush}"/>
+    </Style>
+    <Style Selector="Button.accent:pressed /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource AccentFillColorTertiaryBrush}"/>
+        <Setter Property="BorderBrush" Value="Transparent"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextOnAccentFillColorSecondaryBrush}"/>
     </Style>
     <Style Selector="Button.accent:pressed PathIcon">
-        <Setter Property="Foreground" Value="{DynamicResource AccentButtonForegroundPressed}"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextOnAccentFillColorSecondaryBrush}"/>
     </Style>
     <Style Selector="Button.accent:pressed TextBlock">
-        <Setter Property="Foreground" Value="{DynamicResource AccentButtonForegroundPressed}"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextOnAccentFillColorSecondaryBrush}"/>
+    </Style>
+    <Style Selector="Button.accent:disabled /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource AccentFillColorDisabledBrush}"/>
+        <Setter Property="BorderBrush" Value="Transparent"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextOnAccentFillColorDisabledBrush}"/>
     </Style>
     <Style Selector="Button.accent:disabled PathIcon">
-        <Setter Property="Foreground" Value="{DynamicResource AccentButtonForegroundDisabled}"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextOnAccentFillColorDisabledBrush}"/>
     </Style>
     <Style Selector="Button.accent:disabled TextBlock">
-        <Setter Property="Foreground" Value="{DynamicResource AccentButtonForegroundDisabled}"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextOnAccentFillColorDisabledBrush}"/>
     </Style>
 
     <!-- 中性次级按钮（无底框、主文字色、悬停/按压 subtle 叠层）。 -->
@@ -69,13 +97,13 @@
         <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
     </Style>
 
-    <!-- WinUI 3 HyperlinkButton：纯文字跳转/展开入口，常态无按钮底框、主题色文字；
-         用于“再显示…”、“查看变更 ↗”、“展开/收起”等纯文字交互。 -->
+    <!-- WinUI 3 HyperlinkButton：纯文字跳转/展开入口，常态即为鲜亮主题色且无底框；
+         悬停与按压保持透明背景、主题色逐级变暗（严禁“常态白色悬停才变色”或灰底胶囊框）。 -->
     <Style Selector="Button.textLink">
         <Setter Property="Background" Value="Transparent"/>
         <Setter Property="BorderThickness" Value="0"/>
         <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
-        <Setter Property="Padding" Value="6,2"/>
+        <Setter Property="Padding" Value="2,2"/>
         <Setter Property="MinHeight" Value="24"/>
         <Setter Property="Cursor" Value="Hand"/>
         <Setter Property="Foreground" Value="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
@@ -85,15 +113,40 @@
         <Setter Property="BorderThickness" Value="0"/>
         <Setter Property="Foreground" Value="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
     </Style>
+    <Style Selector="Button.textLink TextBlock">
+        <Setter Property="Foreground" Value="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+    </Style>
+    <Style Selector="Button.textLink PathIcon">
+        <Setter Property="Foreground" Value="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+    </Style>
     <Style Selector="Button.textLink:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-        <Setter Property="Background" Value="{DynamicResource AppHover}"/>
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="Foreground" Value="{DynamicResource AccentTextFillColorSecondaryBrush}"/>
+    </Style>
+    <Style Selector="Button.textLink:pointerover TextBlock">
+        <Setter Property="Foreground" Value="{DynamicResource AccentTextFillColorSecondaryBrush}"/>
+    </Style>
+    <Style Selector="Button.textLink:pointerover PathIcon">
         <Setter Property="Foreground" Value="{DynamicResource AccentTextFillColorSecondaryBrush}"/>
     </Style>
     <Style Selector="Button.textLink:pressed /template/ ContentPresenter#PART_ContentPresenter">
-        <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="Foreground" Value="{DynamicResource AccentTextFillColorTertiaryBrush}"/>
+    </Style>
+    <Style Selector="Button.textLink:pressed TextBlock">
+        <Setter Property="Foreground" Value="{DynamicResource AccentTextFillColorTertiaryBrush}"/>
+    </Style>
+    <Style Selector="Button.textLink:pressed PathIcon">
         <Setter Property="Foreground" Value="{DynamicResource AccentTextFillColorTertiaryBrush}"/>
     </Style>
     <Style Selector="Button.textLink:disabled /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextFillColorDisabledBrush}"/>
+    </Style>
+    <Style Selector="Button.textLink:disabled TextBlock">
+        <Setter Property="Foreground" Value="{DynamicResource TextFillColorDisabledBrush}"/>
+    </Style>
+    <Style Selector="Button.textLink:disabled PathIcon">
         <Setter Property="Foreground" Value="{DynamicResource TextFillColorDisabledBrush}"/>
     </Style>
 
@@ -243,8 +296,78 @@
         <Setter Property="Foreground" Value="{DynamicResource TextFillColorDisabledBrush}"/>
     </Style>
 
-    <Style Selector="ComboBox">
+    <!-- 全局输入/下拉/数字框外描边与统一键盘焦点外框（覆盖 FluentTheme 显式 FocusAdorner={x:Null}）。 -->
+    <Style Selector="TextBox:not(.composerInput):not(.flatInput)">
+        <Setter Property="Background" Value="{DynamicResource ControlFillColorDefaultBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource ControlElevationBorderBrush}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
+        <Setter Property="FocusAdorner" Value="{StaticResource AppFocusAdornerTemplate}"/>
+    </Style>
+    <Style Selector="TextBox:not(.composerInput):not(.flatInput) /template/ Border#PART_BorderElement">
+        <Setter Property="Background" Value="{DynamicResource ControlFillColorDefaultBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource ControlElevationBorderBrush}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+    </Style>
+    <Style Selector="TextBox:not(.composerInput):not(.flatInput):pointerover /template/ Border#PART_BorderElement">
+        <Setter Property="Background" Value="{DynamicResource ControlFillColorSecondaryBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource ControlElevationBorderBrush}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+    </Style>
+    <Style Selector="TextBox:not(.composerInput):not(.flatInput):focus /template/ Border#PART_BorderElement,
+                     TextBox:not(.composerInput):not(.flatInput):focus-within /template/ Border#PART_BorderElement">
+        <Setter Property="Background" Value="{DynamicResource ControlFillColorInputActiveBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource ControlElevationBorderBrush}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+    </Style>
+    <Style Selector="TextBox:not(.composerInput):not(.flatInput):disabled /template/ Border#PART_BorderElement">
+        <Setter Property="Background" Value="{DynamicResource ControlFillColorDisabledBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource ControlStrokeColorDefaultBrush}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+    </Style>
+    <Style Selector="NumericUpDown">
+        <Setter Property="Background" Value="{DynamicResource ControlFillColorDefaultBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource ControlElevationBorderBrush}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
+        <Setter Property="MinWidth" Value="128"/>
+        <Setter Property="MinHeight" Value="{DynamicResource AppSizeMedium}"/>
         <Setter Property="VerticalContentAlignment" Value="Center"/>
+    </Style>
+    <Style Selector="NumericUpDown /template/ ButtonSpinner#PART_Spinner">
+        <Setter Property="Background" Value="Transparent"/>
+    </Style>
+    <Style Selector="NumericUpDown TextBox:not(.composerInput):not(.flatInput)">
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="BorderThickness" Value="0"/>
+        <Setter Property="MinHeight" Value="0"/>
+    </Style>
+    <Style Selector="NumericUpDown TextBox:not(.composerInput):not(.flatInput) /template/ Border#PART_BorderElement,
+                     NumericUpDown TextBox:not(.composerInput):not(.flatInput):pointerover /template/ Border#PART_BorderElement,
+                     NumericUpDown TextBox:not(.composerInput):not(.flatInput):focus /template/ Border#PART_BorderElement,
+                     NumericUpDown TextBox:not(.composerInput):not(.flatInput):focus-within /template/ Border#PART_BorderElement">
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="BorderThickness" Value="0"/>
+    </Style>
+
+    <Style Selector="ComboBox">
+        <Setter Property="Background" Value="{DynamicResource ControlFillColorDefaultBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource ControlElevationBorderBrush}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="MinHeight" Value="{DynamicResource AppSizeMedium}"/>
+        <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
+        <Setter Property="Padding" Value="10,4,28,4"/>
+        <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
+        <Setter Property="VerticalContentAlignment" Value="Center"/>
+        <Setter Property="FocusAdorner" Value="{StaticResource AppFocusAdornerTemplate}"/>
+    </Style>
+    <Style Selector="ComboBox:pointerover /template/ Border#Background">
+        <Setter Property="Background" Value="{DynamicResource ControlFillColorSecondaryBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource ControlElevationBorderBrush}"/>
+    </Style>
+    <Style Selector="ComboBox:pressed /template/ Border#Background">
+        <Setter Property="Background" Value="{DynamicResource ControlFillColorTertiaryBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource ControlElevationBorderBrush}"/>
     </Style>
     <Style Selector="ComboBox /template/ Border#HighlightBackground,
                      ComboBox:focus /template/ Border#HighlightBackground,
@@ -259,8 +382,8 @@
     <Style Selector="ComboBox:focus /template/ Border#Background,
                      ComboBox:focus-visible /template/ Border#Background,
                      ComboBox:dropdownopen /template/ Border#Background">
-        <Setter Property="Background" Value="{DynamicResource ComboBoxBackground}"/>
-        <Setter Property="BorderBrush" Value="{DynamicResource ComboBoxBorderBrush}"/>
+        <Setter Property="Background" Value="{DynamicResource ControlFillColorDefaultBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource ControlElevationBorderBrush}"/>
     </Style>
     <Style Selector="ComboBox:focus /template/ ContentControl#ContentPresenter,
                      ComboBox:focus-visible /template/ ContentControl#ContentPresenter">
@@ -450,6 +573,38 @@
         <Setter Property="Foreground" Value="{DynamicResource TextFillColorDisabledBrush}"/>
     </Style>
 
+    <!-- 危险菜单项（如删除会话）：悬停/选中/按压保持 critical 红色，不被 Fluent 选中态刷成白色。 -->
+    <Style Selector="MenuItem.destructive,
+                     MenuItem.destructive:selected,
+                     MenuItem.destructive:pointerover,
+                     MenuItem.destructive:pressed">
+        <Setter Property="Foreground" Value="{DynamicResource AppCriticalForeground}"/>
+    </Style>
+    <Style Selector="MenuItem.destructive /template/ ContentPresenter#PART_HeaderPresenter,
+                     MenuItem.destructive:selected /template/ ContentPresenter#PART_HeaderPresenter,
+                     MenuItem.destructive:pointerover /template/ ContentPresenter#PART_HeaderPresenter,
+                     MenuItem.destructive:pressed /template/ ContentPresenter#PART_HeaderPresenter">
+        <Setter Property="Foreground" Value="{DynamicResource AppCriticalForeground}"/>
+    </Style>
+    <Style Selector="MenuItem.destructive TextBlock,
+                     MenuItem.destructive:selected TextBlock,
+                     MenuItem.destructive:pointerover TextBlock,
+                     MenuItem.destructive:pressed TextBlock">
+        <Setter Property="Foreground" Value="{DynamicResource AppCriticalForeground}"/>
+    </Style>
+    <Style Selector="MenuItem.destructive PathIcon,
+                     MenuItem.destructive:selected PathIcon,
+                     MenuItem.destructive:pointerover PathIcon,
+                     MenuItem.destructive:pressed PathIcon">
+        <Setter Property="Foreground" Value="{DynamicResource AppCriticalForeground}"/>
+    </Style>
+    <Style Selector="MenuItem.destructive:disabled">
+        <Setter Property="Foreground" Value="{DynamicResource TextFillColorDisabledBrush}"/>
+    </Style>
+    <Style Selector="MenuItem.destructive:disabled /template/ ContentPresenter#PART_HeaderPresenter">
+        <Setter Property="Foreground" Value="{DynamicResource TextFillColorDisabledBrush}"/>
+    </Style>
+
     <!-- ================= 勾选 / 单选 / 开关 / 输入 / 进度 ================= -->
 
     <Style Selector="CheckBox:checked /template/ Border#NormalRectangle,
@@ -514,31 +669,248 @@
         <Setter Property="Fill" Value="{DynamicResource TextOnAccentFillColorDisabledBrush}"/>
     </Style>
 
+    <!-- WinUI 3 Fluent 2 ToggleSwitch：默认清空 On/Off 英文文案；40×20 胶囊轨 + 12→14→17×14 滑块微动态。 -->
+    <Style Selector="ToggleSwitch">
+        <Setter Property="OnContent" Value=""/>
+        <Setter Property="OffContent" Value=""/>
+        <Setter Property="MinHeight" Value="24"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
+        <Setter Property="Template">
+            <ControlTemplate TargetType="ToggleSwitch">
+                <Grid ColumnDefinitions="Auto,Auto,Auto" VerticalAlignment="Center" Background="Transparent">
+                    <ContentPresenter Name="PART_ContentPresenter"
+                                      Grid.Column="0"
+                                      Content="{TemplateBinding Content}"
+                                      ContentTemplate="{TemplateBinding ContentTemplate}"
+                                      VerticalAlignment="Center"
+                                      Margin="0,0,10,0"/>
+                    <Panel Name="SwitchAreaGrid" Grid.Column="1" Width="40" Height="20" VerticalAlignment="Center">
+                        <Border Name="SwitchKnobBounds"
+                                Width="40" Height="20"
+                                CornerRadius="10"
+                                Background="Transparent"
+                                BorderBrush="{DynamicResource ControlStrongStrokeColorDefaultBrush}"
+                                BorderThickness="1">
+                            <Border.Transitions>
+                                <Transitions>
+                                    <BrushTransition Property="Background" Duration="0:0:0.083" Easing="LinearEasing"/>
+                                    <BrushTransition Property="BorderBrush" Duration="0:0:0.083" Easing="LinearEasing"/>
+                                </Transitions>
+                            </Border.Transitions>
+                        </Border>
+                        <Grid Name="PART_SwitchKnob" Width="40" Height="20" ClipToBounds="False">
+                            <Panel Name="PART_MovingKnobs"
+                                   Width="20" Height="20"
+                                   HorizontalAlignment="Left"
+                                   VerticalAlignment="Center">
+                                <Panel.RenderTransform>
+                                    <TranslateTransform X="0" Y="0"/>
+                                </Panel.RenderTransform>
+                                <Panel.Transitions>
+                                    <Transitions>
+                                        <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.167" Easing="0,0,0,1"/>
+                                    </Transitions>
+                                </Panel.Transitions>
+                                <Border Name="SwitchKnobOff"
+                                        Width="12" Height="12"
+                                        CornerRadius="7"
+                                        HorizontalAlignment="Center"
+                                        VerticalAlignment="Center"
+                                        Background="{DynamicResource ControlStrongFillColorDefaultBrush}">
+                                    <Border.Transitions>
+                                        <Transitions>
+                                            <DoubleTransition Property="Width" Duration="0:0:0.083" Easing="0,0,0,1"/>
+                                            <DoubleTransition Property="Height" Duration="0:0:0.083" Easing="0,0,0,1"/>
+                                        </Transitions>
+                                    </Border.Transitions>
+                                </Border>
+                                <Border Name="SwitchKnobOn"
+                                        Width="12" Height="12"
+                                        CornerRadius="7"
+                                        HorizontalAlignment="Center"
+                                        VerticalAlignment="Center"
+                                        Opacity="0"
+                                        Background="{DynamicResource TextOnAccentFillColorPrimaryBrush}">
+                                    <Border.Transitions>
+                                        <Transitions>
+                                            <DoubleTransition Property="Width" Duration="0:0:0.083" Easing="0,0,0,1"/>
+                                            <DoubleTransition Property="Height" Duration="0:0:0.083" Easing="0,0,0,1"/>
+                                            <DoubleTransition Property="Opacity" Duration="0:0:0.083" Easing="LinearEasing"/>
+                                        </Transitions>
+                                    </Border.Transitions>
+                                </Border>
+                            </Panel>
+                        </Grid>
+                    </Panel>
+                    <Panel Grid.Column="2" VerticalAlignment="Center">
+                        <ContentPresenter Name="PART_OffContentPresenter"
+                                          Content="{TemplateBinding OffContent}"
+                                          ContentTemplate="{TemplateBinding OffContentTemplate}"
+                                          Margin="8,0,0,0"/>
+                        <ContentPresenter Name="PART_OnContentPresenter"
+                                          Content="{TemplateBinding OnContent}"
+                                          ContentTemplate="{TemplateBinding OnContentTemplate}"
+                                          Margin="8,0,0,0"/>
+                    </Panel>
+                </Grid>
+            </ControlTemplate>
+        </Setter>
+    </Style>
+    <Style Selector="ToggleSwitch /template/ ContentPresenter#PART_ContentPresenter:empty,
+                     ToggleSwitch /template/ ContentPresenter#PART_OffContentPresenter:empty,
+                     ToggleSwitch /template/ ContentPresenter#PART_OnContentPresenter:empty">
+        <Setter Property="IsVisible" Value="False"/>
+    </Style>
+    <Style Selector="ToggleSwitch:unchecked /template/ ContentPresenter#PART_OnContentPresenter,
+                     ToggleSwitch:checked /template/ ContentPresenter#PART_OffContentPresenter">
+        <Setter Property="IsVisible" Value="False"/>
+    </Style>
+    <Style Selector="ToggleSwitch:unchecked:pointerover /template/ Border#SwitchKnobBounds">
+        <Setter Property="Background" Value="{DynamicResource ControlFillColorSecondaryBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource ControlStrongStrokeColorDefaultBrush}"/>
+    </Style>
+    <Style Selector="ToggleSwitch:unchecked:pressed /template/ Border#SwitchKnobBounds">
+        <Setter Property="Background" Value="{DynamicResource ControlFillColorTertiaryBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource ControlStrongStrokeColorDefaultBrush}"/>
+    </Style>
+    <Style Selector="ToggleSwitch:unchecked:disabled /template/ Border#SwitchKnobBounds">
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource ControlStrongStrokeColorDisabledBrush}"/>
+    </Style>
+    <Style Selector="ToggleSwitch:unchecked:disabled /template/ Border#SwitchKnobOff">
+        <Setter Property="Background" Value="{DynamicResource ControlStrongFillColorDisabledBrush}"/>
+    </Style>
+    <Style Selector="ToggleSwitch:pointerover /template/ Border#SwitchKnobOff,
+                     ToggleSwitch:pointerover /template/ Border#SwitchKnobOn">
+        <Setter Property="Width" Value="14"/>
+        <Setter Property="Height" Value="14"/>
+    </Style>
+    <Style Selector="ToggleSwitch:pressed /template/ Border#SwitchKnobOff,
+                     ToggleSwitch:pressed /template/ Border#SwitchKnobOn">
+        <Setter Property="Width" Value="17"/>
+        <Setter Property="Height" Value="14"/>
+    </Style>
+    <Style Selector="ToggleSwitch:checked /template/ Panel#PART_MovingKnobs">
+        <Setter Property="RenderTransform" Value="translateX(20px)"/>
+    </Style>
+    <Style Selector="ToggleSwitch:checked /template/ Border#SwitchKnobOff">
+        <Setter Property="Opacity" Value="0"/>
+    </Style>
+    <Style Selector="ToggleSwitch:checked /template/ Border#SwitchKnobOn">
+        <Setter Property="Opacity" Value="1"/>
+    </Style>
     <Style Selector="ToggleSwitch:checked /template/ Border#SwitchKnobBounds">
         <Setter Property="Background" Value="{DynamicResource AccentFillColorDefaultBrush}"/>
-        <Setter Property="BorderBrush" Value="{DynamicResource AccentFillColorDefaultBrush}"/>
+        <Setter Property="BorderBrush" Value="Transparent"/>
     </Style>
     <Style Selector="ToggleSwitch:checked:pointerover /template/ Border#SwitchKnobBounds">
         <Setter Property="Background" Value="{DynamicResource AccentFillColorSecondaryBrush}"/>
-        <Setter Property="BorderBrush" Value="{DynamicResource AccentFillColorSecondaryBrush}"/>
+        <Setter Property="BorderBrush" Value="Transparent"/>
     </Style>
     <Style Selector="ToggleSwitch:checked:pressed /template/ Border#SwitchKnobBounds">
         <Setter Property="Background" Value="{DynamicResource AccentFillColorTertiaryBrush}"/>
-        <Setter Property="BorderBrush" Value="{DynamicResource AccentFillColorTertiaryBrush}"/>
+        <Setter Property="BorderBrush" Value="Transparent"/>
     </Style>
     <Style Selector="ToggleSwitch:checked:disabled /template/ Border#SwitchKnobBounds">
         <Setter Property="Background" Value="{DynamicResource AccentFillColorDisabledBrush}"/>
-        <Setter Property="BorderBrush" Value="{DynamicResource AccentFillColorDisabledBrush}"/>
+        <Setter Property="BorderBrush" Value="Transparent"/>
     </Style>
-    <Style Selector="ToggleSwitch:checked /template/ Ellipse#SwitchKnobOn,
-                     ToggleSwitch:checked:pointerover /template/ Ellipse#SwitchKnobOn">
-        <Setter Property="Fill" Value="{DynamicResource TextOnAccentFillColorPrimaryBrush}"/>
+    <Style Selector="ToggleSwitch:checked:pressed /template/ Border#SwitchKnobOn">
+        <Setter Property="Background" Value="{DynamicResource TextOnAccentFillColorSecondaryBrush}"/>
     </Style>
-    <Style Selector="ToggleSwitch:checked:pressed /template/ Ellipse#SwitchKnobOn">
-        <Setter Property="Fill" Value="{DynamicResource TextOnAccentFillColorSecondaryBrush}"/>
+    <Style Selector="ToggleSwitch:checked:disabled /template/ Border#SwitchKnobOn">
+        <Setter Property="Background" Value="{DynamicResource TextOnAccentFillColorDisabledBrush}"/>
     </Style>
-    <Style Selector="ToggleSwitch:checked:disabled /template/ Ellipse#SwitchKnobOn">
-        <Setter Property="Fill" Value="{DynamicResource TextOnAccentFillColorDisabledBrush}"/>
+
+    <!-- WinUI 3 Fluent 2 Slider：4px 圆角轨道 + 主题色填充 + 20×20 暗色外圈与 10×10 主题色内圆点（悬停放大/按压缩小）。 -->
+    <Style Selector="Slider:horizontal">
+        <Setter Property="MinHeight" Value="24"/>
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="Template">
+            <ControlTemplate TargetType="Slider">
+                <Grid Name="HorizontalTemplate" MinHeight="24" VerticalAlignment="Center" Background="Transparent">
+                    <Track Name="PART_Track"
+                           Minimum="{TemplateBinding Minimum}"
+                           Maximum="{TemplateBinding Maximum}"
+                           Value="{TemplateBinding Value, Mode=TwoWay}"
+                           Orientation="Horizontal"
+                           IsDirectionReversed="{TemplateBinding IsDirectionReversed}">
+                        <Track.DecreaseButton>
+                            <RepeatButton Name="PART_DecreaseButton" Focusable="False" Background="Transparent" BorderThickness="0" Padding="0">
+                                <RepeatButton.Template>
+                                    <ControlTemplate>
+                                        <Grid Background="Transparent" Height="24">
+                                            <Border Name="ActiveTrack" Height="4" CornerRadius="2,0,0,2" VerticalAlignment="Center"
+                                                    Background="{DynamicResource AccentFillColorDefaultBrush}"/>
+                                        </Grid>
+                                    </ControlTemplate>
+                                </RepeatButton.Template>
+                            </RepeatButton>
+                        </Track.DecreaseButton>
+                        <Track.IncreaseButton>
+                            <RepeatButton Name="PART_IncreaseButton" Focusable="False" Background="Transparent" BorderThickness="0" Padding="0">
+                                <RepeatButton.Template>
+                                    <ControlTemplate>
+                                        <Grid Background="Transparent" Height="24">
+                                            <Border Name="InactiveTrack" Height="4" CornerRadius="0,2,2,0" VerticalAlignment="Center"
+                                                    Background="{DynamicResource ControlStrongFillColorDefaultBrush}"/>
+                                        </Grid>
+                                    </ControlTemplate>
+                                </RepeatButton.Template>
+                            </RepeatButton>
+                        </Track.IncreaseButton>
+                        <Track.Thumb>
+                            <Thumb Name="SliderThumb" Width="20" Height="20" Margin="0" Background="Transparent">
+                                <Thumb.Template>
+                                    <ControlTemplate>
+                                        <Border Name="ThumbOuter" Width="20" Height="20" CornerRadius="10"
+                                                Background="{DynamicResource ControlSolidFillColorDefaultBrush}"
+                                                BorderBrush="{DynamicResource ControlElevationBorderBrush}"
+                                                BorderThickness="1"
+                                                BoxShadow="{DynamicResource FluentCardShadow}">
+                                            <Ellipse Name="ThumbDot" Width="10" Height="10"
+                                                     HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                     Fill="{DynamicResource AccentFillColorDefaultBrush}"
+                                                     RenderTransformOrigin="50%,50%">
+                                                <Ellipse.Transitions>
+                                                    <Transitions>
+                                                        <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.083" Easing="0,0,0,1"/>
+                                                        <BrushTransition Property="Fill" Duration="0:0:0.083" Easing="LinearEasing"/>
+                                                    </Transitions>
+                                                </Ellipse.Transitions>
+                                            </Ellipse>
+                                        </Border>
+                                    </ControlTemplate>
+                                </Thumb.Template>
+                            </Thumb>
+                        </Track.Thumb>
+                    </Track>
+                </Grid>
+            </ControlTemplate>
+        </Setter>
+    </Style>
+    <Style Selector="Slider:horizontal:pointerover /template/ RepeatButton#PART_DecreaseButton /template/ Border#ActiveTrack">
+        <Setter Property="Background" Value="{DynamicResource AccentFillColorSecondaryBrush}"/>
+    </Style>
+    <Style Selector="Slider:horizontal:pressed /template/ RepeatButton#PART_DecreaseButton /template/ Border#ActiveTrack">
+        <Setter Property="Background" Value="{DynamicResource AccentFillColorTertiaryBrush}"/>
+    </Style>
+    <Style Selector="Slider:horizontal:pointerover /template/ Thumb#SliderThumb /template/ Ellipse#ThumbDot">
+        <Setter Property="RenderTransform" Value="scale(1.2)"/>
+        <Setter Property="Fill" Value="{DynamicResource AccentFillColorSecondaryBrush}"/>
+    </Style>
+    <Style Selector="Slider:horizontal:pressed /template/ Thumb#SliderThumb /template/ Ellipse#ThumbDot">
+        <Setter Property="RenderTransform" Value="scale(0.8)"/>
+        <Setter Property="Fill" Value="{DynamicResource AccentFillColorTertiaryBrush}"/>
+    </Style>
+    <Style Selector="Slider:horizontal:disabled /template/ RepeatButton#PART_DecreaseButton /template/ Border#ActiveTrack,
+                     Slider:horizontal:disabled /template/ RepeatButton#PART_IncreaseButton /template/ Border#InactiveTrack">
+        <Setter Property="Background" Value="{DynamicResource ControlStrongFillColorDisabledBrush}"/>
+    </Style>
+    <Style Selector="Slider:horizontal:disabled /template/ Thumb#SliderThumb /template/ Ellipse#ThumbDot">
+        <Setter Property="Fill" Value="{DynamicResource ControlStrongFillColorDisabledBrush}"/>
     </Style>
 
     <Style Selector="SelectableTextBlock">

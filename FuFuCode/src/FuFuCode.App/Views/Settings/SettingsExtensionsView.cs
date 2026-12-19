@@ -15,8 +15,8 @@ namespace FuFuCode.App.Views;
 
 /// <summary>
 /// 设置 → 扩展：扩展管理（分类入口、分类内插件列表、单个扩展详情）。
-/// 与「外观」示范页一致：分类入口行经 <see cref="SettingsLayout.ChevronRow"/> 构建，
-/// 插件卡保留 <c>settingsPanel</c> 面板样式。数据来自 <see cref="SettingsPageViewModel"/>。
+/// 统一复用 <see cref="SettingsLayout"/> 的标准行与二级跳转行（<c>settingsRow.jumpRow</c>），
+/// 禁止自研卡片边框与英文 On/Off 开关。数据来自 <see cref="SettingsPageViewModel"/>。
 /// </summary>
 public sealed class SettingsExtensionsView : UserControl
 {
@@ -102,29 +102,16 @@ public sealed class SettingsExtensionsView : UserControl
 
     private Control BuildPluginCard(SettingsPageViewModel vm, PluginItemViewModel item)
     {
-        var card = new Border();
-        card.Classes.Add("settingsPanel");
-        card.DataContext = item;
+        var subtitle = $"{item.CategoryName} · v{item.Version} · {item.StatusBadgeText}";
+        var state = new TextBlock { Text = item.IsEnabled ? "开" : "关", VerticalAlignment = VerticalAlignment.Center, MinWidth = 18 };
+        state.Classes.Add("settingsRowDesc");
 
-        // 名称 + 徽标行
-        var name = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
-        name.Classes.Add("bodyStrong");
-        name.Bind(TextBlock.TextProperty, new Binding(nameof(PluginItemViewModel.Name)));
-        var badges = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        badges.Children.Add(name);
-        badges.Children.Add(Badge(TextBlockOf(nameof(PluginItemViewModel.CategoryName), mono: false)));
-        badges.Children.Add(Badge(TextBlockOf(nameof(PluginItemViewModel.Version), mono: true, format: "v{0}")));
-        badges.Children.Add(Badge(TextBlockOf(nameof(PluginItemViewModel.StatusBadgeText), mono: false)));
-
-        var left = new StackPanel { Spacing = 4 };
-        left.Children.Add(badges);
-
-        // 右侧控件：启停、锁、动作、进入详情
-        var toggle = new ToggleSwitch { VerticalAlignment = VerticalAlignment.Center };
+        var toggle = new ToggleSwitch { OnContent = "", OffContent = "", VerticalAlignment = VerticalAlignment.Center };
         toggle.Bind(ToggleSwitch.IsCheckedProperty, new Binding(nameof(PluginItemViewModel.IsEnabled)));
         toggle.Bind(IsEnabledProperty, new Binding(nameof(PluginItemViewModel.CanToggle)));
         toggle.IsCheckedChanged += (_, _) =>
         {
+            state.Text = toggle.IsChecked == true ? "开" : "关";
             if (!_syncing) vm.TogglePluginEnabledCommand.Execute(item);
         };
 
@@ -144,7 +131,6 @@ public sealed class SettingsExtensionsView : UserControl
         else
         {
             var lockButton = new Button { VerticalAlignment = VerticalAlignment.Center };
-            lockButton.Classes.Add("subtle");
             lockButton.Bind(ContentControl.ContentProperty, new Binding(nameof(PluginItemViewModel.LockButtonText)));
             lockButton.Bind(IsEnabledProperty, new Binding(nameof(PluginItemViewModel.CanToggleLock)));
             AutomationProperties.SetName(lockButton, "锁状态：" + item.Name);
@@ -154,50 +140,26 @@ public sealed class SettingsExtensionsView : UserControl
         }
 
         var action = new Button { VerticalAlignment = VerticalAlignment.Center };
-        action.Classes.Add("subtle");
         action.Bind(ContentControl.ContentProperty, new Binding(nameof(PluginItemViewModel.ActionButtonText)));
         action.Bind(IsVisibleProperty, new Binding(nameof(PluginItemViewModel.CanAction)));
         action.Click += (_, _) => vm.ResetOrRetryPluginCommand.Execute(item);
 
-        var open = new Button { VerticalAlignment = VerticalAlignment.Center };
-        open.Classes.Add("subtle");
-        AutomationProperties.SetName(open, "打开：" + item.Name);
-        AutomationProperties.SetAutomationId(open, "extension-open-" + item.Id);
         var chevron = new PathIcon { Width = 12, Height = 12, VerticalAlignment = VerticalAlignment.Center };
         IconResources.Apply(chevron, "Icon.ChevronRight");
-        open.Content = chevron;
-        open.Click += (_, _) => vm.OpenExtensionDetailCommand.Execute(item);
+        chevron.Classes.Add("meta");
 
         var controls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        controls.Children.Add(state);
         controls.Children.Add(toggle);
         controls.Children.Add(lockControl);
         controls.Children.Add(action);
-        controls.Children.Add(open);
+        controls.Children.Add(chevron);
 
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        Grid.SetColumn(left, 0);
-        Grid.SetColumn(controls, 1);
-        grid.Children.Add(left);
-        grid.Children.Add(controls);
-        card.Child = grid;
-        return card;
-    }
-
-    private static Border Badge(TextBlock text)
-    {
-        var badge = new Border { Child = text };
-        badge.Classes.Add("badge");
-        return badge;
-    }
-
-    private static TextBlock TextBlockOf(string property, bool mono, string? format = null)
-    {
-        var block = new TextBlock();
-        block.Classes.Add("caption");
-        if (mono) block.Classes.Add("mono");
-        var binding = new Binding(property) { Mode = BindingMode.OneWay };
-        if (format is not null) binding.StringFormat = format;
-        block.Bind(TextBlock.TextProperty, binding);
-        return block;
+        var row = SettingsLayout.JumpRowWithControls(item.Name, subtitle, controls,
+            () => vm.OpenExtensionDetailCommand.Execute(item), "PuzzlePiece");
+        row.DataContext = item;
+        AutomationProperties.SetName(row, "打开：" + item.Name);
+        AutomationProperties.SetAutomationId(row, "extension-open-" + item.Id);
+        return row;
     }
 }

@@ -366,9 +366,10 @@ public sealed class AdvancedSettingsView : UserControl
                 SettingsLayout.Row(projPath, null, Button("删除", () => _model.RemoveProjectModelGrant(projPath)), "Folder"),
                 Actions(checks.ToArray())));
         }
-        var grantGroup = SettingsLayout.Group(grantRows.ToArray());
-        _body.Children.Add(SettingsLayout.CollapsibleGroupHeader("模型授权", grantGroup, ModelAuthority.Labels.Count + p.ProjectModelGrants.Count));
-        _body.Children.Add(grantGroup);
+        _body.Children.Add(SettingsLayout.GroupHeader("模型授权"));
+        _body.Children.Add(SettingsLayout.ExpanderCard(
+            "模型授权项", null, $"{ModelAuthority.Labels.Count + p.ProjectModelGrants.Count} 项",
+            grantRows.ToArray(), iconKey: "ShieldCheckmark", expanded: true, automationId: "settings-expander-model-grants"));
 
         // ── 团队派发边界（全量 19 项单表投影）──
         var dispatchRows = new List<Control>();
@@ -397,13 +398,15 @@ public sealed class AdvancedSettingsView : UserControl
         }
         if (dispatchRows.Count > 0)
         {
-            var dispatchGroup = SettingsLayout.Group(dispatchRows.ToArray());
-            _body.Children.Add(SettingsLayout.CollapsibleGroupHeader("团队派发边界", dispatchGroup, dispatchRows.Count));
-            _body.Children.Add(dispatchGroup);
+            _body.Children.Add(SettingsLayout.GroupHeader("团队派发边界"));
+            _body.Children.Add(SettingsLayout.ExpanderCard(
+                "派发边界策略", null, $"{dispatchRows.Count} 项",
+                dispatchRows.ToArray(), iconKey: "Branch", expanded: true, automationId: "settings-expander-team-dispatch"));
         }
 
-        _body.Children.Add(SettingsLayout.Row("恢复内核策略默认", null,
-            Button("恢复默认", () => _model.ResetKernelPolicies(), "advanced-kernel-policy-reset"), "ArrowUndo"));
+        _body.Children.Add(SettingsLayout.Group(
+            SettingsLayout.Row("恢复内核策略默认", null,
+                Button("恢复默认", () => _model.ResetKernelPolicies(), "advanced-kernel-policy-reset"), "ArrowUndo")));
     }
 
     private static object? ReadDispatchForUi(SecuritySettings policy, string key)

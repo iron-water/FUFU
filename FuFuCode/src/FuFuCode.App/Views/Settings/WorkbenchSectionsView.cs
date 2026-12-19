@@ -199,7 +199,7 @@ public sealed partial class WorkbenchSectionsView : UserControl
         var pendingHeaders = new List<Control>();
         foreach (var child in _rows.Children.OfType<Control>())
         {
-            if (child.Classes.Contains("settingsGroupHeader") || child.Classes.Contains("settingsGroupToggle"))
+            if (child.Classes.Contains("settingsGroupHeader"))
             {
                 pendingHeaders.Add(child);
                 continue;
@@ -221,7 +221,7 @@ public sealed partial class WorkbenchSectionsView : UserControl
             _searchBaseline[control] = baseline;
         }
 
-        if (control.Classes.Contains("settingsRow"))
+        if (control.Classes.Contains("settingsRow") || control.Classes.Contains("expanderCard"))
         {
             var terms = SettingsLayout.GetSearchTerms(control) ?? "";
             return baseline && terms.Contains(query, StringComparison.OrdinalIgnoreCase);
