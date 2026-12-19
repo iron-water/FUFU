@@ -10,6 +10,7 @@ param(
     [string]$VersionFile = 'build/Version.props',
     [string[]]$ExistingTags,
     [ValidateSet('auto', 'minor', 'major')][string]$ForceKind = 'auto',
+    [switch]$FromTagPush,
     [string]$GithubOutput = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -98,12 +99,13 @@ foreach ($t in $tags) {
     }
 }
 
-$previous = $stableTags | Sort-Object Major, Minor, Patch -Descending | Select-Object -First 1
+$previousTags = if ($FromTagPush) { @($stableTags | Where-Object { $_.Tag -ne $tag }) } else { $stableTags }
+$previous = $previousTags | Sort-Object Major, Minor, Patch -Descending | Select-Object -First 1
 $previousTag = if ($previous) { $previous.Tag } else { '' }
 $prevMajor = if ($previous) { $previous.Major } else { 0 }
 $prevMinor = if ($previous) { $previous.Minor } else { 0 }
 
-if ($tags -contains $tag) {
+if (-not $FromTagPush -and ($tags -contains $tag)) {
     Write-Decision -ShouldRelease $false -ReleaseKind 'none' -VersionText $version -Tag $tag -PreviousTag $previousTag `
         -RunLinux $false -Reason "Tag $tag already exists; skip duplicate release."
     return

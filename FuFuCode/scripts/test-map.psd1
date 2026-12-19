@@ -21,7 +21,19 @@
         'build/**',
         'scripts/test.ps1',
         'scripts/test-map.psd1',
-        'scripts/test-offline.ps1'
+        'scripts/test-offline.ps1',
+        'scripts/release.ps1',
+        '.github/workflows/release.yml'
+    )
+
+    # Single source of truth for non-.NET script/frontend/packaging suites (consumed by test.ps1 and test-offline.ps1).
+    ScriptSuites = @(
+        @{ Name = 'ext.fufu-magpie'; Tool = 'node'; Args = @('--test', 'ext/fufu-magpie/tests/fufucode.agent.test.js'); WorkDir = '.'; Probe = 'ext/fufu-magpie/tests/fufucode.agent.test.js' }
+        @{ Name = 'ext.browser-extension-src'; Tool = 'bun'; Args = @('test'); WorkDir = 'ext/browser-extension-src'; Probe = 'ext/browser-extension-src/package.json' }
+        @{ Name = 'src.web'; Tool = 'bun'; Args = @('test'); WorkDir = 'src/Web'; Probe = 'src/Web/package.json' }
+        @{ Name = 'packaging.archive'; Tool = 'pwsh'; Args = @('-NoProfile', '-File', 'scripts/packaging/test-archive.ps1'); WorkDir = '.'; Probe = 'scripts/packaging/test-archive.ps1' }
+        @{ Name = 'packaging.plugin-staging'; Tool = 'pwsh'; Args = @('-NoProfile', '-File', 'scripts/packaging/test-plugin-staging.ps1'); WorkDir = '.'; Probe = 'scripts/packaging/test-plugin-staging.ps1' }
+        @{ Name = 'packaging.collect-notices'; Tool = 'pwsh'; Args = @('-NoProfile', '-File', 'scripts/packaging/test-collect-notices.ps1'); WorkDir = '.'; Probe = 'scripts/packaging/test-collect-notices.ps1' }
     )
 
     # Ordered path rules; every matching rule contributes its suites/scripts (deduplicated).
@@ -148,7 +160,7 @@
         }
         @{
             Name = 'web'
-            Globs = @('src/web/**')
+            Globs = @('src/Web/**')
             Scripts = @('src.web')
         }
         @{

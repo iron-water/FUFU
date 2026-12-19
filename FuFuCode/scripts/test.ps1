@@ -396,13 +396,13 @@ try {
         }
     }
 
-    $scriptDefs = @{
-        'ext.fufu-magpie' = @{ Tool = 'node'; Args = @('--test', 'ext/fufu-magpie/tests/fufucode.agent.test.js'); WorkDir = $root }
-        'ext.browser-extension-src' = @{ Tool = 'bun'; Args = @('test'); WorkDir = (Join-Path $root 'ext/browser-extension-src') }
-        'src.web' = @{ Tool = 'bun'; Args = @('test'); WorkDir = (Join-Path $root 'src/web') }
-        'packaging.archive' = @{ Tool = 'pwsh'; Args = @('-NoProfile', '-File', 'scripts/packaging/test-archive.ps1'); WorkDir = $root }
-        'packaging.plugin-staging' = @{ Tool = 'pwsh'; Args = @('-NoProfile', '-File', 'scripts/packaging/test-plugin-staging.ps1'); WorkDir = $root }
-        'packaging.collect-notices' = @{ Tool = 'pwsh'; Args = @('-NoProfile', '-File', 'scripts/packaging/test-collect-notices.ps1'); WorkDir = $root }
+    $scriptDefs = @{}
+    foreach ($entry in @($map.ScriptSuites)) {
+        $scriptDefs[$entry.Name] = @{
+            Tool = $entry.Tool
+            Args = @($entry.Args)
+            WorkDir = if ($entry.WorkDir -eq '.') { $root } else { Join-Path $root $entry.WorkDir }
+        }
     }
     foreach ($sc in ($planScripts | Sort-Object)) {
         $def = $scriptDefs[$sc]

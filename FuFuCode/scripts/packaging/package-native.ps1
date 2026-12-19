@@ -56,8 +56,24 @@ if ($isWindowsTarget) {
     New-Item -ItemType Directory -Force $cliDir | Out-Null
 }
 
-Write-Host "Publishing FuFuCode.Cli $RuntimeIdentifier (shared-runtime, framework-dependent=$FrameworkDependent)..."
-dotnet publish (Join-Path $root 'src/FuFuCode.Cli/FuFuCode.Cli.csproj') -c Release -r $RuntimeIdentifier --artifacts-path $ArtifactsPath --self-contained false "-p:Version=$AppVersion" -o $cliDir
+Write-Host "Running unified restore + parallel build graph ($RuntimeIdentifier, v$AppVersion)..."
+. (Join-Path $PSScriptRoot 'build-graph.ps1')
+$buildProjects = [Collections.Generic.List[string]]::new()
+$buildProjects.Add('..\src\FuFuCode.Cli\FuFuCode.Cli.csproj')
+if ($isWindowsTarget) { $buildProjects.Add('..\src\FuFuCode.App\FuFuCode.App.csproj') }
+$buildProjects.Add('..\src\FuFuCode.Fui\FuFuCode.Fui.csproj')
+$buildProjects.Add('..\src\FuFuCode.Daemon\FuFuCode.Daemon.csproj')
+$buildProjects.Add('..\build\Plugins.Build.csproj')
+
+$pluginMap = Join-Path $ArtifactsPath 'native-plugins.txt'
+Invoke-UnifiedRestore -RepoRoot $root -ArtifactsPath $ArtifactsPath -RuntimeIdentifier $RuntimeIdentifier `
+    -Projects @($buildProjects) | Out-Null
+Invoke-UnifiedBuild -RepoRoot $root -ArtifactsPath $ArtifactsPath -RuntimeIdentifier $RuntimeIdentifier `
+    -Configuration Release -Projects @($buildProjects) -AppVersion $AppVersion `
+    -PluginOutputMapFile $pluginMap -DisableSourceLink:$false
+
+Write-Host "Publishing FuFuCode.Cli $RuntimeIdentifier (shared-runtime, --no-build, framework-dependent=$FrameworkDependent)..."
+dotnet publish (Join-Path $root 'src/FuFuCode.Cli/FuFuCode.Cli.csproj') -c Release -r $RuntimeIdentifier --artifacts-path $ArtifactsPath --no-restore --no-build --self-contained false "-p:Version=$AppVersion" -o $cliDir
 if ($LASTEXITCODE -ne 0) { throw "FuFuCode.Cli publish failed." }
 
 if (-not $FrameworkDependent) {
@@ -66,8 +82,8 @@ if (-not $FrameworkDependent) {
 }
 
 if ($isWindowsTarget) {
-    Write-Host "Publishing FuFuCode.App $RuntimeIdentifier (shared-runtime, decoupled from CLI)..."
-    dotnet publish (Join-Path $root 'src/FuFuCode.App/FuFuCode.App.csproj') -c Release -r $RuntimeIdentifier --artifacts-path $ArtifactsPath --self-contained false "-p:Version=$AppVersion" -o $appPayload
+    Write-Host "Publishing FuFuCode.App $RuntimeIdentifier (shared-runtime, --no-build, decoupled from CLI)..."
+    dotnet publish (Join-Path $root 'src/FuFuCode.App/FuFuCode.App.csproj') -c Release -r $RuntimeIdentifier --artifacts-path $ArtifactsPath --no-restore --no-build --self-contained false "-p:Version=$AppVersion" -o $appPayload
     if ($LASTEXITCODE -ne 0) { throw 'FuFuCode.App publish failed.' }
     $publishedAppHost = Join-Path $appPayload 'FuFuCode.App.exe'
     if (Test-Path -LiteralPath $publishedAppHost) { Remove-Item -LiteralPath $publishedAppHost -Force }
@@ -75,10 +91,10 @@ if ($isWindowsTarget) {
     Write-Host "Skipping FuFuCode.App for $RuntimeIdentifier (desktop GUI temporarily unsupported on Linux 3.0; shipping CLI + FUI + FumoHost)."
 }
 
-# 只构建一次标准插件图；本步取默认随包载荷，步骤 7 从同一输出映射取独立分发包。
-$pluginMap = Join-Path $ArtifactsPath 'native-plugins.txt'
+# 复用上面并行构建产出的插件输出映射；步骤 7 再次复用同一映射打独立分发包。
 & (Join-Path $PSScriptRoot 'stage-plugins.ps1') -AppStageDir $packageRoot -BundledOnly -PluginOutputMapFile $pluginMap `
-    -Configuration Release -RuntimeIdentifier $RuntimeIdentifier -ArtifactsPath $ArtifactsPath -AppVersion $AppVersion -DisableSourceLink:$false
+    -Configuration Release -RuntimeIdentifier $RuntimeIdentifier -ArtifactsPath $ArtifactsPath -AppVersion $AppVersion `
+    -NoRestore -NoBuild -DisableSourceLink:$false
 if ($LASTEXITCODE -ne 0) { throw 'Bundled plugin staging failed.' }
 
 # 平台守卫：非 Windows 的 Avalonia 平台后端按 RID 手工移除，Windows 包不带 X11 / Linux / macOS 后端。
@@ -91,8 +107,11 @@ if ($RuntimeIdentifier -like 'win-*') {
     }
 }
 
-# Windows 专属入口：原生进程内 hostfxr 宿主（自动解析 cli\dotnet）+ 根目录 GUI 启动器。
+# Windows 专属入口：单次会话批量预热原生 hostfxr 宿主与启动器缓存，再快速复制落盘。
 if ($RuntimeIdentifier -like 'win-*') {
+    & (Join-Path $PSScriptRoot 'warm-native-hosts.ps1') -AppVersion $AppVersion -Roles @('cli', 'app', 'launcher') -RepoRoot $root
+    if ($LASTEXITCODE -ne 0) { throw 'Native host/launcher batch pre-warm failed.' }
+
     & (Join-Path $PSScriptRoot 'build-native-host.ps1') -Role cli -Destination (Join-Path $cliDir 'FuFuCode.Cli.exe') `
         -AppVersion $AppVersion -ProductName 'FuFuCode CLI' -InternalName 'FuFuCode.Cli.exe'
     if ($LASTEXITCODE -ne 0) { throw 'CLI native host build failed.' }
@@ -158,7 +177,7 @@ try {
 $fuiRoot = Join-Path $packageRoot 'fui'
 $fuiPayload = if ($isWindowsTarget) { Join-Path $fuiRoot "versions/$AppVersion" } else { $fuiRoot }
 & (Join-Path $PSScriptRoot 'publish-fui.ps1') -RuntimeIdentifier $RuntimeIdentifier -Configuration Release `
-    -OutputDirectory $fuiPayload -ArtifactsPath $ArtifactsPath -AppVersion $AppVersion -SharedRuntime
+    -OutputDirectory $fuiPayload -ArtifactsPath $ArtifactsPath -AppVersion $AppVersion -SharedRuntime -NoRestore -NoBuild
 if ($LASTEXITCODE -ne 0) { throw 'FUI publish failed.' }
 if ($isWindowsTarget) {
     Move-Item -LiteralPath (Join-Path $fuiPayload 'fui.exe') -Destination (Join-Path $fuiRoot 'fui.exe')
@@ -169,7 +188,7 @@ if ($isWindowsTarget) {
 $hostRoot = Join-Path $packageRoot 'host'
 $hostPayload = if ($isWindowsTarget) { Join-Path $hostRoot "versions/$AppVersion" } else { $hostRoot }
 & (Join-Path $PSScriptRoot 'publish-daemon.ps1') -RuntimeIdentifier $RuntimeIdentifier -Configuration Release `
-    -OutputDirectory $hostPayload -ArtifactsPath $ArtifactsPath -AppVersion $AppVersion -SharedRuntime
+    -OutputDirectory $hostPayload -ArtifactsPath $ArtifactsPath -AppVersion $AppVersion -SharedRuntime -NoRestore -NoBuild
 if ($LASTEXITCODE -ne 0) { throw 'FumoHost publish failed.' }
 if ($isWindowsTarget) {
     Move-Item -LiteralPath (Join-Path $hostPayload 'FumoHost.exe') -Destination (Join-Path $hostRoot 'FumoHost.exe')
@@ -251,13 +270,18 @@ foreach ($name in @('Microsoft.DiaSymReader.Native.amd64.dll', 'Avalonia.Designe
     if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Force }
 }
 
-# --- 2. 原生包不得包含任何 Node/Pi 载荷 ---
-# 这些路径一旦出现，说明发布把托管运行时又带了回来，必须在打包期失败而不是留到安装后。
-$forbidden = @('runtime', 'extensions', 'notices')
+# --- 2. 原生包不得包含任何 Node/Pi 载荷或本机私有文件 ---
+# 这些路径一旦出现，说明发布把托管运行时或本机私有内容带了进来，必须在打包期失败而不是留到安装后。
+$forbidden = @('runtime', 'extensions', 'notices', 'docs', 'fufucode', 'AGENTS.md', 'CLAUDE.md', 'GEMINI.md')
 foreach ($name in $forbidden) {
     if (Test-Path -LiteralPath (Join-Path $packageRoot $name)) {
-        throw "Native package must not contain '$name' (managed runtime/extension payload)."
+        throw "Native package must not contain '$name'."
     }
+}
+$localLeak = @(Get-ChildItem -LiteralPath $packageRoot -Recurse -Force -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -match '(?i)\.local(?:\.|$)' })
+if ($localLeak.Count -gt 0) {
+    throw "Native package contains local-only file(s): $(($localLeak | Select-Object -First 5 | ForEach-Object { $_.FullName }) -join ', ')"
 }
 
 # 联合校验所有宿主与 ext/ 实际载荷，而非仅核对 App 根目录的旧黑名单。
