@@ -238,9 +238,9 @@ internal sealed class CustomizationModule(IMainWindowShell shell)
             : Math.Ceiling(settings.FontSize * 1.5 / 2.0) * 2.0;
         var (rowMinHeight, rowCompactMinHeight) = settings.Density switch
         {
-            "compact" => (48.0, 40.0),
-            "airy" => (76.0, 56.0),
-            _ => (68.0, 48.0),
+            "compact" => (56.0, 48.0),
+            "airy" => (76.0, 64.0),
+            _ => (68.0, 56.0),
         };
         _shell.Window.Resources["AppFontSizeBody"] = settings.FontSize;
         _shell.Window.Resources["AppLineHeightBody"] = lineHeight;
@@ -252,6 +252,8 @@ internal sealed class CustomizationModule(IMainWindowShell shell)
         _shell.Window.Resources["AppDockTabHeight"] = Math.Max(24.0, settings.RowHeight - 2.0);
         _shell.Window.Resources["AppCardRowMinHeight"] = rowMinHeight;
         _shell.Window.Resources["AppCardRowCompactMinHeight"] = rowCompactMinHeight;
+        _shell.Window.Resources["AppExpanderHeaderMinHeight"] = Math.Max(32.0, rowMinHeight - 2.0);
+        _shell.Window.Resources["AppExpanderHeaderCompactMinHeight"] = Math.Max(32.0, rowCompactMinHeight - 2.0);
     }
     internal void BuildActionSurfaces(WorkbenchAppearance settings)
     {

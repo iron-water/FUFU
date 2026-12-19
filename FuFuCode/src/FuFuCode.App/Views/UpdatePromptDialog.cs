@@ -135,7 +135,7 @@ internal sealed class UpdatePromptDialog : Window
         var content = AppDialog.Body(AppDialog.Card(body));
         Grid.SetRow(content, 1);
         root.Children.Add(content);
-        var footer = AppDialog.Footer(_later, _download);
+        var footer = AppDialog.Footer(_download, _later);
         Grid.SetRow(footer, 2);
         root.Children.Add(footer);
         Content = root;

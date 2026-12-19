@@ -68,6 +68,9 @@
       </Setter.Value>
     </Setter>
   </Style>
+  <Style Selector="Border.settingsContentHost ItemsControl ContentPresenter:pointerover">
+    <Setter Property="ZIndex" Value="1"/>
+  </Style>
 
   <!-- 左侧导航宿主（Windows 设置度量）：浮为侧栏面，比内容区亮一档形成明度差。
        深色下走 AppSettingsNavBackground（FuFuCodeTheme 里定义为实色 #2C2C2C，
@@ -210,9 +213,8 @@
   <Style Selector="TextBlock.settingsGroupHeader">
     <Setter Property="FontSize" Value="14"/>
     <Setter Property="FontWeight" Value="SemiBold"/>
-    <!-- 组头间距统一成 8px 网格的整数倍：行距 8 + 组头上方 32 = 40px 的固定分组间隔，
-         避免此前 28/12/16 各处叠加造成的忽宽忽窄。 -->
-    <Setter Property="Margin" Value="0,28,0,8"/>
+    <!-- 对齐 Win11 Settings：上一组尾 8 + 组头上方 20 = 28 DIP，组头至首卡 8 DIP。 -->
+    <Setter Property="Margin" Value="0,20,0,8"/>
     <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
   </Style>
   <Style Selector="TextBlock.settingsGroupHeader.first">

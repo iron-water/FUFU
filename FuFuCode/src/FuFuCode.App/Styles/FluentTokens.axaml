@@ -134,6 +134,8 @@
             <BoxShadows x:Key="FluentFlyoutShadow">0 0 2 0 #1F000000, 0 8 16 0 #24000000</BoxShadows>
             <BoxShadows x:Key="FluentToastShadow">0 0 2 0 #1F000000, 0 8 16 0 #24000000</BoxShadows>
             <BoxShadows x:Key="FluentPillShadow">0 0 2 0 #1F000000, 0 4 8 0 #24000000</BoxShadows>
+            <!-- 浮条悬停阴影：刚好跨过 4px 卡间缝轻触相邻卡 -->
+            <BoxShadows x:Key="FluentJumpHoverShadow">0 0 2 0 #1F000000, 0 2 5 0 #2E000000</BoxShadows>
             <!-- 设置卡/内容卡的 Fluent 2 shadow2（环境光 + 主光源）。 -->
             <BoxShadows x:Key="FluentCardShadow">0 0 2 0 #1F000000, 0 1 2 0 #24000000</BoxShadows>
         </ResourceDictionary>
@@ -259,6 +261,7 @@
             <BoxShadows x:Key="FluentFlyoutShadow">0 0 2 0 #3D000000, 0 8 16 0 #47000000</BoxShadows>
             <BoxShadows x:Key="FluentToastShadow">0 0 2 0 #3D000000, 0 8 16 0 #47000000</BoxShadows>
             <BoxShadows x:Key="FluentPillShadow">0 0 2 0 #3D000000, 0 4 8 0 #47000000</BoxShadows>
+            <BoxShadows x:Key="FluentJumpHoverShadow">0 0 2 0 #5C000000, 0 2 5 0 #7A000000</BoxShadows>
             <BoxShadows x:Key="FluentCardShadow">0 0 2 0 #3D000000, 0 1 2 0 #47000000</BoxShadows>
         </ResourceDictionary>
     </ResourceDictionary.ThemeDictionaries>

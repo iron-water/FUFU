@@ -28,7 +28,7 @@ internal static class AppDialog
         return dialog;
     }
 
-    /// <summary>标题区：图标 + 标题 + 一句说明。</summary>
+    /// <summary>标题区：Win11 时间点还原风格，20px SemiBold 标题 + 可选图标与说明。</summary>
     public static Control Header(string iconResourceKey, string title, string description)
     {
         var glyph = new PathIcon { Width = 20, Height = 20, VerticalAlignment = VerticalAlignment.Center };
@@ -37,59 +37,74 @@ internal static class AppDialog
 
         var texts = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
         texts.Children.Add(new TextBlock { Text = title, Classes = { "subtitle" } });
-        var hint = new TextBlock { Text = description, Classes = { "caption" }, TextWrapping = TextWrapping.Wrap };
-        texts.Children.Add(hint);
+        if (!string.IsNullOrWhiteSpace(description))
+            texts.Children.Add(new TextBlock { Text = description, Classes = { "caption" }, TextWrapping = TextWrapping.Wrap });
 
         var row = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             Spacing = 10,
-            Margin = new Thickness(24, 20, 24, 6),
+            Margin = new Thickness(24, 20, 24, 16),
         };
         row.Children.Add(glyph);
         row.Children.Add(texts);
         return row;
     }
 
-    /// <summary>底部操作条：与 ProjectTrustDialog 相同的实色底条与右对齐按钮。</summary>
+    /// <summary>底部操作条：对齐 Windows「时间点还原」实色底条 + 1px 顶发丝线 + 等宽平铺按钮。</summary>
     public static Border Footer(params Control[] actions)
     {
-        var buttons = new StackPanel
+        var buttons = new Grid
         {
-            Orientation = Orientation.Horizontal,
-            Spacing = 10,
-            HorizontalAlignment = HorizontalAlignment.Right,
+            ColumnSpacing = 8,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        foreach (var action in actions)
+        for (var i = 0; i < actions.Length; i++)
         {
+            buttons.ColumnDefinitions.Add(new ColumnDefinition(1, GridUnitType.Star));
+            var action = actions[i];
+            action.HorizontalAlignment = HorizontalAlignment.Stretch;
             action.VerticalAlignment = VerticalAlignment.Center;
-            // 居中的是按钮里的文字，不是整排按钮：把内容对齐到按钮内部正中。
             if (action is Button button)
             {
+                button.Height = 32;
+                button.MinWidth = 0;
                 button.HorizontalContentAlignment = HorizontalAlignment.Center;
                 button.VerticalContentAlignment = VerticalAlignment.Center;
-                button.Padding = new Thickness(16, 6);
+                button.Padding = new Thickness(16, 0);
             }
+            Grid.SetColumn(action, i);
             buttons.Children.Add(action);
         }
 
         var footer = new Border
         {
-            Padding = new Thickness(20, 12),
+            Padding = new Thickness(24, 16),
             BorderThickness = new Thickness(0, 1, 0, 0),
             Child = buttons,
         };
         footer.Bind(Border.BackgroundProperty, new DynamicResourceExtension("AppDialogFooterBackground"));
-        footer.Bind(Border.BorderBrushProperty, new DynamicResourceExtension("AppBorderBrush"));
+        footer.Bind(Border.BorderBrushProperty, new DynamicResourceExtension("AppDividerSubtle"));
         return footer;
     }
 
-    /// <summary>表单主体：统一左右边距，内部用设置卡片承载字段。</summary>
+    /// <summary>表单主体：统一左右 24px 边距，内部以 12px 间距排布 4px 圆角卡片。</summary>
     public static Control Body(Control content) =>
-        new Border { Margin = new Thickness(24, 4, 24, 16), Child = content };
+        new Border { Margin = new Thickness(24, 0, 24, 20), Child = content };
 
-    /// <summary>设置卡片容器。</summary>
-    public static Control Card(Control content) =>
-        new Border { Classes = { "settingsPanel" }, Child = content };
+    /// <summary>对话框内卡片容器（4px 圆角 + 1px 细描边，对齐 Win11 时间点还原）。</summary>
+    public static Control Card(Control content)
+    {
+        var card = new Border
+        {
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(16, 12),
+            Child = content,
+        };
+        card.Bind(Border.BackgroundProperty, new DynamicResourceExtension("AppCardBackground"));
+        card.Bind(Border.BorderBrushProperty, new DynamicResourceExtension("AppCardStroke"));
+        card.Bind(Border.CornerRadiusProperty, new DynamicResourceExtension("ControlCornerRadius"));
+        return card;
+    }
 }

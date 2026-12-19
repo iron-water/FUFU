@@ -52,7 +52,7 @@ public sealed class SettingsAboutView : UserControl
         var body = new StackPanel { Spacing = 0 };
         body.Children.Add(banner);
         body.Children.Add(SettingsLayout.GroupHeader("版本与目录", first: true));
-        body.Children.Add(SettingsLayout.Group(BuildBrandRow(), CardRow(BuildPaths()), CardRow(_aboutActions)));
+        body.Children.Add(SettingsLayout.Group(BuildBrandRow(), CardRow(BuildPaths()), CardRow(_aboutActions, compact: true)));
         body.Children.Add(SettingsLayout.GroupHeader("软件更新"));
         body.Children.Add(SettingsLayout.Group(BuildUpdatesRow()));
         Content = body;
@@ -61,10 +61,11 @@ public sealed class SettingsAboutView : UserControl
     internal void SetNarrowRows(bool narrow) =>
         _aboutActions.Orientation = narrow ? Orientation.Vertical : Orientation.Horizontal;
 
-    private static Border CardRow(Control content)
+    private static Border CardRow(Control content, bool compact = false)
     {
         var row = new Border { Child = content };
         row.Classes.Add("settingsRow");
+        if (compact) row.Classes.Add("compact");
         return row;
     }
 

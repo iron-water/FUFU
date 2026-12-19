@@ -152,6 +152,7 @@ public partial class ExtensionUiDialogWindow : Window
             DialogTitle.Text = model.DialogTitleFor(pageIndex);
             DialogBody.Children.Clear();
             DialogButtons.Children.Clear();
+            DialogButtons.ColumnDefinitions.Clear();
 
             if (model.TotalCount > 1)
             {
@@ -489,8 +490,12 @@ public partial class ExtensionUiDialogWindow : Window
         var button = new Button
         {
             Content = label,
-            MinWidth = 76,
+            Height = 32,
+            MinWidth = 0,
+            Padding = new Thickness(16, 0),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
         };
         if (accent)
         {
@@ -498,6 +503,9 @@ public partial class ExtensionUiDialogWindow : Window
         }
 
         button.Click += (_, _) => onClick();
+        var col = DialogButtons.ColumnDefinitions.Count;
+        DialogButtons.ColumnDefinitions.Add(new ColumnDefinition(1, GridUnitType.Star));
+        Grid.SetColumn(button, col);
         DialogButtons.Children.Add(button);
     }
 

@@ -35,8 +35,9 @@
                     <StaticResource x:Key="AppContentBackground"  ResourceKey="SolidBackgroundFillColorTertiaryBrush"/>
                     <StaticResource x:Key="AppCardBackground"     ResourceKey="CardBackgroundFillColorDefaultBrush"/>
                     <SolidColorBrush x:Key="AppCardStroke" Color="#24000000"/>
-                    <!-- 二级跳转卡悬停内描边（仅 pointerover 显出，位于暗色外轮廓之内）。 -->
-                    <SolidColorBrush x:Key="AppJumpHoverInnerStroke" Color="#1F000000"/>
+                    <!-- 浮条悬停单一外描边（仅 pointerover 显出，替代暗色外轮廓，避免黑白双框）。 -->
+                    <SolidColorBrush x:Key="AppJumpHoverStroke" Color="#29000000"/>
+                    <SolidColorBrush x:Key="AppJumpHoverInnerStroke" Color="#29000000"/>
                     <LinearGradientBrush x:Key="AppCardStrokeHover" StartPoint="0%,0%" EndPoint="0%,100%">
                         <GradientStop Offset="0" Color="#CCFFFFFF"/>
                         <GradientStop Offset="0.5" Color="#66000000"/>
@@ -186,8 +187,9 @@
                     <StaticResource x:Key="AppSurfaceBackground"  ResourceKey="LayerFillColorDefaultBrush"/>
                     <StaticResource x:Key="AppCardBackground"     ResourceKey="CardBackgroundFillColorDefaultBrush"/>
                     <StaticResource x:Key="AppCardStroke"         ResourceKey="CardStrokeColorDefaultBrush"/>
-                    <!-- 二级跳转卡悬停内描边（仅 pointerover 显出，位于暗色外轮廓之内）。 -->
-                    <SolidColorBrush x:Key="AppJumpHoverInnerStroke" Color="#29FFFFFF"/>
+                    <!-- 浮条悬停单一外描边（仅 pointerover 显出，替代暗色外轮廓，避免黑白双框）。 -->
+                    <SolidColorBrush x:Key="AppJumpHoverStroke" Color="#24FFFFFF"/>
+                    <SolidColorBrush x:Key="AppJumpHoverInnerStroke" Color="#24FFFFFF"/>
                     <LinearGradientBrush x:Key="AppCardStrokeHover" StartPoint="0,0" EndPoint="0,3">
                         <GradientStop Offset="0.33" Color="#26FFFFFF"/>
                         <GradientStop Offset="1.0" Color="#14FFFFFF"/>

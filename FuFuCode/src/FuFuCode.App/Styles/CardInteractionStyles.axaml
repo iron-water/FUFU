@@ -4,7 +4,8 @@
             或纯展示信息行；悬停无高亮、无描边变化、无阴影抬升、无位移。
        - 浮条（Border.settingsRow.jumpRow / Button.settingsRow / SettingsExpander 头部）：
             点击整条本身完成交互（二级跳转、跨页导航、展开下方收纳条）；常态与静条完全一致，
-            仅 pointerover 时浮起（FluentPillShadow，禁横向 scale 溢出裁剪）并淡入外轮廓内 1px 浅白描边（AppJumpHoverInnerStroke）。
+            仅 pointerover 时抬升至 ZIndex=1、切换 AppCardHover、用单一 1px AppJumpHoverStroke 替换暗色外框、
+            并投射刚好跨过 4px 卡间缝的 FluentJumpHoverShadow（禁黑白双框与横向 scale）。
        - 其余交互卡片（toolGroupCard、toolCard、changeCard）沿用立体描边，不缩放。 -->
 
   <!-- 通用卡片 / 内凹 well / 单闭合边框内填充 -->
@@ -36,7 +37,7 @@
     <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
   </Style>
 
-  <!-- 设置行卡（WinUI 3 Settings 度量：带说明 68，仅标题 48） -->
+  <!-- 设置行卡（Win11 Settings 统一高度：带说明 68，仅标题 56；无说明行垂直居中 Padding=16,0 保证所有控件行等高） -->
   <Style Selector="Border.settingsRow">
     <Setter Property="Background" Value="{DynamicResource AppCardBackground}"/>
     <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
@@ -54,32 +55,39 @@
   </Style>
   <Style Selector="Border.settingsRow.compact">
     <Setter Property="MinHeight" Value="{DynamicResource AppCardRowCompactMinHeight}"/>
-    <Setter Property="Padding" Value="16,8"/>
+    <Setter Property="Padding" Value="16,0"/>
   </Style>
   <Style Selector="Border.settingsRow.clickable">
     <Setter Property="Cursor" Value="Hand"/>
   </Style>
 
-  <!-- 浮条：常态与静条完全一致；悬停时阴影浮起 + 淡入 1px 浅白内描边（不做横向 scale 避免边缘裁剪）。 -->
+  <!-- 浮条：常态与静条完全一致；悬停时单一 1px AppJumpHoverStroke 外轮廓 + 抬升 ZIndex=1 + FluentJumpHoverShadow 跨过 4px 卡间缝。 -->
   <Style Selector="Border.settingsRow.jumpRow">
     <Setter Property="Padding" Value="0"/>
+    <Setter Property="ZIndex" Value="0"/>
     <Setter Property="Transitions">
       <Transitions>
         <BrushTransition Property="Background" Duration="0:0:0.083" Easing="LinearEasing"/>
+        <BrushTransition Property="BorderBrush" Duration="0:0:0.083" Easing="LinearEasing"/>
       </Transitions>
     </Setter>
   </Style>
   <Style Selector="Border.settingsRow.jumpRow:pointerover">
-    <Setter Property="Background" Value="{DynamicResource AppListHover}"/>
-    <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
-    <Setter Property="BoxShadow" Value="{DynamicResource FluentPillShadow}"/>
+    <Setter Property="Background" Value="{DynamicResource AppCardHover}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppJumpHoverStroke}"/>
+    <Setter Property="BoxShadow" Value="{DynamicResource FluentJumpHoverShadow}"/>
+    <Setter Property="ZIndex" Value="1"/>
   </Style>
   <Style Selector="Border.settingsRow.jumpRow:pressed">
     <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
     <Setter Property="BoxShadow" Value="{DynamicResource FluentCardShadow}"/>
+    <Setter Property="ZIndex" Value="0"/>
   </Style>
+  <!-- 仅用于 expanderHeader：外卡占 1px 边框，Margin=-1 让悬停描边与外卡边框像素重合，避免双框与位移。 -->
   <Style Selector="Border.jumpHoverInner">
-    <Setter Property="BorderBrush" Value="{DynamicResource AppJumpHoverInnerStroke}"/>
+    <Setter Property="Margin" Value="-1"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppJumpHoverStroke}"/>
     <Setter Property="BorderThickness" Value="1"/>
     <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
     <Setter Property="Opacity" Value="0"/>
@@ -90,11 +98,11 @@
       </Transitions>
     </Setter>
   </Style>
-  <Style Selector="Border.settingsRow.jumpRow:pointerover Border.jumpHoverInner">
+  <Style Selector="Border.settingsRow.jumpRow.expanderHeader:pointerover Border.jumpHoverInner">
     <Setter Property="Opacity" Value="1"/>
   </Style>
 
-  <!-- Button 版浮条（其他 / 相关设置）：同款浮起阴影 + 悬停内白描边，不缩放。 -->
+  <!-- Button 版浮条（其他 / 相关设置）：与 Border.settingsRow.jumpRow 完全统一的高度、单一外描边与跨缝悬停阴影。 -->
   <Style Selector="Button.settingsRow">
     <Setter Property="Background" Value="{DynamicResource AppCardBackground}"/>
     <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
@@ -103,6 +111,7 @@
     <Setter Property="Padding" Value="16,12"/>
     <Setter Property="MinHeight" Value="{DynamicResource AppCardRowMinHeight}"/>
     <Setter Property="Margin" Value="0"/>
+    <Setter Property="ZIndex" Value="0"/>
     <Setter Property="HorizontalAlignment" Value="Stretch"/>
     <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
     <Setter Property="VerticalContentAlignment" Value="Center"/>
@@ -110,6 +119,7 @@
     <Setter Property="Transitions">
       <Transitions>
         <BrushTransition Property="Background" Duration="0:0:0.083" Easing="LinearEasing"/>
+        <BrushTransition Property="BorderBrush" Duration="0:0:0.083" Easing="LinearEasing"/>
       </Transitions>
     </Setter>
     <Setter Property="Template">
@@ -120,41 +130,40 @@
                 BorderThickness="{TemplateBinding BorderThickness}"
                 CornerRadius="{TemplateBinding CornerRadius}"
                 BoxShadow="{DynamicResource FluentCardShadow}">
-          <Panel>
-            <Border Name="JumpHoverInner"
-                    Classes="jumpHoverInner"
-                    CornerRadius="{TemplateBinding CornerRadius}"/>
-            <ContentPresenter Name="PART_ContentPresenter"
-                              Background="Transparent"
-                              Content="{TemplateBinding Content}"
-                              ContentTemplate="{TemplateBinding ContentTemplate}"
-                              Padding="{TemplateBinding Padding}"
-                              HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
-                              VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"/>
-          </Panel>
+          <ContentPresenter Name="PART_ContentPresenter"
+                            Background="Transparent"
+                            Content="{TemplateBinding Content}"
+                            ContentTemplate="{TemplateBinding ContentTemplate}"
+                            Padding="{TemplateBinding Padding}"
+                            HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                            VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"/>
         </Border>
       </ControlTemplate>
     </Setter>
   </Style>
+  <Style Selector="Button.settingsRow.compact">
+    <Setter Property="MinHeight" Value="{DynamicResource AppCardRowCompactMinHeight}"/>
+    <Setter Property="Padding" Value="16,0"/>
+  </Style>
   <Style Selector="Button.settingsRow:pointerover">
-    <Setter Property="Background" Value="{DynamicResource AppListHover}"/>
-    <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
+    <Setter Property="Background" Value="{DynamicResource AppCardHover}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppJumpHoverStroke}"/>
+    <Setter Property="ZIndex" Value="1"/>
   </Style>
   <Style Selector="Button.settingsRow:pointerover /template/ Border#JumpOuter">
-    <Setter Property="BoxShadow" Value="{DynamicResource FluentPillShadow}"/>
-  </Style>
-  <Style Selector="Button.settingsRow:pointerover /template/ Border#JumpHoverInner">
-    <Setter Property="Opacity" Value="1"/>
+    <Setter Property="BoxShadow" Value="{DynamicResource FluentJumpHoverShadow}"/>
   </Style>
   <Style Selector="Button.settingsRow:pressed">
     <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
+    <Setter Property="ZIndex" Value="0"/>
   </Style>
   <Style Selector="Button.settingsRow:pressed /template/ Border#JumpOuter">
     <Setter Property="BoxShadow" Value="{DynamicResource FluentCardShadow}"/>
   </Style>
 
-  <!-- WinUI 3 SettingsExpander 无缝折叠收纳卡：头部沿用完全一致的浮条视觉/阴影/内白描边，
-       展开子行平铺于同一张卡内以 1px 发丝线分隔，禁止框里套框。 -->
+  <!-- WinUI 3 SettingsExpander 无缝折叠收纳卡：头部沿用完全一致的浮条视觉/阴影/单层描边，
+       外卡 1px 边框 + 头部 MinHeight 减 2px，使折叠态总高与普通行卡 56 / 68 像素对齐。 -->
   <Style Selector="Border.expanderCard">
     <Setter Property="Background" Value="{DynamicResource AppCardBackground}"/>
     <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
@@ -166,16 +175,22 @@
     <Setter Property="BorderThickness" Value="0"/>
     <Setter Property="Background" Value="Transparent"/>
     <Setter Property="BoxShadow" Value="0 0 0 0 #00000000"/>
+    <Setter Property="MinHeight" Value="{DynamicResource AppExpanderHeaderMinHeight}"/>
     <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
   </Style>
+  <Style Selector="Border.settingsRow.jumpRow.expanderHeader.compact">
+    <Setter Property="MinHeight" Value="{DynamicResource AppExpanderHeaderCompactMinHeight}"/>
+  </Style>
   <Style Selector="Border.settingsRow.jumpRow.expanderHeader:pointerover">
-    <Setter Property="Background" Value="{DynamicResource AppListHover}"/>
+    <Setter Property="Background" Value="{DynamicResource AppCardHover}"/>
     <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
-    <Setter Property="BoxShadow" Value="{DynamicResource FluentPillShadow}"/>
+    <Setter Property="BoxShadow" Value="{DynamicResource FluentJumpHoverShadow}"/>
+    <Setter Property="ZIndex" Value="1"/>
   </Style>
   <Style Selector="Border.settingsRow.jumpRow.expanderHeader:pressed">
     <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
     <Setter Property="BoxShadow" Value="{DynamicResource FluentCardShadow}"/>
+    <Setter Property="ZIndex" Value="0"/>
   </Style>
   <Style Selector="Border.settingsRow.jumpRow.expanderHeader.expanded">
     <Setter Property="CornerRadius" Value="4,4,0,0"/>

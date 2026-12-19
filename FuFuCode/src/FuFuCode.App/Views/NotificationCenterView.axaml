@@ -8,7 +8,7 @@
   <Border Classes="overlayPanel">
     <Grid RowDefinitions="Auto,Auto,*,Auto">
       <!-- 关闭由停靠区的页签 × 负责：页内不再放第二个关闭按钮。 -->
-      <Grid Margin="16,12,12,8">
+      <Grid Margin="24,16,24,12">
         <TextBlock Classes="subtitle" Text="收件箱与通知" VerticalAlignment="Center"/>
       </Grid>
       <StackPanel Grid.Row="1" Spacing="8" Margin="0,0,0,8">
@@ -94,7 +94,7 @@
                         <StackPanel Orientation="Horizontal" Spacing="6" IsVisible="{Binding CanApproveTeam}">
                           <Button Classes="accent" Content="允许一次" MinHeight="30"
                                   IsEnabled="{Binding CanAct}" Click="ApproveTeam_Click"/>
-                          <Button Classes="subtle" Content="拒绝" MinHeight="30"
+                          <Button Content="拒绝" MinHeight="30"
                                   IsEnabled="{Binding CanAct}" Click="DenyTeam_Click"/>
                         </StackPanel>
                         <Button Classes="textLink" Content="核对封存版本" HorizontalAlignment="Left" MinHeight="28"
@@ -106,14 +106,14 @@
                             <TextBlock Classes="caption" TextWrapping="Wrap"
                                        Text="仅授权此版本发布到团队分支，不会导出或推送。"/>
                             <StackPanel Orientation="Horizontal" Spacing="6">
-                              <Button Classes="subtle" Content="取消" MinHeight="28"
+                              <Button Content="取消" MinHeight="28"
                                       IsEnabled="{Binding CanAct}" Click="CancelPublish_Click"/>
                               <Button Classes="accent" Content="确认核验并发布" MinHeight="28"
                                       IsEnabled="{Binding CanAct}" Click="ConfirmPublish_Click"/>
                             </StackPanel>
                           </StackPanel>
                         </Border>
-                        <Button Classes="subtle" Content="解除冲突提示" HorizontalAlignment="Left" MinHeight="30"
+                        <Button Content="解除冲突提示" HorizontalAlignment="Left" MinHeight="30"
                                 ToolTip.Tip="仅确认解除这条提示，不会合并文件或更改工作区。"
                                 IsVisible="{Binding CanResolveConflict}" IsEnabled="{Binding CanAct}"
                                 Click="ResolveConflict_Click"/>
@@ -133,7 +133,7 @@
               <StackPanel Spacing="8">
                 <Grid ColumnDefinitions="*,Auto">
                   <TextBlock Classes="bodyStrong" Text="活动记录"/>
-                  <Button Grid.Column="1" Classes="subtle" Content="清空" MinHeight="26" Padding="8,0"
+                  <Button Grid.Column="1" Content="清空" MinHeight="26" Padding="8,0"
                           Command="{Binding ClearActivityCommand}" IsVisible="{Binding HasActivity}"/>
                 </Grid>
                 <TextBlock Classes="caption" Text="应用反馈只记在这里，不打断对话。"
@@ -163,11 +163,14 @@
           </StackPanel>
         </ScrollViewer>
       </Grid>
-      <Border Grid.Row="3" Padding="16,12">
+      <Border Grid.Row="3" Background="{DynamicResource AppDialogFooterBackground}"
+              BorderBrush="{DynamicResource AppDividerSubtle}" BorderThickness="0,1,0,0" Padding="20,12">
         <StackPanel Spacing="8">
           <TextBlock Classes="caption" Text="{Binding DroppedNoticeText}" IsVisible="{Binding HasDroppedNotices}" TextWrapping="Wrap"/>
           <TextBlock Classes="caption" Text="提示位置可在设置中分别开关。关闭页签保留通知记录。" TextWrapping="Wrap"/>
-          <Button Classes="subtle" Content="清除已结束通知" Command="{Binding ClearCompletedCommand}" HorizontalAlignment="Right" MinHeight="32"/>
+          <Button Content="清除已结束通知" Command="{Binding ClearCompletedCommand}"
+                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                  Height="32" Padding="16,0"/>
         </StackPanel>
       </Border>
     </Grid>

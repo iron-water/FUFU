@@ -94,7 +94,7 @@
           </ItemsControl>
 
           <ScrollViewer x:Name="SettingsScroller" Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
-            <StackPanel x:Name="SettingsScrollContent" MaxWidth="1000" Margin="8,8,12,32" Spacing="0" HorizontalAlignment="Stretch">
+            <StackPanel x:Name="SettingsScrollContent" MaxWidth="1000" Margin="8,4,12,32" Spacing="0" HorizontalAlignment="Stretch">
               <StackPanel IsVisible="{Binding !HasSearchResults}" Spacing="8" Margin="12,20">
                 <TextBlock Classes="subtitle" Text="没有匹配的设置"/>
               </StackPanel>
@@ -123,11 +123,11 @@
               <ContentControl x:Name="ActiveSectionHost" IsVisible="{Binding HasSearchResults}"/>
 
               <!-- 「其他」收纳桶 -->
-              <StackPanel IsVisible="{Binding ShowOtherHub}" Spacing="0">
+              <Border Classes="settingsGroup" IsVisible="{Binding ShowOtherHub}">
                 <ItemsControl ItemsSource="{Binding OtherHubItems}">
                   <ItemsControl.ItemTemplate>
                     <DataTemplate x:DataType="vm:SettingsCategoryViewModel">
-                      <Button Classes="settingsRow clickable"
+                      <Button Classes="settingsRow clickable compact"
                               Command="{Binding $parent[ItemsControl].((vm:SettingsPageViewModel)DataContext).SelectCategoryCommand}"
                               CommandParameter="{Binding Id}">
                         <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
@@ -142,49 +142,53 @@
                     </DataTemplate>
                   </ItemsControl.ItemTemplate>
                 </ItemsControl>
-              </StackPanel>
+              </Border>
 
               <!-- 侧栏固定开关 -->
-              <StackPanel IsVisible="{Binding ShowPinSection}" Spacing="0" Margin="0,24,0,0">
+              <StackPanel IsVisible="{Binding ShowPinSection}" Spacing="0">
                 <TextBlock Classes="settingsGroupHeader" Text="侧栏"/>
-                <Border Classes="settingsRow">
-                  <Grid Classes="settingsControlRow" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
-                    <PathIcon Grid.Column="0" Data="{DynamicResource Icon.Pin}" Width="20" Height="20"
-                              VerticalAlignment="Center"/>
-                    <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
-                      <TextBlock Classes="settingsRowTitle" Text="显示为一级侧栏分类"/>
-                    </StackPanel>
-                    <ToggleSwitch Grid.Column="2" VerticalAlignment="Center" MinHeight="20"
-                                  OnContent="" OffContent=""
-                                  IsChecked="{Binding CurrentCategoryIsPinned}"
-                                  Command="{Binding ToggleCurrentPinCommand}"
-                                  AutomationProperties.Name="显示为一级侧栏分类"/>
-                  </Grid>
+                <Border Classes="settingsGroup">
+                  <Border Classes="settingsRow compact">
+                    <Grid Classes="settingsControlRow" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+                      <PathIcon Grid.Column="0" Data="{DynamicResource Icon.Pin}" Width="20" Height="20"
+                                VerticalAlignment="Center"/>
+                      <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                        <TextBlock Classes="settingsRowTitle" Text="显示为一级侧栏分类"/>
+                      </StackPanel>
+                      <ToggleSwitch Grid.Column="2" VerticalAlignment="Center" MinHeight="20"
+                                    OnContent="" OffContent=""
+                                    IsChecked="{Binding CurrentCategoryIsPinned}"
+                                    Command="{Binding ToggleCurrentPinCommand}"
+                                    AutomationProperties.Name="显示为一级侧栏分类"/>
+                    </Grid>
+                  </Border>
                 </Border>
               </StackPanel>
 
               <!-- 相关设置 -->
-              <StackPanel IsVisible="{Binding HasRelatedSettings}" Spacing="0" Margin="0,24,0,0">
+              <StackPanel IsVisible="{Binding HasRelatedSettings}" Spacing="0">
                 <TextBlock Classes="settingsGroupHeader" Text="相关设置"/>
-                <ItemsControl ItemsSource="{Binding RelatedLinks}">
-                  <ItemsControl.ItemTemplate>
-                    <DataTemplate x:DataType="se:SettingsRelatedLink">
-                      <Button Classes="settingsRow clickable"
-                              Command="{Binding $parent[UserControl].((vm:SettingsPageViewModel)DataContext).OpenRelatedCommand}"
-                              CommandParameter="{Binding}"
-                              AutomationProperties.Name="{Binding Title}">
-                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
-                          <StackPanel Spacing="2" VerticalAlignment="Center">
-                            <TextBlock Classes="settingsRowTitle" Text="{Binding Title}"/>
-                          </StackPanel>
-                          <PathIcon Grid.Column="1" Data="{DynamicResource Icon.ChevronRight}"
-                                    Width="12" Height="12" VerticalAlignment="Center"
-                                    Foreground="{DynamicResource AppTextSecondary}"/>
-                        </Grid>
-                      </Button>
-                    </DataTemplate>
-                  </ItemsControl.ItemTemplate>
-                </ItemsControl>
+                <Border Classes="settingsGroup">
+                  <ItemsControl ItemsSource="{Binding RelatedLinks}">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="se:SettingsRelatedLink">
+                        <Button Classes="settingsRow clickable compact"
+                                Command="{Binding $parent[UserControl].((vm:SettingsPageViewModel)DataContext).OpenRelatedCommand}"
+                                CommandParameter="{Binding}"
+                                AutomationProperties.Name="{Binding Title}">
+                          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                            <StackPanel Spacing="2" VerticalAlignment="Center">
+                              <TextBlock Classes="settingsRowTitle" Text="{Binding Title}"/>
+                            </StackPanel>
+                            <PathIcon Grid.Column="1" Data="{DynamicResource Icon.ChevronRight}"
+                                      Width="12" Height="12" VerticalAlignment="Center"
+                                      Foreground="{DynamicResource AppTextSecondary}"/>
+                          </Grid>
+                        </Button>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </Border>
               </StackPanel>
             </StackPanel>
           </ScrollViewer>

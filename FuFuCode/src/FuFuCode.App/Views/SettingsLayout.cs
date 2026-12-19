@@ -81,7 +81,7 @@ internal static class SettingsLayout
         if (header.Child is Grid headerGrid)
         {
             header.Child = null;
-            headerGrid.Margin = string.IsNullOrEmpty(description) ? new Thickness(16, 8) : new Thickness(16, 12);
+            headerGrid.Margin = string.IsNullOrEmpty(description) ? new Thickness(16, 0) : new Thickness(16, 12);
             var innerStroke = new Border();
             innerStroke.Classes.Add("jumpHoverInner");
             var host = new Panel();
@@ -255,13 +255,8 @@ internal static class SettingsLayout
         var isCompact = string.IsNullOrEmpty(description);
         if (open is not null)
         {
-            grid.Margin = isCompact ? new Thickness(16, 8) : new Thickness(16, 12);
-            var innerStroke = new Border();
-            innerStroke.Classes.Add("jumpHoverInner");
-            var host = new Panel();
-            host.Children.Add(innerStroke);
-            host.Children.Add(grid);
-            row.Child = host;
+            grid.Margin = isCompact ? new Thickness(16, 0) : new Thickness(16, 12);
+            row.Child = grid;
         }
         else
         {
@@ -270,7 +265,7 @@ internal static class SettingsLayout
         SetSearchTerms(row, string.Join(" ", new[] { title, description }
             .Where(value => !string.IsNullOrWhiteSpace(value))));
         row.Classes.Add("settingsRow");
-        // Win11 行高：带说明 64，仅标题 52。compact 只给无说明行。
+        // Win11 行高：带说明 68，仅标题 56。compact 只给无说明行。
         if (isCompact) row.Classes.Add("compact");
         if (open is not null)
         {

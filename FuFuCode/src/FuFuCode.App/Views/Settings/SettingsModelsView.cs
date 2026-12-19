@@ -303,13 +303,7 @@ public sealed class SettingsModelsView : UserControl
         grid.Children.Add(remove);
         grid.Children.Add(chevron);
 
-        var innerStroke = new Border();
-        innerStroke.Classes.Add("jumpHoverInner");
-        var host = new Panel();
-        host.Children.Add(innerStroke);
-        host.Children.Add(grid);
-
-        var row = new Border { Child = host, Focusable = true };
+        var row = new Border { Child = grid, Focusable = true };
         KeyboardNavigation.SetIsTabStop(row, true);
         row.Classes.Add("settingsRow");
         row.Classes.Add("clickable");
