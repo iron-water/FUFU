@@ -81,7 +81,7 @@ public static class WorkbenchActionDefaults
         "browser.copy-address" => "Copy", "browser.open-external" => "Open", "browser.devtools" => "Wrench",
         "browser.focus-address" => "Edit", "browser.toggle-full-view" => "FullScreenMaximize",
         "workspace.mode" => "ArrowShuffle",
-        "topology" => "Branch",
+        "topology" => "Automation",
         "page.local-review" => "ShieldCheckmark", "labmen.inbox" => "Automation",
         "page.layerfs" => "Branch",
         "commands" or "session.search" => "Search", "settings" => "Settings",

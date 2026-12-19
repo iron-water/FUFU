@@ -258,7 +258,8 @@ internal sealed class SessionIsland(
         void Apply(double progress)
         {
             _islandProgress = progress;
-            _overlayHost.Opacity = progress;
+            // 透明度在前 40% 内更快落定实底，减少展开过程透出后方正文。
+            _overlayHost.Opacity = expanded ? Math.Clamp(progress / 0.4, 0, 1) : progress;
             _islandScale.ScaleX = _islandScale.ScaleY = 0.985 + 0.015 * progress;
         }
         var reduced = Views.Motion.Reduced || Integration.MemoryProfile.DisableVisualEffects;
@@ -298,7 +299,7 @@ internal sealed class SessionIsland(
         {
             Width = 36, Height = 36, Content = gearIcon,
             HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Bottom,
+            VerticalAlignment = VerticalAlignment.Center,
         };
         _gearBtn = gear;
         gear.Classes.Add("islandGear");
@@ -312,7 +313,7 @@ internal sealed class SessionIsland(
         var cards = new StackPanel { Spacing = 10 };
         cards.Children.Add(_pluginWidgetsHost);
         cards.Children.Add(_dynamicCardsHost);
-        bottomRow.Margin = new Thickness(0, 8, 0, 0);
+        bottomRow.Margin = new Thickness(0, 10, 0, 0);
         var widgets = new StackPanel { Spacing = 0 };
         widgets.Children.Add(cards);
         widgets.Children.Add(bottomRow);
@@ -598,11 +599,26 @@ internal sealed class SessionIsland(
 
         foreach (var t in tiles.Take(5))
         {
-            var icon = MakeIcon(t.IconKey, 18);
+            var icon = MakeIcon(t.IconKey, 16);
+            var label = new TextBlock
+            {
+                Text = t.Title,
+                FontSize = 11,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                MaxWidth = 62,
+            };
+            var tileBody = new StackPanel
+            {
+                Spacing = 4,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children = { icon, label },
+            };
             var btn = new Button
             {
-                Width = 52, Height = 52,
-                Content = icon,
+                MinWidth = 72, Height = 52,
+                Content = tileBody,
             };
             btn.Classes.Add("islandTileSmall");
             ToolTip.SetTip(btn, t.Title);

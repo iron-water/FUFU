@@ -64,7 +64,7 @@ public sealed class TokenMeterExtension : IExtension
             Grid.SetColumn(_speedBadge, 1);
             header.Children.Add(_speedBadge);
 
-            _waveform = new IslandWaveform { Height = 48 };
+            _waveform = new IslandWaveform { Height = 32 };
             global::Avalonia.Automation.AutomationProperties.SetAutomationId(_waveform, "island-waveform");
 
             _dot = new Border { Width = 8, Height = 8, CornerRadius = new CornerRadius(4), VerticalAlignment = VerticalAlignment.Center };
@@ -76,7 +76,7 @@ public sealed class TokenMeterExtension : IExtension
             Grid.SetColumn(_footer, 1);
             statusRow.Children.Add(_footer);
 
-            var body = new Grid { RowDefinitions = new RowDefinitions("Auto,48,Auto"), RowSpacing = 8 };
+            var body = new Grid { RowDefinitions = new RowDefinitions("Auto,32,Auto"), RowSpacing = 6 };
             body.Children.Add(header);
             Grid.SetRow(_waveform, 1);
             body.Children.Add(_waveform);
@@ -160,8 +160,9 @@ public sealed class TokenMeterExtension : IExtension
                 _sampleTimer.Stop();
                 _speedBadge.Text = lastText is not null
                     ? "上轮 " + lastText + (peakText is not null ? $"\n峰值 {peakText}" : "")
-                    : snap.StatusText;
+                    : string.Empty;
             }
+            _speedBadge.IsVisible = !string.IsNullOrEmpty(_speedBadge.Text);
 
             _dot.Classes.Set("running", snap.IsBusy);
             _dot.Classes.Set("failed", !snap.IsBusy && snap.Failed);

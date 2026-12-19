@@ -999,6 +999,8 @@
   <!-- ===== 会话岛小组件：竖向堆叠的卡片 ===== -->
   <Style Selector="Border.islandWidget">
     <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
+    <Setter Property="BorderThickness" Value="1"/>
     <Setter Property="CornerRadius" Value="{DynamicResource AppCornerCard}"/>
     <Setter Property="Padding" Value="12"/>
   </Style>
@@ -1013,49 +1015,74 @@
   <Style Selector="Border.islandStatusDot.failed">
     <Setter Property="Background" Value="{DynamicResource AppCriticalForeground}"/>
   </Style>
-  <!-- 候选卡片占位：56×56 纯色块 + 灰色加号。 -->
+  <!-- 快捷动作磁贴：带描边与悬停/按压立体高亮的类按钮，图标 + 短标签。 -->
   <Style Selector="Button.islandTileSmall">
-    <Setter Property="Width" Value="56"/>
-    <Setter Property="Height" Value="56"/>
+    <Setter Property="MinWidth" Value="72"/>
+    <Setter Property="Height" Value="52"/>
     <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
-    <Setter Property="BorderBrush" Value="Transparent"/>
-    <Setter Property="BorderThickness" Value="0"/>
-    <Setter Property="CornerRadius" Value="12"/>
-    <Setter Property="Padding" Value="0"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource OverlayCornerRadius}"/>
+    <Setter Property="Padding" Value="6,6"/>
+    <Setter Property="Cursor" Value="Hand"/>
     <Setter Property="HorizontalContentAlignment" Value="Center"/>
     <Setter Property="VerticalContentAlignment" Value="Center"/>
-    <Setter Property="Foreground" Value="{DynamicResource AppTextDim}"/>
+    <Setter Property="Foreground" Value="{DynamicResource AppTextSecondary}"/>
   </Style>
   <Style Selector="Button.islandTileSmall PathIcon">
-    <Setter Property="Foreground" Value="{DynamicResource AppTextDim}"/>
+    <Setter Property="Foreground" Value="{DynamicResource AppTextSecondary}"/>
   </Style>
   <Style Selector="Button.islandTileSmall /template/ ContentPresenter#PART_ContentPresenter">
     <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
-    <Setter Property="BorderBrush" Value="Transparent"/>
-    <Setter Property="BorderThickness" Value="0"/>
-    <Setter Property="CornerRadius" Value="12"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource OverlayCornerRadius}"/>
   </Style>
-  <!-- 岛设置占位：磁贴行右下角的独立齿轮。 -->
+  <Style Selector="Button.islandTileSmall:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource ControlFillColorSecondaryBrush}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource ControlElevationBorderBrush}"/>
+  </Style>
+  <Style Selector="Button.islandTileSmall:pointerover PathIcon,
+                   Button.islandTileSmall:pointerover TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
+  </Style>
+  <Style Selector="Button.islandTileSmall:pressed /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
+  </Style>
+  <!-- 岛设置按钮：磁贴行右侧带描边与悬停高亮的独立圆形按钮。 -->
   <Style Selector="Button.islandGear">
     <Setter Property="Width" Value="36"/>
     <Setter Property="Height" Value="36"/>
-    <Setter Property="Background" Value="Transparent"/>
-    <Setter Property="BorderBrush" Value="Transparent"/>
-    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
+    <Setter Property="BorderThickness" Value="1"/>
     <Setter Property="CornerRadius" Value="18"/>
     <Setter Property="Padding" Value="0"/>
+    <Setter Property="Cursor" Value="Hand"/>
     <Setter Property="HorizontalContentAlignment" Value="Center"/>
     <Setter Property="VerticalContentAlignment" Value="Center"/>
-    <Setter Property="Foreground" Value="{DynamicResource AppTextDim}"/>
+    <Setter Property="Foreground" Value="{DynamicResource AppTextSecondary}"/>
   </Style>
   <Style Selector="Button.islandGear PathIcon">
-    <Setter Property="Foreground" Value="{DynamicResource AppTextDim}"/>
+    <Setter Property="Foreground" Value="{DynamicResource AppTextSecondary}"/>
   </Style>
   <Style Selector="Button.islandGear /template/ ContentPresenter#PART_ContentPresenter">
-    <Setter Property="Background" Value="Transparent"/>
-    <Setter Property="BorderBrush" Value="Transparent"/>
-    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
+    <Setter Property="BorderThickness" Value="1"/>
     <Setter Property="CornerRadius" Value="18"/>
+  </Style>
+  <Style Selector="Button.islandGear:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource ControlFillColorSecondaryBrush}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource ControlElevationBorderBrush}"/>
+  </Style>
+  <Style Selector="Button.islandGear:pointerover PathIcon">
+    <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
+  </Style>
+  <Style Selector="Button.islandGear:pressed /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
   </Style>
   <!-- 辅助菜单和上下文菜单不显示项末尾的 >；模板仍负责子菜单展开与键盘导航。 -->
   <Style Selector="MenuItem /template/ Path#PART_ChevronPath">
