@@ -20,6 +20,12 @@ internal static class LongHorizonTests
 {
     public static async Task RunAsync(Checks checks)
     {
+        using var _ = ModelRetryPolicy.UseDelayOverrideForTesting((_, ct) =>
+        {
+            ct.ThrowIfCancellationRequested();
+            return Task.CompletedTask;
+        });
+
         await MidLoopCompactionAsync(checks);
         await ContextOverflowRecoveryAsync(checks);
         await NonStreamingRetryAsync(checks);

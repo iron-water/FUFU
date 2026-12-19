@@ -16,6 +16,12 @@ internal static class SseProtocolTests
 {
     public static async Task RunAsync(Checks checks)
     {
+        using var _ = ModelRetryPolicy.UseDelayOverrideForTesting((_, ct) =>
+        {
+            ct.ThrowIfCancellationRequested();
+            return Task.CompletedTask;
+        });
+
         // 1. LF 分帧：两条事件 + DONE
         var lf = "data: {\"a\":1}\n\ndata: {\"b\":2}\n\ndata: [DONE]\n\n";
         var events = await CollectAsync(Encoding.UTF8.GetBytes(lf));
@@ -102,6 +108,12 @@ internal static class ModelClientStreamingTests
 
     public static async Task RunAsync(Checks checks)
     {
+        using var _ = ModelRetryPolicy.UseDelayOverrideForTesting((_, ct) =>
+        {
+            ct.ThrowIfCancellationRequested();
+            return Task.CompletedTask;
+        });
+
         await TextDeltaStreamAsync(checks);
         await ToolCallStreamAsync(checks);
         await InterleavedTextAndToolStreamAsync(checks);

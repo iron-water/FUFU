@@ -22,6 +22,12 @@ internal static class NativeProtocolClientTests
 {
     public static async Task RunAsync(Checks checks)
     {
+        using var _ = ModelRetryPolicy.UseDelayOverrideForTesting((_, ct) =>
+        {
+            ct.ThrowIfCancellationRequested();
+            return Task.CompletedTask;
+        });
+
         Catalog(checks);
         await AnthropicRequestShape(checks);
         await AnthropicStreamAndReplay(checks);

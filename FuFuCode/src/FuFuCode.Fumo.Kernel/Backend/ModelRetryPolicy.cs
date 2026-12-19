@@ -38,11 +38,31 @@ public static class ModelRetryPolicy
                text.Contains("504", StringComparison.Ordinal);
     }
 
+    private static readonly AsyncLocal<Func<TimeSpan, CancellationToken, Task>?> DelayOverride = new();
+
+    /// <summary>
+    /// 仅用于测试的异步流局部退避替身；不污染并发用例，返回句柄释放后自动恢复。
+    /// </summary>
+    public static IDisposable UseDelayOverrideForTesting(Func<TimeSpan, CancellationToken, Task> handler)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        var previous = DelayOverride.Value;
+        DelayOverride.Value = handler;
+        return new DelayOverrideScope(previous);
+    }
+
+    private sealed class DelayOverrideScope(Func<TimeSpan, CancellationToken, Task>? previous) : IDisposable
+    {
+        public void Dispose() => DelayOverride.Value = previous;
+    }
+
     /// <summary>400ms、800ms、1.6s…… 封顶 5s。</summary>
     public static Task DelayBeforeRetryAsync(int attempt, CancellationToken cancellationToken)
     {
         var delay = TimeSpan.FromMilliseconds(Math.Min(5000, 400 * Math.Pow(2, attempt - 1)));
-        return Task.Delay(delay, cancellationToken);
+        return DelayOverride.Value is { } handler
+            ? handler(delay, cancellationToken)
+            : Task.Delay(delay, cancellationToken);
     }
 
     /// <summary>

@@ -2264,6 +2264,15 @@ internal static class DaemonTests
         var parallelCases = selected.Where(c => c.ParallelSafe).ToArray();
         var serialCases = selected.Where(c => !c.ParallelSafe).ToArray();
 
+        static int CaseScheduleRank(DaemonCase c) => c.Name switch
+        {
+            "labmen: interrupted export (shadow)" => 0,
+            "labmen: interrupted export (default)" => 0,
+            "labmen: workspace lifecycle" => 0,
+            "labmen: root reusable after interrupt, stop and replay" => 1,
+            _ => c.Heavy ? 2 : 3,
+        };
+
         if (maxParallel <= 1 || parallelCases.Length <= 1)
         {
             foreach (var c in parallelCases) await ExecuteCaseAsync(c);
@@ -2272,7 +2281,7 @@ internal static class DaemonTests
         {
             using var gate = new SemaphoreSlim(maxParallel, maxParallel);
             await Task.WhenAll(parallelCases
-                .OrderByDescending(c => c.Heavy)
+                .OrderBy(CaseScheduleRank)
                 .Select(async c =>
                 {
                     await gate.WaitAsync();

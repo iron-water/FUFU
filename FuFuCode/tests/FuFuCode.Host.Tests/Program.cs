@@ -172,8 +172,67 @@ internal static class Program
         var topParallel = filteredTop.Where(c => c.ParallelSafe).ToArray();
         var topSerial = filteredTop.Where(c => !c.ParallelSafe).ToArray();
 
+        var workerOutFile = Environment.GetEnvironmentVariable("FUFUCODE_HOST_WORKER_OUT");
+        StreamWriter? workerWriter = null;
+        var origOut = Console.Out;
+        var origErr = Console.Error;
+        if (!string.IsNullOrWhiteSpace(workerOutFile))
+        {
+            workerWriter = new StreamWriter(new FileStream(workerOutFile, FileMode.Create, FileAccess.Write, FileShare.ReadWrite)) { AutoFlush = true };
+            Console.SetOut(workerWriter);
+            Console.SetError(workerWriter);
+        }
+        try
+        {
+        var isChildWorker = Environment.GetEnvironmentVariable("FUFUCODE_HOST_WORKER") == "1";
+        // Overlap isolated EnvMut/Console.Out-redirecting topSerial cases (cli/cli-update/updates) in a child worker
+        // writing directly to a file (not inherited stdout pipes, so detached FumoHost cannot block EOF).
+        Task<int>? serialWorkerTask = null;
+        if (!isChildWorker && runDaemon && parallel > 1 && topSerial.Length > 0)
+        {
+            var workerCases = string.Join(",", topSerial.Select(c => c.Name));
+            var exePath = Environment.ProcessPath;
+            if (!string.IsNullOrWhiteSpace(exePath))
+            {
+                serialWorkerTask = Task.Run(async () =>
+                {
+                    var logFile = Path.Combine(Path.GetTempPath(), $"fufu-host-worker-{Guid.NewGuid():N}.log");
+                    var psi = new ProcessStartInfo(exePath)
+                    {
+                        WorkingDirectory = Environment.CurrentDirectory,
+                        UseShellExecute = false,
+                        RedirectStandardOutput = false,
+                        RedirectStandardError = false,
+                        CreateNoWindow = true,
+                    };
+                    if (Path.GetFileNameWithoutExtension(exePath).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+                        psi.ArgumentList.Add(typeof(Program).Assembly.Location);
+                    psi.ArgumentList.Add("--case");
+                    psi.ArgumentList.Add(workerCases);
+                    psi.ArgumentList.Add("--parallel");
+                    psi.ArgumentList.Add("1");
+                    psi.Environment["FUFUCODE_HOST_WORKER"] = "1";
+                    psi.Environment["FUFUCODE_HOST_WORKER_OUT"] = logFile;
+                    try
+                    {
+                        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to spawn Host.Tests serial worker.");
+                        await proc.WaitForExitAsync();
+                        if (File.Exists(logFile))
+                        {
+                            var text = await File.ReadAllTextAsync(logFile);
+                            lock (consoleLock) { if (!string.IsNullOrEmpty(text)) Console.Write(text); }
+                        }
+                        return proc.ExitCode;
+                    }
+                    finally
+                    {
+                        try { if (File.Exists(logFile)) File.Delete(logFile); } catch { }
+                    }
+                });
+            }
+        }
+
         // Run parallel-safe top cases alongside DaemonTests when parallel > 1.
-        // Keep topSerial (cli redirects Console.Out and may spawn detached FumoHost) in-process after DaemonTests.
         Task<int>? daemonTask = null;
         if (runDaemon && parallel > 1)
         {
@@ -212,11 +271,28 @@ internal static class Program
         }
         if (daemonResult != 0) failures++;
 
-        foreach (var c in topSerial) await RunTopAsync(c);
+        if (serialWorkerTask is not null)
+        {
+            if (await serialWorkerTask != 0) failures++;
+        }
+        else
+        {
+            foreach (var c in topSerial) await RunTopAsync(c);
+        }
 
         if (failures > 0) return 1;
         Console.WriteLine($"PASS FuFuCode.Host.Tests completed (parallel={parallel}).");
         return 0;
+        }
+        finally
+        {
+            if (workerWriter is not null)
+            {
+                Console.SetOut(origOut);
+                Console.SetError(origErr);
+                workerWriter.Dispose();
+            }
+        }
     }
 
     private static int ResolveDefaultParallel()
