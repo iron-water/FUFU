@@ -9,7 +9,8 @@ public partial class MainWindow
     private async Task AttachRealSessionLoadedAsync(bool preservePage = false)
     {
         var host = _host!;
-        NavigationProgress.IsVisible = true;
+        _topProgressDepth++;
+        SyncTopProgress();
         try
         {
             AttachRealSession(preservePage, deferHistory: true);
@@ -18,6 +19,10 @@ public partial class MainWindow
             await vm.Timeline.LoadLiveHistoryAsync(snapshot, _bootstrapCts.Token);
             await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
         }
-        finally { NavigationProgress.IsVisible = _navigationPending || _switching; }
+        finally
+        {
+            _topProgressDepth--;
+            SyncTopProgress();
+        }
     }
 }

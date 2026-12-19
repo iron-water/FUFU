@@ -90,9 +90,9 @@ internal sealed class StartupScreen(IMainWindowShell shell)
     internal void ShowStartup(string message, bool inProgress)
     {
         // 启动/切换进行中仍显示启动卡：否则露出半成品工作台，只剩右下角转圈。
-        _shell.NavigationProgress.IsVisible = false;
+        // 统一复用顶栏唯一的 NavigationProgress，避免启动遮罩与顶栏叠出双进度条。
+        _shell.SetStartupProgressVisible(inProgress);
         _shell.StartupText.Text = message;
-        _shell.StartupProgress.IsVisible = inProgress;
         // 失败态（非进行中）显示 interrupted 空态插画；进行中保持原标识。
         _shell.StartupArt.IsVisible = !inProgress;
         // 进行中态不显示“打开其他项目…”；失败态由各自 catch 分支决定。
@@ -125,7 +125,7 @@ internal sealed class StartupScreen(IMainWindowShell shell)
     /// <summary>启动页淡出：Base(167ms) 透明度过渡期间不阻塞 UI；结束后从可视化树移除。</summary>
     internal void HideStartupOverlay()
     {
-        _shell.NavigationProgress.IsVisible = _shell.NavigationPending || _shell.Switching;
+        _shell.SetStartupProgressVisible(false);
         if (!_shell.StartupOverlay.IsVisible) return;
         if (Program.SelfTestMode || MotionPreference.ReducedMotion || _shell.IsClosed)
         {

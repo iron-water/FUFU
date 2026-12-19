@@ -38,22 +38,31 @@ public partial class MainWindow
                 // 也可能上次读取被文件占用而沿用了旧值；不重读就会和「其他」页的实时偏好对不上。
                 vm.Settings.RefreshNavPreference();
             }
-            NavigationProgress.IsVisible = true;
-            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
-            var returning = vm.IsSettingsPage;
-            vm.CurrentPage = page;
-            if (page is AppPage.Chat or AppPage.Topology)
+            _topProgressDepth++;
+            SyncTopProgress();
+            try
             {
-                RefreshIsland();
+                await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+                var returning = vm.IsSettingsPage;
+                vm.CurrentPage = page;
+                if (page is AppPage.Chat or AppPage.Topology)
+                {
+                    RefreshIsland();
+                }
+                // 内容宿主只保留这一段过渡；先完成停靠区恢复和正文布局，避免淡入末尾再重排。
+                // 不做整页淡入：整页从透明起步会让主页面每次点击都闪一下（2026-11-06 已移除，2026-11-24 复核）。
+                UpdateLayout();
+                Views.SurfaceMotion.Reset(PageHost);
+                Commands.RecordNavigation();
+                if (returning) RestoreFocus(_settingsReturnFocus);
             }
-            // 内容宿主只保留这一段过渡；先完成停靠区恢复和正文布局，避免淡入末尾再重排。
-            // 不做整页淡入：整页从透明起步会让主页面每次点击都闪一下（2026-11-06 已移除，2026-11-24 复核）。
-            UpdateLayout();
-            Views.SurfaceMotion.Reset(PageHost);
-            Commands.RecordNavigation();
-            if (returning) RestoreFocus(_settingsReturnFocus);
+            finally
+            {
+                _topProgressDepth--;
+                SyncTopProgress();
+            }
         }
-        finally { _navigationPending = false; NavigationProgress.IsVisible = _switching; }
+        finally { _navigationPending = false; }
     }
 
     private async Task<bool> ConfirmLeaveSettingsAsync()

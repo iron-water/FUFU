@@ -51,6 +51,15 @@ public partial class MainWindow : Window
     private bool _closeApproved;
     private bool _closingInProgress;
     private bool _switching;
+    private bool _startupInProgress;
+    private bool _sharedViewLoading;
+    private int _topProgressDepth;
+    private void SyncTopProgress() => NavigationProgress.IsVisible = _startupInProgress || _sharedViewLoading || _topProgressDepth > 0;
+    private void SetStartupProgressVisible(bool visible)
+    {
+        _startupInProgress = visible;
+        SyncTopProgress();
+    }
     // 视图离开项目不释放后台会话；本窗口关闭时只释放自己持有的引用。
     private readonly List<RealSessionHost> _backgroundHosts = new();
     internal bool IsClosedForSharing => _closed;
@@ -152,7 +161,8 @@ public partial class MainWindow : Window
         {
             // 新窗口是已运行会话的新视图，不显示整套应用启动遮罩。
             Startup.HideStartupOverlay();
-            NavigationProgress.IsVisible = true;
+            _sharedViewLoading = true;
+            SyncTopProgress();
         }
 
         Loaded += OnLoaded;

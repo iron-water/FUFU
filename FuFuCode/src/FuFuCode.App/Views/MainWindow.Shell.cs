@@ -225,7 +225,7 @@ public partial class MainWindow : IMainWindowShell
     Task IMainWindowShell.NameSessionAfterFirstTurnAsync(MainViewModel vm) => TurnCompletion.NameSessionAfterFirstTurnAsync(vm);
     Task IMainWindowShell.NavigateWorkspaceAsync(AppPage page) => NavigateWorkspaceAsync(page);
     bool IMainWindowShell.NavigationPending => _navigationPending;
-    ProgressBar IMainWindowShell.NavigationProgress => NavigationProgress;
+    void IMainWindowShell.SetStartupProgressVisible(bool visible) => SetStartupProgressVisible(visible);
     string? IMainWindowShell.NavigationReady() => NavigationReady();
     Task IMainWindowShell.NewChatAsync() => Commands.NewChatAsync();
     NotificationDeliveryModule IMainWindowShell.NoticeDelivery => NoticeDelivery;
@@ -286,7 +286,6 @@ public partial class MainWindow : IMainWindowShell
     Button IMainWindowShell.StartupOpenOtherButton => StartupOpenOtherButton;
     Border IMainWindowShell.StartupOverlay => StartupOverlay;
     StackPanel IMainWindowShell.StartupPickProject => StartupPickProject;
-    ProgressBar IMainWindowShell.StartupProgress => StartupProgress;
     ItemsControl IMainWindowShell.StartupRecentProjects => StartupRecentProjects;
     Button IMainWindowShell.StartupRetryButton => StartupRetryButton;
     Border IMainWindowShell.StartupSkeletonHost => StartupSkeletonHost;

@@ -126,7 +126,7 @@ internal interface IMainWindowShell
     Task NameSessionAfterFirstTurnAsync(MainViewModel vm);
     Task NavigateWorkspaceAsync(AppPage page);
     bool NavigationPending { get; }
-    ProgressBar NavigationProgress { get; }
+    void SetStartupProgressVisible(bool visible);
     string? NavigationReady();
     Task NewChatAsync();
     NotificationDeliveryModule NoticeDelivery { get; }
@@ -188,7 +188,6 @@ internal interface IMainWindowShell
     Button StartupOpenOtherButton { get; }
     Border StartupOverlay { get; }
     StackPanel StartupPickProject { get; }
-    ProgressBar StartupProgress { get; }
     ItemsControl StartupRecentProjects { get; }
     Button StartupRetryButton { get; }
     Border StartupSkeletonHost { get; }

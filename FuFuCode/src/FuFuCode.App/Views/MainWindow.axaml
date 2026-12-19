@@ -67,9 +67,8 @@
       <!-- 启动遮罩使用不透明底色：Mica 皮肤会把 AppMicaPageBackground 变透明，导致半成品侧栏透出来。 -->
       <Border x:Name="StartupOverlay" Classes="startupOverlay" Grid.ColumnSpan="3" IsVisible="False" ZIndex="20">
         <Grid>
-        <!-- 进行中：Store 式页面骨架 + 顶边细进度条；失败与选项目时才显示中央卡片。骨架由代码填充。 -->
+        <!-- 进行中：Store 式页面骨架（加载条复用顶栏唯一的 NavigationProgress）；失败与选项目时才显示中央卡片。骨架由代码填充。 -->
         <Border x:Name="StartupSkeletonHost"/>
-        <ProgressBar x:Name="StartupProgress" IsIndeterminate="True" Height="4" MinHeight="4" VerticalAlignment="Top"/>
         <Border x:Name="StartupCard" Classes="startupCard" HorizontalAlignment="Center" VerticalAlignment="Center" Width="400">
         <StackPanel x:Name="StartupSummary" HorizontalAlignment="Stretch" Spacing="12">
           <Image x:Name="StartupArt" Source="{DynamicResource StartupArtBitmap}" Width="200" Height="125" IsVisible="False"/>

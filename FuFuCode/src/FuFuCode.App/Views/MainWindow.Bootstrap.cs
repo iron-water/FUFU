@@ -43,6 +43,11 @@ public partial class MainWindow
                 }
                 catch (OperationCanceledException) { }
                 catch (Exception error) { Startup.ShowStartup("打开会话视图失败：" + error.GetBaseException().Message, inProgress: false); }
+                finally
+                {
+                    _sharedViewLoading = false;
+                    SyncTopProgress();
+                }
                 return;
             }
             // 显式恢复按会话索引定位项目，不能误用「最近项目」。

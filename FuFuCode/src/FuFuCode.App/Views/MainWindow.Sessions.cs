@@ -446,7 +446,8 @@ public partial class MainWindow
         var previousSessionId = _host.Current.Session.Id;
 
         _switching = true;
-        NavigationProgress.IsVisible = true;
+        _topProgressDepth++;
+        SyncTopProgress();
         try
         {
             if (!await ConfirmLeaveSettingsAsync()) return;
@@ -505,7 +506,8 @@ public partial class MainWindow
         finally
         {
             _switching = false;
-            NavigationProgress.IsVisible = _navigationPending || _switching;
+            _topProgressDepth--;
+            SyncTopProgress();
         }
     }
 
