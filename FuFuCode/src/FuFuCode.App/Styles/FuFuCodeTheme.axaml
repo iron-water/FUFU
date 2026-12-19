@@ -106,6 +106,20 @@
                     <StaticResource x:Key="AppSubtleBackground"   ResourceKey="CardBackgroundFillColorSecondaryBrush"/>
                     <SolidColorBrush x:Key="AppTerminalBackground" Color="#FF14171D"/>
                     <SolidColorBrush x:Key="AppTerminalForeground" Color="#FFDEE3EC"/>
+                    <!-- ANSI / 工具输出着色令牌（Light）：例外色登记于 design-system.md §2.6 -->
+                    <SolidColorBrush x:Key="AppAnsiGray"    Color="#6E7781"/>
+                    <SolidColorBrush x:Key="AppAnsiYellow"  Color="#9A6700"/>
+                    <SolidColorBrush x:Key="AppAnsiMagenta" Color="#8250DF"/>
+                    <SolidColorBrush x:Key="AppAnsiCyan"    Color="#0E7490"/>
+                    <SolidColorBrush x:Key="AppAnsiWhite"   Color="#24292F"/>
+                    <SolidColorBrush x:Key="AppLightboxBackground" Color="#FF000000"/>
+                    <SolidColorBrush x:Key="AppLightboxForeground" Color="#FFFFFFFF"/>
+                    <SolidColorBrush x:Key="AppLightboxError"      Color="#FFFFA07A"/>
+                    <LinearGradientBrush x:Key="AppDraftFadeMask" StartPoint="0%,0%" EndPoint="0%,100%">
+                        <GradientStop Color="Transparent" Offset="0.55"/>
+                        <GradientStop Color="#99FFFFFF" Offset="0.78"/>
+                        <GradientStop Color="Transparent" Offset="1"/>
+                    </LinearGradientBrush>
                     <!-- Mica 激活时被窗口层覆盖为透明 -->
                     <StaticResource x:Key="AppMicaPageBackground" ResourceKey="AppWindowBackground"/>
                     <StaticResource x:Key="AppMicaSidebarBackground" ResourceKey="AppSidebarBackground"/>
@@ -236,6 +250,20 @@
                     <StaticResource x:Key="AppSubtleBackground"   ResourceKey="CardBackgroundFillColorSecondaryBrush"/>
                     <SolidColorBrush x:Key="AppTerminalBackground" Color="#FF14171D"/>
                     <SolidColorBrush x:Key="AppTerminalForeground" Color="#FFDEE3EC"/>
+                    <!-- ANSI / 工具输出着色令牌（Dark）：例外色登记于 design-system.md §2.6 -->
+                    <SolidColorBrush x:Key="AppAnsiGray"    Color="#9E9E9E"/>
+                    <SolidColorBrush x:Key="AppAnsiYellow"  Color="#E0B252"/>
+                    <SolidColorBrush x:Key="AppAnsiMagenta" Color="#C792EA"/>
+                    <SolidColorBrush x:Key="AppAnsiCyan"    Color="#4DD0E1"/>
+                    <SolidColorBrush x:Key="AppAnsiWhite"   Color="#FFFFFFFF"/>
+                    <SolidColorBrush x:Key="AppLightboxBackground" Color="#FF000000"/>
+                    <SolidColorBrush x:Key="AppLightboxForeground" Color="#FFFFFFFF"/>
+                    <SolidColorBrush x:Key="AppLightboxError"      Color="#FFFFA07A"/>
+                    <LinearGradientBrush x:Key="AppDraftFadeMask" StartPoint="0%,0%" EndPoint="0%,100%">
+                        <GradientStop Color="Transparent" Offset="0.55"/>
+                        <GradientStop Color="#99FFFFFF" Offset="0.78"/>
+                        <GradientStop Color="Transparent" Offset="1"/>
+                    </LinearGradientBrush>
                     <StaticResource x:Key="AppMicaPageBackground" ResourceKey="AppWindowBackground"/>
                     <StaticResource x:Key="AppMicaSidebarBackground" ResourceKey="AppSidebarBackground"/>
                     <StaticResource x:Key="ListBoxItemBackgroundSelected" ResourceKey="SubtleFillColorSecondaryBrush"/>
@@ -308,20 +336,7 @@
         <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}"/>
     </Style>
 
-    <!-- WinUI 3 双层键盘焦点框（对齐 Windows 11 Settings：FocusVisualMargin=-3，外 2px 对比色 + 内 1px 反向间隔，禁止 AdornerLayer 裁剪）。 -->
-    <Style Selector="avaprimitives|AdornerLayer">
-        <Setter Property="DefaultFocusAdorner">
-            <FocusAdornerTemplate>
-                <Border Classes="focusAdorner"
-                        avaprimitives:AdornerLayer.IsClipEnabled="False"
-                        BorderBrush="{DynamicResource SystemControlFocusVisualPrimaryBrush}"
-                        BorderThickness="2" Margin="-3" CornerRadius="7" IsHitTestVisible="False">
-                    <Border BorderBrush="{DynamicResource SystemControlFocusVisualSecondaryBrush}"
-                            BorderThickness="1" CornerRadius="5" IsHitTestVisible="False"/>
-                </Border>
-            </FocusAdornerTemplate>
-        </Setter>
-    </Style>
+    <!-- WinUI 3 双层键盘焦点框已迁入 Styles/ControlStyles.axaml（唯一真源）。 -->
 
     <!-- ================= 字阶 ================= -->
     <Style Selector="TextBlock.caption">
@@ -362,303 +377,24 @@
         <Setter Property="FontFeatures" Value="{StaticResource AppTabularNumericFeatures}"/>
     </Style>
 
+    <!-- ================= Layer 2：基础控件原语（单一事实源） ================= -->
+    <StyleInclude Source="avares://FuFuCode.App/Styles/ControlStyles.axaml"/>
+
     <!-- ================= 侧栏 ================= -->
     <Style Selector="Border.sidebar">
         <Setter Property="Background" Value="{DynamicResource AppMicaSidebarBackground}"/>
         <Setter Property="BorderBrush" Value="{DynamicResource AppBorderBrush}"/>
         <Setter Property="BorderThickness" Value="0,0,1,0"/>
     </Style>
-    <Style Selector="TextBlock.sectionCaption">
-        <Setter Property="FontSize" Value="12"/>
-        <Setter Property="FontWeight" Value="SemiBold"/>
-        <Setter Property="Foreground" Value="{DynamicResource AppTextDim}"/>
-        <Setter Property="Margin" Value="12,12,8,4"/>
-    </Style>
 
-    <!-- 会话项 / 底部导航项：WinUI NavigationViewItem 观感（4px 圆角 + 左侧选中指示条） -->
-    <Style Selector="ListBox.sessionList">
-        <Setter Property="Background" Value="Transparent"/>
-        <Setter Property="Padding" Value="0"/>
-    </Style>
-    <Style Selector="ListBox.sessionList > ListBoxItem">
-        <Setter Property="Background" Value="Transparent"/>
-        <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
-        <Setter Property="Padding" Value="10,6"/>
-        <Setter Property="Margin" Value="0,1"/>
-        <Setter Property="MinHeight" Value="{DynamicResource AppRowHeight}"/>
-        <Setter Property="VerticalContentAlignment" Value="Center"/>
-    </Style>
-    <!-- Fluent 主题的 :selected accent 底色画在模板的 ContentPresenter 上，
-         必须进模板覆盖（同 UniGetUI nav-item 的做法） -->
-    <Style Selector="ListBox.sessionList > ListBoxItem:pointerover /template/ ContentPresenter">
-        <Setter Property="Background" Value="{DynamicResource AppListHover}"/>
-    </Style>
-    <Style Selector="ListBox.sessionList > ListBoxItem:pressed /template/ ContentPresenter">
-        <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
-    </Style>
-    <Style Selector="ListBox.sessionList > ListBoxItem:selected /template/ ContentPresenter">
-        <Setter Property="Background" Value="{DynamicResource AppListSelected}"/>
-    </Style>
-    <Style Selector="ListBox.sessionList > ListBoxItem:selected:pointerover /template/ ContentPresenter">
-        <Setter Property="Background" Value="{DynamicResource AppListHover}"/>
-    </Style>
-    <Style Selector="Border.navPill">
-        <Setter Property="Width" Value="3"/>
-        <Setter Property="Height" Value="16"/>
-        <Setter Property="CornerRadius" Value="2"/>
-        <Setter Property="Background" Value="{DynamicResource AccentFillColorDefaultBrush}"/>
-        <Setter Property="VerticalAlignment" Value="Center"/>
-        <Setter Property="HorizontalAlignment" Value="Left"/>
-        <!-- 项背景有圆角会裁剪子元素，指示条必须留在项边界内 -->
-        <Setter Property="Margin" Value="-7,0,0,0"/>
-        <Setter Property="IsVisible" Value="False"/>
-    </Style>
-    <Style Selector="ListBoxItem:selected Border.navPill">
-        <Setter Property="IsVisible" Value="True"/>
-    </Style>
-    <Style Selector="Button.sessionTailAction">
-        <Setter Property="Opacity" Value="0"/>
-    </Style>
-    <Style Selector="Button.captionButton">
-        <!-- 窗口按钮自带状态图，不再叠 Fluent 默认的 1px 按钮边框。 -->
-        <Setter Property="BorderThickness" Value="0"/>
-        <Setter Property="BorderBrush" Value="Transparent"/>
-        <Setter Property="Background" Value="Transparent"/>
-        <Setter Property="Template">
-            <ControlTemplate>
-                <!-- 只保留底色（悬停为 subtle 填充），无圆角（Windows 11 标题栏按钮贴边直角）。 -->
-                <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                        BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{DynamicResource AppRadiusNone}" Padding="{TemplateBinding Padding}">
-                    <ContentPresenter Name="PART_ContentPresenter" Content="{TemplateBinding Content}" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Padding="0"/>
-                </Border>
-            </ControlTemplate>
-        </Setter>
-    </Style>
-    <Style Selector="Button.captionButton:pointerover">
-        <Setter Property="Background" Value="{DynamicResource AppHover}"/>
-    </Style>
-    <Style Selector="Button.captionButton:pressed">
-        <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
-    </Style>
-    <Style Selector="ListBoxItem:pointerover Button.sessionTailAction, ListBoxItem:focus-within Button.sessionTailAction, Button.sessionTailAction.menuOpen">
-        <Setter Property="Opacity" Value="1"/>
-    </Style>
-    <Style Selector="ListBoxItem:pointerover TextBlock.sessionTailTime, ListBoxItem:focus-within TextBlock.sessionTailTime">
-        <Setter Property="Opacity" Value="0"/>
-    </Style>
-    <Style Selector="GridSplitter.workspaceSplitter">
-        <Setter Property="Background" Value="{DynamicResource AppBorderBrush}"/>
-        <Setter Property="Template">
-            <ControlTemplate>
-                <Border Background="Transparent">
-                    <Border Name="SplitGrip"
-                            Background="{TemplateBinding Background}"/>
-                </Border>
-            </ControlTemplate>
-        </Setter>
-    </Style>
-    <Style Selector="GridSplitter.workspaceSplitter.vertical /template/ Border#SplitGrip">
-        <Setter Property="Width" Value="2"/>
-        <Setter Property="HorizontalAlignment" Value="Center"/>
-    </Style>
-    <Style Selector="GridSplitter.workspaceSplitter.horizontal /template/ Border#SplitGrip">
-        <Setter Property="Height" Value="2"/>
-        <Setter Property="VerticalAlignment" Value="Center"/>
-    </Style>
-    <Style Selector="GridSplitter.workspaceSplitter:focus-visible, GridSplitter.workspaceSplitter:pointerover">
-        <Setter Property="Background" Value="{DynamicResource AppAccent}"/>
-    </Style>
-    <!-- 导航项（WinUI NavigationViewItem）：透明面 + 圆角 6，选中态由共享 pill 表达，
-         项自身只叠 SubtleFill 层。图标/文字取主文字色（UniGetUI SvgIcon 同规则）。 -->
-    <Style Selector="Button.navItem">
-        <Setter Property="Background" Value="Transparent"/>
-        <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
-        <Setter Property="Padding" Value="4,2"/>
-        <Setter Property="Margin" Value="0,1"/>
-        <Setter Property="MinHeight" Value="40"/>
-        <Setter Property="HorizontalAlignment" Value="Stretch"/>
-        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-        <Setter Property="BorderThickness" Value="0"/>
-        <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
-    </Style>
-    <Style Selector="Button.navItem /template/ ContentPresenter#PART_ContentPresenter">
-        <Setter Property="Background" Value="Transparent"/>
-    </Style>
-    <Style Selector="Button.navItem:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-        <Setter Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}"/>
-    </Style>
-    <Style Selector="Button.navItem:pressed /template/ ContentPresenter#PART_ContentPresenter">
-        <Setter Property="Background" Value="{DynamicResource SubtleFillColorTertiaryBrush}"/>
-    </Style>
-    <Style Selector="Button.navItem.selected /template/ ContentPresenter#PART_ContentPresenter">
-        <Setter Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}"/>
-    </Style>
-    <Style Selector="Button.navItem.selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-        <Setter Property="Background" Value="{DynamicResource SubtleFillColorTertiaryBrush}"/>
-    </Style>
-    <Style Selector="Button.navItem PathIcon">
-        <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
-    </Style>
-    <Style Selector="Button.navItem TextBlock">
-        <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
-    </Style>
-    <Style Selector="Button.navItem:disabled PathIcon">
-        <Setter Property="Foreground" Value="{DynamicResource TextFillColorDisabledBrush}"/>
-    </Style>
-    <Style Selector="Button.navItem:disabled TextBlock">
-        <Setter Property="Foreground" Value="{DynamicResource TextFillColorDisabledBrush}"/>
-    </Style>
-
-    <!-- accent 按钮：前景走 TextOnAccentFillColor* 系列（暗色近黑、亮色白），
-         内部 PathIcon/TextBlock 跟随按钮态，不再各写死 AppAccentForeground -->
-    <Style Selector="Button.accent">
-        <Setter Property="Foreground" Value="{DynamicResource AccentButtonForeground}"/>
-    </Style>
-    <Style Selector="Button.accent PathIcon">
-        <Setter Property="Foreground" Value="{DynamicResource AccentButtonForeground}"/>
-    </Style>
-    <Style Selector="Button.accent TextBlock">
-        <Setter Property="Foreground" Value="{DynamicResource AccentButtonForeground}"/>
-    </Style>
-    <Style Selector="Button.accent:pointerover PathIcon">
-        <Setter Property="Foreground" Value="{DynamicResource AccentButtonForegroundPointerOver}"/>
-    </Style>
-    <Style Selector="Button.accent:pointerover TextBlock">
-        <Setter Property="Foreground" Value="{DynamicResource AccentButtonForegroundPointerOver}"/>
-    </Style>
-    <Style Selector="Button.accent:pressed PathIcon">
-        <Setter Property="Foreground" Value="{DynamicResource AccentButtonForegroundPressed}"/>
-    </Style>
-    <Style Selector="Button.accent:pressed TextBlock">
-        <Setter Property="Foreground" Value="{DynamicResource AccentButtonForegroundPressed}"/>
-    </Style>
-    <Style Selector="Button.accent:disabled PathIcon">
-        <Setter Property="Foreground" Value="{DynamicResource AccentButtonForegroundDisabled}"/>
-    </Style>
-    <Style Selector="Button.accent:disabled TextBlock">
-        <Setter Property="Foreground" Value="{DynamicResource AccentButtonForegroundDisabled}"/>
-    </Style>
-
-    <!-- ================= 通用控件 ================= -->
-    <Style Selector="Button.iconButton">
-        <Setter Property="Background" Value="Transparent"/>
-        <Setter Property="BorderThickness" Value="0"/>
-        <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
-        <Setter Property="Width" Value="32"/>
-        <Setter Property="Height" Value="32"/>
-        <Setter Property="Padding" Value="0"/>
-        <Setter Property="HorizontalContentAlignment" Value="Center"/>
-        <Setter Property="VerticalContentAlignment" Value="Center"/>
-        <!-- 图标按钮不做背景过渡：进出即时，避免视觉上的“闪烁”。 -->
-    </Style>
-    <Style Selector="Button.iconButton:pointerover">
-        <Setter Property="Background" Value="{DynamicResource AppBaseBar}"/>
-    </Style>
-    <!-- Fluent 按钮模板在 ContentPresenter 上自带 hover/pressed 底色（#3A），
-         会盖住上面的 Background；图标按钮直接覆盖模板层的底色。 -->
-    <Style Selector="Button.iconButton /template/ ContentPresenter#PART_ContentPresenter">
-        <Setter Property="Background" Value="Transparent"/>
-    </Style>
-    <Style Selector="Button.iconButton:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-        <Setter Property="Background" Value="{DynamicResource AppHover}"/>
-    </Style>
-    <Style Selector="Button.iconButton:pressed /template/ ContentPresenter#PART_ContentPresenter">
-        <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
-    </Style>
-    <!-- 二级面（卡片/顶栏/停靠区/设置行/输入卡）上的图标：悬停/按压同样使用 WinUI subtle 叠层自动抬亮。 -->
+    <!-- 二级面（卡片/顶栏/停靠区/设置行/输入卡）上的图标：悬停/按压使用 WinUI subtle 叠层自动抬亮。 -->
     <Style Selector="Border.chromeBar Button.iconButton:pointerover /template/ ContentPresenter#PART_ContentPresenter,
                      Border.dockHost Button.iconButton:pointerover /template/ ContentPresenter#PART_ContentPresenter,
                      Border.settingsRow Button.iconButton:pointerover /template/ ContentPresenter#PART_ContentPresenter,
                      Border.card Button.iconButton:pointerover /template/ ContentPresenter#PART_ContentPresenter,
                      Border.toolCard Button.iconButton:pointerover /template/ ContentPresenter#PART_ContentPresenter,
-                     Border.overviewGroup Button.iconButton:pointerover /template/ ContentPresenter#PART_ContentPresenter,
                      Border.composerCard Button.iconButton:pointerover /template/ ContentPresenter#PART_ContentPresenter">
         <Setter Property="Background" Value="{DynamicResource AppHover}"/>
-    </Style>
-    <Style Selector="Button.iconButton:pressed">
-        <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
-    </Style>
-    <Style Selector="Button.iconButton:disabled PathIcon">
-        <Setter Property="Foreground" Value="{DynamicResource TextFillColorDisabledBrush}"/>
-    </Style>
-
-  <!-- 顶栏动作按钮：与系统最小化/最大化/关闭按钮同一 46×32 命中区，
-       图标统一 16px，保证横向排列时与右侧三个系统按钮对齐。 -->
-  <Style Selector="Button.captionSlot">
-    <Setter Property="Width" Value="46"/>
-    <Setter Property="Height" Value="32"/>
-    <Setter Property="MinWidth" Value="46"/>
-    <Setter Property="MinHeight" Value="32"/>
-    <Setter Property="Padding" Value="0"/>
-    <Setter Property="CornerRadius" Value="0"/>
-    <Setter Property="HorizontalContentAlignment" Value="Center"/>
-    <Setter Property="VerticalContentAlignment" Value="Center"/>
-  </Style>
-  <Style Selector="Button.captionSlot PathIcon">
-    <Setter Property="Width" Value="16"/>
-    <Setter Property="Height" Value="16"/>
-  </Style>
-
-    <Style Selector="Button.subtle">
-        <Setter Property="Background" Value="Transparent"/>
-        <Setter Property="BorderThickness" Value="0"/>
-        <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
-        <Setter Property="Padding" Value="8,4"/>
-        <Setter Property="Foreground" Value="{DynamicResource HyperlinkForegroundBrush}"/>
-    </Style>
-    <Style Selector="Button.subtle /template/ ContentPresenter#PART_ContentPresenter">
-        <Setter Property="Background" Value="Transparent"/>
-    </Style>
-    <Style Selector="Button.subtle:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-        <Setter Property="Background" Value="{DynamicResource AppHover}"/>
-    </Style>
-    <Style Selector="Button.subtle:pressed /template/ ContentPresenter#PART_ContentPresenter">
-        <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
-    </Style>
-
-    <!-- 命令 Flyout 条目：整行可点的 subtle 按钮 -->
-    <Style Selector="Button.commandFlyoutItem">
-        <Setter Property="Background" Value="Transparent"/>
-        <Setter Property="BorderThickness" Value="0"/>
-        <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
-        <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
-    </Style>
-    <Style Selector="Button.commandFlyoutItem /template/ ContentPresenter#PART_ContentPresenter">
-        <Setter Property="Background" Value="Transparent"/>
-    </Style>
-    <Style Selector="Button.commandFlyoutItem:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-        <Setter Property="Background" Value="{DynamicResource AppHover}"/>
-    </Style>
-    <Style Selector="Button.commandFlyoutItem:pressed /template/ ContentPresenter#PART_ContentPresenter">
-        <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
-    </Style>
-
-    <!-- 卡片 / 内凹 well -->
-    <Style Selector="Border.card">
-        <Setter Property="Background" Value="{DynamicResource AppCardBackground}"/>
-        <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
-        <Setter Property="BorderThickness" Value="1"/>
-        <Setter Property="CornerRadius" Value="{DynamicResource AppCornerCard}"/>
-        <Setter Property="BoxShadow" Value="{DynamicResource FluentCardShadow}"/>
-    </Style>
-    <Style Selector="Border.innerWell">
-        <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
-        <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}"/>
-        <Setter Property="BorderThickness" Value="1"/>
-        <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
-    </Style>
-    <!-- UI-1 单闭合边框原则：嵌套在已闭合卡片（toolCard / composerCard / settingsRow）内的输出区、
-         内联填充块，只保留轻质填充，BorderThickness=0，避免"框套框"。 -->
-    <Style Selector="Border.nestedFill">
-        <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
-        <Setter Property="BorderThickness" Value="0"/>
-        <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
-    </Style>
-    <!-- UI-1：单闭合边框范围内的结构划分，只用单向 1px 发丝细线（不闭合）。 -->
-    <Style Selector="Border.innerRule">
-        <Setter Property="Background" Value="Transparent"/>
-        <Setter Property="BorderBrush" Value="{DynamicResource AppDividerSubtle}"/>
-        <Setter Property="BorderThickness" Value="0,1,0,0"/>
     </Style>
 
     <!-- 页头状态 chip -->
@@ -676,23 +412,6 @@
     </Style>
     <Style Selector="Border.chip.critical PathIcon">
         <Setter Property="Foreground" Value="{DynamicResource AppCriticalForeground}"/>
-    </Style>
-    <Style Selector="Ellipse.chipDot">
-        <Setter Property="Width" Value="8"/>
-        <Setter Property="Height" Value="8"/>
-        <Setter Property="Fill" Value="{DynamicResource AppTextDim}"/>
-    </Style>
-    <Style Selector="Border.chip.success Ellipse.chipDot">
-        <Setter Property="Fill" Value="{DynamicResource AppSuccessForeground}"/>
-    </Style>
-    <Style Selector="Border.chip.critical Ellipse.chipDot">
-        <Setter Property="Fill" Value="{DynamicResource AppCriticalForeground}"/>
-    </Style>
-    <Style Selector="Border.chip.attention Ellipse.chipDot">
-        <Setter Property="Fill" Value="{DynamicResource SystemFillColorAttentionBrush}"/>
-    </Style>
-    <Style Selector="Border.chip.accent Ellipse.chipDot">
-        <Setter Property="Fill" Value="{DynamicResource AppAccent}"/>
     </Style>
 
     <!-- 工具状态徽章 pill -->
@@ -877,288 +596,5 @@
     <!-- 启动遮罩 -->
     <Style Selector="Border.startupOverlay">
         <Setter Property="Background" Value="{DynamicResource AppStartupBackground}"/>
-    </Style>
-
-    <!-- 内容页背景（Mica 激活时窗口层覆盖为透明） -->
-    <Style Selector="Border.pageHost">
-        <Setter Property="Background" Value="{DynamicResource AppMicaPageBackground}"/>
-    </Style>
-
-    <!-- ================= Fluent 控件几何补齐（对齐 UniGetUI Styles.Common） ================= -->
-
-    <!-- WinUI 选中面用圆角而非方形高亮；全局覆盖模板 ContentPresenter，
-         避免命令面板、字体选择器、分叉对话框、扩展选择框等任意 ListBox 回落到 Fluent 实心主题色块。 -->
-    <Style Selector="ListBoxItem">
-        <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
-        <Setter Property="MinHeight" Value="{DynamicResource AppRowHeight}"/>
-        <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
-    </Style>
-    <Style Selector="ListBoxItem /template/ ContentPresenter#PART_ContentPresenter">
-        <Setter Property="Background" Value="Transparent"/>
-        <Setter Property="CornerRadius" Value="{TemplateBinding CornerRadius}"/>
-    </Style>
-    <Style Selector="ListBoxItem:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-        <Setter Property="Background" Value="{DynamicResource AppListHover}"/>
-        <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
-    </Style>
-    <Style Selector="ListBoxItem:pressed /template/ ContentPresenter#PART_ContentPresenter">
-        <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
-        <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
-    </Style>
-    <Style Selector="ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter,
-                     ListBoxItem:selected:focus /template/ ContentPresenter#PART_ContentPresenter,
-                     ListBoxItem:selected:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
-        <Setter Property="Background" Value="{DynamicResource AppListSelected}"/>
-        <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
-    </Style>
-    <Style Selector="ListBoxItem:selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-        <Setter Property="Background" Value="{DynamicResource AppListSelected}"/>
-        <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
-    </Style>
-    <Style Selector="ListBoxItem:selected:pressed /template/ ContentPresenter#PART_ContentPresenter">
-        <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
-        <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
-    </Style>
-    <Style Selector="ListBoxItem:disabled /template/ ContentPresenter#PART_ContentPresenter">
-        <Setter Property="Foreground" Value="{DynamicResource TextFillColorDisabledBrush}"/>
-    </Style>
-
-    <!-- ComboBox：对齐 Windows 11 下拉列表（圆角 4、行间留隙、Opacity 悬停淡入防闪白、左侧 3×16 主题色选中条），
-         并禁用 Fluent 遗留 HighlightBackground 主题色覆盖。 -->
-    <Style Selector="ComboBox">
-        <Setter Property="VerticalContentAlignment" Value="Center"/>
-    </Style>
-    <Style Selector="ComboBox /template/ Border#HighlightBackground,
-                     ComboBox:focus /template/ Border#HighlightBackground,
-                     ComboBox:focus-visible /template/ Border#HighlightBackground,
-                     ComboBox:pointerover /template/ Border#HighlightBackground,
-                     ComboBox:pressed /template/ Border#HighlightBackground,
-                     ComboBox:dropdownopen /template/ Border#HighlightBackground">
-        <Setter Property="IsVisible" Value="False"/>
-        <Setter Property="Background" Value="Transparent"/>
-        <Setter Property="BorderThickness" Value="0"/>
-    </Style>
-    <Style Selector="ComboBox:focus /template/ Border#Background,
-                     ComboBox:focus-visible /template/ Border#Background,
-                     ComboBox:dropdownopen /template/ Border#Background">
-        <Setter Property="Background" Value="{DynamicResource ComboBoxBackground}"/>
-        <Setter Property="BorderBrush" Value="{DynamicResource ComboBoxBorderBrush}"/>
-    </Style>
-    <Style Selector="ComboBox:focus /template/ ContentControl#ContentPresenter,
-                     ComboBox:focus-visible /template/ ContentControl#ContentPresenter">
-        <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
-    </Style>
-    <Style Selector="ComboBox:focus /template/ TextBlock#PlaceholderTextBlock,
-                     ComboBox:focus-visible /template/ TextBlock#PlaceholderTextBlock">
-        <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
-    </Style>
-    <Style Selector="ComboBox:focus /template/ PathIcon#DropDownGlyph,
-                     ComboBox:focus-visible /template/ PathIcon#DropDownGlyph">
-        <Setter Property="Foreground" Value="{DynamicResource AppTextSecondary}"/>
-    </Style>
-    <Style Selector="ComboBoxItem">
-        <Setter Property="Margin" Value="4,2"/>
-        <Setter Property="Padding" Value="8,6,12,6"/>
-        <Setter Property="MinHeight" Value="36"/>
-        <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
-        <Setter Property="VerticalContentAlignment" Value="Center"/>
-        <Setter Property="HorizontalContentAlignment" Value="Left"/>
-        <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
-        <Setter Property="Background" Value="Transparent"/>
-        <Setter Property="Template">
-            <ControlTemplate TargetType="ComboBoxItem">
-                <Panel Background="Transparent">
-                    <Border Name="ItemFill"
-                            Background="{DynamicResource ControlFillColorSecondaryBrush}"
-                            BorderBrush="{DynamicResource ControlElevationBorderBrush}"
-                            BorderThickness="1"
-                            CornerRadius="{TemplateBinding CornerRadius}"
-                            Opacity="0">
-                        <Border.Transitions>
-                            <Transitions>
-                                <DoubleTransition Property="Opacity" Duration="0:0:0.083" Easing="LinearEasing"/>
-                            </Transitions>
-                        </Border.Transitions>
-                    </Border>
-                    <Grid ColumnDefinitions="Auto,*" MinHeight="{TemplateBinding MinHeight}">
-                        <Border Name="SelectionPill"
-                                Width="3" Height="16" CornerRadius="1.5"
-                                Margin="4,0,0,0"
-                                Background="{DynamicResource AppAccent}"
-                                HorizontalAlignment="Left"
-                                VerticalAlignment="Center"
-                                Opacity="0">
-                            <Border.Transitions>
-                                <Transitions>
-                                    <DoubleTransition Property="Opacity" Duration="0:0:0.167" Easing="0,0,0,1"/>
-                                </Transitions>
-                            </Border.Transitions>
-                        </Border>
-                        <ContentPresenter Name="PART_ContentPresenter"
-                                          Grid.Column="1"
-                                          Background="Transparent"
-                                          ContentTemplate="{TemplateBinding ContentTemplate}"
-                                          Content="{TemplateBinding Content}"
-                                          Margin="{TemplateBinding Padding}"
-                                          HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
-                                          VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
-                                          Foreground="{TemplateBinding Foreground}"/>
-                    </Grid>
-                </Panel>
-            </ControlTemplate>
-        </Setter>
-    </Style>
-    <Style Selector="ComboBoxItem /template/ ContentPresenter#PART_ContentPresenter,
-                     ComboBoxItem:pointerover /template/ ContentPresenter#PART_ContentPresenter,
-                     ComboBoxItem:pressed /template/ ContentPresenter#PART_ContentPresenter,
-                     ComboBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter,
-                     ComboBoxItem:selected:pointerover /template/ ContentPresenter#PART_ContentPresenter,
-                     ComboBoxItem:selected:pressed /template/ ContentPresenter#PART_ContentPresenter,
-                     ComboBoxItem:focus /template/ ContentPresenter#PART_ContentPresenter,
-                     ComboBoxItem:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
-        <Setter Property="Background" Value="Transparent"/>
-    </Style>
-    <Style Selector="ComboBoxItem:pointerover /template/ Border#ItemFill">
-        <Setter Property="Opacity" Value="1"/>
-    </Style>
-    <Style Selector="ComboBoxItem:selected /template/ Border#ItemFill,
-                     ComboBoxItem:selected:pointerover /template/ Border#ItemFill">
-        <Setter Property="Opacity" Value="1"/>
-    </Style>
-    <Style Selector="ComboBoxItem:selected /template/ Border#SelectionPill">
-        <Setter Property="Opacity" Value="1"/>
-    </Style>
-    <Style Selector="ComboBoxItem:pressed /template/ Border#ItemFill,
-                     ComboBoxItem:selected:pressed /template/ Border#ItemFill">
-        <Setter Property="Opacity" Value="0.82"/>
-    </Style>
-    <Style Selector="ComboBoxItem:disabled">
-        <Setter Property="Foreground" Value="{DynamicResource TextFillColorDisabledBrush}"/>
-    </Style>
-
-    <!-- WinUI 菜单几何：项内缩与 ComboBoxItem 对齐（4px 外留白、36px 行高、分隔线跨整宽）。 -->
-    <Style Selector="MenuFlyoutPresenter">
-        <Setter Property="Background" Value="{DynamicResource MenuSurfaceBrush}"/>
-        <Setter Property="BorderBrush" Value="{DynamicResource SurfaceStrokeColorFlyoutBrush}"/>
-        <Setter Property="BorderThickness" Value="1"/>
-        <Setter Property="Padding" Value="0,4"/>
-    </Style>
-    <Style Selector="MenuFlyoutPresenter MenuItem">
-        <Setter Property="Margin" Value="4,2"/>
-        <Setter Property="Padding" Value="8,6,12,6"/>
-        <Setter Property="MinHeight" Value="36"/>
-        <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
-    </Style>
-    <Style Selector="ContextMenu">
-        <Setter Property="Background" Value="{DynamicResource MenuSurfaceBrush}"/>
-        <Setter Property="BorderBrush" Value="{DynamicResource SurfaceStrokeColorFlyoutBrush}"/>
-        <Setter Property="BorderThickness" Value="1"/>
-        <Setter Property="Padding" Value="0,4"/>
-    </Style>
-    <Style Selector="ContextMenu MenuItem">
-        <Setter Property="Margin" Value="4,2"/>
-        <Setter Property="Padding" Value="8,6,12,6"/>
-        <Setter Property="MinHeight" Value="36"/>
-        <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
-    </Style>
-
-    <!-- CheckBox / RadioButton / ToggleSwitch：选中态走 accent 三档 -->
-    <Style Selector="CheckBox:checked /template/ Border#NormalRectangle,
-                     CheckBox:indeterminate /template/ Border#NormalRectangle">
-        <Setter Property="Background" Value="{DynamicResource AccentFillColorDefaultBrush}"/>
-        <Setter Property="BorderBrush" Value="{DynamicResource AccentFillColorDefaultBrush}"/>
-    </Style>
-    <Style Selector="CheckBox:checked:pointerover /template/ Border#NormalRectangle,
-                     CheckBox:indeterminate:pointerover /template/ Border#NormalRectangle">
-        <Setter Property="Background" Value="{DynamicResource AccentFillColorSecondaryBrush}"/>
-        <Setter Property="BorderBrush" Value="{DynamicResource AccentFillColorSecondaryBrush}"/>
-    </Style>
-    <Style Selector="CheckBox:checked:pressed /template/ Border#NormalRectangle,
-                     CheckBox:indeterminate:pressed /template/ Border#NormalRectangle">
-        <Setter Property="Background" Value="{DynamicResource AccentFillColorTertiaryBrush}"/>
-        <Setter Property="BorderBrush" Value="{DynamicResource AccentFillColorTertiaryBrush}"/>
-    </Style>
-    <Style Selector="CheckBox:checked:disabled /template/ Border#NormalRectangle,
-                     CheckBox:indeterminate:disabled /template/ Border#NormalRectangle">
-        <Setter Property="Background" Value="{DynamicResource AccentFillColorDisabledBrush}"/>
-        <Setter Property="BorderBrush" Value="{DynamicResource AccentFillColorDisabledBrush}"/>
-    </Style>
-    <Style Selector="CheckBox:checked /template/ Path#CheckGlyph,
-                     CheckBox:indeterminate /template/ Path#CheckGlyph,
-                     CheckBox:checked:pointerover /template/ Path#CheckGlyph,
-                     CheckBox:indeterminate:pointerover /template/ Path#CheckGlyph">
-        <Setter Property="Fill" Value="{DynamicResource TextOnAccentFillColorPrimaryBrush}"/>
-    </Style>
-    <Style Selector="CheckBox:checked:pressed /template/ Path#CheckGlyph,
-                     CheckBox:indeterminate:pressed /template/ Path#CheckGlyph">
-        <Setter Property="Fill" Value="{DynamicResource TextOnAccentFillColorSecondaryBrush}"/>
-    </Style>
-    <Style Selector="CheckBox:checked:disabled /template/ Path#CheckGlyph,
-                     CheckBox:indeterminate:disabled /template/ Path#CheckGlyph">
-        <Setter Property="Fill" Value="{DynamicResource TextOnAccentFillColorDisabledBrush}"/>
-    </Style>
-
-    <Style Selector="RadioButton:checked /template/ Ellipse#CheckOuterEllipse">
-        <Setter Property="Fill" Value="{DynamicResource AccentFillColorDefaultBrush}"/>
-        <Setter Property="Stroke" Value="{DynamicResource AccentFillColorDefaultBrush}"/>
-    </Style>
-    <Style Selector="RadioButton:checked:pointerover /template/ Ellipse#CheckOuterEllipse">
-        <Setter Property="Fill" Value="{DynamicResource AccentFillColorSecondaryBrush}"/>
-        <Setter Property="Stroke" Value="{DynamicResource AccentFillColorSecondaryBrush}"/>
-    </Style>
-    <Style Selector="RadioButton:checked:pressed /template/ Ellipse#CheckOuterEllipse">
-        <Setter Property="Fill" Value="{DynamicResource AccentFillColorTertiaryBrush}"/>
-        <Setter Property="Stroke" Value="{DynamicResource AccentFillColorTertiaryBrush}"/>
-    </Style>
-    <Style Selector="RadioButton:checked:disabled /template/ Ellipse#CheckOuterEllipse">
-        <Setter Property="Fill" Value="{DynamicResource AccentFillColorDisabledBrush}"/>
-        <Setter Property="Stroke" Value="{DynamicResource AccentFillColorDisabledBrush}"/>
-    </Style>
-    <Style Selector="RadioButton:checked /template/ Ellipse#CheckGlyph,
-                     RadioButton:checked:pointerover /template/ Ellipse#CheckGlyph">
-        <Setter Property="Fill" Value="{DynamicResource TextOnAccentFillColorPrimaryBrush}"/>
-    </Style>
-    <Style Selector="RadioButton:checked:pressed /template/ Ellipse#CheckGlyph">
-        <Setter Property="Fill" Value="{DynamicResource TextOnAccentFillColorSecondaryBrush}"/>
-    </Style>
-    <Style Selector="RadioButton:checked:disabled /template/ Ellipse#CheckGlyph">
-        <Setter Property="Fill" Value="{DynamicResource TextOnAccentFillColorDisabledBrush}"/>
-    </Style>
-
-    <Style Selector="ToggleSwitch:checked /template/ Border#SwitchKnobBounds">
-        <Setter Property="Background" Value="{DynamicResource AccentFillColorDefaultBrush}"/>
-        <Setter Property="BorderBrush" Value="{DynamicResource AccentFillColorDefaultBrush}"/>
-    </Style>
-    <Style Selector="ToggleSwitch:checked:pointerover /template/ Border#SwitchKnobBounds">
-        <Setter Property="Background" Value="{DynamicResource AccentFillColorSecondaryBrush}"/>
-        <Setter Property="BorderBrush" Value="{DynamicResource AccentFillColorSecondaryBrush}"/>
-    </Style>
-    <Style Selector="ToggleSwitch:checked:pressed /template/ Border#SwitchKnobBounds">
-        <Setter Property="Background" Value="{DynamicResource AccentFillColorTertiaryBrush}"/>
-        <Setter Property="BorderBrush" Value="{DynamicResource AccentFillColorTertiaryBrush}"/>
-    </Style>
-    <Style Selector="ToggleSwitch:checked:disabled /template/ Border#SwitchKnobBounds">
-        <Setter Property="Background" Value="{DynamicResource AccentFillColorDisabledBrush}"/>
-        <Setter Property="BorderBrush" Value="{DynamicResource AccentFillColorDisabledBrush}"/>
-    </Style>
-    <Style Selector="ToggleSwitch:checked /template/ Ellipse#SwitchKnobOn,
-                     ToggleSwitch:checked:pointerover /template/ Ellipse#SwitchKnobOn">
-        <Setter Property="Fill" Value="{DynamicResource TextOnAccentFillColorPrimaryBrush}"/>
-    </Style>
-    <Style Selector="ToggleSwitch:checked:pressed /template/ Ellipse#SwitchKnobOn">
-        <Setter Property="Fill" Value="{DynamicResource TextOnAccentFillColorSecondaryBrush}"/>
-    </Style>
-    <Style Selector="ToggleSwitch:checked:disabled /template/ Ellipse#SwitchKnobOn">
-        <Setter Property="Fill" Value="{DynamicResource TextOnAccentFillColorDisabledBrush}"/>
-    </Style>
-
-    <Style Selector="SelectableTextBlock">
-        <Setter Property="SelectionBrush" Value="{DynamicResource AppEmphasis}"/>
-    </Style>
-    <Style Selector="TextBox">
-        <Setter Property="SelectionBrush" Value="{DynamicResource AppEmphasis}"/>
-    </Style>
-    <Style Selector="ProgressBar">
-        <Setter Property="Foreground" Value="{DynamicResource AccentFillColorDefaultBrush}"/>
     </Style>
 </Styles>

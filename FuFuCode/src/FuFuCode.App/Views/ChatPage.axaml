@@ -687,14 +687,8 @@
                      Text="{Binding Input.DraftText}"
                      AcceptsReturn="True" TextWrapping="Wrap"
                      MinHeight="44" MaxHeight="160" />
-            <Border x:Name="DraftBlurBand" Height="160" VerticalAlignment="Top" ClipToBounds="True" IsHitTestVisible="False" IsVisible="False">
-              <Border.OpacityMask>
-                <LinearGradientBrush StartPoint="0%,0%" EndPoint="0%,100%">
-                  <GradientStop Color="Transparent" Offset="0.55"/>
-                  <GradientStop Color="#99FFFFFF" Offset="0.78"/>
-                  <GradientStop Color="Transparent" Offset="1"/>
-                </LinearGradientBrush>
-              </Border.OpacityMask>
+            <Border x:Name="DraftBlurBand" Height="160" VerticalAlignment="Top" ClipToBounds="True" IsHitTestVisible="False" IsVisible="False"
+                    OpacityMask="{DynamicResource AppDraftFadeMask}">
               <TextBlock x:Name="DraftBlurText" Text="{Binding Input.DraftText}" TextWrapping="Wrap"
                          Foreground="{DynamicResource AppTextPrimary}" VerticalAlignment="Top">
                 <TextBlock.Effect><BlurEffect Radius="2"/></TextBlock.Effect>
@@ -770,60 +764,6 @@
                 <Button.Flyout>
                   <Flyout Placement="TopEdgeAlignedRight" Opened="ModelPickerNavigation_Opened" Closed="ModelPickerNavigation_Closed" FlyoutPresenterClasses="modelPickerFlyout">
                     <Border Width="380" Classes="modelPickerSurface" Padding="10" Background="Transparent">
-                      <Border.Styles>
-                        <!-- 对齐思考等级下拉（MenuItem.pickerItem）：柔和填充 + 1px 细边 + 左侧 3×16 主题色选中条，
-                             无常驻纯白硬边框；键盘焦点外框统一由 DefaultFocusAdorner 提供。 -->
-                        <Style Selector="Button.modelChoiceRow">
-                          <Setter Property="Background" Value="Transparent"/>
-                          <Setter Property="BorderThickness" Value="0"/>
-                        </Style>
-                        <Style Selector="Button.modelChoiceRow /template/ ContentPresenter#PART_ContentPresenter,
-                                         Button.modelChoiceRow:pointerover /template/ ContentPresenter#PART_ContentPresenter,
-                                         Button.modelChoiceRow:pressed /template/ ContentPresenter#PART_ContentPresenter,
-                                         Button.modelChoiceRow.pointerHover /template/ ContentPresenter#PART_ContentPresenter,
-                                         Button.modelChoiceRow:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
-                          <Setter Property="Background" Value="Transparent"/>
-                        </Style>
-                        <Style Selector="Border.modelChoiceOutline">
-                          <Setter Property="Background" Value="Transparent"/>
-                          <Setter Property="BorderBrush" Value="Transparent"/>
-                          <Setter Property="BorderThickness" Value="0"/>
-                          <Setter Property="CornerRadius" Value="4"/>
-                        </Style>
-                        <Style Selector="Border.modelChoiceFill">
-                          <Setter Property="Background" Value="{DynamicResource ControlFillColorSecondaryBrush}"/>
-                          <Setter Property="BorderBrush" Value="{DynamicResource ControlElevationBorderBrush}"/>
-                          <Setter Property="BorderThickness" Value="1"/>
-                          <Setter Property="CornerRadius" Value="4"/>
-                          <Setter Property="Opacity" Value="0"/>
-                          <Setter Property="Transitions">
-                            <Transitions>
-                              <DoubleTransition Property="Opacity" Duration="0:0:0.083" Easing="LinearEasing"/>
-                            </Transitions>
-                          </Setter>
-                        </Style>
-                        <Style Selector="Border.modelChoiceOutline:pointerover Border.modelChoiceFill,
-                                         Border.modelChoiceOutline.navSelected Border.modelChoiceFill,
-                                         Border.modelChoiceOutline.confirmed Border.modelChoiceFill">
-                          <Setter Property="Opacity" Value="1"/>
-                        </Style>
-                        <Style Selector="Border.modelSelectionPill">
-                          <Setter Property="Opacity" Value="0"/>
-                          <Setter Property="Transitions">
-                            <Transitions>
-                              <DoubleTransition Property="Opacity" Duration="0:0:0.167" Easing="0,0,0,1"/>
-                            </Transitions>
-                          </Setter>
-                        </Style>
-                        <Style Selector="Border.modelChoiceOutline.confirmed Border.modelSelectionPill">
-                          <Setter Property="Opacity" Value="1"/>
-                        </Style>
-                        <Style Selector="Border.keywordChip">
-                          <Setter Property="Background" Value="Transparent"/>
-                          <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
-                          <Setter Property="BorderThickness" Value="1"/>
-                        </Style>
-                      </Border.Styles>
                       <StackPanel Spacing="8">
                         <TextBox x:Name="ModelPickerSearchBox" Classes="searchInput"
                                  Text="{Binding Settings.ModelPickerFilter, UpdateSourceTrigger=PropertyChanged}"

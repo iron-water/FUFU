@@ -389,41 +389,6 @@ internal sealed class CustomizationModule(IMainWindowShell shell)
     /// 设置页“功能入口”分类的真实运行状态。只报告宿主当前事实：
     /// 插件是否提供页/控制器、内建页是否存在，不用占位成功文案。
     /// </summary>
-    private static readonly string[] FluentDeepKeys =
-    [
-        "AppWindowBackground", "AppMicaPageBackground", "AppContentBackground", "AppSidebarBackground",
-        "AppMicaSidebarBackground", "AppDockBackground",
-        "SolidBackgroundFillColorBaseBrush", "SolidBackgroundFillColorSecondaryBrush",
-    ];
-
-    private static readonly string[] FluentBarKeys =
-    [
-        "AppTitleBarBackground", "AppSettingsNavBackground",
-        "AppSurfaceBackground", "AppCardBackground", "AppToolCardBackground", "AppDialogBackground",
-        "AppDialogFooterBackground", "AppChromeBackground", "AppDockHeaderBackground",
-        "AppCodeBackground", "MenuSurfaceBrush", "LayerFillColorDefaultBrush", "LayerFillColorAltBrush",
-        "SolidBackgroundFillColorTertiaryBrush", "SolidBackgroundFillColorQuaternaryBrush",
-        "CardBackgroundFillColorDefaultBrush", "ControlFillColorDefaultBrush", "ControlFillColorInputActiveBrush",
-        "MenuFlyoutPresenterBackground", "ComboBoxDropDownBackground",
-    ];
-
-    private static readonly string[] FluentHighlightKeys =
-    [
-        "AppHover", "AppPressed", "AppListHover", "AppListSelected", "AppTabSelectedBackground", "AppSkeletonBone",
-        "AppSubtleBackground", "AppInnerWell", "CardBackgroundFillColorSecondaryBrush",
-        "SubtleFillColorSecondaryBrush", "SubtleFillColorTertiaryBrush",
-        "ListBoxItemBackgroundSelected", "ListBoxItemBackgroundSelectedPointerOver",
-        "ListBoxItemBackgroundSelectedPressed",
-        "ComboBoxItemBackgroundSelected", "ComboBoxItemBackgroundSelectedPointerOver",
-        "ComboBoxItemBackgroundSelectedPressed", "ComboBoxItemBackgroundPointerOver",
-        "ComboBoxItemBackgroundPressed", "ComboBoxBackgroundPointerOver", "ComboBoxBackgroundPressed",
-        "ListBoxItemBackgroundPointerOver", "ListBoxItemBackgroundPressed",
-        "ComboBoxBackground", "TextControlBackground", "TextControlBackgroundPointerOver",
-        "TextControlBackgroundFocused", "TextControlBackgroundDisabled",
-        "ControlFillColorSecondaryBrush",
-        "ControlFillColorTertiaryBrush", "ControlFillColorDisabledBrush",
-    ];
-
     private void RestoreFluentColorOverrides()
     {
         foreach (var (key, original) in _fluentColorOverrides)

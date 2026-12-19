@@ -1,37 +1,72 @@
 <Styles xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-  <!-- 双层高亮体系（用户 2026-12-20 明确拍板）：
-       - 1) 二级菜单直接跳转卡（Border.settingsRow.clickable / Button.settingsRow）：
-            常态保持 1px 暗色外轮廓 + FluentCardShadow；仅 pointerover 时微微放大并显出外轮廓之内的 1px 浅白内描边 + 近扁平浅底。
-       - 2) 立体高亮（非跳转设置卡、下拉框、菜单项、侧栏会话行）：
+  <!-- Layer 3 — 卡片容器与双层高亮体系（单一事实源）：
+       所有卡片基础外观、状态色描边与两档悬停高亮均仅在此处定义，禁止在 FuFuCodeTheme / WorkbenchStyles 重复声明。
+       - 1) 二级菜单直接跳转卡（Border.settingsRow.jumpRow / Button.settingsRow）：
+            常态保持 1px 暗色外轮廓 + FluentCardShadow；仅 pointerover 时微放大并显出外轮廓之内的 1px 浅白内描边 + 近扁平浅底。
+       - 2) 立体高亮（非跳转设置卡、toolGroupCard、toolCard、changeCard、下拉框、菜单项、侧栏会话行）：
             使用 ControlFillColorSecondaryBrush + ControlElevationBorderBrush（3-DIP 顶部亮边渐变）营造微立体感，不缩放。 -->
-  <Style Selector="Border.settingsRow,
-                   Border.settingsPanel:not(.subtle),
-                   Border.card,
-                   Border.toolGroupCard,
-                   Border.toolCard:not(.success):not(.failed):not(.running),
-                   Border.changeCard">
+
+  <!-- 通用卡片 / 内凹 well / 单闭合边框内填充 -->
+  <Style Selector="Border.card">
+    <Setter Property="Background" Value="{DynamicResource AppCardBackground}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource AppCornerCard}"/>
+    <Setter Property="BoxShadow" Value="{DynamicResource FluentCardShadow}"/>
+  </Style>
+  <Style Selector="Border.innerWell">
+    <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
+  </Style>
+  <Style Selector="Border.nestedFill">
+    <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
+  </Style>
+  <Style Selector="Border.settingsPanel:not(.subtle)">
     <Setter Property="BorderThickness" Value="1"/>
     <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
-  </Style>
-  <Style Selector="Border.settingsRow:not(.jumpRow):pointerover,
-                   Border.toolGroupCard:pointerover,
-                   Border.toolCard:not(.success):not(.failed):not(.running):pointerover,
-                   Border.changeCard:pointerover">
-    <Setter Property="BorderBrush" Value="{DynamicResource ControlElevationBorderBrush}"/>
-  </Style>
-  <Style Selector="Border.settingsRow:not(.jumpRow):pointerover">
-    <Setter Property="Background" Value="{DynamicResource ControlFillColorSecondaryBrush}"/>
-  </Style>
-  <Style Selector="Border.toolCard:not(.success):not(.failed):not(.running).pointerHover">
-    <Setter Property="BorderBrush" Value="{DynamicResource ControlElevationBorderBrush}"/>
   </Style>
   <Style Selector="Border.card.clickable:pointerover,
                    Border.settingsPanel.clickable:not(.subtle):pointerover">
     <Setter Property="Background" Value="{DynamicResource AppListHover}"/>
     <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
   </Style>
-  <!-- 二级跳转行：外轮廓保持 AppCardStroke + 阴影，内描边 Border.jumpHoverInner 仅悬停淡入。
-       仅 .jumpRow（ChevronRow）清零 Padding（内边距移至内容 Grid）；ToggleRow 保留原 Padding 与立体高亮。 -->
+
+  <!-- 设置行卡（WinUI 3 Settings 度量：带说明 68，仅标题 48） -->
+  <Style Selector="Border.settingsRow">
+    <Setter Property="Background" Value="{DynamicResource AppCardBackground}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
+    <Setter Property="Padding" Value="16,12"/>
+    <Setter Property="MinHeight" Value="{DynamicResource AppCardRowMinHeight}"/>
+    <Setter Property="Margin" Value="0"/>
+    <Setter Property="BoxShadow" Value="{DynamicResource FluentCardShadow}"/>
+    <Setter Property="Transitions">
+      <Transitions>
+        <BrushTransition Property="Background" Duration="0:0:0.083" Easing="LinearEasing"/>
+      </Transitions>
+    </Setter>
+  </Style>
+  <Style Selector="Border.settingsRow.compact">
+    <Setter Property="MinHeight" Value="{DynamicResource AppCardRowCompactMinHeight}"/>
+    <Setter Property="Padding" Value="16,8"/>
+  </Style>
+  <Style Selector="Border.settingsRow.clickable">
+    <Setter Property="Cursor" Value="Hand"/>
+  </Style>
+  <Style Selector="Border.settingsRow:not(.jumpRow):pointerover">
+    <Setter Property="Background" Value="{DynamicResource ControlFillColorSecondaryBrush}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource ControlElevationBorderBrush}"/>
+  </Style>
+  <Style Selector="Border.settingsRow.clickable:not(.jumpRow):pressed">
+    <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
+  </Style>
+
+  <!-- 二级跳转行：外轮廓保持 AppCardStroke + 阴影，内描边 Border.jumpHoverInner 仅悬停淡入。 -->
   <Style Selector="Border.settingsRow.jumpRow">
     <Setter Property="Padding" Value="0"/>
     <Setter Property="RenderTransformOrigin" Value="50%,50%"/>
@@ -68,11 +103,27 @@
                    Border.settingsRow.jumpRow.pointerHover Border.jumpHoverInner">
     <Setter Property="Opacity" Value="1"/>
   </Style>
+
   <!-- Button 版二级跳转卡（其他 / 相关设置）：同款外轮廓阴影 + 悬停内白描边与微放大。 -->
   <Style Selector="Button.settingsRow">
-    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="Background" Value="{DynamicResource AppCardBackground}"/>
     <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
+    <Setter Property="Padding" Value="16,12"/>
+    <Setter Property="MinHeight" Value="{DynamicResource AppCardRowMinHeight}"/>
+    <Setter Property="Margin" Value="0"/>
+    <Setter Property="HorizontalAlignment" Value="Stretch"/>
+    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+    <Setter Property="VerticalContentAlignment" Value="Center"/>
+    <Setter Property="Cursor" Value="Hand"/>
     <Setter Property="RenderTransformOrigin" Value="50%,50%"/>
+    <Setter Property="Transitions">
+      <Transitions>
+        <BrushTransition Property="Background" Duration="0:0:0.083" Easing="LinearEasing"/>
+        <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.083" Easing="0,0,0,1"/>
+      </Transitions>
+    </Setter>
     <Setter Property="Template">
       <ControlTemplate TargetType="Button">
         <Border Name="JumpOuter"
@@ -108,5 +159,64 @@
   <Style Selector="Button.settingsRow:pressed">
     <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
     <Setter Property="RenderTransform" Value="scale(0.998)"/>
+  </Style>
+
+  <!-- 工具组卡 / 工具卡 / 回合变更卡（立体高亮体系，不缩放） -->
+  <Style Selector="Border.toolGroupCard">
+    <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource AppCornerCard}"/>
+  </Style>
+  <Style Selector="Border.toolGroupCard:pointerover">
+    <Setter Property="BorderBrush" Value="{DynamicResource ControlElevationBorderBrush}"/>
+  </Style>
+  <Style Selector="Border.toolGroupCard:focus-within, Border.thinkingBlock:focus-within">
+    <Setter Property="BorderBrush" Value="{DynamicResource SystemControlFocusVisualPrimaryBrush}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+  </Style>
+
+  <Style Selector="Border.toolCard">
+    <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource OverlayCornerRadius}"/>
+  </Style>
+  <Style Selector="Border.toolCard:not(.success):not(.failed):not(.running):pointerover,
+                   Border.toolCard:not(.success):not(.failed):not(.running).pointerHover">
+    <Setter Property="BorderBrush" Value="{DynamicResource ControlElevationBorderBrush}"/>
+  </Style>
+  <Style Selector="Border.toolCard.success">
+    <Setter Property="BorderBrush" Value="{DynamicResource AppSuccessForeground}"/>
+  </Style>
+  <Style Selector="Border.toolCard.failed">
+    <Setter Property="BorderBrush" Value="{DynamicResource AppCriticalForeground}"/>
+  </Style>
+  <Style Selector="Border.toolCard.running">
+    <Setter Property="BorderBrush" Value="{DynamicResource AppCautionForeground}"/>
+  </Style>
+  <Style Selector="Border.toolCard.pointerHover,
+                   Border.toolCard:pointerover">
+    <Setter Property="Background" Value="{DynamicResource AppCardHover}"/>
+  </Style>
+  <Style Selector="Border.toolCard Border.nestedFill,
+                   Border.toolCard Border.innerWell">
+    <Setter Property="CornerRadius" Value="0"/>
+  </Style>
+
+  <Style Selector="Border.changeCard">
+    <Setter Property="ClipToBounds" Value="True"/>
+    <Setter Property="Padding" Value="1"/>
+    <Setter Property="Background" Value="{DynamicResource AppCardBackground}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource AppCornerCard}"/>
+  </Style>
+  <Style Selector="Border.changeCard:pointerover">
+    <Setter Property="BorderBrush" Value="{DynamicResource ControlElevationBorderBrush}"/>
+  </Style>
+  <Style Selector="Border.changeCard Border.diffWell">
+    <Setter Property="CornerRadius" Value="0"/>
+    <Setter Property="BorderThickness" Value="0,1,0,0"/>
   </Style>
 </Styles>

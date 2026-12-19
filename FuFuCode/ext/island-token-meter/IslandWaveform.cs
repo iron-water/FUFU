@@ -180,8 +180,7 @@ public sealed class IslandWaveform : Control
         base.OnDetachedFromVisualTree(e);
     }
 
-    private static bool ReducedMotion =>
-        ExtensionHostEnvironment.Current.ReducedMotion || ExtensionHostEnvironment.Current.DisableVisualEffects;
+    private static bool ReducedMotion => FuFuCode.App.Views.Motion.Reduced;
 
     private bool CanRender
     {

@@ -13,30 +13,6 @@
       <ResourceDictionary x:Key="Dark"><imaging:Bitmap x:Key="StartupArtBitmap">avares://FuFuCode.App/Assets/Brand/empty/interrupted-dark@2x.png</imaging:Bitmap></ResourceDictionary>
     </ResourceDictionary.ThemeDictionaries></ResourceDictionary>
   </Window.Resources>
-  <!-- 通知三处（时间线提示卡 / 右上提醒 / 通知中心卡片）共用同一套状态字形与配色。 -->
-  <Window.Styles>
-    <Style Selector="Border.toastGlyph">
-      <Setter Property="Width" Value="24"/>
-      <Setter Property="Height" Value="24"/>
-      <Setter Property="CornerRadius" Value="12"/>
-      <Setter Property="Background" Value="{DynamicResource AppSubtleBackground}"/>
-      <Setter Property="VerticalAlignment" Value="Top"/>
-    </Style>
-    <Style Selector="Border.toastGlyph TextBlock">
-      <Setter Property="HorizontalAlignment" Value="Center"/>
-      <Setter Property="VerticalAlignment" Value="Center"/>
-      <Setter Property="Foreground" Value="{DynamicResource AppTextDim}"/>
-    </Style>
-    <Style Selector="Border.toastGlyph.success TextBlock">
-      <Setter Property="Foreground" Value="{DynamicResource AppSuccessForeground}"/>
-    </Style>
-    <Style Selector="Border.toastGlyph.critical TextBlock">
-      <Setter Property="Foreground" Value="{DynamicResource AppCriticalForeground}"/>
-    </Style>
-    <Style Selector="Border.toastGlyph.attention TextBlock">
-      <Setter Property="Foreground" Value="{DynamicResource SystemFillColorAttentionBrush}"/>
-    </Style>
-  </Window.Styles>
   <Grid x:Name="ChromeRoot" RowDefinitions="48,*,24">
     <Border x:Name="CustomCaption" Classes="chromeBar" Background="Transparent" PointerPressed="CaptionDrag_PointerPressed">
       <Grid ColumnDefinitions="Auto,*,Auto,Auto">

@@ -8,6 +8,7 @@ using Avalonia.Layout;
 using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using FuFuCode.App.Views;
 using FuFuCode.Core.Extensions;
 
@@ -366,7 +367,7 @@ public partial class SidebarSessionsView : UserControl
         void AddItem(string header, bool isEnabled, bool isDestructive, Action onClick)
         {
             var item = new MenuItem { Header = header, IsEnabled = isEnabled };
-            if (isDestructive) item.Foreground = this.TryFindResource("AppCriticalForeground", out var b) ? b as IBrush : null;
+            if (isDestructive) item[!MenuItem.ForegroundProperty] = new DynamicResourceExtension("AppCriticalForeground");
             item.Click += (_, _) => onClick();
             menu.Items.Add(item);
         }
@@ -443,9 +444,19 @@ public partial class SidebarSessionsView : UserControl
             await RunHostActionAsync("重命名失败", ct => _sessionHost.RenameSessionAsync(entry.Id, nextTitle, ct));
         }
 
+        var imeGuard = new FuFuCode.App.Infrastructure.ImeEnterGuard();
+        input.AttachedToVisualTree += (_, _) =>
+        {
+            if (input.GetVisualDescendants().OfType<Avalonia.Controls.Presenters.TextPresenter>().FirstOrDefault() is { } presenter)
+                presenter.PropertyChanged += (_, args) =>
+                {
+                    if (args.Property == Avalonia.Controls.Presenters.TextPresenter.PreeditTextProperty)
+                        imeGuard.OnPreeditChanged(presenter.PreeditText);
+                };
+        };
         input.KeyDown += (_, e) =>
         {
-            if (e.Key == Key.Enter)
+            if (e.Key == Key.Enter && !imeGuard.ShouldSwallowEnter())
             {
                 e.Handled = true;
                 _ = CommitAsync();

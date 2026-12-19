@@ -99,7 +99,7 @@ public sealed partial class SettingsPageViewModel
     /// <summary>「其他」占位一级条目。</summary>
     private static SettingsCategoryViewModel OtherHubItem() =>
         new(OtherHubId, "其他", "通知 配置 用量 工作台模块 会话 消息 other misc",
-            "AppsList", "#8A8A8E", SettingsNavTier.Basic, SettingsNavTier.Basic);
+            "AppsList", SettingsNavPalette.Neutral, SettingsNavTier.Basic, SettingsNavTier.Basic);
 
     /// <summary>「其他」页右侧列出的小功能入口（当前生效 tier 仍为 Other 的条目）。</summary>
     public IReadOnlyList<SettingsCategoryViewModel> OtherHubItems =>

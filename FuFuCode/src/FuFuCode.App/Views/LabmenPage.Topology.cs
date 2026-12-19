@@ -27,10 +27,10 @@ internal sealed partial class LabmenView
     private IBrush ResolveThemeBrush(string key, IBrush fallback) =>
         this.TryFindResource(key, ActualThemeVariant, out var value) && value is IBrush brush ? brush : fallback;
 
-    private IBrush RunningStateBrush => ResolveThemeBrush("AppSuccessForeground", Brushes.MediumSeaGreen);
-    private IBrush WaitEdgeBrush => ResolveThemeBrush("AppCautionForeground", Brushes.Goldenrod);
-    private IBrush ConflictEdgeBrush => ResolveThemeBrush("AppCriticalForeground", Brushes.IndianRed);
-    private IBrush NeutralStateBrush => ResolveThemeBrush("SystemFillColorNeutralBrush", Brushes.Gray);
+    private IBrush RunningStateBrush => ResolveThemeBrush("AppSuccessForeground", Brushes.Transparent);
+    private IBrush WaitEdgeBrush => ResolveThemeBrush("AppCautionForeground", Brushes.Transparent);
+    private IBrush ConflictEdgeBrush => ResolveThemeBrush("AppCriticalForeground", Brushes.Transparent);
+    private IBrush NeutralStateBrush => ResolveThemeBrush("SystemFillColorNeutralBrush", Brushes.Transparent);
     private IBrush DefaultEdgeBrush => ResolveThemeBrush("AppBorderBrush", NeutralStateBrush);
 
     // 展开、选择与信息块显隐是本窗口、本团队的显示状态。快照中的对象与数组顺序每次都可能变化。

@@ -48,8 +48,8 @@ public sealed class ActivityDots : UserControl
             {
                 Width = 3.5,
                 Height = 3.5,
-                Fill = Brushes.Gray,
                 Opacity = 0.3,
+                [!Avalonia.Controls.Shapes.Shape.FillProperty] = new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("AppTextDim"),
             };
             _dots[index] = dot;
             panel.Children.Add(dot);
@@ -105,8 +105,10 @@ public sealed class ActivityDots : UserControl
 
         if (change.Property == DotBrushProperty)
         {
-            var brush = DotBrush ?? Brushes.Gray;
-            foreach (var dot in _dots) dot.Fill = brush;
+            if (DotBrush is { } brush)
+                foreach (var dot in _dots) dot.Fill = brush;
+            else
+                foreach (var dot in _dots) dot[!Avalonia.Controls.Shapes.Shape.FillProperty] = new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("AppTextDim");
         }
         else if (change.Property == IsVisibleProperty)
         {

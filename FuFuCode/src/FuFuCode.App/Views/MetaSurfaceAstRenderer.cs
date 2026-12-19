@@ -7,6 +7,7 @@ using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
+using Avalonia.VisualTree;
 using FuFuCode.Core.Extensions;
 using FuFuCode.Core.Surfaces;
 
@@ -113,7 +114,24 @@ internal static class MetaSurfaceAstRenderer
         return card;
     }
 
-    private static Control RenderMetrics(Control themeHost, IReadOnlyList<MetaSurfaceMetric> items, bool compact)
+    public static Control RenderMetricCard(Control themeHost, string label, string value,
+        SidebarPanelTone tone = SidebarPanelTone.Plain, bool compact = false)
+    {
+        var lbl = new TextBlock { Text = label, FontSize = 11 };
+        lbl.Classes.Add("caption");
+        var val = new TextBlock { Text = value, FontSize = compact ? 12.5 : 13 };
+        val.Classes.Add("bodyStrong");
+        if (ToneBrush(themeHost, tone) is { } brush) val.Foreground = brush;
+        var cell = new Border
+        {
+            Padding = new Thickness(8, compact ? 4 : 5),
+            Child = new StackPanel { Spacing = 1, Children = { lbl, val } },
+        };
+        cell.Classes.Add("card");
+        return cell;
+    }
+
+    public static Control RenderMetrics(Control themeHost, IReadOnlyList<MetaSurfaceMetric> items, bool compact)
     {
         var wrap = new WrapPanel
         {
@@ -122,20 +140,7 @@ internal static class MetaSurfaceAstRenderer
             LineSpacing = 6,
         };
         foreach (var item in items)
-        {
-            var lbl = new TextBlock { Text = item.Label, FontSize = 11 };
-            lbl.Classes.Add("caption");
-            var val = new TextBlock { Text = item.Value, FontSize = compact ? 12.5 : 13 };
-            val.Classes.Add("bodyStrong");
-            if (ToneBrush(themeHost, item.Tone) is { } brush) val.Foreground = brush;
-            var cell = new Border
-            {
-                Padding = new Thickness(8, compact ? 4 : 5),
-                Child = new StackPanel { Spacing = 1, Children = { lbl, val } },
-            };
-            cell.Classes.Add("card");
-            wrap.Children.Add(cell);
-        }
+            wrap.Children.Add(RenderMetricCard(themeHost, item.Label, item.Value, item.Tone, compact));
         return wrap;
     }
 
@@ -293,26 +298,26 @@ internal static class MetaSurfaceAstRenderer
         return card;
     }
 
-    private static Control RenderCode(Control themeHost, string text)
+    public static Control RenderCode(Control themeHost, string text)
     {
         var tb = new SelectableTextBlock
         {
             Text = text,
-            FontFamily = new FontFamily("Cascadia Code, Consolas, monospace"),
-            FontSize = 12,
+            [!SelectableTextBlock.FontFamilyProperty] = new DynamicResourceExtension("AppMonoFont"),
+            [!SelectableTextBlock.FontSizeProperty] = new DynamicResourceExtension("AppFontSizeCaption"),
             TextWrapping = TextWrapping.Wrap,
         };
         var card = new Border
         {
             Padding = new Thickness(8, 6),
             [!Border.BackgroundProperty] = new DynamicResourceExtension("AppSubtleBackground"),
-            CornerRadius = new CornerRadius(6),
+            [!Border.CornerRadiusProperty] = new DynamicResourceExtension("ControlCornerRadius"),
             Child = tb,
         };
         return card;
     }
 
-    private static Control RenderTextLine(Control themeHost, string text, SidebarPanelTone tone,
+    public static Control RenderTextLine(Control themeHost, string text, SidebarPanelTone tone,
         string? actionId, Func<string, string?, string[]?, Task> onAction)
     {
         if (string.IsNullOrEmpty(text))
@@ -342,7 +347,7 @@ internal static class MetaSurfaceAstRenderer
         return label;
     }
 
-    private static Control RenderButton(string label, string? actionId, bool disabled,
+    public static Control RenderButton(string label, string? actionId, bool disabled,
         Func<string, string?, string[]?, Task> onAction, bool compact)
     {
         var btn = new Button
@@ -357,7 +362,7 @@ internal static class MetaSurfaceAstRenderer
         return btn;
     }
 
-    private static Control RenderActions(IReadOnlyList<MetaSurfaceActionDef> actions,
+    public static Control RenderActions(IReadOnlyList<MetaSurfaceActionDef> actions,
         Func<string, string?, string[]?, Task> onAction, bool compact)
     {
         var wrap = new WrapPanel
@@ -448,10 +453,20 @@ internal static class MetaSurfaceAstRenderer
         if (!string.IsNullOrWhiteSpace(node.ActionId))
         {
             var actId = node.ActionId;
+            var imeGuard = new Infrastructure.ImeEnterGuard();
+            box.AttachedToVisualTree += (_, _) =>
+            {
+                if (box.GetVisualDescendants().OfType<Avalonia.Controls.Presenters.TextPresenter>().FirstOrDefault() is { } presenter)
+                    presenter.PropertyChanged += (_, args) =>
+                    {
+                        if (args.Property == Avalonia.Controls.Presenters.TextPresenter.PreeditTextProperty)
+                            imeGuard.OnPreeditChanged(presenter.PreeditText);
+                    };
+            };
             send.Click += (_, _) => _ = onAction(actId, box.Text ?? "", null);
             box.KeyDown += (_, e) =>
             {
-                if (e.Key == Avalonia.Input.Key.Enter)
+                if (e.Key == Avalonia.Input.Key.Enter && !imeGuard.ShouldSwallowEnter())
                 {
                     e.Handled = true;
                     _ = onAction(actId, box.Text ?? "", null);

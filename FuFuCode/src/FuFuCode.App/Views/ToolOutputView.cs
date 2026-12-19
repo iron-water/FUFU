@@ -26,10 +26,13 @@ public sealed class ToolOutputView : SelectableTextBlock
     /// <summary>折叠时保留尾部这些行，方便看命令结果/错误结尾。</summary>
     private const int CollapsedTailLines = 10;
 
-    private static readonly IBrush AddedBrush = Brush.Parse("#4CAF50");
-    private static readonly IBrush RemovedBrush = Brush.Parse("#E57373");
-    private static readonly IBrush HunkBrush = Brush.Parse("#64B5F6");
-    private static readonly IBrush HeaderBrush = Brush.Parse("#9E9E9E");
+    private IBrush? ResolveThemeBrush(string key) =>
+        this.TryFindResource(key, ActualThemeVariant, out var value) && value is IBrush brush ? brush : null;
+
+    private IBrush? AddedBrush => ResolveThemeBrush("AppDiffAddedForeground");
+    private IBrush? RemovedBrush => ResolveThemeBrush("AppDiffRemovedForeground");
+    private IBrush? HunkBrush => ResolveThemeBrush("AppInfoForeground");
+    private IBrush? HeaderBrush => ResolveThemeBrush("AppTextDim");
 
     public static readonly StyledProperty<string?> OutputProperty =
         AvaloniaProperty.Register<ToolOutputView, string?>(nameof(Output));
@@ -58,6 +61,7 @@ public sealed class ToolOutputView : SelectableTextBlock
         TextWrapping = TextWrapping.Wrap;
         Classes.Add("mono");
         FontSize = 12;
+        ActualThemeVariantChanged += (_, _) => Rebuild();
     }
 
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
@@ -175,14 +179,14 @@ public sealed class ToolOutputView : SelectableTextBlock
                     case 0: brush = null; bold = false; break;
                     case 1: bold = true; break;
                     case 22: bold = false; break;
-                    case 30 or 90: brush = Brushes.Gray; break;
+                    case 30 or 90: brush = ResolveThemeBrush("AppAnsiGray"); break;
                     case 31 or 91: brush = RemovedBrush; break;
                     case 32 or 92: brush = AddedBrush; break;
-                    case 33 or 93: brush = Brush.Parse("#E0B252"); break;
+                    case 33 or 93: brush = ResolveThemeBrush("AppAnsiYellow"); break;
                     case 34 or 94: brush = HunkBrush; break;
-                    case 35 or 95: brush = Brush.Parse("#C792EA"); break;
-                    case 36 or 96: brush = Brush.Parse("#4DD0E1"); break;
-                    case 37 or 97: brush = Brushes.White; break;
+                    case 35 or 95: brush = ResolveThemeBrush("AppAnsiMagenta"); break;
+                    case 36 or 96: brush = ResolveThemeBrush("AppAnsiCyan"); break;
+                    case 37 or 97: brush = ResolveThemeBrush("AppAnsiWhite"); break;
                 }
             }
 

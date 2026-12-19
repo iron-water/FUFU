@@ -2,123 +2,9 @@
         xmlns:views="clr-namespace:FuFuCode.App.Views"
         xmlns:md="clr-namespace:LiveMarkdown.Avalonia;assembly=LiveMarkdown.Avalonia"
         xmlns:mdm="clr-namespace:LiveMarkdown.Avalonia;assembly=LiveMarkdown.Avalonia.Mermaid">
-  <!-- 工作台共享组件：停靠容器、页签、分隔条、窗口外框、工具条与空状态。
-       只引用 App* 语义键，主题/强调色/风格预设统一经由令牌生效。 -->
-  <!-- 单选下拉菜单项（思考等级 / 执行模式等）：对齐 Windows 11 列表项（圆角 4 + 选中填充 + 左侧 3×16 主题色竖条），
-       使用 Opacity 0↔1 淡入淡出避免 Transparent 插值闪白。 -->
-  <Style Selector="MenuItem.pickerItem">
-    <Setter Property="Margin" Value="4,2"/>
-    <Setter Property="Padding" Value="8,6,12,6"/>
-    <Setter Property="MinHeight" Value="36"/>
-    <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
-    <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
-    <Setter Property="Background" Value="Transparent"/>
-    <Setter Property="Template">
-      <ControlTemplate TargetType="MenuItem">
-        <Panel Name="PART_LayoutRoot" Background="Transparent">
-          <Border Name="ItemFill"
-                  Background="{DynamicResource ControlFillColorSecondaryBrush}"
-                  BorderBrush="{DynamicResource ControlElevationBorderBrush}"
-                  BorderThickness="1"
-                  CornerRadius="{TemplateBinding CornerRadius}"
-                  Opacity="0">
-            <Border.Transitions>
-              <Transitions>
-                <DoubleTransition Property="Opacity" Duration="0:0:0.083" Easing="LinearEasing"/>
-              </Transitions>
-            </Border.Transitions>
-          </Border>
-          <Grid ColumnDefinitions="Auto,*" MinHeight="{TemplateBinding MinHeight}">
-            <Border Name="SelectionPill"
-                    Width="3" Height="16" CornerRadius="1.5"
-                    Margin="4,0,0,0"
-                    Background="{DynamicResource AppAccent}"
-                    HorizontalAlignment="Left"
-                    VerticalAlignment="Center"
-                    Opacity="0">
-              <Border.Transitions>
-                <Transitions>
-                  <DoubleTransition Property="Opacity" Duration="0:0:0.167" Easing="0,0,0,1"/>
-                </Transitions>
-              </Border.Transitions>
-            </Border>
-            <ContentPresenter Name="PART_HeaderPresenter"
-                              Grid.Column="1"
-                              Background="Transparent"
-                              Content="{TemplateBinding Header}"
-                              ContentTemplate="{TemplateBinding HeaderTemplate}"
-                              Margin="{TemplateBinding Padding}"
-                              HorizontalContentAlignment="Left"
-                              VerticalContentAlignment="Center"
-                              Foreground="{TemplateBinding Foreground}"/>
-          </Grid>
-        </Panel>
-      </ControlTemplate>
-    </Setter>
-  </Style>
-  <Style Selector="MenuItem.pickerItem /template/ ContentPresenter#PART_HeaderPresenter,
-                   MenuItem.pickerItem:pointerover /template/ ContentPresenter#PART_HeaderPresenter,
-                   MenuItem.pickerItem:selected /template/ ContentPresenter#PART_HeaderPresenter,
-                   MenuItem.pickerItem:pressed /template/ ContentPresenter#PART_HeaderPresenter,
-                   MenuItem.pickerItem.permissionSelected /template/ ContentPresenter#PART_HeaderPresenter">
-    <Setter Property="Background" Value="Transparent"/>
-  </Style>
-  <Style Selector="MenuItem.pickerItem:pointerover /template/ Border#ItemFill,
-                   MenuItem.pickerItem:selected /template/ Border#ItemFill,
-                   MenuItem.pickerItem.permissionSelected /template/ Border#ItemFill">
-    <Setter Property="Opacity" Value="1"/>
-  </Style>
-  <Style Selector="MenuItem.pickerItem.permissionSelected /template/ Border#SelectionPill">
-    <Setter Property="Opacity" Value="1"/>
-  </Style>
-  <Style Selector="MenuItem.pickerItem:pressed /template/ Border#ItemFill">
-    <Setter Property="Opacity" Value="0.82"/>
-  </Style>
-  <Style Selector="MenuItem.pickerItem:disabled">
-    <Setter Property="Foreground" Value="{DynamicResource TextFillColorDisabledBrush}"/>
-  </Style>
-  <Style Selector="Button.subtle">
-    <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
-  </Style>
-  <!-- Fluent 按钮模板在 ContentPresenter 上自带 hover/pressed 底色，会盖住 Button.Background：
-       表现为“按下不是预期底色、移开鼠标闪一下亮色”。所有自定义按钮类都必须同时覆盖模板层，
-       与 iconButton 的处理保持一致。 -->
-  <Style Selector="Button.subtle /template/ ContentPresenter#PART_ContentPresenter">
-    <Setter Property="Background" Value="Transparent"/>
-  </Style>
-  <Style Selector="Button.subtle:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-    <Setter Property="Background" Value="{DynamicResource AppHover}"/>
-  </Style>
-  <Style Selector="Button.subtle:pressed /template/ ContentPresenter#PART_ContentPresenter">
-    <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
-  </Style>
-  <!-- WinUI 3 HyperlinkButton：纯文字跳转/展开入口，常态无按钮底框、主题色文字；
-       仅悬停/按压带极轻透明底与主题色阶变化，用于“再显示…”、“查看变更 ↗”、“展开/收起”等文字交互。 -->
-  <Style Selector="Button.textLink">
-    <Setter Property="Background" Value="Transparent"/>
-    <Setter Property="BorderThickness" Value="0"/>
-    <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
-    <Setter Property="Padding" Value="6,2"/>
-    <Setter Property="MinHeight" Value="24"/>
-    <Setter Property="Cursor" Value="Hand"/>
-    <Setter Property="Foreground" Value="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
-  </Style>
-  <Style Selector="Button.textLink /template/ ContentPresenter#PART_ContentPresenter">
-    <Setter Property="Background" Value="Transparent"/>
-    <Setter Property="BorderThickness" Value="0"/>
-    <Setter Property="Foreground" Value="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
-  </Style>
-  <Style Selector="Button.textLink:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-    <Setter Property="Background" Value="{DynamicResource AppHover}"/>
-    <Setter Property="Foreground" Value="{DynamicResource AccentTextFillColorSecondaryBrush}"/>
-  </Style>
-  <Style Selector="Button.textLink:pressed /template/ ContentPresenter#PART_ContentPresenter">
-    <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
-    <Setter Property="Foreground" Value="{DynamicResource AccentTextFillColorTertiaryBrush}"/>
-  </Style>
-  <Style Selector="Button.textLink:disabled /template/ ContentPresenter#PART_ContentPresenter">
-    <Setter Property="Foreground" Value="{DynamicResource TextFillColorDisabledBrush}"/>
-  </Style>
+  <!-- Layer 3 — 工作台复合组件样式（单一事实源）：
+       基础按钮/列表/菜单/输入/开关原语在 ControlStyles.axaml；卡片与双层高亮在 CardInteractionStyles.axaml；
+       本文件仅承载组合级工作台构件与视图专属类（已吸收原内嵌在 Views/*.axaml 的全部样式）。 -->
 
   <!-- 外框：标题栏与状态栏同属 chrome 层，与停靠区同底；分隔降为发丝细线，
        Win11 深色里 6% 白线比 6% 黑线更隐形，整体观感是无框、层叠式。 -->
@@ -141,112 +27,7 @@
     <Setter Property="BorderThickness" Value="0,1,0,0"/>
   </Style>
 
-  <!-- ===== Windows 设置风格（WinUI 3 Settings 度量）=====
-       Windows 11 设置里每个设置项是独立的一张圆角卡，同组内卡与卡之间留 4px 缝；
-       分组标题在卡片之外。行高：带说明 64，仅标题 52。 -->
-  <Style Selector="Border.settingsRow">
-    <Setter Property="Background" Value="{DynamicResource AppCardBackground}"/>
-    <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
-    <Setter Property="BorderThickness" Value="1"/>
-    <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
-    <Setter Property="Padding" Value="16,12"/>
-    <Setter Property="MinHeight" Value="{DynamicResource AppCardRowMinHeight}"/>
-    <Setter Property="Margin" Value="0"/>
-    <!-- 卡片的极轻浮起阴影：让同色系的卡与页底之间有"高一线"的层次。 -->
-    <Setter Property="BoxShadow" Value="{DynamicResource FluentCardShadow}"/>
-    <Setter Property="Transitions">
-      <Transitions>
-        <BrushTransition Property="Background" Duration="0:0:0.083" Easing="LinearEasing"/>
-      </Transitions>
-    </Setter>
-  </Style>
-  <Style Selector="Border.settingsRow.compact">
-    <Setter Property="MinHeight" Value="{DynamicResource AppCardRowCompactMinHeight}"/>
-    <Setter Property="Padding" Value="16,8"/>
-  </Style>
-  <Style Selector="Border.settingsRow.clickable">
-    <Setter Property="Cursor" Value="Hand"/>
-  </Style>
-  <Style Selector="Border.settingsRow.clickable:pointerover">
-    <Setter Property="Background" Value="{DynamicResource AppListHover}"/>
-  </Style>
-  <Style Selector="Border.settingsRow.clickable:pressed">
-    <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
-  </Style>
-  <!-- 「其他」入口卡：Button 版 settingsRow（同款卡片外观，Button 自带点击语义）。 -->
-  <Style Selector="Button.settingsRow">
-    <Setter Property="Background" Value="{DynamicResource AppCardBackground}"/>
-    <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
-    <Setter Property="BorderThickness" Value="1"/>
-    <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
-    <Setter Property="Padding" Value="16,12"/>
-    <Setter Property="MinHeight" Value="{DynamicResource AppCardRowMinHeight}"/>
-    <Setter Property="Margin" Value="0"/>
-    <Setter Property="HorizontalAlignment" Value="Stretch"/>
-    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-    <Setter Property="VerticalContentAlignment" Value="Center"/>
-    <Setter Property="Cursor" Value="Hand"/>
-    <Setter Property="Transitions">
-      <Transitions>
-        <BrushTransition Property="Background" Duration="0:0:0.083" Easing="LinearEasing"/>
-        <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.083" Easing="0,0,0,1"/>
-      </Transitions>
-    </Setter>
-  </Style>
-  <Style Selector="Button.settingsRow:pointerover">
-    <Setter Property="Background" Value="{DynamicResource AppListHover}"/>
-  </Style>
-  <Style Selector="Button.settingsRow:pressed">
-    <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
-    <Setter Property="RenderTransform" Value="scale(0.995)"/>
-  </Style>
-  <!-- 输入区上下文条：项目/后端 chip，与设置行同一层轻质填充，不使用独立卡片。 -->
-  <Style Selector="Button.contextChip">
-    <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
-    <Setter Property="BorderThickness" Value="0"/>
-    <Setter Property="CornerRadius" Value="12"/>
-    <Setter Property="Padding" Value="10,4"/>
-    <Setter Property="MinHeight" Value="24"/>
-    <Setter Property="VerticalAlignment" Value="Center"/>
-    <Setter Property="Cursor" Value="Hand"/>
-  </Style>
-  <Style Selector="Button.contextChip:pointerover">
-    <Setter Property="Background" Value="{DynamicResource AppHover}"/>
-  </Style>
-  <Style Selector="Button.contextChip /template/ ContentPresenter#PART_ContentPresenter">
-    <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
-  </Style>
-  <Style Selector="Button.contextChip:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-    <Setter Property="Background" Value="{DynamicResource AppHover}"/>
-  </Style>
-  <Style Selector="Button.contextChip:pressed /template/ ContentPresenter#PART_ContentPresenter">
-    <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
-  </Style>
-
-  <!-- 对话框卡片内的输入框：保留 Fluent 外描边与轻质填充，聚焦时强调色描边。 -->
-  <Style Selector="TextBox.dialogInput">
-    <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
-    <Setter Property="BorderBrush" Value="{DynamicResource ControlStrokeColorDefaultBrush}"/>
-    <Setter Property="BorderThickness" Value="1"/>
-    <Setter Property="MinHeight" Value="32"/>
-    <Setter Property="Padding" Value="12,6"/>
-    <Setter Property="VerticalContentAlignment" Value="Center"/>
-  </Style>
-  <Style Selector="TextBox.dialogInput /template/ Border#PART_BorderElement">
-    <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
-    <Setter Property="BorderBrush" Value="{DynamicResource ControlStrokeColorDefaultBrush}"/>
-    <Setter Property="BorderThickness" Value="1"/>
-  </Style>
-  <Style Selector="TextBox.dialogInput:pointerover /template/ Border#PART_BorderElement">
-    <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
-    <Setter Property="BorderBrush" Value="{DynamicResource ControlStrokeColorSecondaryBrush}"/>
-    <Setter Property="BorderThickness" Value="1"/>
-  </Style>
-  <Style Selector="TextBox.dialogInput:focus /template/ Border#PART_BorderElement">
-    <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
-    <Setter Property="BorderBrush" Value="{DynamicResource ControlStrokeColorSecondaryBrush}"/>
-    <Setter Property="BorderThickness" Value="1"/>
-  </Style>
+  <!-- 设置行卡/跳转卡定义已统一收口至 Styles/CardInteractionStyles.axaml（唯一真源）。 -->
   <!-- 设置行内输入框/下拉保留 Fluent 外描边（用户 2026-12-19 明确要求恢复组件外框）。 -->
   <Style Selector="Border.settingsRow TextBox">
     <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
@@ -476,13 +257,6 @@
   <Style Selector="TextBlock.settingsGroupHeader.first">
     <Setter Property="Margin" Value="0,0,0,8"/>
   </Style>
-  <!-- 组级说明：出现在组头与行卡之间，与行说明同字号但保留独立的上文间距。 -->
-  <Style Selector="TextBlock.settingsGroupDesc">
-    <Setter Property="FontSize" Value="12"/>
-    <Setter Property="Foreground" Value="{DynamicResource AppTextSecondary}"/>
-    <Setter Property="TextWrapping" Value="Wrap"/>
-    <Setter Property="Margin" Value="2,0,0,8"/>
-  </Style>
   <!-- 可折叠组头按钮：透明底、悬停弱填充，无透明刷子插值闪白。 -->
   <Style Selector="Button.settingsGroupToggle">
     <Setter Property="Background" Value="Transparent"/>
@@ -503,9 +277,11 @@
     <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
   </Style>
   <!-- 页面标题：Windows 设置的面包屑用 20px，父级次级色、当前页主色 -->
-  <!-- 模型选择器关键字胶囊：标签按钮 + 右侧关闭键，二者共用同一底色。 -->
+  <!-- 模型选择器关键字胶囊：标签按钮 + 右侧关闭键，统一外框与底色。 -->
   <Style Selector="Border.keywordChip">
-    <Setter Property="Background" Value="{DynamicResource AppBaseBar}"/>
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
+    <Setter Property="BorderThickness" Value="1"/>
     <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
     <Setter Property="Height" Value="24"/>
     <Setter Property="Padding" Value="0"/>
@@ -702,99 +478,6 @@
   <Style Selector="Expander /template/ ContentPresenter#PART_ContentPresenter">
     <Setter Property="Padding" Value="8,4,8,8"/>
   </Style>
-  <Style Selector="ListBox.workspaceList ListBoxItem">
-    <Setter Property="Padding" Value="8"/>
-    <Setter Property="MinHeight" Value="44"/>
-    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-  </Style>
-    <!-- 变更面板：分段式范围开关（两个并排胶囊，选中态用底色而不是描边）。 -->
-    <Style Selector="Border.scopeSwitch">
-      <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
-      <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
-      <Setter Property="Padding" Value="2"/>
-      <Setter Property="VerticalAlignment" Value="Center"/>
-    </Style>
-    <Style Selector="Button.scopeChip">
-      <Setter Property="Background" Value="Transparent"/>
-      <Setter Property="BorderThickness" Value="0"/>
-      <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
-      <Setter Property="Padding" Value="10,4"/>
-      <Setter Property="MinHeight" Value="0"/>
-      <Setter Property="FontSize" Value="12"/>
-      <Setter Property="Foreground" Value="{DynamicResource AppTextSecondary}"/>
-    </Style>
-    <Style Selector="Button.scopeChip /template/ ContentPresenter#PART_ContentPresenter">
-      <Setter Property="Background" Value="Transparent"/>
-    </Style>
-    <Style Selector="Button.scopeChip:pointerover">
-      <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
-    </Style>
-    <Style Selector="Button.scopeChip:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-      <Setter Property="Background" Value="{DynamicResource AppHover}"/>
-    </Style>
-    <Style Selector="Button.scopeChip.selected /template/ ContentPresenter#PART_ContentPresenter">
-      <Setter Property="Background" Value="{DynamicResource AppCardBackground}"/>
-    </Style>
-    <Style Selector="Button.scopeChip.selected">
-      <Setter Property="Background" Value="{DynamicResource AppCardBackground}"/>
-      <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
-      <Setter Property="FontWeight" Value="SemiBold"/>
-    </Style>
-    <!-- 同心圆角：分段条外圆角 4、内缩 2，内层 chip 取 4-2=2。 -->
-    <Style Selector="Border.scopeSwitch Button.scopeChip">
-      <Setter Property="CornerRadius" Value="{DynamicResource AppRadiusSmall}"/>
-    </Style>
-    <!-- 目录组标题：弱于文件行，只在悬停时给底。 -->
-    <Style Selector="Button.groupRow">
-      <Setter Property="Background" Value="Transparent"/>
-      <Setter Property="BorderThickness" Value="0"/>
-      <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
-      <Setter Property="MinHeight" Value="0"/>
-    </Style>
-    <Style Selector="Button.groupRow /template/ ContentPresenter#PART_ContentPresenter">
-      <Setter Property="Background" Value="Transparent"/>
-    </Style>
-    <Style Selector="Button.groupRow:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-      <Setter Property="Background" Value="{DynamicResource AppHover}"/>
-    </Style>
-    <!-- 文件行：整行可点，选中用底色 + 左侧强调条。 -->
-    <Style Selector="Button.fileRow">
-      <Setter Property="Background" Value="Transparent"/>
-      <Setter Property="BorderThickness" Value="2,0,0,0"/>
-      <Setter Property="BorderBrush" Value="Transparent"/>
-      <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
-      <Setter Property="MinHeight" Value="0"/>
-    </Style>
-    <Style Selector="Button.fileRow /template/ ContentPresenter#PART_ContentPresenter">
-      <Setter Property="Background" Value="Transparent"/>
-    </Style>
-    <Style Selector="Button.fileRow:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-      <Setter Property="Background" Value="{DynamicResource AppHover}"/>
-    </Style>
-    <Style Selector="Button.fileRow.selected /template/ ContentPresenter#PART_ContentPresenter">
-      <Setter Property="Background" Value="{DynamicResource AppListSelected}"/>
-    </Style>
-    <Style Selector="Button.fileRow.selected">
-      <Setter Property="Background" Value="{DynamicResource AppListSelected}"/>
-      <Setter Property="BorderBrush" Value="{DynamicResource AppAccent}"/>
-    </Style>
-    <Style Selector="TextBlock.statusMark">
-      <Setter Property="FontSize" Value="12"/>
-      <Setter Property="Foreground" Value="{DynamicResource AppTextDim}"/>
-      <Setter Property="Width" Value="11"/>
-    </Style>
-    <Style Selector="TextBlock.fileName">
-      <Setter Property="FontSize" Value="14"/>
-      <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
-    </Style>
-    <Style Selector="TextBlock.diffStatAdded">
-      <Setter Property="FontSize" Value="12"/>
-      <Setter Property="Foreground" Value="{DynamicResource AppDiffAddedForeground}"/>
-    </Style>
-    <Style Selector="TextBlock.diffStatRemoved">
-      <Setter Property="FontSize" Value="12"/>
-      <Setter Property="Foreground" Value="{DynamicResource AppDiffRemovedForeground}"/>
-    </Style>
     <!-- 逐行 diff：底色表达增删，行号列固定宽度避免滚动时跳动。 -->
     <Style Selector="Border.diffRow">
       <Setter Property="Padding" Value="0,0,12,0"/>
@@ -824,64 +507,11 @@
   <Style Selector="TextBlock.diffMarker.removed">
     <Setter Property="Foreground" Value="{DynamicResource AppDiffRemovedForeground}"/>
   </Style>
-  <!-- 变更列表的选中态自己画：默认 ListBoxItem 的强调色块在侧栏里太重。 -->
-  <Style Selector="ListBox.changesList ListBoxItem">
-    <Setter Property="Padding" Value="4,0"/>
-    <Setter Property="MinHeight" Value="0"/>
-    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-    <Setter Property="Background" Value="Transparent"/>
-  </Style>
-  <Style Selector="ListBox.changesList ListBoxItem:pointerover">
-    <Setter Property="Background" Value="{DynamicResource AppHover}"/>
-  </Style>
-  <Style Selector="ListBox.changesList ListBoxItem:selected">
-    <Setter Property="Background" Value="{DynamicResource AppListSelected}"/>
-  </Style>
-  <Style Selector="ListBox.changesList ListBoxItem:selected:pointerover">
-    <Setter Property="Background" Value="{DynamicResource AppListSelected}"/>
-  </Style>
-  <!-- Fluent 的 ListBoxItem 模板自带选中底色，必须打到模板内的 ContentPresenter 才覆盖得掉。 -->
-  <Style Selector="ListBox.changesList ListBoxItem /template/ ContentPresenter">
-    <Setter Property="Background" Value="Transparent"/>
-    <Setter Property="BorderThickness" Value="0"/>
-    <Setter Property="Padding" Value="0"/>
-  </Style>
-  <Style Selector="ListBox.changesList ListBoxItem:pointerover /template/ ContentPresenter">
-    <Setter Property="Background" Value="Transparent"/>
-  </Style>
-  <Style Selector="ListBox.changesList ListBoxItem:selected /template/ ContentPresenter">
-    <Setter Property="Background" Value="{DynamicResource AppListSelected}"/>
-  </Style>
-  <Style Selector="ListBox.changesList ListBoxItem:selected:pointerover /template/ ContentPresenter">
-    <Setter Property="Background" Value="{DynamicResource AppListSelected}"/>
-  </Style>
   <Style Selector="TextBlock.diffText">
       <Setter Property="FontSize" Value="12"/>
       <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
       <Setter Property="TextWrapping" Value="NoWrap"/>
     </Style>
-    <Style Selector="Border.diffHunkHeader">
-      <Setter Property="Background" Value="{DynamicResource AppSubtleBackground}"/>
-      <Setter Property="Padding" Value="8,2"/>
-      <Setter Property="Margin" Value="0,4,0,0"/>
-    </Style>
-    <Style Selector="Button.diffGap">
-      <Setter Property="Background" Value="{DynamicResource AppSubtleBackground}"/>
-      <Setter Property="BorderThickness" Value="0"/>
-      <Setter Property="CornerRadius" Value="0"/>
-      <Setter Property="MinHeight" Value="0"/>
-      <Setter Property="Padding" Value="0"/>
-    </Style>
-    <Style Selector="Button.diffGap:pointerover">
-      <Setter Property="Background" Value="{DynamicResource AppHover}"/>
-    </Style>
-
-  <Style Selector="TextBlock.addedFlag">
-    <Setter Property="Foreground" Value="{DynamicResource AppSuccessForeground}"/>
-  </Style>
-  <Style Selector="TextBlock.deletedFlag">
-    <Setter Property="Foreground" Value="{DynamicResource AppCriticalForeground}"/>
-  </Style>
   <Style Selector="TextBox.composerInput:focus /template/ Border#PART_BorderElement">
     <Setter Property="Background" Value="Transparent"/>
     <Setter Property="BorderThickness" Value="0"/>
@@ -1149,7 +779,7 @@
     <Setter Property="BorderThickness" Value="1"/>
     <Setter Property="Padding" Value="0"/>
   </Style>
-  <!-- 模型选择行：中间灰横条，悬停升高亮；与其它列表行同一套层级。 -->
+  <!-- 模型选择器行（对齐思考等级下拉：柔和立体填充 + 左侧 3×16 主题色指示条，唯一真源）。 -->
   <Style Selector="Button.modelChoiceRow">
     <Setter Property="Background" Value="Transparent"/>
     <Setter Property="BorderThickness" Value="0"/>
@@ -1157,14 +787,174 @@
     <Setter Property="Margin" Value="0,1"/>
     <Setter Property="Padding" Value="8,4"/>
   </Style>
-  <Style Selector="Button.modelChoiceRow /template/ ContentPresenter#PART_ContentPresenter">
+  <Style Selector="Button.modelChoiceRow /template/ ContentPresenter#PART_ContentPresenter,
+                   Button.modelChoiceRow:pointerover /template/ ContentPresenter#PART_ContentPresenter,
+                   Button.modelChoiceRow:pressed /template/ ContentPresenter#PART_ContentPresenter,
+                   Button.modelChoiceRow.pointerHover /template/ ContentPresenter#PART_ContentPresenter,
+                   Button.modelChoiceRow:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
     <Setter Property="Background" Value="Transparent"/>
   </Style>
-  <Style Selector="Button.modelChoiceRow:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-    <Setter Property="Background" Value="{DynamicResource AppListHover}"/>
+  <Style Selector="Border.modelChoiceOutline">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderBrush" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
   </Style>
-  <Style Selector="Button.modelChoiceRow:pressed /template/ ContentPresenter#PART_ContentPresenter">
-    <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
+  <Style Selector="Border.modelChoiceFill">
+    <Setter Property="Background" Value="{DynamicResource ControlFillColorSecondaryBrush}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource ControlElevationBorderBrush}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
+    <Setter Property="Opacity" Value="0"/>
+    <Setter Property="Transitions">
+      <Transitions>
+        <DoubleTransition Property="Opacity" Duration="0:0:0.083" Easing="LinearEasing"/>
+      </Transitions>
+    </Setter>
+  </Style>
+  <Style Selector="Border.modelChoiceOutline:pointerover Border.modelChoiceFill,
+                   Border.modelChoiceOutline.navSelected Border.modelChoiceFill,
+                   Border.modelChoiceOutline.confirmed Border.modelChoiceFill">
+    <Setter Property="Opacity" Value="1"/>
+  </Style>
+  <Style Selector="Border.modelSelectionPill">
+    <Setter Property="Opacity" Value="0"/>
+    <Setter Property="Transitions">
+      <Transitions>
+        <DoubleTransition Property="Opacity" Duration="0:0:0.167" Easing="0,0,0,1"/>
+      </Transitions>
+    </Setter>
+  </Style>
+  <Style Selector="Border.modelChoiceOutline.confirmed Border.modelSelectionPill">
+    <Setter Property="Opacity" Value="1"/>
+  </Style>
+  <!-- 通知徽章 / 通知中心卡片（自 MainWindow.axaml 与 NotificationCenterView.axaml 收口）。 -->
+  <Style Selector="Border.toastGlyph">
+    <Setter Property="Width" Value="24"/>
+    <Setter Property="Height" Value="24"/>
+    <Setter Property="CornerRadius" Value="12"/>
+    <Setter Property="Background" Value="{DynamicResource AppSubtleBackground}"/>
+    <Setter Property="VerticalAlignment" Value="Top"/>
+  </Style>
+  <Style Selector="Border.toastGlyph TextBlock">
+    <Setter Property="HorizontalAlignment" Value="Center"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="Foreground" Value="{DynamicResource AppTextDim}"/>
+  </Style>
+  <Style Selector="Border.toastGlyph.success TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource AppSuccessForeground}"/>
+  </Style>
+  <Style Selector="Border.toastGlyph.critical TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource AppCriticalForeground}"/>
+  </Style>
+  <Style Selector="Border.toastGlyph.attention TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource SystemFillColorAttentionBrush}"/>
+  </Style>
+  <Style Selector="Border.notificationCard">
+    <Setter Property="Padding" Value="12,10"/>
+  </Style>
+  <Style Selector="Border.notificationGlyph">
+    <Setter Property="Width" Value="28"/>
+    <Setter Property="Height" Value="28"/>
+    <Setter Property="CornerRadius" Value="14"/>
+    <Setter Property="Background" Value="{DynamicResource AppSubtleBackground}"/>
+    <Setter Property="VerticalAlignment" Value="Top"/>
+  </Style>
+  <Style Selector="Border.notificationGlyph TextBlock">
+    <Setter Property="HorizontalAlignment" Value="Center"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+  <Style Selector="Ellipse.unreadDot">
+    <Setter Property="Width" Value="6"/>
+    <Setter Property="Height" Value="6"/>
+    <Setter Property="Fill" Value="{DynamicResource AppTextPrimary}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+  <Style Selector="Border.notificationEmptyCard">
+    <Setter Property="Padding" Value="16"/>
+    <Setter Property="MinHeight" Value="132"/>
+  </Style>
+  <Style Selector="TextBlock.notificationCompleted">
+    <Setter Property="Foreground" Value="{DynamicResource AppSuccessForeground}"/>
+  </Style>
+  <Style Selector="TextBlock.notificationFailed">
+    <Setter Property="Foreground" Value="{DynamicResource AppCriticalForeground}"/>
+  </Style>
+  <Style Selector="TextBlock.notificationApproval">
+    <Setter Property="Foreground" Value="{DynamicResource SystemFillColorAttentionBrush}"/>
+  </Style>
+  <Style Selector="Button.notificationFilter.selected">
+    <Setter Property="Background" Value="{DynamicResource AppListSelected}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource ControlStrokeColorSecondaryBrush}"/>
+  </Style>
+  <!-- 命令面板列表（自 CommandPaletteView.axaml 收口，立体高亮 + 左侧 3×16 选中条）。 -->
+  <Style Selector="Button#CloseButton:pointerover /template/ ContentPresenter#PART_ContentPresenter,
+                   Button#CloseButton:pressed /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource AppHover}"/>
+  </Style>
+  <Style Selector="ListBox.paletteList ListBoxItem">
+    <Setter Property="Margin" Value="4,2"/>
+    <Setter Property="Padding" Value="0"/>
+    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+    <Setter Property="MinHeight" Value="44"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="Template">
+      <ControlTemplate TargetType="ListBoxItem">
+        <Panel Background="Transparent">
+          <Border Name="ItemFill"
+                  Background="{DynamicResource ControlFillColorSecondaryBrush}"
+                  BorderBrush="{DynamicResource ControlElevationBorderBrush}"
+                  BorderThickness="1"
+                  CornerRadius="{TemplateBinding CornerRadius}"
+                  Opacity="0">
+            <Border.Transitions>
+              <Transitions>
+                <DoubleTransition Property="Opacity" Duration="0:0:0.083" Easing="LinearEasing"/>
+              </Transitions>
+            </Border.Transitions>
+          </Border>
+          <Grid ColumnDefinitions="Auto,*">
+            <Border Name="SelectionPill"
+                    Width="3" Height="16" CornerRadius="1.5"
+                    Margin="4,0,0,0"
+                    Background="{DynamicResource AppAccent}"
+                    HorizontalAlignment="Left"
+                    VerticalAlignment="Center"
+                    Opacity="0">
+              <Border.Transitions>
+                <Transitions>
+                  <DoubleTransition Property="Opacity" Duration="0:0:0.167" Easing="0,0,0,1"/>
+                </Transitions>
+              </Border.Transitions>
+            </Border>
+            <ContentPresenter Name="PART_ContentPresenter"
+                              Grid.Column="1"
+                              Background="Transparent"
+                              Content="{TemplateBinding Content}"
+                              ContentTemplate="{TemplateBinding ContentTemplate}"
+                              Margin="8,8,12,8"
+                              HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                              VerticalContentAlignment="Center"/>
+          </Grid>
+        </Panel>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+  <Style Selector="ListBox.paletteList ListBoxItem:pointerover /template/ Border#ItemFill,
+                   ListBox.paletteList ListBoxItem:selected /template/ Border#ItemFill,
+                   ListBox.paletteList ListBoxItem:selected:pointerover /template/ Border#ItemFill">
+    <Setter Property="Opacity" Value="1"/>
+  </Style>
+  <Style Selector="ListBox.paletteList ListBoxItem:selected /template/ Border#SelectionPill">
+    <Setter Property="Opacity" Value="1"/>
+  </Style>
+  <Style Selector="ListBox.paletteList ListBoxItem:pressed /template/ Border#ItemFill,
+                   ListBox.paletteList ListBoxItem:selected:pressed /template/ Border#ItemFill">
+    <Setter Property="Opacity" Value="0.82"/>
+  </Style>
+  <Style Selector="TextBlock.paletteUnavailable">
+    <Setter Property="Foreground" Value="{DynamicResource TextFillColorDisabledBrush}"/>
   </Style>
   <!-- 启动卡：浮在启动遮罩上的一张主题卡片，图标 + 品牌名 + 主操作。 -->
   <Style Selector="Border.startupCard">
@@ -1195,39 +985,6 @@
     <Setter Property="FontWeight" Value="SemiBold"/>
     <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
   </Style>
-  <!-- 危险确认按钮：透明底 + critical 描边/文字，悬停用 critical 浅底（权限升级确认）。 -->
-  <Style Selector="Button.danger">
-    <Setter Property="Background" Value="Transparent"/>
-    <Setter Property="BorderBrush" Value="{DynamicResource AppCriticalForeground}"/>
-    <Setter Property="BorderThickness" Value="1"/>
-    <Setter Property="Foreground" Value="{DynamicResource AppCriticalForeground}"/>
-    <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
-    <Setter Property="Padding" Value="16,5"/>
-    <Setter Property="Cursor" Value="Hand"/>
-    <Setter Property="Transitions">
-      <Transitions>
-        <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.083" Easing="0,0,0,1"/>
-      </Transitions>
-    </Setter>
-  </Style>
-  <Style Selector="Button.danger /template/ ContentPresenter#PART_ContentPresenter">
-    <Setter Property="Background" Value="Transparent"/>
-    <Setter Property="BorderBrush" Value="{DynamicResource AppCriticalForeground}"/>
-    <Setter Property="BorderThickness" Value="1"/>
-    <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
-  </Style>
-  <Style Selector="Button.danger:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-    <Setter Property="Background" Value="{DynamicResource AppErrorBackground}"/>
-    <Setter Property="BorderBrush" Value="{DynamicResource AppCriticalForeground}"/>
-  </Style>
-  <Style Selector="Button.danger:pressed /template/ ContentPresenter#PART_ContentPresenter">
-    <Setter Property="Background" Value="{DynamicResource AppErrorBackground}"/>
-    <Setter Property="BorderBrush" Value="{DynamicResource AppCriticalForeground}"/>
-  </Style>
-  <Style Selector="Button.danger:pressed">
-    <Setter Property="RenderTransform" Value="scale(0.98)"/>
-  </Style>
-
   <!-- 中央会话：元信息退为三级文字；助手正文不加卡片 -->
   <Style Selector="TextBlock.meta">
     <Setter Property="FontSize" Value="12"/>
@@ -1250,18 +1007,6 @@
   <Style Selector="Button.toolGroupHeader, Button.reasoningHeader">
     <Setter Property="MinHeight" Value="36"/>
     <Setter Property="VerticalContentAlignment" Value="Center"/>
-  </Style>
-  <Style Selector="Border.toolGroupCard:focus-within, Border.thinkingBlock:focus-within">
-    <Setter Property="BorderBrush" Value="{DynamicResource SystemControlFocusVisualPrimaryBrush}"/>
-    <Setter Property="BorderThickness" Value="1"/>
-  </Style>
-  <Style Selector="Border.toolGroupCard">
-    <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
-    <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}"/>
-    <Setter Property="BorderThickness" Value="1"/>
-    <Setter Property="CornerRadius" Value="{DynamicResource AppCornerCard}"/>
-  </Style>
-  <Style Selector="Button.toolGroupHeader">
     <Setter Property="Background" Value="Transparent"/>
     <Setter Property="BorderThickness" Value="0"/>
     <Setter Property="Cursor" Value="Hand"/>
@@ -1270,50 +1015,6 @@
                    Button.toolGroupHeader:pointerover /template/ ContentPresenter#PART_ContentPresenter,
                    Button.toolGroupHeader:pressed /template/ ContentPresenter#PART_ContentPresenter">
     <Setter Property="Background" Value="Transparent"/>
-  </Style>
-  <!-- 工具状态点：小圆点 + Fluent 语义状态色。 -->
-  <Style Selector="Border.statusDot">
-    <Setter Property="Background" Value="{DynamicResource SystemFillColorNeutralBrush}"/>
-  </Style>
-  <Style Selector="Border.statusDot.success">
-    <Setter Property="Background" Value="{DynamicResource AppSuccessForeground}"/>
-  </Style>
-  <Style Selector="Border.statusDot.critical">
-    <Setter Property="Background" Value="{DynamicResource AppCriticalForeground}"/>
-  </Style>
-  <Style Selector="Border.statusDot.attention">
-    <Setter Property="Background" Value="{DynamicResource AppCautionForeground}"/>
-  </Style>
-  <Style Selector="Border.statusDot.neutral">
-    <Setter Property="Background" Value="{DynamicResource SystemFillColorNeutralBrush}"/>
-  </Style>
-  <Style Selector="Border.toolCard">
-    <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
-    <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}"/>
-    <Setter Property="BorderThickness" Value="1"/>
-    <Setter Property="CornerRadius" Value="{DynamicResource OverlayCornerRadius}"/>
-  </Style>
-  <!-- 卡片描边按状态着色：Fluent 语义状态色。 -->
-  <Style Selector="Border.toolCard.success">
-    <Setter Property="BorderBrush" Value="{DynamicResource AppSuccessForeground}"/>
-  </Style>
-  <Style Selector="Border.toolCard.failed">
-    <Setter Property="BorderBrush" Value="{DynamicResource AppCriticalForeground}"/>
-  </Style>
-  <Style Selector="Border.toolCard.running">
-    <Setter Property="BorderBrush" Value="{DynamicResource AppCautionForeground}"/>
-  </Style>
-  <!-- 悬停必须排在基础样式之后，否则基础背景会把高亮覆盖掉。 -->
-  <Style Selector="Border.toolCard.pointerHover">
-    <Setter Property="Background" Value="{DynamicResource AppCardHover}"/>
-  </Style>
-  <Style Selector="Border.toolCard:pointerover">
-    <Setter Property="Background" Value="{DynamicResource AppCardHover}"/>
-  </Style>
-  <!-- 工具卡是独立的交互卡，沿用普通卡片圆角；输出区只作卡内填充。 -->
-  <Style Selector="Border.toolCard Border.nestedFill,
-                   Border.toolCard Border.innerWell">
-    <Setter Property="CornerRadius" Value="0"/>
   </Style>
 
   <!-- 左侧轮次刻度：常态低存在感，悬停或固定时高亮。 -->
@@ -1391,18 +1092,6 @@
     <Setter Property="BorderThickness" Value="1"/>
     <Setter Property="CornerRadius" Value="4"/>
   </Style>
-  <Style Selector="TextBlock.diffLine">
-    <Setter Property="Foreground" Value="{DynamicResource AppTextSecondary}"/>
-  </Style>
-  <Style Selector="TextBlock.diffLine.added">
-    <Setter Property="Foreground" Value="{DynamicResource AppSuccessForeground}"/>
-  </Style>
-  <Style Selector="TextBlock.diffLine.removed">
-    <Setter Property="Foreground" Value="{DynamicResource AppCriticalForeground}"/>
-  </Style>
-  <Style Selector="TextBlock.diffLine.note">
-    <Setter Property="Foreground" Value="{DynamicResource AppTextDim}"/>
-  </Style>
 
   <!-- 覆盖 Markdown 库自带的 Arial/Segoe UI，正文和列表标记跟随外观字体设置。 -->
   <Style Selector="views|RichMarkdownView md|MarkdownTextBlock, views|RichMarkdownView TextBlock.ListBlockNumber, views|RichMarkdownView TextBlock.ListBlockBullet">
@@ -1443,20 +1132,6 @@
     <Setter Property="Foreground" Value="{DynamicResource AppTextBody}"/>
   </Style>
 
-  <!-- 回合变更总结卡：与工具卡同一层级，但更强调"这一轮改了什么"。 -->
-  <Style Selector="Border.changeCard">
-    <Setter Property="ClipToBounds" Value="True"/>
-    <Setter Property="Padding" Value="1"/>
-    <Setter Property="Background" Value="{DynamicResource AppCardBackground}"/>
-    <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}"/>
-    <Setter Property="BorderThickness" Value="1"/>
-    <Setter Property="CornerRadius" Value="{DynamicResource AppCornerCard}"/>
-  </Style>
-  <!-- 同心圆角：变更卡外圆角 8、内缩 0，内联 diff 区与文件行左右齐平，仅保留顶部分隔线。 -->
-  <Style Selector="Border.changeCard Border.diffWell">
-    <Setter Property="CornerRadius" Value="0"/>
-    <Setter Property="BorderThickness" Value="0,1,0,0"/>
-  </Style>
   <Style Selector="Border.changeIcon">
     <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
     <Setter Property="HorizontalAlignment" Value="Center"/>
@@ -1485,32 +1160,6 @@
   <Style Selector="StackPanel#MessageRuler > Button:pointerover /template/ ContentPresenter#PART_ContentPresenter">
     <Setter Property="Background" Value="{DynamicResource AppHover}"/>
     <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
-  </Style>
-
-  <!-- 终端：固定深色表面（ANSI 默认色与之对齐），与主题无关 -->
-  <Style Selector="ScrollViewer.terminalSurface">
-    <Setter Property="Background" Value="{DynamicResource AppTerminalBackground}"/>
-  </Style>
-  <Style Selector="Grid.terminalSurface">
-    <Setter Property="Background" Value="{DynamicResource AppTerminalBackground}"/>
-  </Style>
-
-  <!-- Win11 强调色圆点：无边框、选中态靠外侧 accent 描边环。 -->
-  <Style Selector="Button.accentSwatch">
-    <Setter Property="BorderThickness" Value="0"/>
-    <Setter Property="CornerRadius" Value="11"/>
-    <Setter Property="Transitions">
-      <Transitions>
-        <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.083" Easing="0,0,0,1"/>
-      </Transitions>
-    </Setter>
-  </Style>
-  <Style Selector="Button.accentSwatch:pointerover">
-    <Setter Property="RenderTransform" Value="scale(1.12)"/>
-  </Style>
-  <Style Selector="Button.accentSwatch.selected">
-    <Setter Property="BorderThickness" Value="2"/>
-    <Setter Property="BorderBrush" Value="{DynamicResource SystemControlFocusVisualPrimaryBrush}"/>
   </Style>
 
   <!-- Labmen 拓扑命令栏（沿用旧 Graph Office 功能区布局）：分组带底部标题，组间发丝竖线；可停靠顶部或底部。 -->

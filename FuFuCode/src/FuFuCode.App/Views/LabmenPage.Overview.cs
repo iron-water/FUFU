@@ -14,11 +14,8 @@ internal sealed partial class LabmenView
     private sealed class Overview : Control
     {
         private readonly LabmenView _view;
-        private static readonly IBrush FallbackBackground = new SolidColorBrush(Color.FromArgb(228, 32, 34, 38));
-        private static readonly IBrush FallbackBorder = new SolidColorBrush(Color.FromArgb(90, 148, 163, 184));
-        private static readonly IBrush FallbackAccent = new SolidColorBrush(Color.FromRgb(0x60, 0xA5, 0xFA));
-        private static readonly IBrush FallbackNode = new SolidColorBrush(Color.FromArgb(180, 180, 190, 205));
-        private static readonly Pen Link = new(new SolidColorBrush(Color.FromArgb(110, 148, 163, 184)), 1);
+        private IBrush? ResolveBrush(string key) =>
+            this.TryFindResource(key, ActualThemeVariant, out var value) && value is IBrush brush ? brush : null;
 
         internal Overview(LabmenView view)
         {
@@ -45,8 +42,8 @@ internal sealed partial class LabmenView
             if (IsVisible) InvalidateVisual();
         }
 
-        private IBrush ResolveBrush(string key, IBrush fallback) =>
-            this.TryFindResource(key, ActualThemeVariant, out var value) && value is IBrush brush ? brush : fallback;
+        private IBrush? ResolveBrush(string key) =>
+            this.TryFindResource(key, ActualThemeVariant, out var value) && value is IBrush brush ? brush : null;
 
         public override void Render(DrawingContext context)
         {
@@ -62,27 +59,32 @@ internal sealed partial class LabmenView
             double sy = (Height - 12) / height;
             Point Center(Point point) => new(6 + (point.X + NodeWidth / 2) * scale * sx, 6 + (point.Y + NodeHeight / 2) * scale * sy);
 
-            var bg = ResolveBrush("AppCardBackground", FallbackBackground);
-            var border = new Pen(ResolveBrush("CardStrokeColorDefaultBrush", FallbackBorder), 1);
-            var accent = ResolveBrush("SystemControlFocusVisualPrimaryBrush", FallbackAccent);
-            var frame = new Pen(accent, 1.5);
-            var nodeBrush = ResolveBrush("AppTextDim", FallbackNode);
+            var bg = ResolveBrush("AppCardBackground");
+            var borderBrush = ResolveBrush("CardStrokeColorDefaultBrush");
+            var border = borderBrush is not null ? new Pen(borderBrush, 1) : null;
+            var accent = ResolveBrush("SystemControlFocusVisualPrimaryBrush");
+            var frame = accent is not null ? new Pen(accent, 1.5) : null;
+            var nodeBrush = ResolveBrush("AppTextDim");
+            var linkBrush = ResolveBrush("AppBorderBrush") ?? nodeBrush;
+            var linkPen = linkBrush is not null ? new Pen(linkBrush, 1) : null;
 
             context.DrawRectangle(bg, border, new Rect(Bounds.Size), 6, 6);
-            foreach (var edge in graph.Edges)
-                if (_view._points.TryGetValue(edge.From, out var a) && _view._points.TryGetValue(edge.To, out var b))
-                    context.DrawLine(Link, Center(a), Center(b));
+            if (linkPen is not null)
+                foreach (var edge in graph.Edges)
+                    if (_view._points.TryGetValue(edge.From, out var a) && _view._points.TryGetValue(edge.To, out var b))
+                        context.DrawLine(linkPen, Center(a), Center(b));
             foreach (var (id, point) in _view._points)
             {
                 var center = Center(point);
                 var brush = id == _view._member?.Id ? accent : _view._attention.Contains(id) ? _view.WaitEdgeBrush : nodeBrush;
                 context.DrawRectangle(brush, null, new Rect(center.X - 3, center.Y - 2, 6, 4), 1, 1);
             }
-            context.DrawRectangle(null, frame, new Rect(
-                6 + viewport.Offset.X * sx,
-                6 + viewport.Offset.Y * sy,
-                Math.Max(2, viewport.Viewport.Width * sx),
-                Math.Max(2, viewport.Viewport.Height * sy)));
+            if (frame is not null)
+                context.DrawRectangle(null, frame, new Rect(
+                    6 + viewport.Offset.X * sx,
+                    6 + viewport.Offset.Y * sy,
+                    Math.Max(2, viewport.Viewport.Width * sx),
+                    Math.Max(2, viewport.Viewport.Height * sy)));
         }
 
         protected override void OnPointerPressed(PointerPressedEventArgs e)

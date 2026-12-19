@@ -52,8 +52,8 @@ public sealed class ImageLightboxWindow : Window
         Canvas = canvas;
         FilePath = filePath;
         Name = "ImageLightboxWindow";
-        Background = Brushes.Black;
-        Foreground = Brushes.White;
+        this[!BackgroundProperty] = new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("AppLightboxBackground");
+        this[!ForegroundProperty] = new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("AppLightboxForeground");
         Width = 1100;
         Height = 800;
         MinWidth = 320;
@@ -102,10 +102,10 @@ public sealed class ImageLightboxWindow : Window
         _status = new TextBlock
         {
             Name = "ImagePreviewStatus",
-            Foreground = Brushes.White,
             TextWrapping = TextWrapping.Wrap,
             HorizontalAlignment = HorizontalAlignment.Center,
             Margin = new Thickness(12, 0, 12, 10),
+            [!TextBlock.ForegroundProperty] = new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("AppLightboxForeground"),
         };
         var footer = new StackPanel { Children = { toolbar, _status } };
         var layout = new Grid { RowDefinitions = new RowDefinitions("*,Auto") };
@@ -243,7 +243,7 @@ public sealed class ImageLightboxWindow : Window
         var size = Canvas.OriginalSize;
         _status.Text = $"{size.Width} × {size.Height}  ·  {Canvas.Zoom:P0}  ·  {Canvas.RotationDegrees}°"
             + (Canvas.IsFitMode ? "  ·  适配" : string.Empty);
-        _status.Foreground = Brushes.White;
+        _status[!TextBlock.ForegroundProperty] = new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("AppLightboxForeground");
     }
 
     private bool ReportError(string message)
@@ -252,7 +252,7 @@ public sealed class ImageLightboxWindow : Window
         if (!_closed)
         {
             _status.Text = message;
-            _status.Foreground = Brushes.LightSalmon;
+            _status[!TextBlock.ForegroundProperty] = new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("AppLightboxError");
         }
         return false;
     }
@@ -260,7 +260,11 @@ public sealed class ImageLightboxWindow : Window
     private void ReportSuccess(string message)
     {
         LastError = null;
-        if (!_closed) { _status.Text = message; _status.Foreground = Brushes.White; }
+        if (!_closed)
+        {
+            _status.Text = message;
+            _status[!TextBlock.ForegroundProperty] = new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("AppLightboxForeground");
+        }
     }
 
     private sealed class ImageClipboardData : IDataTransfer, IAsyncDataTransfer

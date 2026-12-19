@@ -450,19 +450,7 @@ internal sealed class DeclarativeSidebarPanelView : UserControl, IWorkspacePage
     {
         _metricsPanel.Children.Clear();
         foreach (var (label, value) in metrics)
-        {
-            var labelTb = new TextBlock { Text = label, FontSize = 11 };
-            labelTb.Classes.Add("caption");
-            var valTb = new TextBlock { Text = value, FontSize = 13 };
-            valTb.Classes.Add("bodyStrong");
-            var card = new Border
-            {
-                Padding = new Thickness(8, 5),
-                Child = new StackPanel { Spacing = 1, Children = { labelTb, valTb } },
-            };
-            card.Classes.Add("card");
-            _metricsPanel.Children.Add(card);
-        }
+            _metricsPanel.Children.Add(MetaSurfaceAstRenderer.RenderMetricCard(this, label, value));
         _metricsPanel.IsVisible = _metricsPanel.Children.Count > 0;
     }
 
@@ -472,85 +460,25 @@ internal sealed class DeclarativeSidebarPanelView : UserControl, IWorkspacePage
         Func<string, Task> onAction)
     {
         _linesPanel.Children.Clear();
+        Func<string, string?, string[]?, Task> adapted = (id, _, _) => onAction(id);
         if (lines is { Count: > 0 })
         {
             foreach (var line in lines)
-            {
-                if (string.IsNullOrEmpty(line.Text))
-                {
-                    _linesPanel.Children.Add(new Border { Height = 6 });
-                    continue;
-                }
-                if (!string.IsNullOrWhiteSpace(line.ActionId))
-                {
-                    var actionId = line.ActionId;
-                    var btn = new Button
-                    {
-                        Content = new TextBlock
-                        {
-                            Text = line.Text,
-                            TextWrapping = TextWrapping.Wrap,
-                            Foreground = ToneBrush(line.Tone) ?? Brushes.Transparent,
-                        },
-                        HorizontalAlignment = HorizontalAlignment.Stretch,
-                        HorizontalContentAlignment = HorizontalAlignment.Left,
-                        Padding = new Thickness(6, 4),
-                    };
-                    if (ToneBrush(line.Tone) is null && btn.Content is TextBlock tb)
-                        tb.ClearValue(TextBlock.ForegroundProperty);
-                    btn.Classes.Add("subtle");
-                    btn.Click += (_, _) => _ = onAction(actionId);
-                    _linesPanel.Children.Add(btn);
-                }
-                else
-                {
-                    var tb = new TextBlock
-                    {
-                        Text = line.Text,
-                        TextWrapping = TextWrapping.Wrap,
-                        FontSize = line.Tone == SidebarPanelTone.Quiet ? 12 : 13,
-                    };
-                    if (ToneBrush(line.Tone) is { } brush) tb.Foreground = brush;
-                    _linesPanel.Children.Add(tb);
-                }
-            }
+                _linesPanel.Children.Add(MetaSurfaceAstRenderer.RenderTextLine(this, line.Text, line.Tone, line.ActionId, adapted));
             return;
         }
 
         foreach (var row in rows)
-        {
-            var tb = new TextBlock { Text = row, TextWrapping = TextWrapping.Wrap, FontSize = 13 };
-            _linesPanel.Children.Add(tb);
-        }
+            _linesPanel.Children.Add(MetaSurfaceAstRenderer.RenderTextLine(this, row, SidebarPanelTone.Plain, null, adapted));
     }
 
     private void RenderActions(IEnumerable<(string Id, string Label)> actions, Func<string, Task> onAction)
     {
         _actionsPanel.Children.Clear();
+        Func<string, string?, string[]?, Task> adapted = (id, _, _) => onAction(id);
         foreach (var (id, label) in actions)
-        {
-            var actionId = id;
-            var btn = new Button { Content = label, Padding = new Thickness(10, 4) };
-            btn.Classes.Add("subtle");
-            btn.Click += (_, _) => _ = onAction(actionId);
-            _actionsPanel.Children.Add(btn);
-        }
+            _actionsPanel.Children.Add(MetaSurfaceAstRenderer.RenderButton(label, id, disabled: false, adapted, compact: false));
         _actionsPanel.IsVisible = _actionsPanel.Children.Count > 0;
-    }
-
-    private IBrush? ToneBrush(SidebarPanelTone tone)
-    {
-        var key = tone switch
-        {
-            SidebarPanelTone.Accent => "AppAccentText",
-            SidebarPanelTone.Quiet => "AppTextSecondary",
-            SidebarPanelTone.Success => "AppSuccessForeground",
-            SidebarPanelTone.Warning => "SystemFillColorAttentionBrush",
-            SidebarPanelTone.Error => "AppCriticalForeground",
-            _ => null,
-        };
-        if (key is null) return null;
-        return this.TryFindResource(key, ActualThemeVariant, out var value) ? value as IBrush : null;
     }
 
     private async Task ExecuteLocalActionAsync(ExtensionPanel panel, ExtensionPanelSnapshot snap, string actionId)
