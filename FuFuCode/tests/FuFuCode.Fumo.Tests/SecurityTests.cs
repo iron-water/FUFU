@@ -104,8 +104,26 @@ internal static class SecurityTests
                 checks.Check(nested.FileAction(Path.Combine(root, "AppData", "Roaming", "app.json")) == SecurityAction.Ask,
                     "relative patterns still apply outside the workspace");
             }
-            second.Update(s => s with { FileRules = [new("**/blocked.txt", SecurityAction.Deny)] });
+            second.Update(s => s with { FileRules = [new("**/blocked.txt", SecurityAction.Deny, SecurityAction.Deny)] });
             checks.Check(evaluator.Evaluate(Call("read_file", new { path = "blocked.txt" })).Action == SecurityAction.Deny, "hot cross-instance deny");
+            checks.Check(evaluator.Evaluate(Call("read_file", new { filePath = "blocked.txt" })).Action == SecurityAction.Deny,
+                "filePath alias is enforced by read file security rules");
+            checks.Check(evaluator.Evaluate(Call("edit_file", new { filePath = "blocked.txt", old_string = "a", new_string = "b" })).Action == SecurityAction.Deny,
+                "filePath alias is enforced by write file security rules");
+            checks.Check(evaluator.Evaluate(Call("edit_file", new { path = "blocked.txt", files = new[] { new { old_string = "a", new_string = "b" } } })).Action == SecurityAction.Deny,
+                "top-level path with pathless files[] edit items is enforced by file security rules");
+            var badJsonCall = new PureToolCall("badjson", "edit_file", "{\"path\":\"safe.txt\",\"old_string\":\"x\"");
+            var badJsonDecision = evaluator.Evaluate(badJsonCall);
+            checks.Check(badJsonDecision.Action == SecurityAction.Deny &&
+                         badJsonDecision.Category == "arguments" &&
+                         badJsonDecision.Summary.Contains("JSON 格式无效", StringComparison.Ordinal),
+                "malformed tool JSON fails closed with clear arguments/JSON diagnostic instead of policy error");
+            var badJsonGuard = new SecurityToolDispatcher(new FakeDispatcher(), evaluator, new SecurityAuditStore(data));
+            var badJsonResult = await badJsonGuard.DispatchAsync(badJsonCall);
+            checks.Check(!badJsonResult.Success &&
+                         badJsonResult.Content.Contains("JSON 格式无效", StringComparison.Ordinal) &&
+                         !badJsonResult.Content.Contains("安全中心：", StringComparison.Ordinal),
+                "SecurityToolDispatcher reports malformed tool JSON directly without misleading Security Center blame: " + badJsonResult.Content);
             checks.Check(evaluator.Evaluate(Call("read_file", new { path = store.FilePath })).Action == SecurityAction.Deny, "protect policy data root");
             var network = new SecuritySettings { Enabled = true, RemoteHttpAction = SecurityAction.Ask, NetworkRules = [new("*.example.com", SecurityAction.Deny)] };
             checks.Check(SecurityPolicyEvaluator.NetworkAction(new Uri("https://api.example.com"), network) == SecurityAction.Deny &&

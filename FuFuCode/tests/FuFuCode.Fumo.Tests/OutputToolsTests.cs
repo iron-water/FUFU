@@ -29,6 +29,7 @@ internal static class OutputToolsTests
             await TestWriteFileAsync(checks, root);
             await TestEditFileAsync(checks, root);
             await TestWriteAndEditAdvancedAsync(checks, root);
+            await TestEditFileResilienceAndDiagnosticsAsync(checks, root);
             await TestRunCommandAsync(checks, root);
             await TestPrefixRuleAndApprovalAsync(checks, root);
             await TestOtherToolsAsync(checks, root);
@@ -415,6 +416,366 @@ internal static class OutputToolsTests
                          (await File.ReadAllTextAsync(realTarget)) == "symlink-v2\n",
                 "edit_file updates real target through symlink without replacing the symlink itself");
         }
+    }
+
+    private static async Task TestEditFileResilienceAndDiagnosticsAsync(Checks checks, string root)
+    {
+        var ws = Directory.CreateDirectory(Path.Combine(root, "edit-resilience")).FullName;
+        var d = new ProductionToolDispatcher(ws);
+
+        // --- Pillar 1: 参数容错、0 行号占位、空 old_string 按行替换、别名、严格 Schema 回显 ---
+        var p1File = Path.Combine(ws, "p1.cs");
+        await File.WriteAllTextAsync(p1File, "line1\nline2\nline3\nline4\nline5\n");
+
+        // start_line: 0 / end_line: 0 在单条、edits[] 与 files[] 下均视为省略
+        var zeroSingle = await Call(d, "edit_file", new { path = "p1.cs", start_line = 0, end_line = 0, old_string = "line1", new_string = "LINE1" });
+        checks.Check(zeroSingle.Success, "start_line=0/end_line=0 ignored on single edit: " + zeroSingle.Content);
+
+        var zeroBatch = await Call(d, "edit_file", new
+        {
+            path = "p1.cs",
+            start_line = 0,
+            end_line = 0,
+            edits = new[] { new { start_line = 0, end_line = 0, old_string = "line2", new_string = "LINE2" } },
+        });
+        checks.Check(zeroBatch.Success, "start_line=0/end_line=0 ignored on edits[] top-level and item: " + zeroBatch.Content);
+
+        var negStart = await Call(d, "edit_file", new { path = "p1.cs", start_line = -1, old_string = "line3", new_string = "X" });
+        checks.Check(!negStart.Success && negStart.Content.Contains("start_line 必须是 >= 1"),
+            "negative start_line still rejected: " + negStart.Content);
+
+        // old_string: "" + start_line/end_line 自动视为纯行范围替换（单条与 edits[]）
+        var emptyOldRange = await Call(d, "edit_file", new { path = "p1.cs", start_line = 3, end_line = 3, old_string = "", new_string = "LINE3" });
+        checks.Check(emptyOldRange.Success && (await File.ReadAllTextAsync(p1File)).Contains("LINE3\n"),
+            "old_string=\"\" with line bounds performs line-range replacement: " + emptyOldRange.Content);
+
+        var emptyOldBatchRange = await Call(d, "edit_file", new
+        {
+            path = "p1.cs",
+            edits = new[] { new { start_line = 4, end_line = 4, old_string = "", new_string = "LINE4" } },
+        });
+        checks.Check(emptyOldBatchRange.Success && (await File.ReadAllTextAsync(p1File)).Contains("LINE4\n"),
+            "edits[] old_string=\"\" with line bounds succeeds: " + emptyOldBatchRange.Content);
+
+        var emptyOldNoScope = await Call(d, "edit_file", new { path = "p1.cs", old_string = "", new_string = "BAD" });
+        checks.Check(!emptyOldNoScope.Success && emptyOldNoScope.Content.Contains("old_string 不能为空"),
+            "old_string=\"\" without line bounds on non-empty file still rejected: " + emptyOldNoScope.Content);
+
+        // 完整别名支持：filePath / oldText / newText / replaceAll / startLine / endLine / search / replace
+        var aliasFile = Path.Combine(ws, "alias.txt");
+        await File.WriteAllTextAsync(aliasFile, "foo\nfoo\nbar\n");
+        var alias1 = await d.DispatchAsync(new("al1", "edit_file",
+            """{"filePath":"alias.txt","oldText":"foo","newText":"FOO","replaceAll":true}"""));
+        checks.Check(alias1.Success && (await File.ReadAllTextAsync(aliasFile)) == "FOO\nFOO\nbar\n",
+            "filePath/oldText/newText/replaceAll aliases work: " + alias1.Content);
+
+        var alias2 = await d.DispatchAsync(new("al2", "edit_file",
+            """{"filePath":"alias.txt","startLine":3,"endLine":3,"search":"bar","replace":"BAR"}"""));
+        checks.Check(alias2.Success && (await File.ReadAllTextAsync(aliasFile)) == "FOO\nFOO\nBAR\n",
+            "startLine/endLine/search/replace aliases work: " + alias2.Content);
+
+        // 顶层 path + files[]（元素无 path）视为单文件 edits[]，且 CustomClaims 精准锁定目标文件
+        var misnamedFiles = await Call(d, "edit_file", new
+        {
+            path = "alias.txt",
+            files = new[]
+            {
+                new { old_string = "BAR", new_string = "BAZ" },
+            },
+        });
+        checks.Check(misnamedFiles.Success && (await File.ReadAllTextAsync(aliasFile)) == "FOO\nFOO\nBAZ\n",
+            "top-level path + files[] without item path disambiguated as edits[]: " + misnamedFiles.Content);
+        var misnamedClaims = ProductionToolDispatcher.Describe("edit_file").Claims(
+            new("mc1", "edit_file", """{"path":"alias.txt","files":[{"old_string":"a","new_string":"b"}]}"""), ws);
+        checks.Check(misnamedClaims.Count == 1 && misnamedClaims[0].Key != "*",
+            "CustomClaims locks exact top-level path when files[] carries pathless edit items");
+
+        // 多文件 files[] 携带顶层惰性标量占位（start_line: 1, end_line: 1）不被误拒
+        var f2File = Path.Combine(ws, "f2.txt");
+        await File.WriteAllTextAsync(f2File, "hello\n");
+        var filesWithPlaceholders = await Call(d, "edit_file", new
+        {
+            start_line = 1,
+            end_line = 1,
+            replace_all = false,
+            files = new[]
+            {
+                new { path = "f2.txt", start_line = 0, end_line = 0, old_string = "hello", new_string = "world" },
+            },
+        });
+        checks.Check(filesWithPlaceholders.Success && (await File.ReadAllTextAsync(f2File)) == "world\n",
+            "files[] ignores inert top-level scalar placeholders and item 0 line bounds: " + filesWithPlaceholders.Content);
+
+        // 严格 Schema 在顶层原样回显 edits[0] 时正常放行
+        var echoEdit = await Call(d, "edit_file", new
+        {
+            path = "f2.txt",
+            old_string = "world",
+            new_string = "WORLD",
+            edits = new[]
+            {
+                new { old_string = "world", new_string = "WORLD" },
+                new { old_string = "WORLD", new_string = "EARTH" },
+            },
+        });
+        checks.Check(echoEdit.Success && (await File.ReadAllTextAsync(f2File)) == "EARTH\n",
+            "strict-schema top-level echo of edits[0] succeeds and executes edits[] sequentially: " + echoEdit.Content);
+
+        // --- Pillar 2: edits[] 真按序原子执行 + 行号漂移自动跟踪 + 被消费重叠识别 ---
+        var seqFile = Path.Combine(ws, "seq.cs");
+        await File.WriteAllTextAsync(seqFile,
+            "void A(out uint frame, out uint fd, out uint f)\n" +
+            "{\n" +
+            "    Call(out uint frame, out uint f);\n" +
+            "}\n");
+        var seqPrefix = await Call(d, "edit_file", new
+        {
+            path = "seq.cs",
+            edits = new[]
+            {
+                new { old_string = "out uint frame", new_string = "out ulong frame", replace_all = true },
+                new { old_string = "out uint f", new_string = "out ulong f", replace_all = true },
+            },
+        });
+        var seqDisk = await File.ReadAllTextAsync(seqFile);
+        checks.Check(seqPrefix.Success &&
+                     seqDisk.Contains("void A(out ulong frame, out ulong fd, out ulong f)") &&
+                     seqDisk.Contains("Call(out ulong frame, out ulong f);"),
+            "sequential edits[] handles prefix-overlapping replace_all without false overlap error: " + seqPrefix.Content);
+
+        // 链式编辑（edits[1] 消费 edits[0] 产出）
+        var chainFile = Path.Combine(ws, "chain.ps1");
+        await File.WriteAllTextAsync(chainFile, "function Get-Cmd {\n    return 1\n}\n");
+        var chainRes = await Call(d, "edit_file", new
+        {
+            path = "chain.ps1",
+            edits = new[]
+            {
+                new { old_string = "function Get-Cmd {\n", new_string = "function Get-Cmd\n{\n" },
+                new { old_string = "function Get-Cmd\n{\n", new_string = "<# doc #>\nfunction Get-Cmd\n{\n" },
+            },
+        });
+        checks.Check(chainRes.Success && (await File.ReadAllTextAsync(chainFile)).StartsWith("<# doc #>\nfunction Get-Cmd\n{\n", StringComparison.Ordinal),
+            "sequential edits[] supports chained transformations: " + chainRes.Content);
+
+        // 同批次 edits[0] 插行后，edits[1] 使用原文件行号做纯行范围替换仍精准命中
+        var deltaFile = Path.Combine(ws, "delta.txt");
+        await File.WriteAllTextAsync(deltaFile, "L1\nL2\nL3\nL4\nL5\n");
+        var deltaRes = await Call(d, "edit_file", new
+        {
+            path = "delta.txt",
+            edits = new object[]
+            {
+                new { old_string = "L1", new_string = "L1a\nL1b\nL1c\nL1d" },
+                new { start_line = 4, end_line = 4, new_string = "L4-UPDATED" },
+            },
+        });
+        checks.Equal("L1a\nL1b\nL1c\nL1d\nL2\nL3\nL4-UPDATED\nL5\n", await File.ReadAllTextAsync(deltaFile),
+            "sequential edits[] projects subsequent line-range scope through earlier line deltas: " + deltaRes.Content);
+
+        // 纯行范围重叠仍原子拒绝并报告重叠
+        var rangeOverlap = await Call(d, "edit_file", new
+        {
+            path = "delta.txt",
+            edits = new object[]
+            {
+                new { start_line = 1, end_line = 3, new_string = "X" },
+                new { start_line = 2, end_line = 4, new_string = "Y" },
+            },
+        });
+        checks.Check(!rangeOverlap.Success && rangeOverlap.Content.Contains("重叠") &&
+                     (await File.ReadAllTextAsync(deltaFile)).StartsWith("L1a\n", StringComparison.Ordinal),
+            "overlapping pure line-range edits fail atomically with overlap error: " + rangeOverlap.Content);
+
+        // --- Pillar 3: 智能行范围定位（单处唯一漂移、跨结束行、±15 近邻唯一、多处安全拒、replace_all 严守边界） ---
+        var scopeFile = Path.Combine(ws, "scope_smart.cs");
+        var scopeLines = Enumerable.Range(1, 90).Select(i => $"// line {i}").ToArray();
+        scopeLines[11] = "var dup = 1;";          // line 12
+        scopeLines[15] = "void Multi() {";        // line 16
+        scopeLines[16] = "    var a = 1;";        // line 17
+        scopeLines[17] = "    var b = 2;";        // line 18
+        scopeLines[18] = "}";                     // line 19
+        scopeLines[24] = "const int Unique = 7;"; // line 25
+        scopeLines[49] = "void Multi() {";        // line 50
+        scopeLines[50] = "    var a = 1;";        // line 51
+        scopeLines[51] = "    var b = 2;";        // line 52
+        scopeLines[52] = "}";                     // line 53
+        scopeLines[79] = "var dup = 1;";          // line 80
+        await File.WriteAllTextAsync(scopeFile, string.Join('\n', scopeLines) + "\n");
+
+        // 全文件唯一但模型给偏了行号（指定 30-35，实际在 25 行）
+        var uniqueDrift = await Call(d, "edit_file", new
+        {
+            path = "scope_smart.cs",
+            start_line = 30,
+            end_line = 35,
+            old_string = "const int Unique = 7;",
+            new_string = "const int Unique = 8;",
+        });
+        checks.Check(uniqueDrift.Success && uniqueDrift.Content.Contains("全文件唯一匹配（第 25 行）") &&
+                     (await File.ReadAllTextAsync(scopeFile)).Contains("const int Unique = 8;"),
+            "smart scope resolves unique file match drifted outside start_line/end_line: " + uniqueDrift.Content);
+
+        // 多处重复块，但仅一处始于指定范围 15-17 并跨越结束行（16-19）
+        var spanPastEnd = await Call(d, "edit_file", new
+        {
+            path = "scope_smart.cs",
+            start_line = 15,
+            end_line = 17,
+            old_string = "void Multi() {\n    var a = 1;\n    var b = 2;\n}",
+            new_string = "void Multi() {\n    var a = 10;\n    var b = 20;\n}",
+        });
+        var afterSpan = await File.ReadAllTextAsync(scopeFile);
+        checks.Check(spanPastEnd.Success && afterSpan.Contains("var a = 10;") && afterSpan.Contains("var a = 1;"),
+            "smart scope matches block starting inside scope and extending past end_line without touching later duplicate: " + spanPastEnd.Content);
+
+        // 两处重复（第 12 行与第 80 行），指定范围 18-20（偏移 6 行 vs 60 行）→ 唯一锁定第 12 行
+        var nearDrift = await Call(d, "edit_file", new
+        {
+            path = "scope_smart.cs",
+            start_line = 18,
+            end_line = 20,
+            old_string = "var dup = 1;",
+            new_string = "var dup = 12;",
+        });
+        var afterNear = await File.ReadAllTextAsync(scopeFile);
+        checks.Check(nearDrift.Success && afterNear.Contains("var dup = 12;") && afterNear.Contains("var dup = 1;"),
+            "smart scope picks unique nearby candidate within drift window without touching distant copy: " + nearDrift.Content);
+
+        // 两处邻近重复（第 1 行与第 4 行），指定第 2 行 → 不盲猜，报错并附两处原文预览
+        var ambigScopeFile = Path.Combine(ws, "ambig_scope.cs");
+        await File.WriteAllTextAsync(ambigScopeFile, "var x = 1; // first\n// mid\n// mid2\nvar x = 1; // second\n");
+        var ambigScope = await Call(d, "edit_file", new
+        {
+            path = "ambig_scope.cs",
+            start_line = 2,
+            end_line = 2,
+            old_string = "var x = 1;",
+            new_string = "var x = 2;",
+        });
+        checks.Check(!ambigScope.Success && ambigScope.Content.Contains("第 1、4 行") && ambigScope.Content.Contains("// first") && ambigScope.Content.Contains("// second"),
+            "smart scope refuses ambiguous nearby duplicates and reports previews: " + ambigScope.Content);
+
+        // replace_all: true + 行范围严守边界，不外溢
+        var boundedReplaceAll = await Call(d, "edit_file", new
+        {
+            path = "ambig_scope.cs",
+            start_line = 2,
+            end_line = 3,
+            replace_all = true,
+            old_string = "var x = 1;",
+            new_string = "var x = 9;",
+        });
+        checks.Check(!boundedReplaceAll.Success && !(await File.ReadAllTextAsync(ambigScopeFile)).Contains("var x = 9;"),
+            "replace_all with line scope never escapes bounds: " + boundedReplaceAll.Content);
+
+        // --- Pillar 4: 五阶匹配升级（Tab↔空格、混排换行精确子串、EOF 尾换行、多行行中起止） ---
+        var tabFile = Path.Combine(ws, "tabs.go");
+        await File.WriteAllTextAsync(tabFile, "func main() {\n\tif ok {\n\t\treturn 1\n\t}\n}\n");
+        var tabEdit = await Call(d, "edit_file", new
+        {
+            path = "tabs.go",
+            old_string = "    if ok {\n        return 1\n    }",
+            new_string = "    if ok {\n        if ready {\n            return 2\n        }\n    }",
+        });
+        checks.Equal("func main() {\n\tif ok {\n\t\tif ready {\n\t\t\treturn 2\n\t\t}\n\t}\n}\n", await File.ReadAllTextAsync(tabFile),
+            "Tab-vs-Space structural indent shift matches and re-indents using file tabs: " + tabEdit.Content);
+
+        var mixedEolFile = Path.Combine(ws, "mixed.txt");
+        await File.WriteAllTextAsync(mixedEolFile, "head\r\nmid1\nmid2\r\ntail\n");
+        var mixedEdit = await Call(d, "edit_file", new
+        {
+            path = "mixed.txt",
+            old_string = "ead\nmid1\nmid2\nta",
+            new_string = "EAD\nMID1\nMID2\nTA",
+        });
+        checks.Check(mixedEdit.Success && (await File.ReadAllTextAsync(mixedEolFile)).Contains("hEAD\r\nMID1\r\nMID2\r\nTAil"),
+            "mixed-EOL mid-line multi-line substring match succeeds: " + mixedEdit.Content);
+
+        var noEofNlFile = Path.Combine(ws, "noeof.txt");
+        await File.WriteAllTextAsync(noEofNlFile, "first\nsecond");
+        var eofEdit = await Call(d, "edit_file", new
+        {
+            path = "noeof.txt",
+            old_string = "second\n",
+            new_string = "SECOND\n",
+        });
+        checks.Equal("first\nSECOND", await File.ReadAllTextAsync(noEofNlFile),
+            "EOF trailing-newline tolerance matches last line without trailing LF: " + eofEdit.Content);
+
+        // Tier 5: 多行局部起止（行中起 + 续行缩进差 1 空格 + 行中止）
+        var partialFile = Path.Combine(ws, "alu_diff.py");
+        var spaces39 = new string(' ', 39);
+        var spaces38 = new string(' ', 38);
+        await File.WriteAllTextAsync(partialFile,
+            "        self._assert_ok(\"foo\", (\"a\", \"b\",\n" +
+            spaces39 + "\"c\", \"d\"))\n");
+        var partialEdit = await Call(d, "edit_file", new
+        {
+            path = "alu_diff.py",
+            old_string = "(\"a\", \"b\",\n" + spaces38 + "\"c\", \"d\")",
+            new_string = "(\"a\", \"b\",\n" + spaces38 + "\"c\", \"e\")",
+        });
+        checks.Equal(
+            "        self._assert_ok(\"foo\", (\"a\", \"b\",\n" + spaces39 + "\"c\", \"e\"))\n",
+            await File.ReadAllTextAsync(partialFile),
+            "Tier 5 partial multi-line match adapts continuation indent and preserves outer delimiter: " + partialEdit.Content);
+
+        // --- Pillar 5: 上下文感知报错诊断（无 N\t 前缀的原文切片、regex 字面量提示、歧义预览） ---
+        var diagFile = Path.Combine(ws, "diag.cs");
+        await File.WriteAllTextAsync(diagFile,
+            "namespace Demo;\n" +
+            "public sealed class Worker\n" +
+            "{\n" +
+            "    [MethodImpl(MethodImplOptions.AggressiveInlining)]\n" +
+            "    internal void CheckOpen()\n" +
+            "    {\n" +
+            "        var flag = CheckState(0);\n" +
+            "    }\n" +
+            "    void Dup() { Log(\"first\"); }\n" +
+            "    void Dup2() { Log(\"second\"); }\n" +
+            "}\n");
+
+        // 漏了 [MethodImpl] 且签名写成 public CheckOpen(ct) → 应返回最相似原文切片（不含行号\t）
+        var nearDiag = await Call(d, "edit_file", new
+        {
+            path = "diag.cs",
+            old_string = "    public void CheckOpen(CancellationToken ct)\n    {\n        var flag = CheckState(0);\n    }",
+            new_string = "x",
+        });
+        checks.Check(!nearDiag.Success &&
+                     nearDiag.Content.Contains("最相似内容位于") &&
+                     nearDiag.Content.Contains("internal void CheckOpen()") &&
+                     nearDiag.Content.Contains("不含行号前缀") &&
+                     !nearDiag.Content.Contains("5\t"),
+            "no-match diagnostic embeds verbatim best-candidate lines without N\\t prefix: " + nearDiag.Content);
+
+        // 误开 regex: true 匹配含括号字面量 → 提示存在字面量匹配
+        var regexLitDiag = await Call(d, "edit_file", new
+        {
+            path = "diag.cs",
+            regex = true,
+            old_string = "CheckState(0)",
+            new_string = "CheckState(1)",
+        });
+        checks.Check(!regexLitDiag.Success &&
+                     regexLitDiag.Content.Contains("regex: true") &&
+                     regexLitDiag.Content.Contains("字面量匹配") &&
+                     regexLitDiag.Content.Contains("CheckState(0)"),
+            "regex no-match diagnostic warns when literal match exists: " + regexLitDiag.Content);
+
+        // 多处歧义匹配附带每处行原文预览
+        var ambigDiag = await Call(d, "edit_file", new
+        {
+            path = "diag.cs",
+            old_string = "Log(",
+            new_string = "Trace(",
+        });
+        checks.Check(!ambigDiag.Success &&
+                     ambigDiag.Content.Contains("各处匹配行原文") &&
+                     ambigDiag.Content.Contains("第 9 行:") &&
+                     ambigDiag.Content.Contains("第 10 行:"),
+            "ambiguous multi-match error includes per-line previews: " + ambigDiag.Content);
     }
 
     private static async Task TestRunCommandAsync(Checks checks, string root)

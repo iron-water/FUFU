@@ -204,7 +204,7 @@ public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICap
                             accessTargets.Add(normalized);
                         }
 
-                        if (ToolJsonArgs.ReadOptionalString(args.RootElement, "path", "file_path")?.Trim() is { Length: > 0 } raw)
+                        if (ToolJsonArgs.ReadOptionalString(args.RootElement, "path", "file_path", "filePath")?.Trim() is { Length: > 0 } raw)
                             AddTarget(raw);
 
                         if (call.Name is "read_file" or "list_dir" && args.RootElement.ValueKind == JsonValueKind.Object)
@@ -218,7 +218,7 @@ public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICap
                                     if (item.ValueKind == JsonValueKind.String && item.GetString()?.Trim() is { Length: > 0 } s)
                                         AddTarget(s);
                                     else if (item.ValueKind == JsonValueKind.Object &&
-                                             ToolJsonArgs.ReadOptionalString(item, "path", "file_path")?.Trim() is { Length: > 0 } o)
+                                             ToolJsonArgs.ReadOptionalString(item, "path", "file_path", "filePath")?.Trim() is { Length: > 0 } o)
                                         AddTarget(o);
                                 }
                             }

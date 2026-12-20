@@ -70,26 +70,42 @@ public sealed partial class ProductionToolDispatcher
                 return [new("*", ResourceAccess.Barrier)];
 
             var keys = new HashSet<string>(PathComparer);
+            var topPath = ToolJsonArgs.ReadOptionalString(doc.RootElement, "path", "file_path", "filePath")?.Trim();
             if (allowFilesArray &&
                 doc.RootElement.TryGetProperty("files", out var filesElem) &&
                 filesElem.ValueKind == JsonValueKind.Array &&
                 filesElem.GetArrayLength() > 0)
             {
+                var anyItemPath = false;
+                var anyMissingPath = false;
                 foreach (var item in filesElem.EnumerateArray())
                 {
-                    if (item.ValueKind != JsonValueKind.Object ||
-                        ToolJsonArgs.ReadOptionalString(item, "path", "file_path")?.Trim() is not { Length: > 0 } pStr)
+                    if (item.ValueKind != JsonValueKind.Object)
                         return [new("*", ResourceAccess.Barrier)];
-                    keys.Add(KernelPathResolver.ResolveRealPath(KernelPathResolver.ResolvePath(pStr, root)));
+                    if (ToolJsonArgs.ReadOptionalString(item, "path", "file_path", "filePath")?.Trim() is { Length: > 0 } pStr)
+                    {
+                        anyItemPath = true;
+                        if (anyMissingPath)
+                            return [new("*", ResourceAccess.Barrier)];
+                        keys.Add(KernelPathResolver.ResolveRealPath(KernelPathResolver.ResolvePath(pStr, root)));
+                    }
+                    else
+                    {
+                        anyMissingPath = true;
+                        if (anyItemPath)
+                            return [new("*", ResourceAccess.Barrier)];
+                    }
                 }
-                return keys.Count > 0
+                if (anyMissingPath && !anyItemPath && !string.IsNullOrEmpty(topPath))
+                    return [new(KernelPathResolver.ResolveRealPath(KernelPathResolver.ResolvePath(topPath, root)), ResourceAccess.Write)];
+                return keys.Count > 0 && !anyMissingPath
                     ? keys.OrderBy(k => k, PathComparer).Select(k => new ResourceClaim(k, ResourceAccess.Write)).ToArray()
                     : [new("*", ResourceAccess.Barrier)];
             }
 
-            if (ToolJsonArgs.ReadOptionalString(doc.RootElement, "path", "file_path")?.Trim() is { Length: > 0 } sp)
+            if (topPath is { Length: > 0 })
             {
-                return [new(KernelPathResolver.ResolveRealPath(KernelPathResolver.ResolvePath(sp, root)), ResourceAccess.Write)];
+                return [new(KernelPathResolver.ResolveRealPath(KernelPathResolver.ResolvePath(topPath, root)), ResourceAccess.Write)];
             }
             return [new("*", ResourceAccess.Barrier)];
         }

@@ -175,6 +175,9 @@ public sealed class SecurityToolDispatcher : IGuardedToolDispatcher
     {
         try { _audit.Record(decision.Category, SecurityAction.Deny, decision.Summary, Evaluator.Store.Current); }
         catch (SecurityPolicyException) { }
-        return new(call.Id, false, "<tool_use_error>安全中心：" + decision.Summary + "</tool_use_error>");
+        var prefix = string.Equals(decision.Category, "arguments", StringComparison.Ordinal)
+            ? string.Empty
+            : "安全中心：";
+        return new(call.Id, false, "<tool_use_error>" + prefix + decision.Summary + "</tool_use_error>");
     }
 }

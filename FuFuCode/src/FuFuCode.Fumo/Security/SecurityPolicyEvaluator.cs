@@ -27,7 +27,15 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
     public SecurityDecision Evaluate(PureToolCall call)
     {
         try { return Evaluate(call, store.Current); }
-        catch (Exception ex) when (ex is SecurityPolicyException or JsonException or ArgumentException or IOException or UnauthorizedAccessException or RegexMatchTimeoutException or InvalidOperationException)
+        catch (JsonException ex)
+        {
+            var loc = ex.LineNumber.HasValue
+                ? $"（第 {ex.LineNumber.Value + 1} 行第 {(ex.BytePositionInLine ?? 0) + 1} 列附近）"
+                : string.Empty;
+            return new(SecurityAction.Deny, "arguments",
+                $"工具参数 JSON 格式无效{loc}：{ex.Message}。请检查引号转义、括号闭合，或拆分为较小的单次调用后重试。");
+        }
+        catch (Exception ex) when (ex is SecurityPolicyException or ArgumentException or IOException or UnauthorizedAccessException or RegexMatchTimeoutException or InvalidOperationException)
         { return new(SecurityAction.Deny, "policy", "安全策略或工具参数无效，已拒绝执行。"); }
     }
     private SecurityDecision Evaluate(PureToolCall call, SecuritySettings s)
@@ -205,7 +213,7 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
                     }
                     else if (item.ValueKind == JsonValueKind.Object)
                     {
-                        var itemPath = TryReadSinglePolicyPath(item, pathKey) ?? ".";
+                        var itemPath = TryReadSinglePolicyPath(item, pathKey) ?? primary ?? ".";
                         results.Add(StripLineSelectorIfNeeded(itemPath, lineSelector));
                     }
                 }
@@ -225,12 +233,15 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
             var text = p.GetString()?.Trim();
             if (!string.IsNullOrEmpty(text)) return text;
         }
-        if (string.Equals(pathKey, "path", StringComparison.Ordinal) &&
-            obj.TryGetProperty("file_path", out var fp) && fp.ValueKind != JsonValueKind.Null)
+        if (string.Equals(pathKey, "path", StringComparison.Ordinal))
         {
-            if (fp.ValueKind != JsonValueKind.String) throw new InvalidOperationException("file_path must be a string.");
-            var text = fp.GetString()?.Trim();
-            if (!string.IsNullOrEmpty(text)) return text;
+            foreach (var alias in (ReadOnlySpan<string>)["file_path", "filePath"])
+            {
+                if (!obj.TryGetProperty(alias, out var fp) || fp.ValueKind == JsonValueKind.Null) continue;
+                if (fp.ValueKind != JsonValueKind.String) throw new InvalidOperationException($"{alias} must be a string.");
+                var text = fp.GetString()?.Trim();
+                if (!string.IsNullOrEmpty(text)) return text;
+            }
         }
         return null;
     }

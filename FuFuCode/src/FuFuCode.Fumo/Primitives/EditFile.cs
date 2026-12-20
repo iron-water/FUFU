@@ -18,24 +18,29 @@ public sealed partial class ProductionToolDispatcher
     private const int MaxPreviewChangedLines = 80;
     private const int PreviewContextLines = 2;
     private const int MaxBatchAggregatedErrors = 5;
+    private const int SmartScopeDriftWindow = 15;
+    private static readonly string[] EditPathKeys = ["path", "file_path", "filePath"];
+    private static readonly string[] EditOldKeys = ["old_string", "old_text", "oldString", "oldText", "search", "find"];
+    private static readonly string[] EditNewKeys = ["new_string", "new_text", "newString", "newText", "replace", "replacement"];
+    private static readonly string[] EditReplaceAllKeys = ["replace_all", "replaceAll"];
     private static readonly Regex ReadLinePrefixRegex = new(@"^[ ]*\d+\t", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private static readonly Primitive EditFile = new(new(new("edit_file",
-            "精准或批量修改文件（返回 diff）。支持 old_string/new_string、同文件 edits[]、start_line/end_line 行范围（可省 old_string）、regex 正则（$1/$2）与多文件 files[] 原子批改；自动兼容空白/编码差异。勿复制 read_file 的 '行号\\t' 前缀。",
+            "精准或批量修改文件（返回 diff）。支持 old_string/new_string、同文件按序原子 edits[]、可选 start_line/end_line 行范围（可省 old_string）、regex 正则（$1/$2）与多文件 files[] 原子批改；自动兼容空白/缩进/换行/编码差异。勿复制 read_file 的 '行号\\t' 前缀。",
             """
             {
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "[单文件] 目标路径（支持 file_path 别名）" },
-                    "old_string": { "type": "string", "description": "待替换文本（含唯一上下文）；省略时须给出行范围（支持 old_text/oldString）" },
-                    "new_string": { "type": "string", "description": "新文本，可为 \"\" 删除（支持 new_text/newString）" },
+                    "path": { "type": "string", "description": "[单文件] 目标路径（支持 file_path/filePath 别名）" },
+                    "old_string": { "type": "string", "description": "待替换文本（含唯一上下文）；省略或留空且提供行范围时按行替换（支持 old_text/oldString/oldText）" },
+                    "new_string": { "type": "string", "description": "新文本，可为 \"\" 删除（支持 new_text/newString/newText）" },
                     "replace_all": { "type": "boolean", "description": "true 替换全部匹配，默认 false（要求唯一）" },
-                    "regex": { "type": "boolean", "description": "true 按正则匹配并支持 $1/$2；默认 false" },
-                    "start_line": { "type": "integer", "description": "起始行（1 起，含）" },
-                    "end_line": { "type": "integer", "description": "结束行（1 起，含）" },
+                    "regex": { "type": "boolean", "description": "true 按正则匹配并支持 $1/$2；默认 false（普通文本请勿开启）" },
+                    "start_line": { "type": "integer", "description": "可选起始行（1 起，含；仅按行范围替换或消歧时填写，非必需勿填 0）" },
+                    "end_line": { "type": "integer", "description": "可选结束行（1 起，含；可选）" },
                     "edits": {
                         "type": "array",
-                        "description": "[同文件批改] 按序对当前 path 执行多条编辑",
+                        "description": "[同文件批改] 按序原子对当前 path 执行多条编辑（后一条基于前一条生效，任一条失败整体不落盘）",
                         "items": {
                             "type": "object",
                             "properties": {
@@ -43,8 +48,8 @@ public sealed partial class ProductionToolDispatcher
                                 "new_string": { "type": "string", "description": "新文本" },
                                 "replace_all": { "type": "boolean", "description": "true 替换全部" },
                                 "regex": { "type": "boolean", "description": "true 正则" },
-                                "start_line": { "type": "integer", "description": "起始行（1 起）" },
-                                "end_line": { "type": "integer", "description": "结束行（1 起）" }
+                                "start_line": { "type": "integer", "description": "可选起始行（1 起）" },
+                                "end_line": { "type": "integer", "description": "可选结束行（1 起）" }
                             },
                             "required": ["new_string"]
                         }
@@ -60,11 +65,11 @@ public sealed partial class ProductionToolDispatcher
                                 "new_string": { "type": "string", "description": "新文本" },
                                 "replace_all": { "type": "boolean", "description": "true 替换全部" },
                                 "regex": { "type": "boolean", "description": "true 正则" },
-                                "start_line": { "type": "integer", "description": "起始行" },
-                                "end_line": { "type": "integer", "description": "结束行" },
+                                "start_line": { "type": "integer", "description": "可选起始行" },
+                                "end_line": { "type": "integer", "description": "可选结束行" },
                                 "edits": {
                                     "type": "array",
-                                    "description": "文件内多条编辑",
+                                    "description": "文件内按序多条编辑",
                                     "items": {
                                         "type": "object",
                                         "properties": {
@@ -72,8 +77,8 @@ public sealed partial class ProductionToolDispatcher
                                             "new_string": { "type": "string", "description": "新文本" },
                                             "replace_all": { "type": "boolean", "description": "true 替换全部" },
                                             "regex": { "type": "boolean", "description": "true 正则" },
-                                            "start_line": { "type": "integer", "description": "起始行" },
-                                            "end_line": { "type": "integer", "description": "结束行" }
+                                            "start_line": { "type": "integer", "description": "可选起始行" },
+                                            "end_line": { "type": "integer", "description": "可选结束行" }
                                         },
                                         "required": ["new_string"]
                                     }
@@ -152,6 +157,20 @@ public sealed partial class ProductionToolDispatcher
 
         if (hasFiles)
         {
+            // 兼容模型误将单文件批改数组命名为 files[]（顶层给出了 path 且 files[] 元素均不含 path、含编辑字段）。
+            if (filesElem.ValueKind == JsonValueKind.Array &&
+                ToolJsonArgs.HasAnyMeaningfulString(root, EditPathKeys) &&
+                !ToolJsonArgs.HasNonEmptyArray(root, "edits") &&
+                !ToolJsonArgs.HasAnyMeaningfulString(root, EditOldKeys) &&
+                !ToolJsonArgs.HasAnyMeaningfulString(root, EditNewKeys) &&
+                AllFilesItemsLookLikeEditsWithoutPath(filesElem))
+            {
+                if (!TryParseFileEditRequest(call.Id, root, string.Empty, out var singleFromFiles, out var parseErr, editsOverride: filesElem))
+                    return parseErr!;
+                requests.Add(singleFromFiles!);
+                return null;
+            }
+
             if (HasActiveSingleEditProperty(root))
                 return new PureToolResult(call.Id, false, "files 与 path/old_string/new_string/edits 不能同时提供，请二选一。");
             if (filesElem.ValueKind != JsonValueKind.Array || filesElem.GetArrayLength() == 0)
@@ -171,7 +190,7 @@ public sealed partial class ProductionToolDispatcher
         else
         {
             if (hasEmptyFilesArray && !HasActiveSingleEditProperty(root) &&
-                !root.TryGetProperty("path", out _) && !root.TryGetProperty("file_path", out _))
+                !TryFindFirstNonNullProperty(root, EditPathKeys, out _))
                 return new PureToolResult(call.Id, false, "files 必须是非空数组。");
             if (!TryParseFileEditRequest(call.Id, root, string.Empty, out var singleReq, out var parseErr))
                 return parseErr!;
@@ -181,27 +200,39 @@ public sealed partial class ProductionToolDispatcher
         return null;
     }
 
+    private static bool AllFilesItemsLookLikeEditsWithoutPath(JsonElement filesElem)
+    {
+        var hasAnyEditField = false;
+        foreach (var item in filesElem.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object) return false;
+            if (ToolJsonArgs.HasAnyMeaningfulString(item, EditPathKeys)) return false;
+            if (TryFindFirstNonNullProperty(item, EditOldKeys, out _) ||
+                TryFindFirstNonNullProperty(item, EditNewKeys, out _) ||
+                TryFindFirstNonNullProperty(item, ["start_line", "startLine", "end_line", "endLine"], out _))
+                hasAnyEditField = true;
+        }
+        return hasAnyEditField;
+    }
+
     private static bool HasActiveSingleEditProperty(JsonElement obj)
     {
-        if (ToolJsonArgs.HasAnyMeaningfulString(obj, "path", "file_path")) return true;
+        if (ToolJsonArgs.HasAnyMeaningfulString(obj, EditPathKeys)) return true;
         if (ToolJsonArgs.HasNonEmptyArray(obj, "edits")) return true;
-        if (ToolJsonArgs.HasAnyMeaningfulString(obj, "old_string", "old_text", "oldString")) return true;
-        if (ToolJsonArgs.HasAnyMeaningfulString(obj, "new_string", "new_text", "newString")) return true;
-        if (obj.TryGetProperty("replace_all", out var repElem) && repElem.ValueKind == JsonValueKind.True) return true;
-        if (obj.TryGetProperty("regex", out var regElem) && regElem.ValueKind == JsonValueKind.True) return true;
-        if (obj.TryGetProperty("start_line", out var sElem) && sElem.ValueKind == JsonValueKind.Number && sElem.TryGetInt32(out var sv) && sv > 0) return true;
-        if (obj.TryGetProperty("end_line", out var eElem) && eElem.ValueKind == JsonValueKind.Number && eElem.TryGetInt32(out var ev) && ev > 0) return true;
+        if (ToolJsonArgs.HasAnyMeaningfulString(obj, EditOldKeys)) return true;
+        if (ToolJsonArgs.HasAnyMeaningfulString(obj, EditNewKeys)) return true;
         return false;
     }
 
     private bool TryParseFileEditRequest(
         string callId, JsonElement obj, string prefix,
-        out FileEditRequest? request, out PureToolResult? error)
+        out FileEditRequest? request, out PureToolResult? error,
+        JsonElement? editsOverride = null)
     {
         request = null;
         error = null;
 
-        if (!ToolJsonArgs.TryGetOptionalString(obj, out var relPath, out var pathParseErr, trim: true, "path", "file_path"))
+        if (!ToolJsonArgs.TryGetOptionalString(obj, out var relPath, out var pathParseErr, trim: true, EditPathKeys))
         {
             error = new PureToolResult(callId, false, $"{prefix}{pathParseErr}");
             return false;
@@ -212,20 +243,34 @@ public sealed partial class ProductionToolDispatcher
             return false;
         }
 
-        var hasEditsProp = obj.TryGetProperty("edits", out var editsElem) && editsElem.ValueKind != JsonValueKind.Null;
+        JsonElement editsElem;
+        bool hasEditsProp;
+        if (editsOverride is { } ov)
+        {
+            editsElem = ov;
+            hasEditsProp = true;
+        }
+        else
+        {
+            hasEditsProp = obj.TryGetProperty("edits", out editsElem) && editsElem.ValueKind != JsonValueKind.Null;
+        }
         var hasEmptyEditsArray = hasEditsProp && editsElem.ValueKind == JsonValueKind.Array && editsElem.GetArrayLength() == 0;
         var hasEdits = hasEditsProp && !hasEmptyEditsArray;
-        var hasOldNonEmpty = ToolJsonArgs.HasAnyMeaningfulString(obj, "old_string", "old_text", "oldString");
-        var hasNewNonEmpty = ToolJsonArgs.HasAnyMeaningfulString(obj, "new_string", "new_text", "newString");
+        var hasOldNonEmpty = ToolJsonArgs.HasAnyMeaningfulString(obj, EditOldKeys);
+        var hasNewNonEmpty = ToolJsonArgs.HasAnyMeaningfulString(obj, EditNewKeys);
         var hasTopRegexTrue = obj.TryGetProperty("regex", out var topRegexElem) && topRegexElem.ValueKind == JsonValueKind.True;
 
         if (hasEdits && (hasOldNonEmpty || hasNewNonEmpty || hasTopRegexTrue))
         {
-            error = new PureToolResult(callId, false, $"{prefix}old_string/new_string 与 edits 不能同时提供，请二选一。");
-            return false;
+            // 严格 Schema 模型常把 edits[0] 原样回显在顶层 old_string/new_string；仅在确有冲突时拒绝。
+            if (!IsTopLevelEchoOfFirstEdit(obj, editsElem, hasOldNonEmpty, hasNewNonEmpty, hasTopRegexTrue))
+            {
+                error = new PureToolResult(callId, false, $"{prefix}old_string/new_string 与 edits 不能同时提供，请二选一。");
+                return false;
+            }
         }
 
-        if (!TryParseLineScope(obj, default, prefix, hasOldString: hasOldNonEmpty, out var defaultScope, out var scopeErr))
+        if (!TryParseLineScope(obj, default, prefix, out var defaultScope, out var scopeErr))
         {
             error = new PureToolResult(callId, false, scopeErr!);
             return false;
@@ -256,8 +301,8 @@ public sealed partial class ProductionToolDispatcher
         }
         else
         {
-            var hasOldRaw = TryFindFirstNonNullProperty(obj, ["old_string", "old_text", "oldString"], out _);
-            var hasNewRaw = TryFindFirstNonNullProperty(obj, ["new_string", "new_text", "newString"], out _);
+            var hasOldRaw = TryFindFirstNonNullProperty(obj, EditOldKeys, out _);
+            var hasNewRaw = TryFindFirstNonNullProperty(obj, EditNewKeys, out _);
             if (hasEmptyEditsArray && !hasOldRaw && !hasNewRaw && !defaultScope.HasBounds)
             {
                 error = new PureToolResult(callId, false, $"{prefix}edits 必须是非空数组。");
@@ -276,6 +321,39 @@ public sealed partial class ProductionToolDispatcher
         }
 
         request = new FileEditRequest(relPath, target, ResolveWriteTarget(target), ops, hasEdits, prefix);
+        return true;
+    }
+
+    private static bool IsTopLevelEchoOfFirstEdit(
+        JsonElement obj, JsonElement editsElem, bool hasOldNonEmpty, bool hasNewNonEmpty, bool hasTopRegexTrue)
+    {
+        if (editsElem.ValueKind != JsonValueKind.Array || editsElem.GetArrayLength() == 0) return false;
+        var first = editsElem[0];
+        if (first.ValueKind != JsonValueKind.Object) return false;
+
+        if (hasOldNonEmpty)
+        {
+            if (!TryFindFirstNonNullProperty(obj, EditOldKeys, out var topOld) || topOld.ValueKind != JsonValueKind.String)
+                return false;
+            if (!TryFindFirstNonNullProperty(first, EditOldKeys, out var firstOld) || firstOld.ValueKind != JsonValueKind.String)
+                return false;
+            if (!string.Equals(topOld.GetString(), firstOld.GetString(), StringComparison.Ordinal))
+                return false;
+        }
+        if (hasNewNonEmpty)
+        {
+            if (!TryFindFirstNonNullProperty(obj, EditNewKeys, out var topNew) || topNew.ValueKind != JsonValueKind.String)
+                return false;
+            if (!TryFindFirstNonNullProperty(first, EditNewKeys, out var firstNew) || firstNew.ValueKind != JsonValueKind.String)
+                return false;
+            if (!string.Equals(topNew.GetString(), firstNew.GetString(), StringComparison.Ordinal))
+                return false;
+        }
+        if (hasTopRegexTrue)
+        {
+            if (!first.TryGetProperty("regex", out var firstRegex) || firstRegex.ValueKind != JsonValueKind.True)
+                return false;
+        }
         return true;
     }
 
@@ -298,7 +376,7 @@ public sealed partial class ProductionToolDispatcher
         error = null;
 
         string? oldStr = null;
-        if (TryFindFirstNonNullProperty(obj, ["old_string", "old_text", "oldString"], out var oldElem))
+        if (TryFindFirstNonNullProperty(obj, EditOldKeys, out var oldElem))
         {
             if (oldElem.ValueKind != JsonValueKind.String || oldElem.GetString() is not { } os)
             {
@@ -308,11 +386,18 @@ public sealed partial class ProductionToolDispatcher
             oldStr = os;
         }
 
-        if (!TryParseLineScope(obj, fallbackScope, prefix, hasOldString: oldStr is { Length: > 0 }, out var scope, out var scopeErr))
+        if (!TryParseLineScope(obj, fallbackScope, prefix, out var scope, out var scopeErr))
         {
             error = new PureToolResult(callId, false, scopeErr!);
             return false;
         }
+
+        var replaceAll = TryFindFirstNonNullProperty(obj, EditReplaceAllKeys, out var repElem) && repElem.ValueKind == JsonValueKind.True;
+        var regex = obj.TryGetProperty("regex", out var regElem) && regElem.ValueKind == JsonValueKind.True;
+
+        // 给定行范围且未启用正则时，old_string: "" 视为省略（纯按行范围替换），避免严格 Schema 空串占位误报。
+        if (oldStr is { Length: 0 } && scope.HasBounds && !regex)
+            oldStr = null;
 
         if (oldStr is null && !scope.HasBounds)
         {
@@ -320,7 +405,7 @@ public sealed partial class ProductionToolDispatcher
             return false;
         }
 
-        if (!TryFindFirstNonNullProperty(obj, ["new_string", "new_text", "newString"], out var newElem) ||
+        if (!TryFindFirstNonNullProperty(obj, EditNewKeys, out var newElem) ||
             newElem.ValueKind != JsonValueKind.String ||
             newElem.GetString() is not { } newStr)
         {
@@ -328,8 +413,6 @@ public sealed partial class ProductionToolDispatcher
             return false;
         }
 
-        var replaceAll = obj.TryGetProperty("replace_all", out var repElem) && repElem.ValueKind == JsonValueKind.True;
-        var regex = obj.TryGetProperty("regex", out var regElem) && regElem.ValueKind == JsonValueKind.True;
         if (regex && oldStr is null)
         {
             error = new PureToolResult(callId, false, $"{prefix}启用 regex 时必须提供 old_string 匹配模式。");
@@ -407,15 +490,33 @@ public sealed partial class ProductionToolDispatcher
         return await ApplyEditsAsync(callId, requests, buffers, ct).ConfigureAwait(false);
     }
 
-    // Both physical and logical workspaces use the very same matching, overlap, preview and
-    // reporting rules. Only opening and committing all preflighted buffers depend on storage.
+    private readonly record struct AppliedEditStep(
+        int OpIndex,
+        int WorkStartLine,
+        int WorkEndLine,
+        int LineDelta,
+        int WorkStartChar,
+        int WorkEndChar,
+        int CharDelta);
+
+    private sealed record FileEditSummary(
+        string RelPath,
+        int ReplacedCount,
+        int SkippedNoOps,
+        List<string> Previews,
+        int OmittedPreviews,
+        bool FilledEmpty,
+        List<string> Notes);
+
+    // Both physical and logical workspaces use the very same matching, sequential atomic edits,
+    // smart scope resolution, preview and reporting rules. Only opening and committing depend on storage.
     private async Task<PureToolResult> ApplyEditsAsync(string callId, IReadOnlyList<FileEditRequest> requests,
         Dictionary<string, StagedEditableBuffer> buffers, CancellationToken ct,
         Func<List<string>, PureToolResult?>? commitSnapshot = null)
     {
         var allErrors = new List<string>();
         var totalSuppressedErrors = 0;
-        var fileSummaries = new List<(string RelPath, int ReplacedCount, int SkippedNoOps, List<string> Previews, int OmittedPreviews, bool FilledEmpty)>(requests.Count);
+        var fileSummaries = new List<FileEditSummary>(requests.Count);
 
         void AddError(string message)
         {
@@ -427,9 +528,9 @@ public sealed partial class ProductionToolDispatcher
         {
             ct.ThrowIfCancellationRequested();
             var buf = buffers[req.WriteTarget];
-            var raw = buf.RawContent;
+            var initialRaw = buf.RawContent;
 
-            if (raw.Length == 0)
+            if (initialRaw.Length == 0)
             {
                 if (req.Operations.Count == 1 && req.Operations[0] is { OldString: "", Regex: false } fillOp)
                 {
@@ -441,7 +542,7 @@ public sealed partial class ProductionToolDispatcher
                     buf.RawContent = fillOp.NewString;
                     buf.RefreshDerived();
                     buf.Dirty = true;
-                    fileSummaries.Add((req.RelPath, 1, 0, [], 0, true));
+                    fileSummaries.Add(new FileEditSummary(req.RelPath, 1, 0, [], 0, true, []));
                 }
                 else
                 {
@@ -450,34 +551,87 @@ public sealed partial class ProductionToolDispatcher
                 continue;
             }
 
-            var ranges = new List<(int Start, int Length, string Replacement, int OpIndex, int LineNumber)>();
-            var appliedPreviews = new List<(int Start, int Length, string Replacement, List<int>? AllLines)>();
+            var initialLines = buf.Lines;
+            var initialUniformEol = buf.UniformEol;
+            string? initialNormCache = buf.NormalizedRawCache;
+
+            var workingRaw = initialRaw;
+            var workingLines = initialLines;
+            var workingUniformEol = initialUniformEol;
+            string? workingNormCache = initialNormCache;
+
+            var appliedSteps = new List<AppliedEditStep>();
+            var previews = new List<string>(req.Operations.Count);
+            var notes = new List<string>();
+            var omittedPreviews = 0;
+            var previewBudgetLeft = MaxDiffPreviewChars / Math.Max(1, requests.Count);
             var failedThisReq = false;
+            var replacedCount = 0;
             var skippedNoOps = 0;
+
+            void RecordPreview(string beforeRaw, ResolvedEditMatch primary, List<int>? multiLines)
+            {
+                if (previewBudgetLeft <= 0)
+                {
+                    omittedPreviews++;
+                    return;
+                }
+                var item = BuildEditPreview(beforeRaw, primary.Start, primary.Length, primary.Replacement, multiLines);
+                if (item.Length > 0)
+                {
+                    previews.Add(item);
+                    previewBudgetLeft -= item.Length;
+                }
+            }
 
             foreach (var op in req.Operations)
             {
-                if (op.OldString is null)
+                var isPureLineRange = op.OldString is null;
+                var adjustedScope = ProjectLineScopeToWorking(op.Scope, appliedSteps, isPureLineRange, out var lineRangeOverlapOp);
+
+                if (isPureLineRange)
                 {
+                    if (lineRangeOverlapOp is { } ov)
+                    {
+                        var leftPrefix = req.IsBatchArray ? $"{req.Prefix}edits[{ov}]" : req.Prefix + "前一条编辑";
+                        var rightPrefix = req.IsBatchArray ? $"edits[{op.Index}]" : "后一条编辑";
+                        AddError($"{leftPrefix} 与 {rightPrefix} 的替换行范围重叠，请拆成互不重叠的编辑。");
+                        failedThisReq = true;
+                        continue;
+                    }
+
                     var (rangeMatch, rangeErr) = ResolveLineRangeMatch(
-                        raw, buf.Lines, buf.UniformEol, op.NewString, op.Scope, op.Prefix, req.RelPath);
+                        workingRaw, workingLines, workingUniformEol, op.NewString, adjustedScope, op.Prefix, req.RelPath);
                     if (rangeErr is not null || rangeMatch is not { } rm)
                     {
                         AddError(rangeErr ?? $"{op.Prefix}无法按行范围替换。");
                         failedThisReq = true;
                         continue;
                     }
-                    if (string.Equals(raw.Substring(rm.Start, rm.Length), rm.Replacement, StringComparison.Ordinal))
+                    if (string.Equals(workingRaw.Substring(rm.Start, rm.Length), rm.Replacement, StringComparison.Ordinal))
                     {
                         skippedNoOps++;
                         continue;
                     }
-                    ranges.Add((rm.Start, rm.Length, rm.Replacement, op.Index, rm.LineNumber));
-                    appliedPreviews.Add((rm.Start, rm.Length, rm.Replacement, null));
+
+                    RecordPreview(workingRaw, rm, null);
+                    var (nextRaw, newSteps, lenErr) = ApplyOrderedMatchesToWorking(workingRaw, workingLines, [rm], op.Index, req.Prefix, req.RelPath);
+                    if (lenErr is not null)
+                    {
+                        AddError(lenErr);
+                        failedThisReq = true;
+                        continue;
+                    }
+                    workingRaw = nextRaw;
+                    workingLines = BuildLineIndex(workingRaw);
+                    workingUniformEol = DetectUniformLineEnding(workingRaw);
+                    workingNormCache = null;
+                    appliedSteps.AddRange(newSteps);
+                    replacedCount++;
                     continue;
                 }
 
-                if (op.OldString.Length == 0)
+                if (op.OldString!.Length == 0)
                 {
                     AddError(op.IsFromBatch ? $"{op.Prefix}缺少非空 old_string。" : $"{op.Prefix}old_string 不能为空。");
                     failedThisReq = true;
@@ -488,7 +642,7 @@ public sealed partial class ProductionToolDispatcher
                 if (op.Regex)
                 {
                     var (regexMatches, regexErr) = ResolveRegexMatches(
-                        raw, buf.Lines, buf.UniformEol, op.OldString, op.NewString, op.Scope, op.Prefix);
+                        workingRaw, workingLines, workingUniformEol, op.OldString, op.NewString, adjustedScope, op.Prefix);
                     if (regexErr is not null)
                     {
                         AddError(regexErr);
@@ -496,16 +650,50 @@ public sealed partial class ProductionToolDispatcher
                         continue;
                     }
                     matches = regexMatches;
+                    if (matches.Count == 0 && op.Scope.HasBounds && adjustedScope != op.Scope)
+                    {
+                        var (rawScopedMatches, _) = ResolveRegexMatches(
+                            workingRaw, workingLines, workingUniformEol, op.OldString, op.NewString, op.Scope, op.Prefix);
+                        matches = rawScopedMatches;
+                    }
                 }
                 else
                 {
                     matches = ResolveMatches(
-                        raw, buf.Lines, buf.UniformEol, op.OldString, op.NewString, op.Scope, ref buf.NormalizedRawCache);
+                        workingRaw, workingLines, workingUniformEol, op.OldString, op.NewString, adjustedScope, ref workingNormCache);
+                    if (matches.Count == 0 && op.Scope.HasBounds && adjustedScope != op.Scope)
+                    {
+                        matches = ResolveMatches(
+                            workingRaw, workingLines, workingUniformEol, op.OldString, op.NewString, op.Scope, ref workingNormCache);
+                    }
+                }
+
+                // 行范围智能定位：单处替换在指定行范围内未命中时，安全回退到全文件唯一匹配或跨结束行/小漂移唯一候选。
+                if (matches.Count == 0 && op.Scope.HasBounds && !op.ReplaceAll)
+                {
+                    var (smartMatches, scopeNote) = TryResolveSmartScopeFallback(
+                        workingRaw, workingLines, workingUniformEol, op, adjustedScope, ref workingNormCache);
+                    if (smartMatches.Count > 0)
+                    {
+                        matches = smartMatches;
+                        if (scopeNote is not null) notes.Add(scopeNote);
+                    }
                 }
 
                 if (matches.Count == 0)
                 {
-                    AddError(BuildNoMatchMessage(raw, buf.Lines, buf.UniformEol, req.RelPath, op.OldString, op.Scope, op.Regex, op.Prefix));
+                    if (appliedSteps.Count > 0 && req.Operations.Count > 1 &&
+                        TryFindConsumedOverlap(initialRaw, initialLines, initialUniformEol, ref initialNormCache, op, appliedSteps,
+                            out var overlapOpIndex, out var origLineNo))
+                    {
+                        var leftPrefix = req.IsBatchArray ? $"{req.Prefix}edits[{overlapOpIndex}]" : req.Prefix + "前一条编辑";
+                        var rightPrefix = req.IsBatchArray ? $"edits[{op.Index}]" : "后一条编辑";
+                        AddError($"{leftPrefix} 与 {rightPrefix} 的替换范围重叠（原第 {origLineNo} 行匹配内容已被前序编辑改写），请合并或拆成互不重叠的编辑。");
+                    }
+                    else
+                    {
+                        AddError(BuildNoMatchMessage(workingRaw, workingLines, workingUniformEol, req.RelPath, op.OldString, adjustedScope, op.Regex, op.Prefix));
+                    }
                     failedThisReq = true;
                     continue;
                 }
@@ -514,7 +702,9 @@ public sealed partial class ProductionToolDispatcher
                 {
                     var distinctLines = matches.Select(m => m.LineNumber).Distinct().Take(5).ToArray();
                     var lineHint = distinctLines.Length > 0 ? $"（在第 {string.Join("、", distinctLines)} 行）" : string.Empty;
-                    AddError($"{op.Prefix}在 '{req.RelPath}' 中找到 {matches.Count} 处匹配{lineHint}。请提供更多上下文行、使用 start_line/end_line 限定范围，或设置 replace_all: true。");
+                    var linePreviews = FormatMatchLinePreviews(workingRaw, workingLines, matches);
+                    var previewBlock = linePreviews.Length > 0 ? $"\n各处匹配行原文：\n{linePreviews}" : string.Empty;
+                    AddError($"{op.Prefix}在 '{req.RelPath}' 中找到 {matches.Count} 处匹配{lineHint}。请提供更多上下文行、使用 start_line/end_line 限定范围，或设置 replace_all: true。{previewBlock}");
                     failedThisReq = true;
                     continue;
                 }
@@ -522,7 +712,7 @@ public sealed partial class ProductionToolDispatcher
                 var hasAnyChange = false;
                 foreach (var m in matches)
                 {
-                    if (!string.Equals(raw.Substring(m.Start, m.Length), m.Replacement, StringComparison.Ordinal))
+                    if (!string.Equals(workingRaw.Substring(m.Start, m.Length), m.Replacement, StringComparison.Ordinal))
                     {
                         hasAnyChange = true;
                         break;
@@ -534,80 +724,40 @@ public sealed partial class ProductionToolDispatcher
                     continue;
                 }
 
-                foreach (var m in matches)
-                    ranges.Add((m.Start, m.Length, m.Replacement, op.Index, m.LineNumber));
+                RecordPreview(
+                    workingRaw,
+                    matches[0],
+                    op.ReplaceAll && matches.Count > 1 ? matches.Select(m => m.LineNumber).ToList() : null);
 
-                appliedPreviews.Add((
-                    matches[0].Start,
-                    matches[0].Length,
-                    matches[0].Replacement,
-                    op.ReplaceAll && matches.Count > 1 ? matches.Select(m => m.LineNumber).ToList() : null));
+                var (updatedRaw, opSteps, applyErr) = ApplyOrderedMatchesToWorking(workingRaw, workingLines, matches, op.Index, req.Prefix, req.RelPath);
+                if (applyErr is not null)
+                {
+                    AddError(applyErr);
+                    failedThisReq = true;
+                    continue;
+                }
+
+                workingRaw = updatedRaw;
+                workingLines = BuildLineIndex(workingRaw);
+                workingUniformEol = DetectUniformLineEnding(workingRaw);
+                workingNormCache = null;
+                appliedSteps.AddRange(opSteps);
+                replacedCount += matches.Count;
             }
 
             if (failedThisReq) continue;
-            if (ranges.Count == 0)
+            if (replacedCount == 0)
             {
-                fileSummaries.Add((req.RelPath, 0, skippedNoOps, [], 0, false));
+                fileSummaries.Add(new FileEditSummary(req.RelPath, 0, skippedNoOps, [], 0, false, notes));
                 continue;
             }
 
-            var ordered = ranges.OrderBy(r => r.Start).ThenBy(r => r.Length).ToArray();
-            var overlapFound = false;
-            for (var i = 1; i < ordered.Length; i++)
-            {
-                if (ordered[i].Start < ordered[i - 1].Start + ordered[i - 1].Length)
-                {
-                    var leftPrefix = req.IsBatchArray ? $"{req.Prefix}edits[{ordered[i - 1].OpIndex}]" : req.Prefix + "前一条编辑";
-                    var rightPrefix = req.IsBatchArray ? $"edits[{ordered[i].OpIndex}]" : "后一条编辑";
-                    AddError($"{leftPrefix} 与 {rightPrefix} 的替换范围重叠，请拆成互不重叠的编辑。");
-                    overlapFound = true;
-                    break;
-                }
-            }
-            if (overlapFound) continue;
-
-            long replacedLength = raw.Length;
-            foreach (var r in ordered)
-                replacedLength += (long)r.Replacement.Length - r.Length;
-            if (replacedLength > int.MaxValue)
-            {
-                AddError($"{req.Prefix}编辑结果超过 {int.MaxValue} 个字符，无法在单次字符串中表示 '{req.RelPath}'。");
-                continue;
-            }
-
-            var sb = new StringBuilder((int)replacedLength);
-            var copiedThrough = 0;
-            foreach (var r in ordered)
-            {
-                sb.Append(raw, copiedThrough, r.Start - copiedThrough);
-                sb.Append(r.Replacement);
-                copiedThrough = r.Start + r.Length;
-            }
-            sb.Append(raw, copiedThrough, raw.Length - copiedThrough);
-
-            // 使用本步原文件内容构建 diff 预览（无 3 条截断，仅受总预览字符预算控制）。
-            var previews = new List<string>(appliedPreviews.Count);
-            var omitted = 0;
-            var previewBudgetLeft = MaxDiffPreviewChars / Math.Max(1, requests.Count);
-            foreach (var (mStart, mLen, mRep, mLines) in appliedPreviews)
-            {
-                if (previewBudgetLeft <= 0)
-                {
-                    omitted++;
-                    continue;
-                }
-                var item = BuildEditPreview(raw, mStart, mLen, mRep, mLines);
-                if (item.Length > 0)
-                {
-                    previews.Add(item);
-                    previewBudgetLeft -= item.Length;
-                }
-            }
-
-            buf.RawContent = sb.ToString();
-            buf.RefreshDerived();
+            buf.RawContent = workingRaw;
+            buf.Lines = workingLines;
+            buf.UniformEol = workingUniformEol;
+            buf.NormalizedRawCache = null;
             buf.Dirty = true;
-            fileSummaries.Add((req.RelPath, ranges.Count, skippedNoOps, previews, omitted, false));
+            fileSummaries.Add(new FileEditSummary(req.RelPath, replacedCount, skippedNoOps, previews, omittedPreviews, false, notes));
         }
 
         if (allErrors.Count > 0)
@@ -681,8 +831,11 @@ public sealed partial class ProductionToolDispatcher
             else
                 header = $"已成功更新 '{fs.RelPath}'（替换了 {fs.ReplacedCount} 处）。";
 
-            if (encodingNotes.Count > 0)
-                header += "\n注：" + encodingNotes[0];
+            var allNotes = new List<string>(encodingNotes.Count + fs.Notes.Count);
+            allNotes.AddRange(encodingNotes);
+            allNotes.AddRange(fs.Notes);
+            foreach (var note in allNotes)
+                header += "\n注：" + note;
 
             if (fs.Previews.Count == 0 && fs.OmittedPreviews == 0)
                 return new PureToolResult(callId, true, header);
@@ -711,12 +864,230 @@ public sealed partial class ProductionToolDispatcher
                     ? $"无变更（跳过 {fs.SkippedNoOps} 条相同项）"
                     : $"替换 {fs.ReplacedCount} 处{(fs.SkippedNoOps > 0 ? $"（跳过 {fs.SkippedNoOps} 条无变更项）" : "")}";
             multiOut.AppendLine().Append($"- {fs.RelPath}: {desc}");
+            foreach (var note in fs.Notes)
+                multiOut.AppendLine().Append($"  注：{note}");
             foreach (var p in fs.Previews)
                 multiOut.AppendLine().Append(p);
             if (fs.OmittedPreviews > 0)
                 multiOut.AppendLine().Append($"... (该文件其余 {fs.OmittedPreviews} 条预览超出展示预算)");
         }
         return new PureToolResult(callId, true, multiOut.ToString());
+    }
+
+    private static EditLineScope ProjectLineScopeToWorking(
+        EditLineScope origScope, List<AppliedEditStep> steps, bool isPureLineRange, out int? overlapOpIndex)
+    {
+        overlapOpIndex = null;
+        if (!origScope.HasBounds || steps.Count == 0) return origScope;
+
+        if (isPureLineRange)
+        {
+            var curStart = origScope.StartLine ?? 1;
+            var curEnd = origScope.EndLine ?? curStart;
+            foreach (var step in steps)
+            {
+                if (curStart <= step.WorkEndLine && curEnd >= step.WorkStartLine)
+                {
+                    overlapOpIndex = step.OpIndex;
+                    return origScope;
+                }
+                if (curStart > step.WorkEndLine)
+                {
+                    curStart = Math.Max(1, curStart + step.LineDelta);
+                    curEnd = Math.Max(curStart, curEnd + step.LineDelta);
+                }
+            }
+            return new EditLineScope(curStart, curEnd);
+        }
+
+        int? s = origScope.StartLine;
+        int? e = origScope.EndLine;
+        foreach (var step in steps)
+        {
+            if (s is { } sv)
+            {
+                if (sv > step.WorkEndLine)
+                    s = Math.Max(1, sv + step.LineDelta);
+                else if (sv >= step.WorkStartLine)
+                    s = Math.Min(sv, step.WorkStartLine);
+            }
+            if (e is { } ev)
+            {
+                if (ev >= step.WorkEndLine)
+                    e = Math.Max(s ?? 1, ev + step.LineDelta);
+                else if (ev >= step.WorkStartLine)
+                    e = Math.Max(s ?? 1, step.WorkEndLine + step.LineDelta);
+            }
+        }
+        return new EditLineScope(s, e);
+    }
+
+    private static (List<ResolvedEditMatch> Matches, string? Note) TryResolveSmartScopeFallback(
+        string workingRaw, LineSpan[] workingLines, string? workingUniformEol,
+        EditOpSpec op, EditLineScope effectiveScope, ref string? workingNormCache)
+    {
+        List<ResolvedEditMatch> wholeMatches;
+        if (op.Regex)
+        {
+            var (rm, err) = ResolveRegexMatches(
+                workingRaw, workingLines, workingUniformEol, op.OldString!, op.NewString, default, op.Prefix);
+            if (err is not null) return ([], null);
+            wholeMatches = rm;
+        }
+        else
+        {
+            wholeMatches = ResolveMatches(
+                workingRaw, workingLines, workingUniformEol, op.OldString!, op.NewString, default, ref workingNormCache);
+        }
+
+        if (wholeMatches.Count == 0) return ([], null);
+
+        if (wholeMatches.Count == 1)
+        {
+            return (wholeMatches,
+                $"{op.Prefix}指定 {op.Scope.FormatRange()} 内未命中，已自动定位到全文件唯一匹配（第 {wholeMatches[0].LineNumber} 行）");
+        }
+
+        var scopeStart = effectiveScope.StartLine ?? 1;
+        var scopeEnd = effectiveScope.EndLine ?? workingLines.Length;
+
+        var startedInside = new List<ResolvedEditMatch>();
+        foreach (var m in wholeMatches)
+        {
+            if (m.LineNumber >= scopeStart && m.LineNumber <= scopeEnd)
+                startedInside.Add(m);
+        }
+        if (startedInside.Count == 1)
+        {
+            return (startedInside,
+                $"{op.Prefix}目标块始于指定范围第 {startedInside[0].LineNumber} 行并跨越了结束行，已自动完成匹配");
+        }
+
+        int DistToScope(int lineNo) =>
+            lineNo < scopeStart ? scopeStart - lineNo : lineNo > scopeEnd ? lineNo - scopeEnd : 0;
+
+        var ordered = wholeMatches.OrderBy(m => DistToScope(m.LineNumber)).ToArray();
+        var bestDist = DistToScope(ordered[0].LineNumber);
+        var secondDist = DistToScope(ordered[1].LineNumber);
+        if (bestDist <= SmartScopeDriftWindow && secondDist > SmartScopeDriftWindow && secondDist - bestDist >= 10)
+        {
+            return ([ordered[0]],
+                $"{op.Prefix}指定 {op.Scope.FormatRange()} 内未命中，已自动定位到附近唯一候选匹配（第 {ordered[0].LineNumber} 行，偏移 {bestDist} 行）");
+        }
+
+        return ([], null);
+    }
+
+    private static bool TryFindConsumedOverlap(
+        string initialRaw, LineSpan[] initialLines, string? initialUniformEol, ref string? initialNormCache,
+        EditOpSpec op, List<AppliedEditStep> steps, out int overlapOpIndex, out int origLineNo)
+    {
+        overlapOpIndex = -1;
+        origLineNo = 0;
+        if (op.OldString is not { Length: > 0 }) return false;
+
+        List<ResolvedEditMatch> origMatches;
+        if (op.Regex)
+        {
+            var (rm, err) = ResolveRegexMatches(
+                initialRaw, initialLines, initialUniformEol, op.OldString, string.Empty, op.Scope, string.Empty);
+            if (err is not null) return false;
+            origMatches = rm;
+        }
+        else
+        {
+            origMatches = ResolveMatches(
+                initialRaw, initialLines, initialUniformEol, op.OldString, string.Empty, op.Scope, ref initialNormCache);
+            if (origMatches.Count == 0 && op.Scope.HasBounds && !op.ReplaceAll)
+            {
+                origMatches = ResolveMatches(
+                    initialRaw, initialLines, initialUniformEol, op.OldString, string.Empty, default, ref initialNormCache);
+            }
+        }
+
+        foreach (var om in origMatches)
+        {
+            var curStart = om.Start;
+            var curEnd = om.Start + om.Length;
+            foreach (var step in steps)
+            {
+                var intersects = step.WorkStartChar == step.WorkEndChar
+                    ? curStart < step.WorkStartChar && curEnd > step.WorkStartChar
+                    : curStart < step.WorkEndChar && curEnd > step.WorkStartChar;
+                if (intersects)
+                {
+                    overlapOpIndex = step.OpIndex;
+                    origLineNo = om.LineNumber;
+                    return true;
+                }
+                if (curStart >= step.WorkEndChar)
+                {
+                    curStart += step.CharDelta;
+                    curEnd += step.CharDelta;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static (string NextRaw, List<AppliedEditStep> Steps, string? Error) ApplyOrderedMatchesToWorking(
+        string workingRaw, LineSpan[] workingLines, IReadOnlyList<ResolvedEditMatch> matches,
+        int opIndex, string reqPrefix, string relPath)
+    {
+        var ordered = matches.Count <= 1
+            ? matches
+            : matches.OrderBy(m => m.Start).ThenBy(m => m.Length).ToArray();
+
+        long replacedLength = workingRaw.Length;
+        foreach (var m in ordered)
+            replacedLength += (long)m.Replacement.Length - m.Length;
+        if (replacedLength > int.MaxValue)
+        {
+            return (workingRaw, [],
+                $"{reqPrefix}编辑结果超过 {int.MaxValue} 个字符，无法在单次字符串中表示 '{relPath}'。");
+        }
+
+        var sb = new StringBuilder((int)replacedLength);
+        var steps = new List<AppliedEditStep>(ordered.Count);
+        var copiedThrough = 0;
+        var cumulativeLineDelta = 0;
+        var cumulativeCharDelta = 0;
+
+        foreach (var m in ordered)
+        {
+            sb.Append(workingRaw, copiedThrough, m.Start - copiedThrough);
+            sb.Append(m.Replacement);
+            copiedThrough = m.Start + m.Length;
+
+            var oldSpan = workingRaw.AsSpan(m.Start, m.Length);
+            var lineDelta = CountChar(m.Replacement.AsSpan(), '\n') - CountChar(oldSpan, '\n');
+            var charDelta = m.Replacement.Length - m.Length;
+            var startLine = FindLineNumberAtOffset(workingLines, m.Start);
+            var endOffset = m.Length > 0 ? m.Start + m.Length - 1 : m.Start;
+            var endLine = FindLineNumberAtOffset(workingLines, endOffset);
+
+            steps.Add(new AppliedEditStep(
+                opIndex,
+                startLine + cumulativeLineDelta,
+                endLine + cumulativeLineDelta,
+                lineDelta,
+                m.Start + cumulativeCharDelta,
+                m.Start + m.Length + cumulativeCharDelta,
+                charDelta));
+
+            cumulativeLineDelta += lineDelta;
+            cumulativeCharDelta += charDelta;
+        }
+        sb.Append(workingRaw, copiedThrough, workingRaw.Length - copiedThrough);
+        return (sb.ToString(), steps, null);
+    }
+
+    private static int CountChar(ReadOnlySpan<char> span, char ch)
+    {
+        var count = 0;
+        for (var i = 0; i < span.Length; i++)
+            if (span[i] == ch) count++;
+        return count;
     }
 
     private static async Task<(string? Content, Encoding? Encoding, PureToolResult? Error)> LoadEditableFileAsync(
@@ -762,16 +1133,35 @@ public sealed partial class ProductionToolDispatcher
             TryStripReadLinePrefixes(oldStr, out var stripped, out var hadFooter))
         {
             string? dummyCache = null;
-            if (ResolveMatches(rawContent, lines, uniformEol, stripped, string.Empty, scope, ref dummyCache).Count > 0)
+            if (ResolveMatches(rawContent, lines, uniformEol, stripped, string.Empty, scope, ref dummyCache).Count > 0 ||
+                (scope.HasBounds && ResolveMatches(rawContent, lines, uniformEol, stripped, string.Empty, default, ref dummyCache).Count > 0))
             {
                 var extra = hadFooter ? "及续读提示行" : string.Empty;
                 return $"{head}在 '{relPath}' 中未找到匹配的 old_string。检测到 old_string 包含类似 read_file 分页输出的 '行号\\t' 前缀{extra}（去掉后可命中原文），请剥离后重试。";
             }
         }
 
+        if (isRegex)
+        {
+            string? litCache = null;
+            var litMatches = ResolveMatches(rawContent, lines, uniformEol, oldStr, string.Empty, scope, ref litCache);
+            if (litMatches.Count == 0 && scope.HasBounds)
+                litMatches = ResolveMatches(rawContent, lines, uniformEol, oldStr, string.Empty, default, ref litCache);
+            if (litMatches.Count > 0)
+            {
+                var litLines = string.Join("、", litMatches.Select(m => m.LineNumber).Distinct().Take(5));
+                var snippet = FormatRawSnippet(rawContent, lines, litMatches[0].LineNumber, litMatches[0].LineNumber + 4);
+                var snippetBlock = snippet.Length > 0 ? "\n" + snippet : string.Empty;
+                return $"{head}在 '{relPath}' 中未找到匹配的 regex 模式（注意：当前启用了 regex: true，但原文第 {litLines} 行存在字面量匹配；若非正则替换请关闭 regex 或转义正则元字符）。{snippetBlock}";
+            }
+        }
+
         if (!isRegex && FindTrimmedLineMatch(rawContent, lines, oldStr, scope) is { } nearLine)
         {
-            return $"{head}在 '{relPath}' 中未找到匹配的 old_string（第 {nearLine} 行附近存在缩进或行尾空白不同的相似内容）。请使用 read_file 确认最新内容。";
+            var needleLineCount = Math.Max(1, oldStr.Replace("\r\n", "\n").TrimEnd('\n').Split('\n').Length);
+            var snippet = FormatRawSnippet(rawContent, lines, nearLine, nearLine + needleLineCount - 1);
+            var snippetBlock = snippet.Length > 0 ? "\n" + snippet : string.Empty;
+            return $"{head}在 '{relPath}' 中未找到匹配的 old_string（第 {nearLine} 行附近存在缩进或行尾空白不同的相似内容）。{snippetBlock}";
         }
 
         if (scope.HasBounds)
@@ -786,9 +1176,32 @@ public sealed partial class ProductionToolDispatcher
             if (wholeMatches.Count > 0)
             {
                 var elsewhere = string.Join("、", wholeMatches.Select(m => m.LineNumber).Distinct().Take(5));
-                return $"{head}在 '{relPath}' 的指定 {scope.FormatRange()} 内未找到匹配（但在第 {elsewhere} 行存在匹配，不在指定范围内）。";
+                var previews = FormatMatchLinePreviews(rawContent, lines, wholeMatches);
+                var previewBlock = previews.Length > 0 ? $"\n全文件匹配位置：\n{previews}" : string.Empty;
+                return $"{head}在 '{relPath}' 的指定 {scope.FormatRange()} 内未找到匹配（但在第 {elsewhere} 行存在匹配，不在指定范围内）。{previewBlock}";
             }
-            return $"{head}在 '{relPath}' 的指定 {scope.FormatRange()} 内未找到匹配。";
+
+            var scopeSnippet = FormatRawSnippet(rawContent, lines, scope.StartLine ?? 1, scope.EndLine ?? Math.Min(lines.Length, (scope.StartLine ?? 1) + 11));
+            var sb = new StringBuilder($"{head}在 '{relPath}' 的指定 {scope.FormatRange()} 内未找到匹配。");
+            if (scopeSnippet.Length > 0)
+                sb.AppendLine().Append(scopeSnippet);
+            if (!isRegex && FindBestCandidateWindow(rawContent, lines, oldStr, default) is { } cand &&
+                (cand.EndLine < (scope.StartLine ?? 1) || cand.StartLine > (scope.EndLine ?? lines.Length)))
+            {
+                var candSnippet = FormatRawSnippet(rawContent, lines, cand.StartLine - 1, cand.EndLine + 1, maxLines: 8, maxChars: 600);
+                sb.AppendLine().Append($"文件其他位置（第 {cand.StartLine}-{cand.EndLine} 行附近）存在最相似内容：");
+                if (candSnippet.Length > 0)
+                    sb.AppendLine().Append(candSnippet);
+            }
+            return sb.ToString();
+        }
+
+        if (!isRegex && FindBestCandidateWindow(rawContent, lines, oldStr, default) is { } best)
+        {
+            var snippet = FormatRawSnippet(rawContent, lines, best.StartLine - 1, best.EndLine + 1);
+            var rangeLabel = best.StartLine == best.EndLine ? $"第 {best.StartLine} 行" : $"第 {best.StartLine}-{best.EndLine} 行";
+            var snippetBlock = snippet.Length > 0 ? "\n" + snippet : string.Empty;
+            return $"{head}在 '{relPath}' 中未找到匹配的 old_string。最相似内容位于{rangeLabel}附近（请核对具体差异后重试）：{snippetBlock}";
         }
 
         return $"{head}在 '{relPath}' 中未找到匹配的 {(isRegex ? "regex 模式" : "old_string")}。请使用 read_file 确认最新内容。";
