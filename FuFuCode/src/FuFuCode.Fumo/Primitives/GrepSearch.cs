@@ -43,8 +43,8 @@ public sealed partial class ProductionToolDispatcher
 
     /// <summary>接受的全部参数名；改名或移除的参数会命中 <see cref="GrepParameterHints"/> 的迁移提示而不是被静默忽略。</summary>
     private const string GrepParameters =
-        "pattern、literal、multiline、path/file_path、glob、type、ignore_case、word、line、invert_match、only_matching、" +
-        "output_mode、context_lines、max_matches、max_filesize、include_ignored、cursor";
+        "pattern、literal、multiline、path/file_path/filePath、glob、type、ignore_case、word、line、invert_match、only_matching、" +
+        "output_mode、context_lines/context、max_matches/max_results、max_filesize、include_ignored、cursor";
 
     private static string? GrepParameterHint(string name) => name switch
     {
@@ -52,8 +52,6 @@ public sealed partial class ProductionToolDispatcher
         "ignoreCase" => "ignoreCase 已改名为 ignore_case。",
         "offset" => "offset 已移除：续页只用上页返回的 next_cursor，它按「文件:行」精确定位，不会跳过文件内的剩余命中。",
         "include" => "include 已改名为 glob（rg --glob 语义，可用数组与 ! 排除）。",
-        "max_results" => "max_results 已改名为 max_matches。",
-        "context" => "context 已改名为 context_lines。",
         _ => null,
     };
 
@@ -80,7 +78,7 @@ public sealed partial class ProductionToolDispatcher
                 $"未知参数 '{property.Name}'。" + (hint ?? $"支持：{GrepParameters}。"));
         }
 
-        if (!ToolJsonArgs.TryGetOptionalString(args, out var parsedRelPath, out var pathParseErr, trim: true, "path", "file_path"))
+        if (!ToolJsonArgs.TryGetOptionalString(args, out var parsedRelPath, out var pathParseErr, trim: true, "path", "file_path", "filePath"))
             return new PureToolResult(call.Id, false, pathParseErr!);
         var relPath = parsedRelPath ?? ".";
         var literal = ReadBool(args, "literal");
@@ -108,9 +106,9 @@ public sealed partial class ProductionToolDispatcher
         // 参数越界不再静默改语义：要么如实报错，要么按上限执行并把裁剪写进页尾提示。
         var notices = new List<string>();
         var contextLines = 0;
-        if (args.TryGetProperty("context_lines", out var contextElement) && contextElement.ValueKind != JsonValueKind.Null)
+        if (TryFindFirstNonNullProperty(args, ["context_lines", "context"], out var contextElement))
         {
-            if (!contextElement.TryGetInt32(out var requestedContext) || requestedContext < 0)
+            if (contextElement.ValueKind != JsonValueKind.Number || !contextElement.TryGetInt32(out var requestedContext) || requestedContext < 0)
                 return new PureToolResult(call.Id, false, "context_lines 必须是 ≥ 0 的整数（上限 20）。");
             contextLines = Math.Min(requestedContext, GrepSearchPage.MaxContextLines);
             if (requestedContext > GrepSearchPage.MaxContextLines)
@@ -118,9 +116,9 @@ public sealed partial class ProductionToolDispatcher
         }
 
         var maxMatches = 100;
-        if (args.TryGetProperty("max_matches", out var maxElement) && maxElement.ValueKind != JsonValueKind.Null)
+        if (TryFindFirstNonNullProperty(args, ["max_matches", "max_results"], out var maxElement))
         {
-            if (!maxElement.TryGetInt32(out var requestedMax) || requestedMax < 1)
+            if (maxElement.ValueKind != JsonValueKind.Number || !maxElement.TryGetInt32(out var requestedMax) || requestedMax <= 0)
                 return new PureToolResult(call.Id, false, $"max_matches 必须是正整数（上限 {GrepSearchPage.MaxMatchesLimit}）。");
             maxMatches = Math.Min(requestedMax, GrepSearchPage.MaxMatchesLimit);
             if (requestedMax > GrepSearchPage.MaxMatchesLimit)
@@ -222,7 +220,8 @@ public sealed partial class ProductionToolDispatcher
                 if (SecurityReadable(targetDir))
                 {
                     var display = scope.Display(targetDir);
-                    if (filter.Accept(display))
+                    var wsRel = IsWithinWorkspace(targetDir) ? Relative(targetDir).Replace('\\', '/') : display;
+                    if (filter.Accept(display) || (!string.Equals(wsRel, display, StringComparison.Ordinal) && filter.Accept(wsRel)))
                         GrepPipeline.RunSingleFile(targetDir, display, page, matcher, ct);
                 }
             }
@@ -254,8 +253,8 @@ public sealed partial class ProductionToolDispatcher
     }
 
     private static bool IsGrepParameter(string name) => name is
-        "pattern" or "literal" or "multiline" or "path" or "file_path" or "glob" or "type" or "ignore_case" or "word" or "line" or
-        "invert_match" or "only_matching" or "output_mode" or "context_lines" or "max_matches" or "max_filesize" or
+        "pattern" or "literal" or "multiline" or "path" or "file_path" or "filePath" or "glob" or "type" or "ignore_case" or "word" or "line" or
+        "invert_match" or "only_matching" or "output_mode" or "context_lines" or "context" or "max_matches" or "max_results" or "max_filesize" or
         "include_ignored" or "cursor";
 
     private static bool ReadBool(JsonElement args, string name) =>
@@ -303,18 +302,57 @@ public sealed partial class ProductionToolDispatcher
     }
 
     /// <summary>
-    /// 逐行模式下 pattern 能否跨行：原文换行，或正则里未被转义的 <c>\n</c> / <c>\r</c>。
-    /// （<c>\s</c> 等字符类在逐行文本里本来就碰不到换行，不算。）
+    /// 逐行模式下 pattern 能否跨行：原文换行，或正则里未被转义且不在否定字符类 <c>[^...]</c> 中的 <c>\n</c> / <c>\r</c>。
+    /// （<c>[^\n]*</c>、<c>[^\r\n]+</c> 排除换行而非匹配换行，属于常见单行写法，不得误判。）
     /// </summary>
     internal static bool PatternSpansLines(string pattern, bool literal)
     {
-        if (pattern.AsSpan().IndexOfAny('\n', '\r') >= 0) return true;
-        if (literal) return false;
-        for (var i = 0; i < pattern.Length - 1; i++)
+        if (literal) return pattern.AsSpan().IndexOfAny('\n', '\r') >= 0;
+
+        var inCharClass = false;
+        var negatedClass = false;
+        var classJustOpened = false;
+        for (var i = 0; i < pattern.Length; i++)
         {
-            if (pattern[i] != '\\') continue;
-            if (pattern[i + 1] is 'n' or 'r') return true;
-            i++; // 跳过被转义的字符：\\n 是反斜杠 + n
+            var c = pattern[i];
+            if (c == '\\')
+            {
+                if (i + 1 < pattern.Length)
+                {
+                    var next = pattern[++i];
+                    if (next is 'n' or 'r' && !(inCharClass && negatedClass))
+                        return true;
+                    classJustOpened = false;
+                }
+                continue;
+            }
+            if (c is '\n' or '\r')
+            {
+                if (!(inCharClass && negatedClass))
+                    return true;
+                classJustOpened = false;
+                continue;
+            }
+            if (!inCharClass)
+            {
+                if (c == '[')
+                {
+                    inCharClass = true;
+                    negatedClass = i + 1 < pattern.Length && pattern[i + 1] == '^';
+                    if (negatedClass) i++;
+                    classJustOpened = true;
+                }
+                continue;
+            }
+            if (c == ']' && !classJustOpened)
+            {
+                inCharClass = false;
+                negatedClass = false;
+            }
+            else
+            {
+                classJustOpened = false;
+            }
         }
         return false;
     }

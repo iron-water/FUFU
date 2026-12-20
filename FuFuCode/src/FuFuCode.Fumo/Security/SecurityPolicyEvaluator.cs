@@ -44,9 +44,9 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
         if (s.Enabled && Describe(call.Name).Effects.HasFlag(ToolEffect.Execute))
         {
             using var args = JsonDocument.Parse(call.ArgumentsJson);
-            if (args.RootElement.TryGetProperty("command", out var text) && text.ValueKind == JsonValueKind.String)
+            if (TryReadCommandArgument(args.RootElement, strictType: false) is { Length: > 0 } cmdText)
             {
-                var normalized = text.GetString()!.Replace('\\', '/');
+                var normalized = cmdText.Replace('\\', '/');
                 var data = Path.GetDirectoryName(store.FilePath)!.Replace('\\', '/').TrimEnd('/');
                 if (normalized.Contains(data + "/", OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
                     return new(SecurityAction.Deny, "kernel-data", "命令直接引用内核私有数据目录。");
@@ -61,9 +61,7 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
             using var request = JsonDocument.Parse(call.ArgumentsJson);
             if (CommandPrefixGrants.IsEscalateRequested(request.RootElement))
             {
-                var command = request.RootElement.TryGetProperty("command", out var cmdElem) && cmdElem.ValueKind == JsonValueKind.String
-                    ? cmdElem.GetString() ?? string.Empty
-                    : string.Empty;
+                var command = TryReadCommandArgument(request.RootElement, strictType: false) ?? string.Empty;
                 if (CommandPrefixes?.Covers(command) != true)
                 {
                     CommandPrefixGrants.TryParseProposal(request.RootElement, command,
@@ -106,7 +104,7 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
         if (directory.InWorkspace || !Directory.Exists(directory.Requested)) return rule;
         if (CommandDirectories is not { } grants) return new(SecurityAction.Deny, "directory", "此会话只能在工作区内启动命令。");
         if (grants.Covers(directory.Target)) return rule;
-        var command = args.TryGetProperty("command", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString()! : "";
+        var command = TryReadCommandArgument(args, strictType: false) ?? "";
         return new(SecurityAction.Ask, "directory", "命令起始目录在工作区外，需要用户授权。")
         { DirectoryApproval = new(directory.Requested, directory.Target, ShellName(args), command) };
     }
@@ -163,7 +161,7 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
                 ?? new(SecurityAction.Allow, "policy", "安全中心已关闭。");
         if (Describe(call.Name).Effects.HasFlag(ToolEffect.Execute))
         {
-            var command = args.TryGetProperty("command", out var c) ? c.GetString() ?? "" : "";
+            var command = TryReadCommandArgument(args, strictType: true) ?? "";
             decisions.Add(EvaluateCommand(command, s));
         }
         if (!builtin)
@@ -242,6 +240,22 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
                 var text = fp.GetString()?.Trim();
                 if (!string.IsNullOrEmpty(text)) return text;
             }
+        }
+        return null;
+    }
+
+    private static string? TryReadCommandArgument(JsonElement obj, bool strictType)
+    {
+        if (obj.ValueKind != JsonValueKind.Object) return null;
+        foreach (var key in (ReadOnlySpan<string>)["command", "Command", "cmd"])
+        {
+            if (!obj.TryGetProperty(key, out var elem) || elem.ValueKind == JsonValueKind.Null) continue;
+            if (elem.ValueKind != JsonValueKind.String)
+            {
+                if (strictType) throw new InvalidOperationException($"{key} must be a string.");
+                return null;
+            }
+            return elem.GetString();
         }
         return null;
     }

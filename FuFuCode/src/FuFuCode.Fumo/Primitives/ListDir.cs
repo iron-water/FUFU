@@ -83,7 +83,7 @@ public sealed partial class ProductionToolDispatcher
             }
 
             var hasBatch = batchPropName is not null && batchElem.ValueKind != JsonValueKind.Undefined;
-            var hasPath = ToolJsonArgs.HasAnyMeaningfulString(root, "path", "file_path");
+            var hasPath = ToolJsonArgs.HasAnyMeaningfulString(root, "path", "file_path", "filePath");
             if (hasBatch && hasPath)
                 return new PureToolResult(callId, false, $"path 与 {batchPropName} 不能同时提供，请二选一。");
 
@@ -103,7 +103,7 @@ public sealed partial class ProductionToolDispatcher
                     }
                     else if (item.ValueKind == JsonValueKind.Object)
                     {
-                        if (!ToolJsonArgs.TryGetOptionalString(item, out var p, out var itemPathErr, trim: true, "path", "file_path"))
+                        if (!ToolJsonArgs.TryGetOptionalString(item, out var p, out var itemPathErr, trim: true, "path", "file_path", "filePath"))
                             return new PureToolResult(callId, false, $"{itemPrefix}{itemPathErr}");
                         if (!ToolJsonArgs.TryGetOptionalInt(item, out var itemOffsetRaw, out var itemOffErr, "offset"))
                             return new PureToolResult(callId, false, $"{itemPrefix}{itemOffErr}");
@@ -125,7 +125,7 @@ public sealed partial class ProductionToolDispatcher
                 return null;
             }
 
-            if (!ToolJsonArgs.TryGetOptionalString(root, out var parsedPath, out var pathErr, trim: true, "path", "file_path"))
+            if (!ToolJsonArgs.TryGetOptionalString(root, out var parsedPath, out var pathErr, trim: true, "path", "file_path", "filePath"))
                 return new PureToolResult(callId, false, pathErr!);
             if (hasEmptyBatch && string.IsNullOrEmpty(parsedPath))
                 return new PureToolResult(callId, false, $"{batchPropName} 必须是非空数组。");

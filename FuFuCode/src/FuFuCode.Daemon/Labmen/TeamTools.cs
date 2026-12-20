@@ -19,7 +19,7 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
     };
 
     private static readonly Surface Team = new(CapabilityNames.Team,
-        "召集用 summon + goal 或 tasks[]，每项可选 model/effort。list/status 查团队，send/steer 发消息，wait 等待（可设 timeoutSeconds），reply 用 inReplyTo 答复。publish 发布，stop 停止。connect 需 memberId 和 otherId，attach 将空闲同项目会话接入（需 memberId）。policy 在宿主授权内调整空闲下属未锁项，未指定项保持，标志用逗号分隔。",
+        "召集用 summon + goal 或 tasks[]，每项可选 model/effort。list/status 查团队，send/steer 发消息，wait 等待（可设 timeoutSeconds），reply 用 inReplyTo 答复。publish 发布，stop 停止指定 memberId（省略则停止当前操作者的全部在途下属）。connect 需 memberId 和 otherId，attach 将空闲同项目会话接入（需 memberId）。policy 在宿主授权内调整空闲下属未锁项，未指定项保持，标志用逗号分隔。",
         ["summon", "send", "steer", "wait", "stop", "status", "list", "read_result", "connect", "attach", "observe", "bill", "policy", "reply", "publish"],
         ["memberId", "goal", "tasks", "workspace", "doneWhen", "body", "inReplyTo", "otherId", "timeoutSeconds", "refs", "policy"]);
     private static readonly Surface Msg = new(CapabilityNames.Msg,
@@ -86,6 +86,16 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
         });
     }
 
+    private static readonly Dictionary<string, string> SnakeAliases = new(StringComparer.Ordinal)
+    {
+        ["team_id"] = "teamId",
+        ["member_id"] = "memberId",
+        ["in_reply_to"] = "inReplyTo",
+        ["other_id"] = "otherId",
+        ["timeout_seconds"] = "timeoutSeconds",
+        ["done_when"] = "doneWhen",
+    };
+
     internal static TeamCommand Parse(PureToolCall call, string expectedName)
     {
         if (call.Name != expectedName) throw new UnauthorizedAccessException("工具名与路由不符。");
@@ -96,29 +106,88 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
             CapabilityNames.Board => Board,
             _ => throw new UnauthorizedAccessException("未知协作工具。"),
         };
-        using var doc = JsonDocument.Parse(call.ArgumentsJson);
+        // 先用 JsonDocumentOptions 禁止重复键（与 Json.AllowDuplicateProperties=false 一致），再归一化 snake_case 别名。
+        using var doc = JsonDocument.Parse(call.ArgumentsJson, new JsonDocumentOptions { AllowDuplicateProperties = false });
+        if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            throw new JsonException("工具参数必须是 JSON 对象。");
+
+        var hasAlias = false;
+        var seenCanonical = new HashSet<string>(StringComparer.Ordinal);
         foreach (var field in doc.RootElement.EnumerateObject())
-            if (!surface.Fields.Contains(field.Name)) throw new ArgumentException($"不允许的参数 {field.Name}。");
-        var command = doc.RootElement.Deserialize<TeamCommand>(Json) ?? throw new JsonException();
-        if (!surface.Actions.Contains(command.Action)) throw new ArgumentException("该工具不支持此动作。");
-        if (doc.RootElement.TryGetProperty("policy", out var policy) &&
-            (policy.ValueKind != JsonValueKind.Object || policy.TryGetProperty("locks", out _) || policy.TryGetProperty("reset", out _) ||
-             policy.TryGetProperty("transferable", out _) || policy.TryGetProperty("nonTransferable", out _) ||
-             command.Policy is { } patch && (patch.Restore & AgentPolicyField.Transferable) != 0))
-            throw new ArgumentException("模型不能提交锁、传递掩码或重置预填值。");
-        if ((command.Action == "policy") != (command.Policy != null) || command.Policy == new TeamPolicy())
-            throw new ArgumentException("仅 policy 动作可提交非空的权限补丁。");
-        if (command.TimeoutSeconds is <= 0) throw new ArgumentException("timeoutSeconds 必须为正整数。");
-        if (command.Tasks is { } tasks && (tasks.Length == 0 || tasks.Any(t => string.IsNullOrWhiteSpace(t?.Prompt))))
-            throw new ArgumentException("tasks 必须包含有效的 prompt。");
-        if (command.Action is "ask" or "wait")
         {
-            ArgumentException.ThrowIfNullOrWhiteSpace(call.Id);
-            command = command with { Id = call.Id };
+            var canonical = SnakeAliases.TryGetValue(field.Name, out var mapped) && surface.Fields.Contains(mapped)
+                ? mapped
+                : field.Name;
+            if (!surface.Fields.Contains(canonical)) throw new ArgumentException($"不允许的参数 {field.Name}。");
+            if (!seenCanonical.Add(canonical)) throw new JsonException($"重复的参数 '{canonical}'。");
+            if (!string.Equals(canonical, field.Name, StringComparison.Ordinal)) hasAlias = true;
         }
-        if (command.Action == "summon" && command.MemberId is not null)
-            throw new ArgumentException("调集者由宿主确定。");
-        return surface == Board && command.Action == "list" ? command with { Action = "board_list" } : command;
+
+        JsonDocument? normalizedDoc = null;
+        try
+        {
+            var sourceRoot = doc.RootElement;
+            if (hasAlias)
+            {
+                var rewritten = new System.Text.Json.Nodes.JsonObject();
+                foreach (var field in doc.RootElement.EnumerateObject())
+                {
+                    var canonical = SnakeAliases.TryGetValue(field.Name, out var mapped) && surface.Fields.Contains(mapped)
+                        ? mapped
+                        : field.Name;
+                    rewritten[canonical] = System.Text.Json.Nodes.JsonNode.Parse(field.Value.GetRawText());
+                }
+                normalizedDoc = JsonDocument.Parse(rewritten.ToJsonString());
+                sourceRoot = normalizedDoc.RootElement;
+            }
+
+            var command = sourceRoot.Deserialize<TeamCommand>(Json) ?? throw new JsonException();
+            if (!surface.Actions.Contains(command.Action)) throw new ArgumentException("该工具不支持此动作。");
+            if (sourceRoot.TryGetProperty("policy", out var policy) &&
+                (policy.ValueKind != JsonValueKind.Object || policy.TryGetProperty("locks", out _) || policy.TryGetProperty("reset", out _) ||
+                 policy.TryGetProperty("transferable", out _) || policy.TryGetProperty("nonTransferable", out _) ||
+                 command.Policy is { } patch && (patch.Restore & AgentPolicyField.Transferable) != 0))
+                throw new ArgumentException("模型不能提交锁、传递掩码或重置预填值。");
+            if ((command.Action == "policy") != (command.Policy != null) || command.Policy == new TeamPolicy())
+                throw new ArgumentException("仅 policy 动作可提交非空的权限补丁。");
+
+            // 严格 Schema 模型常对可选字段填 "" / [] / 0 占位：归一为 null，避免 43% 的虚假参数排异；
+            // 有实际非空值（如 summon 传非空 memberId、非 reply 传非空 inReplyTo）仍照旧严格校验。
+            static string? EmptyToNull(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
+            command = command with
+            {
+                TeamId = EmptyToNull(command.TeamId),
+                MemberId = EmptyToNull(command.MemberId),
+                InReplyTo = EmptyToNull(command.InReplyTo),
+                OtherId = EmptyToNull(command.OtherId),
+                Goal = EmptyToNull(command.Goal),
+                Workspace = EmptyToNull(command.Workspace),
+                DoneWhen = EmptyToNull(command.DoneWhen),
+                Title = EmptyToNull(command.Title),
+                Id = EmptyToNull(command.Id),
+                Refs = command.Refs is { Length: 0 } ? null : command.Refs,
+                Tags = command.Tags is { Length: 0 } ? null : command.Tags,
+                Supersedes = command.Supersedes is { Length: 0 } ? null : command.Supersedes,
+                Tasks = command.Action != "summon" && command.Tasks is { Length: 0 } ? null : command.Tasks,
+                TimeoutSeconds = command.TimeoutSeconds == 0 ? null : command.TimeoutSeconds,
+            };
+
+            if (command.TimeoutSeconds is <= 0) throw new ArgumentException("timeoutSeconds 必须为正整数。");
+            if (command.Tasks is { } tasks && (tasks.Length == 0 || tasks.Any(t => string.IsNullOrWhiteSpace(t?.Prompt))))
+                throw new ArgumentException("tasks 必须包含有效的 prompt。");
+            if (command.Action is "ask" or "wait")
+            {
+                ArgumentException.ThrowIfNullOrWhiteSpace(call.Id);
+                command = command with { Id = call.Id };
+            }
+            if (command.Action == "summon" && command.MemberId is not null)
+                throw new ArgumentException("调集者由宿主确定。");
+            return surface == Board && command.Action == "list" ? command with { Action = "board_list" } : command;
+        }
+        finally
+        {
+            normalizedDoc?.Dispose();
+        }
     }
 
     internal static PureToolResult Render(string callId, TeamCommand command, TeamResult result)

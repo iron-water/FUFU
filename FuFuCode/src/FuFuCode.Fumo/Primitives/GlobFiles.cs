@@ -51,7 +51,7 @@ public sealed partial class ProductionToolDispatcher
             if (parsedPatterns is { Count: > 0 })
                 patterns = parsedPatterns;
 
-            if (!ToolJsonArgs.TryGetOptionalString(root, out var parsedPath, out var pathErr, trim: true, "path", "file_path"))
+            if (!ToolJsonArgs.TryGetOptionalString(root, out var parsedPath, out var pathErr, trim: true, "path", "file_path", "filePath"))
                 return new PureToolResult(call.Id, false, pathErr!);
             if (parsedPath is not null)
                 relPath = parsedPath;
@@ -101,31 +101,8 @@ public sealed partial class ProductionToolDispatcher
             return new PureToolResult(call.Id, false, $"目录不存在：'{relPath}'{resolvedNote}。{wildcardHint}");
         }
 
-        CandidateFilter filter;
-        if (patterns.Count == 1)
-        {
-            var p = patterns[0];
-            var globMatcher = BuildWildcardMatcher(p);
-            if (ReferenceEquals(globMatcher, NeverMatch))
-                return new PureToolResult(call.Id, false, $"无效的通配符模式：'{p}'。");
-            filter = globMatcher is null
-                ? CandidateFilter.All
-                : new WildcardCandidateFilter(globMatcher, GlobPrefix.Literal(p));
-        }
-        else
-        {
-            var filters = new List<CandidateFilter>(patterns.Count);
-            var matchAll = false;
-            foreach (var p in patterns)
-            {
-                var globMatcher = BuildWildcardMatcher(p);
-                if (ReferenceEquals(globMatcher, NeverMatch))
-                    return new PureToolResult(call.Id, false, $"无效的通配符模式：'{p}'。");
-                if (globMatcher is null) { matchAll = true; break; }
-                filters.Add(new WildcardCandidateFilter(globMatcher, GlobPrefix.Literal(p)));
-            }
-            filter = matchAll ? CandidateFilter.All : new AnyCandidateFilter(filters.ToArray());
-        }
+        if (!TryBuildGlobCandidateFilter(patterns, out var filter, out var filterErr))
+            return new PureToolResult(call.Id, false, filterErr!);
 
         // 与 grep_search 共用同一套检索上下文：起点自己的 .gitignore 与仓库祖先规则都要生效。
         var scope = CreateSearchScope(targetDir, includeIgnored);
@@ -143,7 +120,9 @@ public sealed partial class ProductionToolDispatcher
                 if (matched.Count == maxResults) { truncated = true; break; }
                 matched.Add(display);
             }
-            matched.Sort(StringComparer.Ordinal);
+            // 未分页的完整结果按全局字典序呈现；分页结果保持与游标一致的确定性遍历序，避免跨页倒序/错位。
+            if (offset == 0 && !truncated)
+                matched.Sort(StringComparer.Ordinal);
             scanSpan.Tag("matched", matched.Count);
             scanSpan.Tag("truncated", truncated);
         }
@@ -168,6 +147,44 @@ public sealed partial class ProductionToolDispatcher
         AppendTraversalNotes(output, notes);
 
         return new PureToolResult(call.Id, true, output.ToString());
+    }
+
+    /// <summary>物理与逻辑工作区共用的 glob_files 过滤器构建：仅对含路径分隔符的模式启用目录前缀剪枝。</summary>
+    private static bool TryBuildGlobCandidateFilter(IReadOnlyList<string> patterns, out CandidateFilter filter, out string? error)
+    {
+        error = null;
+        if (patterns.Count == 1)
+        {
+            var p = patterns[0];
+            var globMatcher = BuildWildcardMatcher(p);
+            if (ReferenceEquals(globMatcher, NeverMatch))
+            {
+                filter = CandidateFilter.All;
+                error = $"无效的通配符模式：'{p}'。";
+                return false;
+            }
+            filter = globMatcher is null
+                ? CandidateFilter.All
+                : new WildcardCandidateFilter(globMatcher, GlobPrefix.ForWildcard(p));
+            return true;
+        }
+
+        var filters = new List<CandidateFilter>(patterns.Count);
+        var matchAll = false;
+        foreach (var p in patterns)
+        {
+            var globMatcher = BuildWildcardMatcher(p);
+            if (ReferenceEquals(globMatcher, NeverMatch))
+            {
+                filter = CandidateFilter.All;
+                error = $"无效的通配符模式：'{p}'。";
+                return false;
+            }
+            if (globMatcher is null) { matchAll = true; break; }
+            filters.Add(new WildcardCandidateFilter(globMatcher, GlobPrefix.ForWildcard(p)));
+        }
+        filter = matchAll ? CandidateFilter.All : new AnyCandidateFilter(filters.ToArray());
+        return true;
     }
 
     /// <summary>默认排除目录与目录符号链接不再静默跳过：跳过数量写进结果，避免"未找到"被误读成"不存在"。</summary>

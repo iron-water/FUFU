@@ -54,6 +54,18 @@ internal static class GlobPrefix
         return text;
     }
 
+    /// <summary>
+    /// 供 <see cref="WildcardCandidateFilter"/> 目录剪枝使用：仅当模式含路径分隔符（锚定到目录前缀）时才提取字面前缀；
+    /// 不含 <c>/</c> 的文件名模式（如 <c>Program.cs</c>、<c>EditFile*.cs</c>）会在任意深度匹配文件名，绝不能按根目录前缀剪枝。
+    /// </summary>
+    public static string ForWildcard(string pattern)
+    {
+        var text = pattern.Replace('\\', '/').Trim();
+        while (text.StartsWith("./", StringComparison.Ordinal)) text = text[2..];
+        text = text.TrimStart('/');
+        return text.Contains('/') ? Literal(text) : string.Empty;
+    }
+
     /// <summary>字面前缀是否可能与目录相交（目录是前缀的祖先，或目录在前缀之下）。</summary>
     public static bool MayReach(string prefix, ReadOnlySpan<char> directory) =>
         prefix.Length == 0 ||
@@ -358,7 +370,20 @@ internal static class GrepFileTypes
             ["yml"] = "yaml",
             ["c++"] = "cpp",
             ["cxx"] = "cpp",
+            ["cc"] = "cpp",
+            ["hh"] = "cpp",
             ["hpp"] = "cpp",
+            ["hxx"] = "cpp",
+            ["h"] = "c",
+            ["mjs"] = "js",
+            ["cjs"] = "js",
+            ["mts"] = "ts",
+            ["cts"] = "ts",
+            ["axaml"] = "xaml",
+            ["slnx"] = "sln",
+            ["psm1"] = "ps1",
+            ["psd1"] = "ps1",
+            ["cmd"] = "bat",
             ["golang"] = "go",
             ["shell"] = "sh",
             ["bash"] = "sh",

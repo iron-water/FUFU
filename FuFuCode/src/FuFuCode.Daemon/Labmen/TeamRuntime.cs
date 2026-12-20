@@ -81,7 +81,10 @@ internal sealed partial class TeamRuntime : IDisposable
     private static TeamSnapshot Replace(TeamSnapshot team, TeamMember member) =>
         team with { Members = team.Members.Select(m => m.Id == member.Id ? member : m).ToArray() };
     private static string Key() => Guid.NewGuid().ToString("N");
-    private static string Require(string? value) => !string.IsNullOrWhiteSpace(value) ? value : throw new ArgumentException("缺少必要参数。");
+    private static string Require(string? value, string? fieldName = null) =>
+        !string.IsNullOrWhiteSpace(value)
+            ? value
+            : throw new ArgumentException(string.IsNullOrEmpty(fieldName) ? "缺少必要参数。" : $"缺少必要参数 '{fieldName}'。");
     private TeamSnapshot Save(TeamSnapshot team, string kind, TeamNotice? notice = null, TeamNotice[]? intents = null)
     {
         _shutdown.Token.ThrowIfCancellationRequested();
@@ -148,10 +151,28 @@ internal sealed partial class TeamRuntime : IDisposable
                     }
                 }
                 return new([View(team, actor)]);
-            case "read": return new([], Entry: team.Board.Single(e => e.Id == Require(command.Id)));
+            case "read":
+            {
+                var entryId = Require(command.Id, "id");
+                var entry = team.Board.FirstOrDefault(e => e.Id == entryId)
+                    ?? throw new KeyNotFoundException($"事实板条目不存在：'{entryId}'（请先用 board(action=\"list\") 获取条目 id）。");
+                return new([], Entry: entry);
+            }
             case "wait": return await WaitAsync(team.Id, command, actor, token);
             case "send": case "steer": case "ask": case "reply": return await RouteAsync(team.Id, command, actor, token);
-            case "stop": return await StopAsync(team.Id, Require(command.MemberId), actor, token);
+            case "stop":
+            {
+                if (!string.IsNullOrWhiteSpace(command.MemberId))
+                    return await StopAsync(team.Id, command.MemberId, actor, token);
+                var ownerId = actor ?? team.Members.Single(m => m.OperatorId == null).Id;
+                var targets = team.Members.Where(m => m.OperatorId == ownerId && !IsTerminated(m)).Select(m => m.Id).ToArray();
+                if (targets.Length == 0)
+                    return new([View(team, actor)], "当前没有运行中的下属成员需要停止。");
+                TeamResult? stopped = null;
+                foreach (var targetId in targets)
+                    stopped = await StopAsync(team.Id, targetId, actor, token).ConfigureAwait(false);
+                return stopped!;
+            }
             case "lifetime" when actor == null:
                 if (command.Body is not ("auto" or "suspend" or "cancel" or "finish"))
                     throw new ArgumentException("存活策略应为 auto、suspend、cancel 或 finish。");
@@ -173,8 +194,8 @@ internal sealed partial class TeamRuntime : IDisposable
             {
                 if (actor != null && Member(team, actor).IsScribe)
                     throw new UnauthorizedAccessException("书记只能读取事实，由宿主在完成时写入摘要。");
-                var title = Require(command.Title);
-                var body = Require(command.Body);
+                var title = Require(command.Title, "title");
+                var body = Require(command.Body, "body");
                 if (title.Contains('\n') || title.Contains('\r'))
                     throw new ArgumentException("标题限一行。");
                 if (command.Supersedes?.Any(id => !team.Board.Any(e => e.Id == id)) == true) throw new ArgumentException("未知的被替代条目。");

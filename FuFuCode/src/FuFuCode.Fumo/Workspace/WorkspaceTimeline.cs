@@ -153,15 +153,18 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
         finally { _writes.Release(); }
     }
 
-    public Capability Track(Capability tool) =>
-        _perRound || !tool.Descriptor.ChangesWorkspace || tool.Descriptor.TracksOwnCheckpoints
-            ? tool
-            : tool with
-            {
-                Execute = (call, ct) => tool.Descriptor.IsReadOnlyCall?.Invoke(call) == true
-                    ? tool.Execute(call, ct)
-                    : RunTrackedAsync(call, token => tool.Execute(call, token), tool.Descriptor.ExternalEffects, ct)
-            };
+    public Capability Track(Capability tool)
+    {
+        var trusted = tool.Descriptor.Source != ToolSource.Extension;
+        if (_perRound || !tool.Descriptor.ChangesWorkspace || (trusted && tool.Descriptor.TracksOwnCheckpoints))
+            return tool;
+        return tool with
+        {
+            Execute = (call, ct) => trusted && tool.Descriptor.IsReadOnlyCall?.Invoke(call) == true
+                ? tool.Execute(call, ct)
+                : RunTrackedAsync(call, token => tool.Execute(call, token), tool.Descriptor.ExternalEffects, ct)
+        };
+    }
 
     /// <summary>围绕一次父工作区写入动作前后各拍一次影子 Git 检查点；仅在拍照/还原与事件落盘时持 _writes 串行保护，绝不在 action 执行期间持锁以免后台命令或并行写入造成饥饿与自死锁；不可用时降级放行。</summary>
     public async Task<PureToolResult> RunTrackedAsync(PureToolCall call, Func<CancellationToken, Task<PureToolResult>> action,
@@ -266,6 +269,7 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
         yield return new(CapabilityDescriptor.Meta(WorkspaceDefinition, ToolEffect.Write) with
         {
             MaxResultChars = 48 * 1024,
+            TracksOwnCheckpoints = true,
             IsReadOnlyCall = IsReadOnlyWorkspaceCall,
             CustomClaim = static (call, _) => IsReadOnlyWorkspaceCall(call)
                 ? new("workspace", ResourceAccess.Read)
@@ -335,8 +339,12 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
                             return new PureToolResult(call.Id, false, err!);
                         try
                         {
-                            await _history.RestoreAsync(id!, ct).ConfigureAwait(false);
-                            return new PureToolResult(call.Id, true, ShadowGitHistory.RestoreNotice);
+                            // 统一走 RestoreToAsync：持 _writes 串行锁、先拍 restore-point 撤销点再还原并记录 restored 审计事件。
+                            var undo = await RestoreToAsync(id!, ct).ConfigureAwait(false);
+                            var notice = _shadow is not null
+                                ? $"{ShadowGitHistory.RestoreNotice}\n（撤销点：{undo}）"
+                                : $"已将工作区还原至检查点 {id}（后端：{Backend}，撤销点：{undo}）。";
+                            return new PureToolResult(call.Id, true, notice);
                         }
                         catch (NotSupportedException ex)
                         {
@@ -362,6 +370,9 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
                     return Task.FromResult(new PureToolResult(call.Id, false, fromErr!));
                 if (!ToolJsonArgs.TryGetOptionalInt(args, out var reqTo, out var toErr, "to"))
                     return Task.FromResult(new PureToolResult(call.Id, false, toErr!));
+                // 与下方 last: 0 / limit: 0 保持一致：严格 Schema 的 0 占位按省略处理，负数仍报错。
+                if (reqFrom == 0) reqFrom = null;
+                if (reqTo == 0) reqTo = null;
 
                 var lastCount = 20;
                 var hasExplicitLast = false;

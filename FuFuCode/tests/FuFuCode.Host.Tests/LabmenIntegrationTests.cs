@@ -96,9 +96,20 @@ internal static class LabmenIntegrationTests
         checks.Check(snapshot.Members.Any(m => m.Id == child), "member identity survives restart");
         var entry = (await reopened.TeamAsync(new("read", id, Id: entryId))).Entry;
         checks.Check(entry is { Body: "summary-741", Tags: ["api"], Refs: ["src/api.cs"] }, "full board entry survives replay");
+        var missingEntryErr = await checks.CapturesAsync<HostRequestException>(() => reopened.TeamAsync(new("read", id, Id: "nonexistent-entry")));
+        checks.Check(missingEntryErr is not null &&
+                     missingEntryErr.Message.Contains("事实板条目不存在", StringComparison.Ordinal) &&
+                     !missingEntryErr.Message.Contains("Sequence contains", StringComparison.Ordinal),
+            "board(read) missing id returns clean not-found error instead of LINQ Single crash: " + missingEntryErr?.Message);
         var subscription = await reopened.RequestAsync<HostSubscribeResult>(HostProtocol.Ops.Subscribe, new HostSubscribeArgs(child));
         checks.Check(subscription.Snapshot is { Timeline.Count: > 0 } restored && restored.Session.Id == child,
             "member can be followed as a persistent kernel session");
+        var stopAll = await reopened.TeamAsync(new("stop", id));
+        checks.Check(stopAll.Teams.Single().Members.Single(m => m.Id == child).State is "canceled" or "ended",
+            "team(stop) omitting memberId stops active direct subordinates cleanly");
+        var stopAgain = await reopened.TeamAsync(new("stop", id));
+        checks.Check(stopAgain.Message?.Contains("没有运行中的下属成员", StringComparison.Ordinal) == true,
+            "team(stop) omitting memberId reports friendly status when no active subordinates remain");
     }
 
     public static async Task RootReplyPolicyAndAttachAsync()

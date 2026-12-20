@@ -264,4 +264,22 @@ internal static class TextFileEncoding
         65001 => Utf8BomStrict,
         _ => Utf8NoBomStrict,
     };
+
+    /// <summary>
+    /// 将采样检测得到的严格编码转为宽松解码器（非法字节替换为 U+FFFD），供大文件流式扫描与非 UTF-8 检索使用，
+    /// 避免首 256 KiB 采样通过后在文件后段遇单个脏字节就抛出未捕获的 <see cref="DecoderFallbackException"/>。
+    /// </summary>
+    internal static Encoding ToLaxDecoder(Encoding encoding)
+    {
+        EnsureCodePagesRegistered();
+        return encoding.CodePage switch
+        {
+            65001 => Utf8NoBom,
+            1200 => Utf16LeBom,
+            1201 => Utf16BeBom,
+            12000 => Utf32LeBom,
+            12001 => Utf32BeBom,
+            _ => Encoding.GetEncoding(encoding.CodePage, EncoderFallback.ReplacementFallback, DecoderFallback.ReplacementFallback),
+        };
+    }
 }

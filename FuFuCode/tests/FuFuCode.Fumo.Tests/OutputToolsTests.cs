@@ -34,6 +34,7 @@ internal static class OutputToolsTests
             await TestPrefixRuleAndApprovalAsync(checks, root);
             await TestOtherToolsAsync(checks, root);
             await TestBatchReadListAndParallelCapabilitiesAsync(checks, root);
+            await TestToolEngineeringAuditFixesAsync(checks, root);
         }
         finally
         {
@@ -1293,6 +1294,230 @@ internal static class OutputToolsTests
         var settledResults = await runTask.WaitAsync(TimeSpan.FromSeconds(5));
         checks.Check(settledResults.Select(r => r.Id).SequenceEqual(["slow", "fast"]),
             "KernelScheduler preserves call order in returned results array");
+    }
+
+    private static async Task TestToolEngineeringAuditFixesAsync(Checks checks, string root)
+    {
+        var ws = Directory.CreateDirectory(Path.Combine(root, "audit-fixes-ws")).FullName;
+        var d = new ProductionToolDispatcher(ws);
+
+        // 1. P0 #1: glob_files slash-less basename pruning, stringified JSON array, literal [ab], filePath alias & pagination order
+        Directory.CreateDirectory(Path.Combine(ws, "src", "deep"));
+        Directory.CreateDirectory(Path.Combine(ws, "docs"));
+        Directory.CreateDirectory(Path.Combine(ws, "sub"));
+        await File.WriteAllTextAsync(Path.Combine(ws, "src", "deep", "Program.cs"), "class Program {}\n");
+        await File.WriteAllTextAsync(Path.Combine(ws, "src", "deep", "EditFileHelper.cs"), "class EditFileHelper {}\n");
+        await File.WriteAllTextAsync(Path.Combine(ws, "docs", "guide.md"), "# Guide\n");
+        await File.WriteAllTextAsync(Path.Combine(ws, "sub", "a1.txt"), "a1\n");
+        await File.WriteAllTextAsync(Path.Combine(ws, "sub", "b2.txt"), "b2\n");
+        await File.WriteAllTextAsync(Path.Combine(ws, "sub", "c3.txt"), "c3\n");
+
+        var basenameGlob = await Call(d, "glob_files", new { pattern = "Program.cs" });
+        checks.Check(basenameGlob.Success && basenameGlob.Content.Contains("src/deep/Program.cs", StringComparison.Ordinal),
+            "glob_files slash-less basename pattern finds nested files without false pruning: " + basenameGlob.Content);
+
+        var prefixGlob = await Call(d, "glob_files", new { pattern = "EditFile*.cs" });
+        checks.Check(prefixGlob.Success && prefixGlob.Content.Contains("src/deep/EditFileHelper.cs", StringComparison.Ordinal),
+            "glob_files slash-less prefix pattern finds nested files: " + prefixGlob.Content);
+
+        var stringifiedArrayGlob = await Call(d, "glob_files", new { pattern = """["**/*.cs","**/*.md"]""" });
+        checks.Check(stringifiedArrayGlob.Success &&
+                     stringifiedArrayGlob.Content.Contains("Program.cs", StringComparison.Ordinal) &&
+                     stringifiedArrayGlob.Content.Contains("guide.md", StringComparison.Ordinal),
+            "glob_files unpacks stringified JSON array pattern: " + stringifiedArrayGlob.Content);
+
+        var charClassGlob = await Call(d, "glob_files", new { pattern = "[ab]*.txt" });
+        checks.Check(charClassGlob.Success &&
+                     charClassGlob.Content.Contains("sub/a1.txt", StringComparison.Ordinal) &&
+                     charClassGlob.Content.Contains("sub/b2.txt", StringComparison.Ordinal) &&
+                     !charClassGlob.Content.Contains("sub/c3.txt", StringComparison.Ordinal),
+            "glob_files preserves literal bracket character-class glob: " + charClassGlob.Content);
+
+        var aliasGlob = await Call(d, "glob_files", new { filePath = "src", pattern = "*.cs" });
+        checks.Check(aliasGlob.Success && aliasGlob.Content.Contains("deep/Program.cs", StringComparison.Ordinal),
+            "glob_files accepts filePath alias: " + aliasGlob.Content);
+
+        var page1 = await Call(d, "glob_files", new { pattern = "**/*", limit = 3, offset = 0 });
+        var page2 = await Call(d, "glob_files", new { pattern = "**/*", limit = 3, offset = 3 });
+        static string[] ExtractGlobPaths(string output) => output
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(l => l.Trim())
+            .Where(l => !l.StartsWith("[", StringComparison.Ordinal) && !l.StartsWith("找到", StringComparison.Ordinal) &&
+                        !l.StartsWith("已截断", StringComparison.Ordinal) && !l.StartsWith("提示", StringComparison.Ordinal) &&
+                        l.Contains('.', StringComparison.Ordinal))
+            .ToArray();
+        var p1Items = ExtractGlobPaths(page1.Content);
+        var p2Items = ExtractGlobPaths(page2.Content);
+        checks.Check(page1.Success && page2.Success && p1Items.Length == 3 && p2Items.Length == 3 &&
+                     p1Items.Intersect(p2Items, StringComparer.Ordinal).Count() == 0 &&
+                     p1Items.Concat(p2Items).Distinct(StringComparer.Ordinal).Count() == 6,
+            "glob_files pagination preserves traversal order with zero overlap or skip across pages");
+
+        // 2. P0 #2 & P2 #10: workspace(restore) routes through RestoreToAsync (undo checkpoint + restored event) & recall accepts from:0/to:0
+        var restoreWs = Directory.CreateDirectory(Path.Combine(root, "restore-ws")).FullName;
+        var restoreData = Directory.CreateDirectory(Path.Combine(root, "restore-data")).FullName;
+        var restoreFile = Path.Combine(restoreWs, "state.txt");
+        await File.WriteAllTextAsync(restoreFile, "v1");
+        var restoreLog = new KernelEventLog();
+        var restoreHistory = new ShadowGitHistory(restoreWs, restoreData);
+        var timeline = new WorkspaceTimeline(restoreHistory, restoreLog);
+        await timeline.RunTrackedAsync(new("seed-1", "write_file", "{}"), async _ =>
+        {
+            await File.WriteAllTextAsync(restoreFile, "v2");
+            return new PureToolResult("seed-1", true, "ok");
+        });
+        var cp1 = restoreLog.Read().First(e => e.Kind == "before").Checkpoint!;
+        await File.WriteAllTextAsync(restoreFile, "v3-uncommitted");
+        var wsTool = timeline.Track(timeline.Tools().Single(t => t.Descriptor.Name == WorkspaceTimeline.ToolName));
+        checks.Check(wsTool.Descriptor.TracksOwnCheckpoints, "workspace descriptor declares TracksOwnCheckpoints");
+        var restored = await wsTool.Execute(new("w-res", "workspace", JsonSerializer.Serialize(new { action = "restore", id = cp1 })), default);
+        checks.Check(restored.Success &&
+                     await File.ReadAllTextAsync(restoreFile) == "v1" &&
+                     restored.Content.Contains("撤销点：", StringComparison.Ordinal),
+            "workspace(restore) restores target state and reports undo checkpoint: " + restored.Content);
+        var timelineEvents = restoreLog.Read();
+        var undoCheckpoint = timelineEvents.LastOrDefault(e => e.Kind == "restore-point")?.Checkpoint;
+        checks.Check(undoCheckpoint is { Length: > 0 } &&
+                     timelineEvents.Any(e => e.Kind == "restored" && e.Checkpoint == cp1) &&
+                     timelineEvents.Count(e => e.Kind == "before") == 1,
+            "workspace(restore) records restore-point + restored via RestoreToAsync without duplicate Track before-checkpoint");
+        var undoResult = await wsTool.Execute(new("w-undo", "workspace", JsonSerializer.Serialize(new { action = "restore", id = undoCheckpoint })), default);
+        checks.Check(undoResult.Success && await File.ReadAllTextAsync(restoreFile) == "v3-uncommitted",
+            "workspace(restore) undo checkpoint recovers pre-restore uncommitted content");
+
+        var recallTool = timeline.Tools().Single(t => t.Descriptor.Name == WorkspaceTimeline.RecallToolName);
+        var recallZero = await recallTool.Execute(new("rc0", "recall", """{"from":0,"to":0,"last":5}"""), default);
+        checks.Check(recallZero.Success && recallZero.Content.Contains("restored", StringComparison.Ordinal),
+            "recall treats from:0 and to:0 as omitted instead of erroring: " + recallZero.Content);
+
+        // 3. P0 #4: non-UTF-8 / corrupt-byte decoding never throws DecoderFallbackException in grep_search or TextFileEncoding
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        var gbk = Encoding.GetEncoding(936);
+        var gbkBytes = gbk.GetBytes("中文配置数据\nNEEDLE_GBK_OK\n更多中文内容\n");
+        var corruptGbk = new byte[gbkBytes.Length + 4];
+        Buffer.BlockCopy(gbkBytes, 0, corruptGbk, 0, gbkBytes.Length);
+        corruptGbk[gbkBytes.Length] = 0x81; // invalid lone GBK lead byte before LF
+        corruptGbk[gbkBytes.Length + 1] = 0x0A;
+        corruptGbk[gbkBytes.Length + 2] = 0xFF;
+        corruptGbk[gbkBytes.Length + 3] = 0x0A;
+        var gbkPath = Path.Combine(ws, "mixed-gbk.txt");
+        await File.WriteAllBytesAsync(gbkPath, corruptGbk);
+        var gbkGrep = await Call(d, "grep_search", new { path = "mixed-gbk.txt", pattern = "NEEDLE_GBK_OK" });
+        checks.Check(gbkGrep.Success && gbkGrep.Content.Contains("NEEDLE_GBK_OK", StringComparison.Ordinal),
+            "grep_search scans non-UTF-8 file with stray invalid bytes without DecoderFallbackException: " + gbkGrep.Content);
+        var gbkRead = await Call(d, "read_file", new { path = "mixed-gbk.txt" });
+        checks.Check(gbkRead.Success && gbkRead.Content.Contains("NEEDLE_GBK_OK", StringComparison.Ordinal),
+            "read_file reads non-UTF-8 file with stray invalid bytes without DecoderFallbackException: " + gbkRead.Content);
+
+        // 4. P1 #5: grep_search negated char class [^\n], aliases, expanded type: "h", single-file anchored glob
+        await File.WriteAllTextAsync(Path.Combine(ws, "src", "export.h"), "__declspec(dllexport) void foo();\nint bar = 1;\n");
+        var negClassGrep = await Call(d, "grep_search", new { path = "src", pattern = @"dllexport[^\n]*foo" });
+        checks.Check(negClassGrep.Success &&
+                     negClassGrep.Content.Contains("export.h", StringComparison.Ordinal) &&
+                     negClassGrep.Content.Contains("1: __declspec(dllexport)", StringComparison.Ordinal),
+            @"grep_search allows negated char class [^\n] in single-line mode: " + negClassGrep.Content);
+        var realNewlineGrep = await Call(d, "grep_search", new { path = "src", pattern = @"foo\(\);\nint" });
+        checks.Check(!realNewlineGrep.Success && realNewlineGrep.Content.Contains("multiline: true", StringComparison.Ordinal),
+            "grep_search still rejects literal \\n outside negated char class without multiline: true");
+        var aliasGrep = await Call(d, "grep_search", new { filePath = "src", pattern = "dllexport", type = "h", max_results = 5, context = 1 });
+        checks.Check(aliasGrep.Success &&
+                     aliasGrep.Content.Contains("export.h", StringComparison.Ordinal) &&
+                     aliasGrep.Content.Contains("int bar = 1;", StringComparison.Ordinal),
+            "grep_search accepts filePath, type:h, max_results and context aliases: " + aliasGrep.Content);
+        var singleAnchoredGlob = await Call(d, "grep_search", new { path = "src/export.h", pattern = "dllexport", glob = "src/*.h" });
+        checks.Check(singleAnchoredGlob.Success && singleAnchoredGlob.Content.Contains("dllexport", StringComparison.Ordinal),
+            "grep_search single-file target matches workspace-anchored glob: " + singleAnchoredGlob.Content);
+
+        // 5. P1 #6: write_file filePath alias, strict-schema echo & multi-file atomic preflight
+        var aliasWrite = await Call(d, "write_file", new { filePath = "alias-written.txt", content = "alias-ok\n" });
+        checks.Check(aliasWrite.Success && await File.ReadAllTextAsync(Path.Combine(ws, "alias-written.txt")) == "alias-ok\n",
+            "write_file accepts filePath alias");
+        var echoWrite = await Call(d, "write_file", new
+        {
+            path = "echo.txt",
+            content = "echo-body",
+            files = new[] { new { path = "echo.txt", content = "echo-body" } }
+        });
+        checks.Check(echoWrite.Success && await File.ReadAllTextAsync(Path.Combine(ws, "echo.txt")) == "echo-body",
+            "write_file accepts strict-schema top-level echo of files[0]");
+        var conflictWrite = await Call(d, "write_file", new
+        {
+            path = "other.txt",
+            content = "echo-body",
+            files = new[] { new { path = "echo.txt", content = "echo-body" } }
+        });
+        checks.Check(!conflictWrite.Success, "write_file still rejects conflicting top-level path alongside files[]");
+        await File.WriteAllTextAsync(Path.Combine(ws, "blocker-file"), "not-a-dir");
+        var atomicFail = await Call(d, "write_file", new
+        {
+            files = new[]
+            {
+                new { path = "should-not-be-created.txt", content = "nope" },
+                new { path = "blocker-file/child.txt", content = "impossible" },
+            }
+        });
+        checks.Check(!atomicFail.Success && !File.Exists(Path.Combine(ws, "should-not-be-created.txt")),
+            "write_file multi-file preflight aborts before writing earlier sibling files on parent-file conflict");
+
+        // 6. P1 #7: read_file selector preservation with default limit, aliases & water-filling batch budget
+        await File.WriteAllTextAsync(Path.Combine(ws, "sel.cs"), "L1\nL2\nL3\nL4\nL5\n");
+        var selWithLimit = await Call(d, "read_file", new { path = "sel.cs:2-3", limit = 200 });
+        checks.Check(selWithLimit.Success &&
+                     selWithLimit.Content.Contains("2\tL2", StringComparison.Ordinal) &&
+                     selWithLimit.Content.Contains("3\tL3", StringComparison.Ordinal) &&
+                     !selWithLimit.Content.Contains("1\tL1", StringComparison.Ordinal) &&
+                     !selWithLimit.Content.Contains("4\tL4", StringComparison.Ordinal),
+            "read_file preserves explicit path:A-B line selector even when default limit is also passed: " + selWithLimit.Content);
+        var aliasReadFile = await Call(d, "read_file", new { filePath = "sel.cs", startLine = 3, endLine = 4 });
+        checks.Check(aliasReadFile.Success &&
+                     aliasReadFile.Content.Contains("3\tL3", StringComparison.Ordinal) &&
+                     aliasReadFile.Content.Contains("4\tL4", StringComparison.Ordinal) &&
+                     !aliasReadFile.Content.Contains("2\tL2", StringComparison.Ordinal),
+            "read_file accepts filePath + startLine + endLine aliases");
+
+        var wfDir = Directory.CreateDirectory(Path.Combine(ws, "wf")).FullName;
+        var batchPaths = new List<string>();
+        for (var i = 0; i < 15; i++)
+        {
+            var rel = $"wf/tiny{i:D2}.txt";
+            await File.WriteAllTextAsync(Path.Combine(ws, rel), $"tiny-{i:D2}\n");
+            batchPaths.Add(rel);
+        }
+        var bigBody = string.Join('\n', Enumerable.Range(1, 300).Select(i => $"row-{i:D3}-" + new string('a', 60))) + "\nBIG_TAIL_MARKER\n";
+        await File.WriteAllTextAsync(Path.Combine(wfDir, "big.txt"), bigBody);
+        batchPaths.Add("wf/big.txt");
+        var wfRead = await Call(d, "read_file", new { files = batchPaths });
+        checks.Check(wfRead.Success && wfRead.Content.Contains("BIG_TAIL_MARKER", StringComparison.Ordinal) &&
+                     wfRead.Content.Contains("tiny00", StringComparison.Ordinal),
+            "read_file batch water-filling donates unused short-file budget to large sibling file");
+
+        // 7. P1 #8: run_command Command/cmd aliases & ANSI stripping before truncation
+        var capCmd = await Call(d, "run_command", new { Command = "echo ALIAS_CAP_OK" });
+        var shortCmd = await Call(d, "run_command", new { cmd = "echo ALIAS_CMD_OK" });
+        checks.Check(capCmd.Success && capCmd.Content.Contains("ALIAS_CAP_OK", StringComparison.Ordinal) &&
+                     shortCmd.Success && shortCmd.Content.Contains("ALIAS_CMD_OK", StringComparison.Ordinal),
+            "run_command accepts Command and cmd aliases");
+        var ansiScript = "[Console]::Write(([string]::Join('', (1..1200 | ForEach-Object { \"`e[38;5;196m`e[1m`e[4mx`e[0m\" })) + \"`nANSI_TAIL_SURVIVED`n\"))";
+        var ansiRes = await Call(d, "run_command", new { command = ansiScript, shell = "pwsh" });
+        checks.Check(ansiRes.Success &&
+                     !ansiRes.Content.Contains('\u001b') &&
+                     ansiRes.Content.Contains("ANSI_TAIL_SURVIVED", StringComparison.Ordinal) &&
+                     !ansiRes.Content.Contains("已省略", StringComparison.Ordinal),
+            "run_command strips ANSI escapes before budget truncation so real payload survives untruncated");
+
+        // 8. P2 #11 & #12: list_dir filePath alias & mcp upsert_server config.name fallback
+        var aliasList = await Call(d, "list_dir", new { filePath = "src" });
+        checks.Check(aliasList.Success && aliasList.Content.Contains("export.h", StringComparison.Ordinal),
+            "list_dir accepts filePath alias");
+        var mcpHome = Directory.CreateDirectory(Path.Combine(root, "mcp-home")).FullName;
+        await using var mcpMgr = McpManager.LoadLive(ws, mcpHome, ws);
+        var mcpGw = new McpGatewayDispatcher(d, mcpMgr) { Authority = new ModelAuthority(() => ModelGrant.Defaults, ModelGrant.All) };
+        var mcpAdd = await mcpGw.DispatchAsync(new("mcp-auto", "mcp", """
+            {"action":"upsert_server","scope":"session","config":{"name":"auto-named","transport":"http","url":"https://auto.example/mcp"}}
+            """));
+        var mcpList = await mcpGw.DispatchAsync(new("mcp-ls", "mcp", """{"action":"list_servers"}"""));
+        checks.Check(mcpAdd.Success && mcpList.Success && mcpList.Content.Contains("auto-named", StringComparison.Ordinal),
+            "mcp upsert_server falls back to config.name when top-level server is omitted: " + mcpAdd.Content);
     }
 
     private static Task<PureToolResult> Call(ProductionToolDispatcher dispatcher, string tool, object args) =>

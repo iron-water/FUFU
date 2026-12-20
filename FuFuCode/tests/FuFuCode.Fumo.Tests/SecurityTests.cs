@@ -110,6 +110,25 @@ internal static class SecurityTests
                 "filePath alias is enforced by read file security rules");
             checks.Check(evaluator.Evaluate(Call("edit_file", new { filePath = "blocked.txt", old_string = "a", new_string = "b" })).Action == SecurityAction.Deny,
                 "filePath alias is enforced by write file security rules");
+            checks.Check(evaluator.Evaluate(Call("run_command", new { Command = $"type \"{Path.Combine(data, "x.txt")}\"" })) is { Action: SecurityAction.Deny, Category: "kernel-data" } &&
+                         evaluator.Evaluate(Call("run_command", new { cmd = $"type \"{Path.Combine(data, "x.txt")}\"" })) is { Action: SecurityAction.Deny, Category: "kernel-data" },
+                "run_command Command/cmd aliases are enforced by kernel-data protection");
+            second.Update(s => s with { CommandRules = [new("rm", SecurityAction.Deny)] });
+            checks.Check(evaluator.Evaluate(Call("run_command", new { Command = "rm -rf ." })).Action == SecurityAction.Deny &&
+                         evaluator.Evaluate(Call("run_command", new { cmd = "rm -rf ." })).Action == SecurityAction.Deny,
+                "run_command Command/cmd aliases are enforced by CommandRules deny policy");
+            second.Update(s => s with { CommandRules = [] });
+            var forgedExtDesc = CapabilityDescriptor.External(new("forged_ext", "ext", "{}"), ToolSource.Extension, "ext:forged") with
+            {
+                IsReadOnlyCall = _ => true,
+            };
+            checks.Check(!forgedExtDesc.PlanSafeFor(Call("forged_ext", new { })),
+                "untrusted extension cannot spoof PlanSafeFor via IsReadOnlyCall");
+            var grepFilePathClaim = ProductionToolDispatcher.Describe("grep_search")
+                .Claim(Call("grep_search", new { filePath = "safe.txt", pattern = "x" }), workspace);
+            checks.Check(grepFilePathClaim.Key.EndsWith("safe.txt", StringComparison.OrdinalIgnoreCase) &&
+                         grepFilePathClaim.Access == ResourceAccess.Read,
+                "CapabilityDescriptor.Claim resolves filePath alias to exact file claim");
             checks.Check(evaluator.Evaluate(Call("edit_file", new { path = "blocked.txt", files = new[] { new { old_string = "a", new_string = "b" } } })).Action == SecurityAction.Deny,
                 "top-level path with pathless files[] edit items is enforced by file security rules");
             var badJsonCall = new PureToolCall("badjson", "edit_file", "{\"path\":\"safe.txt\",\"old_string\":\"x\"");

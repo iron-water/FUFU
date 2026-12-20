@@ -93,6 +93,13 @@ internal static class ToolJsonArgs
                     values = Array.Empty<string>();
                     return true;
                 }
+                // 兼容模型把字符串数组序列化为 JSON 字符串（如 "[\"**/*.cs\",\"**/*.ts\"]"），保留非 JSON 字符类通配符（如 "[abc]*.cs"）。
+                if (text.Length >= 2 && text[0] == '[' && text[^1] == ']' && TryParseStringifiedArray(text, out var unpacked))
+                {
+                    if (emptyAsOmitted && unpacked.Length == 0) continue;
+                    values = unpacked;
+                    return true;
+                }
                 values = [text];
                 return true;
             }
@@ -118,6 +125,29 @@ internal static class ToolJsonArgs
             return true;
         }
         return true;
+    }
+
+    private static bool TryParseStringifiedArray(string text, out string[] items)
+    {
+        items = [];
+        try
+        {
+            using var parsed = JsonDocument.Parse(text);
+            if (parsed.RootElement.ValueKind != JsonValueKind.Array) return false;
+            var list = new List<string>();
+            foreach (var elem in parsed.RootElement.EnumerateArray())
+            {
+                if (elem.ValueKind != JsonValueKind.String) return false;
+                var item = elem.GetString()?.Trim();
+                if (!string.IsNullOrEmpty(item)) list.Add(item);
+            }
+            items = list.Distinct(StringComparer.Ordinal).ToArray();
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     /// <summary>读取并规范化 action（去首尾空白并转小写）；省略或空白回退到 <paramref name="defaultAction"/>。</summary>

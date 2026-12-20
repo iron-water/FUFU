@@ -95,14 +95,14 @@ public sealed partial class ProductionToolDispatcher
                         if (!string.IsNullOrEmpty(text)) AddPath(text);
                     }
                     else if (item.ValueKind == JsonValueKind.Object &&
-                             ToolJsonArgs.ReadOptionalString(item, "path", "file_path")?.Trim() is { Length: > 0 } pStr)
+                             ToolJsonArgs.ReadOptionalString(item, "path", "file_path", "filePath")?.Trim() is { Length: > 0 } pStr)
                     {
                         AddPath(pStr);
                     }
                 }
             }
 
-            if (ToolJsonArgs.ReadOptionalString(doc.RootElement, "path", "file_path")?.Trim() is { Length: > 0 } sp)
+            if (ToolJsonArgs.ReadOptionalString(doc.RootElement, "path", "file_path", "filePath")?.Trim() is { Length: > 0 } sp)
                 AddPath(sp);
 
             if (keys.Count == 0)
@@ -123,9 +123,9 @@ public sealed partial class ProductionToolDispatcher
 
         if (!ToolJsonArgs.TryGetOptionalString(root, "pages", out var defaultPages, out var pagesErr))
             return new PureToolResult(callId, false, pagesErr!);
-        if (!ToolJsonArgs.TryGetOptionalInt(root, out var defaultStartRaw, out var startErr, "start_line"))
+        if (!ToolJsonArgs.TryGetOptionalInt(root, out var defaultStartRaw, out var startErr, "start_line", "startLine"))
             return new PureToolResult(callId, false, startErr!);
-        if (!ToolJsonArgs.TryGetOptionalInt(root, out var defaultEndRaw, out var endErr, "end_line"))
+        if (!ToolJsonArgs.TryGetOptionalInt(root, out var defaultEndRaw, out var endErr, "end_line", "endLine"))
             return new PureToolResult(callId, false, endErr!);
         if (!ToolJsonArgs.TryGetOptionalInt(root, out var defaultOffsetRaw, out var offErr, "offset"))
             return new PureToolResult(callId, false, offErr!);
@@ -155,7 +155,7 @@ public sealed partial class ProductionToolDispatcher
         }
 
         var hasBatch = batchPropName is not null && batchElem.ValueKind != JsonValueKind.Undefined;
-        var hasPath = ToolJsonArgs.HasAnyMeaningfulString(root, "path", "file_path");
+        var hasPath = ToolJsonArgs.HasAnyMeaningfulString(root, "path", "file_path", "filePath");
 
         if (hasBatch && hasPath)
             return new PureToolResult(callId, false, $"path 与 {batchPropName} 不能同时提供，请二选一。");
@@ -178,15 +178,15 @@ public sealed partial class ProductionToolDispatcher
                 }
                 else if (item.ValueKind == JsonValueKind.Object)
                 {
-                    if (!ToolJsonArgs.TryGetOptionalString(item, out var raw, out var itemPathErr, trim: true, "path", "file_path"))
+                    if (!ToolJsonArgs.TryGetOptionalString(item, out var raw, out var itemPathErr, trim: true, "path", "file_path", "filePath"))
                         return new PureToolResult(callId, false, $"{itemPrefix}{itemPathErr}");
                     if (string.IsNullOrEmpty(raw))
                         return new PureToolResult(callId, false, $"{itemPrefix}缺少必需参数 'path'。");
                     if (!ToolJsonArgs.TryGetOptionalString(item, "pages", out var itemPages, out var itemPagesErr))
                         return new PureToolResult(callId, false, $"{itemPrefix}{itemPagesErr}");
-                    if (!ToolJsonArgs.TryGetOptionalInt(item, out var itemStart, out var itemStartErr, "start_line"))
+                    if (!ToolJsonArgs.TryGetOptionalInt(item, out var itemStart, out var itemStartErr, "start_line", "startLine"))
                         return new PureToolResult(callId, false, $"{itemPrefix}{itemStartErr}");
-                    if (!ToolJsonArgs.TryGetOptionalInt(item, out var itemEnd, out var itemEndErr, "end_line"))
+                    if (!ToolJsonArgs.TryGetOptionalInt(item, out var itemEnd, out var itemEndErr, "end_line", "endLine"))
                         return new PureToolResult(callId, false, $"{itemPrefix}{itemEndErr}");
                     if (!ToolJsonArgs.TryGetOptionalInt(item, out var itemOffset, out var itemOffsetErr, "offset"))
                         return new PureToolResult(callId, false, $"{itemPrefix}{itemOffsetErr}");
@@ -210,7 +210,7 @@ public sealed partial class ProductionToolDispatcher
             return null;
         }
 
-        if (!ToolJsonArgs.TryGetOptionalString(root, out var rawPath, out var pathErr, trim: true, "path", "file_path"))
+        if (!ToolJsonArgs.TryGetOptionalString(root, out var rawPath, out var pathErr, trim: true, "path", "file_path", "filePath"))
             return new PureToolResult(callId, false, pathErr!);
         if (hasEmptyBatch && string.IsNullOrEmpty(rawPath))
             return new PureToolResult(callId, false, $"{batchPropName} 必须是非空数组。");
@@ -234,7 +234,7 @@ public sealed partial class ProductionToolDispatcher
     }
 
     private static int BatchPerItemReadCharLimit(int count) =>
-        count <= 1 ? FullReadCharLimit : Math.Clamp(BatchReadTotalCharLimit / count, 4 * 1024, FullReadCharLimit);
+        count <= 1 ? FullReadCharLimit : Math.Min(FullReadCharLimit, Math.Max(BatchReadTotalCharLimit / count, 32 * 1024));
 
     private static PureToolResult FormatBatchReadResult(
         string callId, IReadOnlyList<ReadFileSpec> specs, IReadOnlyList<PureToolResult> results)
@@ -246,6 +246,40 @@ public sealed partial class ProductionToolDispatcher
         var summary = failed == 0
             ? $"[批量读取 {specs.Count} 个文件（全部成功）]"
             : $"[批量读取 {specs.Count} 个文件（成功 {succeeded}，失败 {failed}）]";
+
+        // 水位重分配预算：小文件把未用完的份额让给大文件，避免 15 个小文件 + 1 个 20KB 核心文件被均分截断。
+        var headers = new string[specs.Count];
+        var bodies = new string[specs.Count];
+        var overhead = summary.Length;
+        for (var i = 0; i < specs.Count; i++)
+        {
+            headers[i] = results[i].Success ? $"\n\n=== {specs[i].RawPath} ===\n" : $"\n\n=== {specs[i].RawPath} [失败] ===\n";
+            bodies[i] = results[i].Content ?? string.Empty;
+            overhead += headers[i].Length;
+        }
+
+        var bodyBudget = Math.Max(0, BatchReadTotalCharLimit - overhead);
+        var caps = new int[specs.Count];
+        var order = Enumerable.Range(0, specs.Count).OrderBy(i => bodies[i].Length).ToArray();
+        var remBudget = bodyBudget;
+        for (var k = 0; k < order.Length; k++)
+        {
+            var idx = order[k];
+            var remCount = order.Length - k;
+            var fair = remBudget / remCount;
+            if (bodies[idx].Length <= fair)
+            {
+                caps[idx] = bodies[idx].Length;
+                remBudget -= bodies[idx].Length;
+            }
+            else
+            {
+                var extra = remBudget - fair * remCount;
+                for (var j = k; j < order.Length; j++)
+                    caps[order[j]] = fair + (j - k < extra ? 1 : 0);
+                break;
+            }
+        }
 
         var sb = new StringBuilder(summary);
         List<PureImageAttachment>? images = null;
@@ -261,22 +295,24 @@ public sealed partial class ProductionToolDispatcher
                 images.AddRange(itemImages);
             }
 
-            var header = res.Success ? $"\n\n=== {spec.RawPath} ===\n" : $"\n\n=== {spec.RawPath} [失败] ===\n";
-            var remaining = BatchReadTotalCharLimit - sb.Length - header.Length;
-            if (remaining <= 128)
+            var header = headers[i];
+            var hardRemaining = BatchReadTotalCharLimit - sb.Length - header.Length;
+            if (hardRemaining <= 128)
             {
                 omitted = specs.Count - i;
                 break;
             }
             sb.Append(header);
-            var body = res.Content ?? string.Empty;
-            if (body.Length <= remaining)
+            var body = bodies[i];
+            var allowed = Math.Min(hardRemaining, Math.Max(128, caps[i]));
+            if (body.Length <= allowed)
             {
                 sb.Append(body);
             }
             else
             {
-                sb.Append(body.AsSpan(0, remaining));
+                var cut = SafeSliceLength(body, allowed);
+                sb.Append(body.AsSpan(0, cut));
                 sb.Append($"\n[该项在批量总预算内截断；单独查看请用 read_file(\"{spec.RawPath}\")]");
             }
         }
@@ -344,10 +380,9 @@ public sealed partial class ProductionToolDispatcher
         int? explicitLimit = spec.Limit is > 0 ? spec.Limit : null;
 
         var hasLineParams = startLine.HasValue || endLine.HasValue || explicitOffset.HasValue || explicitLimit.HasValue;
-        var hasExplicitWindow = startLine.HasValue || endLine.HasValue || explicitLimit.HasValue || explicitOffset is > 1;
-        // 兼容 path:A-B 与 offset/limit 并传（部分模型会同时填默认 offset=1 或重复选区）。
-        if (selector is not null && hasExplicitWindow &&
-            (startLine.HasValue || endLine.HasValue || explicitLimit.HasValue || !TryUseSelectorOverOffset(selector, explicitOffset)))
+        var hasExplicitRange = startLine.HasValue || endLine.HasValue || explicitOffset is > 1;
+        // 兼容 path:A-B 与默认 offset=1/limit 并传：仅当显式指定了 start_line/end_line/offset>1 时才覆盖 path 选区。
+        if (selector is not null && hasExplicitRange)
         {
             if (startLine is null && explicitOffset is { } off)
                 startLine = off;
@@ -481,9 +516,6 @@ public sealed partial class ProductionToolDispatcher
         return AppendOptionalReadNote(pagedResult, ignoredPagesNote);
     }
 
-    private static bool TryUseSelectorOverOffset(string selector, int? offset) =>
-        offset is null or <= 1 && !string.IsNullOrEmpty(selector);
-
     private static PureToolResult AppendOptionalReadNote(PureToolResult result, string? note) =>
         result.Success && !string.IsNullOrEmpty(note)
             ? result with { Content = result.Content + note }
@@ -612,7 +644,8 @@ public sealed partial class ProductionToolDispatcher
                 var stream = new FileStream(target, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 64 * 1024);
                 if (detected.Preamble.Length > 0)
                     stream.Seek(detected.Preamble.Length, SeekOrigin.Begin);
-                return (new StreamReader(stream, detected, detectEncodingFromByteOrderMarks: false), note, null);
+                // 超 16 MiB 大文件仅采样前 256 KiB：转为宽松解码器避免后段单个脏字节触发未捕获 DecoderFallbackException。
+                return (new StreamReader(stream, TextFileEncoding.ToLaxDecoder(detected), detectEncodingFromByteOrderMarks: false), note, null);
             }
         }
 

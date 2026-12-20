@@ -86,5 +86,38 @@ internal static class TeamToolsTests
             "PlanSafeFor distinguishes read-only queries from mutating team/msg/board calls");
         checks.Equal("q1", Parse("team", """{"action":"reply","inReplyTo":"q1","body":"ok"}""").InReplyTo, "team allows root reply");
         checks.Equal("child", Parse("team", """{"action":"publish","memberId":"child"}""").MemberId, "team allows publish");
+
+        // Strict-schema placeholder normalization: empty optional strings / empty arrays / timeoutSeconds=0 are treated as omitted.
+        var sendWithPlaceholders = Parse("msg", """{"action":"send","memberId":"child","body":"hi","inReplyTo":"","teamId":"","refs":[]}""");
+        checks.Check(sendWithPlaceholders is { Action: "send", MemberId: "child", Body: "hi", InReplyTo: null, TeamId: null, Refs: null },
+            "msg(send) ignores strict-schema empty placeholders for omitted fields");
+        checks.Equal("real-id", Parse("msg", """{"action":"send","memberId":"child","body":"hi","inReplyTo":"real-id"}""").InReplyTo,
+            "msg(send) preserves non-empty inReplyTo for runtime rejection");
+        var postWithEmptyArrays = Parse("board", """{"action":"post","title":"t","body":"b","tags":[],"refs":[],"supersedes":[],"id":""}""");
+        checks.Check(postWithEmptyArrays is { Action: "post", Title: "t", Body: "b", Tags: null, Refs: null, Supersedes: null, Id: null },
+            "board(post) normalizes empty arrays and empty id placeholder");
+        var listWithPlaceholders = Parse("team", """{"action":"list","teamId":"","memberId":"","tasks":[],"timeoutSeconds":0}""");
+        checks.Check(listWithPlaceholders is { Action: "list", TeamId: null, MemberId: null, Tasks: null, TimeoutSeconds: null },
+            "team(list) normalizes empty placeholders including timeoutSeconds=0");
+        var summonEmptyMember = Parse("team", """{"action":"summon","memberId":"","goal":"g","tasks":[{"prompt":"p"}]}""");
+        checks.Check(summonEmptyMember is { Action: "summon", MemberId: null }, "team(summon) tolerates empty memberId placeholder");
+
+        // Snake-case aliases map onto canonical fields while preserving closed-schema and duplicate-key checks.
+        var snakeAsk = Parse("msg", """{"action":"ask","member_id":"parent","body":"help","team_id":"t1"}""");
+        checks.Check(snakeAsk is { Action: "ask", MemberId: "parent", Body: "help", TeamId: "t1" },
+            "msg(ask) accepts snake_case aliases");
+        var snakeWait = Parse("team", """{"action":"wait","member_id":"child","timeout_seconds":30,"team_id":"t1"}""");
+        checks.Check(snakeWait is { Action: "wait", MemberId: "child", TimeoutSeconds: 30, TeamId: "t1" },
+            "team(wait) accepts member_id, timeout_seconds and team_id aliases");
+        var snakeReply = Parse("msg", """{"action":"reply","in_reply_to":"q9","body":"done"}""");
+        checks.Check(snakeReply is { Action: "reply", InReplyTo: "q9", Body: "done" },
+            "msg(reply) accepts in_reply_to alias");
+        var snakeConnect = Parse("team", """{"action":"connect","member_id":"a","other_id":"b"}""");
+        checks.Check(snakeConnect is { Action: "connect", MemberId: "a", OtherId: "b" },
+            "team(connect) accepts member_id and other_id aliases");
+        checks.Throws<JsonException>(() => Parse("msg", """{"action":"ask","memberId":"a","member_id":"b","body":"x"}"""),
+            "reject duplicate canonical and snake_case alias");
+        checks.Throws<ArgumentException>(() => Parse("team", """{"action":"summon","member_id":"other"}"""),
+            "snake_case alias still enforces disallowed field guard");
     }
 }

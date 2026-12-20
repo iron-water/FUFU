@@ -489,10 +489,11 @@ public sealed partial class ProductionToolDispatcher
         var hasFilesProp = root.TryGetProperty("files", out var filesElem) && filesElem.ValueKind != JsonValueKind.Null;
         var hasEmptyFilesArray = hasFilesProp && filesElem.ValueKind == JsonValueKind.Array && filesElem.GetArrayLength() == 0;
         var hasFiles = hasFilesProp && !hasEmptyFilesArray;
-        var hasPath = ToolJsonArgs.HasAnyMeaningfulString(root, "path", "file_path");
+        var hasPath = ToolJsonArgs.HasAnyMeaningfulString(root, "path", "file_path", "filePath");
         var hasMeaningfulContent = ToolJsonArgs.HasMeaningfulString(root, "content");
 
-        if (hasFiles && (hasPath || hasMeaningfulContent))
+        if (hasFiles && (hasPath || hasMeaningfulContent) &&
+            !IsWriteTopLevelEchoOfFirstFile(root, filesElem, hasPath, hasMeaningfulContent))
             return new PureToolResult(call.Id, false, "path/content 与 files 不能同时提供，请二选一。");
 
         if (hasFiles)
@@ -504,7 +505,7 @@ public sealed partial class ProductionToolDispatcher
             {
                 if (item.ValueKind != JsonValueKind.Object)
                     return new PureToolResult(call.Id, false, $"files[{idx}] 必须是对象。");
-                if (!ToolJsonArgs.TryGetOptionalString(item, out var fp, out var fpErr, trim: true, "path", "file_path"))
+                if (!ToolJsonArgs.TryGetOptionalString(item, out var fp, out var fpErr, trim: true, "path", "file_path", "filePath"))
                     return new PureToolResult(call.Id, false, $"files[{idx}] {fpErr}");
                 if (string.IsNullOrEmpty(fp))
                     return new PureToolResult(call.Id, false, $"files[{idx}] 缺少必需参数 'path'。");
@@ -521,7 +522,7 @@ public sealed partial class ProductionToolDispatcher
         else
         {
             var hasContentProp = root.TryGetProperty("content", out var contentElem) && contentElem.ValueKind != JsonValueKind.Null;
-            if (!ToolJsonArgs.TryGetOptionalString(root, out var relPath, out var pathErr, trim: true, "path", "file_path"))
+            if (!ToolJsonArgs.TryGetOptionalString(root, out var relPath, out var pathErr, trim: true, "path", "file_path", "filePath"))
                 return new PureToolResult(call.Id, false, pathErr!);
             if (hasEmptyFilesArray && relPath is null && !hasContentProp)
                 return new PureToolResult(call.Id, false, "files 必须是非空数组。");
@@ -538,17 +539,49 @@ public sealed partial class ProductionToolDispatcher
         return null;
     }
 
+    private static bool IsWriteTopLevelEchoOfFirstFile(JsonElement root, JsonElement filesElem, bool hasPath, bool hasContent)
+    {
+        if (filesElem.ValueKind != JsonValueKind.Array || filesElem.GetArrayLength() == 0) return false;
+        var first = filesElem[0];
+        if (first.ValueKind != JsonValueKind.Object) return false;
+        if (hasPath)
+        {
+            var topPath = ToolJsonArgs.ReadOptionalString(root, "path", "file_path", "filePath")?.Trim();
+            var firstPath = ToolJsonArgs.ReadOptionalString(first, "path", "file_path", "filePath")?.Trim();
+            if (!string.Equals(topPath, firstPath, StringComparison.Ordinal)) return false;
+        }
+        if (hasContent)
+        {
+            if (!root.TryGetProperty("content", out var tc) || tc.ValueKind != JsonValueKind.String) return false;
+            if (!first.TryGetProperty("content", out var fc) || fc.ValueKind != JsonValueKind.String) return false;
+            if (!string.Equals(tc.GetString(), fc.GetString(), StringComparison.Ordinal)) return false;
+        }
+        return true;
+    }
+
+    private sealed record PreparedWritePlan(
+        WriteSpec Spec,
+        ExistingFileInspect Inspect,
+        string PreparedContent,
+        string? AppliedEol,
+        byte[]? EncodedBytes,
+        Encoding ActualEncoding,
+        bool UpgradedToUtf8,
+        bool RewriteFullUtf8OnAppend);
+
     private async Task<PureToolResult> ExecuteWriteFileAsync(PureToolCall call, CancellationToken ct)
     {
         var specs = new List<WriteSpec>();
         if (ParseWriteRequests(call, specs) is { } error) return error;
         using var lease = await AcquirePathsAsync(specs.Select(s => s.Target), ct).ConfigureAwait(false);
 
-        // 先对全部目标做类型与权限预检，避免批写半途失败留下半成品。
+        // 先对全部目标做类型、父目录冲突与权限预检，避免批写半途失败留下半成品。
         foreach (var spec in specs)
         {
             if (CheckTargetWritableKind(spec.WriteTarget, spec.RelPath, "写入") is { } kindError)
                 return new PureToolResult(call.Id, false, kindError);
+            if (CheckParentDirectoryConflict(spec.WriteTarget, spec.RelPath) is { } parentErr)
+                return new PureToolResult(call.Id, false, parentErr);
             if (SecurityEvaluator?.FileAction(spec.Target, "write") == Security.SecurityAction.Deny ||
                 (!string.Equals(spec.WriteTarget, spec.Target, PathComparison) &&
                  SecurityEvaluator?.FileAction(spec.WriteTarget, "write") == Security.SecurityAction.Deny))
@@ -561,18 +594,49 @@ public sealed partial class ProductionToolDispatcher
             specs.Select(s => s.WriteTarget).Distinct(PathComparer).Count() == specs.Count;
         if (allDistinctTargets)
         {
+            // 先全量预检与内存编码（并发），任一文件检测/编码失败整体取消落盘。
+            var plans = new PreparedWritePlan?[specs.Count];
+            var prepErrors = new string?[specs.Count];
+            using (var prepGate = new SemaphoreSlim(Math.Min(specs.Count, BatchReadMaxConcurrency)))
+            {
+                var prepTasks = new Task[specs.Count];
+                for (var i = 0; i < specs.Count; i++)
+                {
+                    var idx = i;
+                    var spec = specs[idx];
+                    prepTasks[idx] = Task.Run(async () =>
+                    {
+                        await prepGate.WaitAsync(ct).ConfigureAwait(false);
+                        try
+                        {
+                            var (plan, prepErr) = await PrepareSingleWritePlanAsync(spec, ct).ConfigureAwait(false);
+                            plans[idx] = plan;
+                            prepErrors[idx] = prepErr;
+                        }
+                        finally
+                        {
+                            prepGate.Release();
+                        }
+                    }, ct);
+                }
+                await Task.WhenAll(prepTasks).ConfigureAwait(false);
+            }
+            var firstPrepErr = prepErrors.FirstOrDefault(e => e is not null);
+            if (firstPrepErr is not null)
+                return new PureToolResult(call.Id, false, firstPrepErr);
+
             using var gate = new SemaphoreSlim(Math.Min(specs.Count, BatchReadMaxConcurrency));
             var tasks = new Task[specs.Count];
             for (var i = 0; i < specs.Count; i++)
             {
                 var idx = i;
-                var spec = specs[idx];
+                var plan = plans[idx]!;
                 tasks[idx] = Task.Run(async () =>
                 {
                     await gate.WaitAsync(ct).ConfigureAwait(false);
                     try
                     {
-                        reports[idx] = await ExecuteSingleWriteSpecAsync(spec, perFileDiffBudget, ct).ConfigureAwait(false);
+                        reports[idx] = await CommitPreparedWritePlanAsync(plan, perFileDiffBudget, ct).ConfigureAwait(false);
                     }
                     finally
                     {
@@ -585,7 +649,12 @@ public sealed partial class ProductionToolDispatcher
         else
         {
             for (var i = 0; i < specs.Count; i++)
-                reports[i] = await ExecuteSingleWriteSpecAsync(specs[i], perFileDiffBudget, ct).ConfigureAwait(false);
+            {
+                var (plan, prepErr) = await PrepareSingleWritePlanAsync(specs[i], ct).ConfigureAwait(false);
+                if (prepErr is not null)
+                    return new PureToolResult(call.Id, false, prepErr);
+                reports[i] = await CommitPreparedWritePlanAsync(plan!, perFileDiffBudget, ct).ConfigureAwait(false);
+            }
         }
 
         if (specs.Count == 1)
@@ -594,12 +663,32 @@ public sealed partial class ProductionToolDispatcher
         return new PureToolResult(call.Id, true, $"已成功写入 {specs.Count} 个文件：\n" + string.Join("\n\n", reports));
     }
 
-    private async Task<string> ExecuteSingleWriteSpecAsync(WriteSpec spec, int diffBudgetChars, CancellationToken ct)
+    private static string? CheckParentDirectoryConflict(string writeTarget, string displayPath)
     {
-        var inspect = await InspectExistingForWriteAsync(spec.WriteTarget, ct).ConfigureAwait(false);
-        var writeDir = Path.GetDirectoryName(spec.WriteTarget);
-        if (!string.IsNullOrEmpty(writeDir) && !Directory.Exists(writeDir))
-            Directory.CreateDirectory(writeDir);
+        var dir = Path.GetDirectoryName(writeTarget);
+        while (!string.IsNullOrEmpty(dir))
+        {
+            if (File.Exists(dir))
+                return $"无法创建父目录：'{displayPath}' 的上级路径 '{dir}' 已被普通文件占用。";
+            if (Directory.Exists(dir)) break;
+            var parent = Path.GetDirectoryName(dir);
+            if (string.Equals(parent, dir, PathComparison)) break;
+            dir = parent;
+        }
+        return null;
+    }
+
+    private static async Task<(PreparedWritePlan? Plan, string? Error)> PrepareSingleWritePlanAsync(WriteSpec spec, CancellationToken ct)
+    {
+        ExistingFileInspect inspect;
+        try
+        {
+            inspect = await InspectExistingForWriteAsync(spec.WriteTarget, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return (null, $"无法读取已有文件 '{spec.RelPath}'：{ex.Message}");
+        }
 
         var appliedEol = inspect.Existed ? inspect.LineEnding : null;
         var preparedContent = ApplyLineEndingConvention(spec.Content, appliedEol);
@@ -613,23 +702,47 @@ public sealed partial class ProductionToolDispatcher
             var (bytes, actualEncoding, upgradedToUtf8) = TextFileEncoding.EncodeWithPreamble(preparedContent, inspect.Encoding, includePreamble);
             if (!includePreamble && upgradedToUtf8)
             {
-                // 若原非 UTF-8 文件内容已在内存可解码且新增内容超出窄编码，安全转码整文件为无 BOM UTF-8，避免混合编码损坏。
-                if (inspect.FullText is not null)
+                if (inspect.FullText is null)
                 {
-                    var combined = inspect.FullText + preparedContent;
-                    var commit = await WriteTextAtomicWithTargetAsync(spec.Target, combined, Utf8NoBom, inspect.Existed, ct).ConfigureAwait(false);
-                    var addedLines = CountTextLines(preparedContent);
-                    var conv = FormatConventionsNote(inspect, Utf8NoBom, upgradedToUtf8: true, preparedContent.Contains('\n') ? appliedEol : null);
-                    return $"已成功追加文件 '{spec.RelPath}'（原 {inspect.PreviousLines} 行，+{addedLines} 行，整文件共 {commit.BytesWritten} 字节{conv}）。";
+                    return (null,
+                        $"原文件 '{spec.RelPath}' 为 {DescribeEncodingName(inspect.Encoding)} 且超过 16 MiB，追加内容包含不兼容字符；为避免混合编码损坏文件已拒绝直接追加，请先转码为 UTF-8 或使用 run_command 处理。");
                 }
+                return (new PreparedWritePlan(spec, inspect, preparedContent, appliedEol, null, Utf8NoBom, true, RewriteFullUtf8OnAppend: true), null);
+            }
+            return (new PreparedWritePlan(spec, inspect, preparedContent, appliedEol, bytes, actualEncoding, false, RewriteFullUtf8OnAppend: false), null);
+        }
+
+        return (new PreparedWritePlan(spec, inspect, preparedContent, appliedEol, null, inspect.Encoding, false, RewriteFullUtf8OnAppend: false), null);
+    }
+
+    private async Task<string> CommitPreparedWritePlanAsync(PreparedWritePlan plan, int diffBudgetChars, CancellationToken ct)
+    {
+        var spec = plan.Spec;
+        var inspect = plan.Inspect;
+        var appliedEol = plan.AppliedEol;
+        var preparedContent = plan.PreparedContent;
+
+        var writeDir = Path.GetDirectoryName(spec.WriteTarget);
+        if (!string.IsNullOrEmpty(writeDir) && !Directory.Exists(writeDir))
+            Directory.CreateDirectory(writeDir);
+
+        if (spec.Append)
+        {
+            if (plan.RewriteFullUtf8OnAppend)
+            {
+                var combined = inspect.FullText! + preparedContent;
+                var commit = await WriteTextAtomicWithTargetAsync(spec.Target, combined, Utf8NoBom, inspect.Existed, ct).ConfigureAwait(false);
+                var addedLines = CountTextLines(preparedContent);
+                var conv = FormatConventionsNote(inspect, Utf8NoBom, upgradedToUtf8: true, preparedContent.Contains('\n') ? appliedEol : null);
+                return $"已成功追加文件 '{spec.RelPath}'（原 {inspect.PreviousLines} 行，+{addedLines} 行，整文件共 {commit.BytesWritten} 字节{conv}）。";
             }
 
-            await AppendBytesAsync(spec.Target, spec.WriteTarget, bytes, ct).ConfigureAwait(false);
+            await AppendBytesAsync(spec.Target, spec.WriteTarget, plan.EncodedBytes!, ct).ConfigureAwait(false);
             var deltaLines = CountTextLines(preparedContent);
             var eolNote = preparedContent.Contains('\n') ? appliedEol : null;
-            var convAppend = FormatConventionsNote(inspect, actualEncoding, upgradedToUtf8: false, eolNote);
+            var convAppend = FormatConventionsNote(inspect, plan.ActualEncoding, upgradedToUtf8: false, eolNote);
             var action = !inspect.Existed || inspect.LengthBytes == 0 ? "新建/写入" : "追加";
-            return $"已成功{action}文件 '{spec.RelPath}'（{(inspect.Existed ? $"原 {inspect.PreviousLines?.ToString() ?? "未知"} 行，" : "")}+{deltaLines} 行，本次写入 {bytes.Length} 字节{convAppend}）。";
+            return $"已成功{action}文件 '{spec.RelPath}'（{(inspect.Existed ? $"原 {inspect.PreviousLines?.ToString() ?? "未知"} 行，" : "")}+{deltaLines} 行，本次写入 {plan.EncodedBytes!.Length} 字节{convAppend}）。";
         }
 
         var outcome = await WriteTextAtomicWithTargetAsync(

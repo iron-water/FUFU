@@ -107,7 +107,7 @@ public sealed partial class ProductionToolDispatcher
         using var doc = JsonDocument.Parse(call.ArgumentsJson);
         if (doc.RootElement.ValueKind != JsonValueKind.Object)
             return new PureToolResult(call.Id, false, "工具参数必须是 JSON 对象。");
-        if (!doc.RootElement.TryGetProperty("command", out var cmdElem) ||
+        if (!TryFindFirstNonNullProperty(doc.RootElement, ["command", "Command", "cmd"], out var cmdElem) ||
             cmdElem.ValueKind != JsonValueKind.String ||
             cmdElem.GetString() is not { } cmd ||
             string.IsNullOrWhiteSpace(cmd))
@@ -383,8 +383,25 @@ public sealed partial class ProductionToolDispatcher
     internal static string BuildTimedOutCommandOutput(CapturedOutput stdout, CapturedOutput stderr) =>
         BuildCommandOutputCore(-1, stdout, stderr, timedOut: true);
 
+    private static CapturedOutput StripCapturedAnsi(CapturedOutput raw)
+    {
+        var cleanHead = StripAnsi(raw.Head);
+        var cleanTail = StripAnsi(raw.Tail);
+        if (ReferenceEquals(cleanHead, raw.Head) && ReferenceEquals(cleanTail, raw.Tail))
+            return raw;
+        var removed = (raw.Head.Length - cleanHead.Length) + (raw.Tail.Length - cleanTail.Length);
+        var total = raw.Dropped
+            ? Math.Max((long)cleanHead.Length + cleanTail.Length + 1, raw.TotalChars - removed)
+            : (long)cleanHead.Length + cleanTail.Length;
+        return new CapturedOutput(cleanHead, cleanTail, raw.Dropped, total);
+    }
+
     private static string BuildCommandOutputCore(int exitCode, CapturedOutput stdout, CapturedOutput stderr, bool timedOut)
     {
+        // 先剥离 ANSI 转义序列再分配 40KB 输出预算与裁剪，避免彩色日志的转义码吞掉有效字符额度。
+        stdout = StripCapturedAnsi(stdout);
+        stderr = StripCapturedAnsi(stderr);
+
         // 动态共享 40KB 输出池：另一条流为空或很短时，把富余预算让给真正有输出的流（如 stderr 编译报错）。
         var stdOutNeed = (int)Math.Min(stdout.TotalChars, CommandOutputTotalChars);
         var stdErrNeed = (int)Math.Min(stderr.TotalChars, CommandOutputTotalChars);
@@ -411,8 +428,8 @@ public sealed partial class ProductionToolDispatcher
             errBudget = CommandStderrBaseChars;
         }
 
-        var outText = StripAnsi(FormatCapturedOutput(stdout, outBudget));
-        var errText = StripAnsi(FormatCapturedOutput(stderr, errBudget));
+        var outText = FormatCapturedOutput(stdout, outBudget);
+        var errText = FormatCapturedOutput(stderr, errBudget);
         var code = timedOut
             ? "aborted"
             : exitCode < 0

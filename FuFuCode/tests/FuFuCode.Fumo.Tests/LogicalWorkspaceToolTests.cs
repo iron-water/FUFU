@@ -54,14 +54,18 @@ internal static class LogicalWorkspaceToolTests
                 if (expectLogical) checks.Check(!Path.Exists(tools.WorkspaceRoot), name + " kept the fork logical");
                 return result;
             }
-            var read = await Call(a, "read_file", new { path = "seed.txt:2-2" });
-            checks.Check(read.Content.Contains("second") && !read.Content.Contains("first"), "logical selected lines");
-            checks.Check((await Call(a, "list_dir", new { path = "." })).Content.Contains("nested"), "logical directory");
+            var read = await Call(a, "read_file", new { path = "seed.txt:2-2", limit = 200 });
+            checks.Check(read.Content.Contains("second") && !read.Content.Contains("first"), "logical selected lines preserved with default limit");
+            checks.Check((await Call(a, "list_dir", new { filePath = "." })).Content.Contains("nested"), "logical directory with filePath alias");
             var glob = await Call(a, "glob_files", new { pattern = "**/*.txt" });
             var grep = await Call(a, "grep_search", new { pattern = "first", glob = "**/*.txt", literal = true });
             foreach (var output in new[] { glob.Content, grep.Content })
                 checks.Check(output.Contains("seed.txt") && output.Contains("nested/b.txt") && !output.Contains("ignore.txt") &&
                     !output.Contains("local.txt"), "root and nested ignore rules: " + output);
+            var logicalBasenameGlob = await Call(a, "glob_files", new { pattern = "b.txt" });
+            checks.Check(logicalBasenameGlob.Content.Contains("nested/b.txt"), "logical glob_files slash-less basename finds nested file");
+            var logicalAnchoredGrep = await Call(a, "grep_search", new { path = "nested/b.txt", pattern = "second", glob = "nested/*.txt" });
+            checks.Check(logicalAnchoredGrep.Content.Contains("second"), "logical single-file grep_search matches workspace-anchored glob");
             a.Mode = PermissionMode.Plan;
             await Call(a, "write_file", new { path = "seed.txt", content = "not allowed" }, false);
             a.Mode = PermissionMode.Default;

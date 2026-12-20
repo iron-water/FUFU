@@ -219,17 +219,54 @@ public sealed class McpGatewayDispatcher(IPureToolDispatcher inner, McpManager m
                     var scanErrors = new List<string>();
                     var totalScanned = 0;
                     var totalMatched = 0;
-                    foreach (var name in enabledServers)
+
+                    // 并发扫描全部已启用服务器，并为单台服务器设独立 15s 发现超时，避免单个卡死 stdio 服务器拖垮全量发现。
+                    var perServerResults = new (IReadOnlyList<McpToolInfo>? Tools, string? Error)[enabledServers.Length];
+                    using (var gate = new SemaphoreSlim(Math.Min(enabledServers.Length, 4)))
                     {
-                        IReadOnlyList<McpToolInfo> tools;
-                        try
+                        var tasks = new Task[enabledServers.Length];
+                        for (var i = 0; i < enabledServers.Length; i++)
                         {
-                            tools = await manager.ListToolsAsync(name, cancellationToken).ConfigureAwait(false);
+                            var idx = i;
+                            var serverName = enabledServers[idx];
+                            tasks[idx] = Task.Run(async () =>
+                            {
+                                await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                                try
+                                {
+                                    using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                                    probeCts.CancelAfter(TimeSpan.FromSeconds(15));
+                                    var tools = await manager.ListToolsAsync(serverName, probeCts.Token).ConfigureAwait(false);
+                                    perServerResults[idx] = (tools, null);
+                                }
+                                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                                {
+                                    throw;
+                                }
+                                catch (OperationCanceledException)
+                                {
+                                    perServerResults[idx] = (null, $"{serverName}：列举工具超时（15s）");
+                                }
+                                catch (Exception ex)
+                                {
+                                    perServerResults[idx] = (null, $"{serverName}：{ex.Message}");
+                                }
+                                finally
+                                {
+                                    gate.Release();
+                                }
+                            }, cancellationToken);
                         }
-                        catch (OperationCanceledException) { throw; }
-                        catch (Exception ex)
+                        await Task.WhenAll(tasks).ConfigureAwait(false);
+                    }
+
+                    for (var i = 0; i < enabledServers.Length; i++)
+                    {
+                        var name = enabledServers[i];
+                        var (tools, err) = perServerResults[i];
+                        if (err is not null || tools is null)
                         {
-                            scanErrors.Add($"{name}：{ex.Message}");
+                            scanErrors.Add(err ?? $"{name}：未知错误");
                             continue;
                         }
 
@@ -307,16 +344,18 @@ public sealed class McpGatewayDispatcher(IPureToolDispatcher inner, McpManager m
                 }
                 case "upsert_server":
                 {
-                    var server = ToolJsonArgs.ReadOptionalString(root, "server", "name")?.Trim();
-                    if (!McpConfigLoader.IsValidServerName(server))
-                        return new PureToolResult(call.Id, false,
-                            "upsert_server 需要合法参数 'server'（^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$ 且不含 '..'）。");
                     if (!TryReadScope(root, out var scope, out var scopeError))
                         return new PureToolResult(call.Id, false, scopeError!);
                     if (!ToolJsonArgs.TryGetJsonObjectJson(root, "config", out var configJson, out var configErr) || configJson is null)
                         return new PureToolResult(call.Id, false, configErr ?? "upsert_server 需要对象参数 'config'。");
                     using var configDoc = JsonDocument.Parse(configJson);
                     var configElem = configDoc.RootElement;
+                    // 兼容常见 mcp.json 写法：顶层省略 server 时从 config.name / config.server 回退提取。
+                    var server = ToolJsonArgs.ReadOptionalString(root, "server", "name")?.Trim()
+                        ?? ToolJsonArgs.ReadOptionalString(configElem, "name", "server")?.Trim();
+                    if (!McpConfigLoader.IsValidServerName(server))
+                        return new PureToolResult(call.Id, false,
+                            "upsert_server 需要合法参数 'server'（^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$ 且不含 '..'）。");
                     if (scope != "session")
                         Authority?.Demand(scope == "project" ? ModelGrant.SaveProject : ModelGrant.SaveGlobal);
                     var parsed = McpConfigLoader.ParseServerElement(server!, configElem);

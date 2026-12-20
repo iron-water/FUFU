@@ -181,9 +181,8 @@ public sealed partial class ProductionToolDispatcher
         int? explicitLimit = spec.Limit is > 0 ? spec.Limit : null;
 
         var hasLineParams = startLine.HasValue || endLine.HasValue || explicitOffset.HasValue || explicitLimit.HasValue;
-        var hasExplicitWindow = startLine.HasValue || endLine.HasValue || explicitLimit.HasValue || explicitOffset is > 1;
-        if (selector is not null && hasExplicitWindow &&
-            (startLine.HasValue || endLine.HasValue || explicitLimit.HasValue || !TryUseSelectorOverOffset(selector, explicitOffset)))
+        var hasExplicitRange = startLine.HasValue || endLine.HasValue || explicitOffset is > 1;
+        if (selector is not null && hasExplicitRange)
         {
             if (startLine is null && explicitOffset is { } off)
                 startLine = off;
@@ -652,7 +651,7 @@ public sealed partial class ProductionToolDispatcher
             if (parsedPatterns is { Count: > 0 })
                 patterns = parsedPatterns;
 
-            if (!ToolJsonArgs.TryGetOptionalString(root, out var parsedPath, out var pathErr, trim: true, "path", "file_path"))
+            if (!ToolJsonArgs.TryGetOptionalString(root, out var parsedPath, out var pathErr, trim: true, "path", "file_path", "filePath"))
                 return new PureToolResult(call.Id, false, pathErr!);
             if (parsedPath is not null)
                 relPath = parsedPath;
@@ -698,31 +697,8 @@ public sealed partial class ProductionToolDispatcher
             return new PureToolResult(call.Id, false, $"目录不存在：'{relPath}'（该路径是文件而非目录）。");
         }
 
-        CandidateFilter filter;
-        if (patterns.Count == 1)
-        {
-            var p = patterns[0];
-            var globMatcher = BuildWildcardMatcher(p);
-            if (ReferenceEquals(globMatcher, NeverMatch))
-                return new PureToolResult(call.Id, false, $"无效的通配符模式：'{p}'。");
-            filter = globMatcher is null
-                ? CandidateFilter.All
-                : new WildcardCandidateFilter(globMatcher, GlobPrefix.Literal(p));
-        }
-        else
-        {
-            var filters = new List<CandidateFilter>(patterns.Count);
-            var matchAll = false;
-            foreach (var p in patterns)
-            {
-                var globMatcher = BuildWildcardMatcher(p);
-                if (ReferenceEquals(globMatcher, NeverMatch))
-                    return new PureToolResult(call.Id, false, $"无效的通配符模式：'{p}'。");
-                if (globMatcher is null) { matchAll = true; break; }
-                filters.Add(new WildcardCandidateFilter(globMatcher, GlobPrefix.Literal(p)));
-            }
-            filter = matchAll ? CandidateFilter.All : new AnyCandidateFilter(filters.ToArray());
-        }
+        if (!TryBuildGlobCandidateFilter(patterns, out var filter, out var filterErr))
+            return new PureToolResult(call.Id, false, filterErr!);
 
         var scope = CreateLogicalSearchScope(logical, dirEntry?.RelativePath ?? string.Empty, includeIgnored);
         if (scope is null) return null;
@@ -740,7 +716,8 @@ public sealed partial class ProductionToolDispatcher
             if (matched.Count == maxResults) { truncated = true; break; }
             matched.Add(candidate.Display);
         }
-        matched.Sort(StringComparer.Ordinal);
+        if (offset == 0 && !truncated)
+            matched.Sort(StringComparer.Ordinal);
 
         if (matched.Count == 0)
         {
@@ -794,7 +771,9 @@ public sealed partial class ProductionToolDispatcher
         if (singleFile)
         {
             var display = LogicalDisplay(relative);
-            if (filter.Accept(display)) candidates.Add(new(targetEntry!, display, scope.RelativeToRoot(targetEntry!.RelativePath)));
+            var relToParent = scope.RelativeToRoot(targetEntry!.RelativePath);
+            if (filter.Accept(display) || (!string.Equals(relToParent, display, StringComparison.Ordinal) && filter.Accept(relToParent)))
+                candidates.Add(new(targetEntry!, display, relToParent));
         }
         else
         {

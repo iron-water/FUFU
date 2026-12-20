@@ -302,6 +302,8 @@ public static class NativeSessionFactory
                         Trust = TrustTier.External,
                         Source = ToolSource.Extension,
                         Origin = c.Descriptor.Origin ?? "extension",
+                        IsReadOnlyCall = null,
+                        TracksOwnCheckpoints = false,
                         CustomClaim = null,
                         CustomClaims = null,
                     }

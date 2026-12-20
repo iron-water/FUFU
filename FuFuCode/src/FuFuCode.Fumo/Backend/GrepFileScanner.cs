@@ -182,6 +182,19 @@ internal static class GrepFileScanner
         }
         catch (IOException) { return GrepFileResult.Skip(); }
         catch (UnauthorizedAccessException) { return GrepFileResult.Skip(); }
+        catch (DecoderFallbackException)
+        {
+            try
+            {
+                var lax = ScanCore(path, matcher, options, startAfter, stop, ct, strict: false, fallbackEncoding: GrepMatcher.LaxUtf8);
+                lax.NonUtf8 = true;
+                return lax;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DecoderFallbackException)
+            {
+                return GrepFileResult.Skip();
+            }
+        }
     }
 
     private static GrepFileResult ScanCompleteBuffer(byte[] io, int byteLength, GrepMatcher matcher, in GrepScanOptions options,
@@ -206,11 +219,12 @@ internal static class GrepFileScanner
         var isValidUtf8 = isAscii || Utf8.IsValid(body);
         if (!isValidUtf8)
         {
-            // 非 UTF-8（如 GBK/GB18030）：直接用内存中已有字节采样判定，不再第二次打开文件！
+            // 非 UTF-8（如 GBK/GB18030）：直接用内存中已有字节采样判定并转为宽松解码器，避免残字节抛异常炸毁检索。
             var sampleLen = TextFileEncoding.TrimTrailingIncompleteDbcs(body.Length > 256 * 1024 ? body[..(256 * 1024)] : body);
             var detected = TextFileEncoding.TryDecodeFallbackCodePage(body[..sampleLen])?.Encoding;
+            var laxEncoding = detected is null ? null : TextFileEncoding.ToLaxDecoder(detected);
             using var ms = new MemoryStream(io, 0, byteLength, writable: false);
-            var nonUtf8 = ScanStreamCore(ms, byteLength, matcher, options, startAfter, stop, ct, strict: false, fallbackEncoding: detected);
+            var nonUtf8 = ScanStreamCore(ms, byteLength, matcher, options, startAfter, stop, ct, strict: false, fallbackEncoding: laxEncoding);
             nonUtf8.NonUtf8 = true;
             return nonUtf8;
         }
@@ -941,7 +955,8 @@ internal static class GrepFileScanner
         int startAfter, Func<bool> stop, CancellationToken ct)
     {
         var detected = TryDetectCodePageForScan(path, ct);
-        var result = ScanCore(path, matcher, options, startAfter, stop, ct, strict: false, fallbackEncoding: detected);
+        var laxEncoding = detected is null ? null : TextFileEncoding.ToLaxDecoder(detected);
+        var result = ScanCore(path, matcher, options, startAfter, stop, ct, strict: false, fallbackEncoding: laxEncoding);
         result.NonUtf8 = true;
         return result;
     }

@@ -9,7 +9,7 @@ internal sealed partial class TeamRuntime
 
     private Task<TeamResult> RouteAsync(string teamId, TeamCommand command, string? actor, CancellationToken token, bool external = false)
     {
-        var body = Require(command.Body);
+        var body = Require(command.Body, "body");
         var ask = command.Action == "ask";
         TeamSnapshot team;
         TeamNotice notice;
@@ -22,7 +22,7 @@ internal sealed partial class TeamRuntime
             TeamNotice? question = null;
             if (command.Action == "reply")
             {
-                var callId = Require(command.InReplyTo);
+                var callId = Require(command.InReplyTo, "inReplyTo");
                 var matches = team.Inbox.Where(n => n.Delivery == "ask" && (n.Id == callId || n.ReceiptId == callId) &&
                     (command.MemberId == null || n.From == command.MemberId)).Take(2).ToArray();
                 if (matches.Length != 1) throw new InvalidOperationException(matches.Length == 0 ? "问题不存在或已答复。" : "调用编号不唯一，请指定问题的 receiptId。");
@@ -30,9 +30,9 @@ internal sealed partial class TeamRuntime
                 if (actor != null && actor != question.To || command.MemberId != null && command.MemberId != question.From)
                     throw new UnauthorizedAccessException("答复与原问题的收发方不符。");
             }
-            else if (command.InReplyTo != null) throw new ArgumentException("只有 reply 可以指定 inReplyTo。");
+            else if (!string.IsNullOrWhiteSpace(command.InReplyTo)) throw new ArgumentException("只有 reply 可以指定 inReplyTo。");
 
-            var to = question?.From ?? Require(command.MemberId);
+            var to = question?.From ?? Require(command.MemberId, "memberId");
             if (to == "human" && sender?.OperatorId is { } upstream && !Allowed(sender, AgentGrants.Escalate))
                 to = upstream;
             var target = to == "human" ? null : Member(team, to);
