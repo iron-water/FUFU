@@ -550,6 +550,8 @@ internal sealed partial class HubSession : IAsyncDisposable, IBrowserSessionComm
         return tcs.TrySetResult(new PureToolResult(args.CallId, args.Success, args.Output));
     }
 
+    internal void MarkHostShutdown() => (Session.Chat as NativeCSharpChatSession)?.MarkHostShutdown();
+
     public async ValueTask DisposeAsync()
     {
         _services.Bridges.Detach(Info.Id, this);

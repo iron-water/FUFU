@@ -56,7 +56,8 @@ public static class Program
             }
 
             string? pipedInput = null;
-            if (Console.IsInputRedirected && options.Command is "" or "chat")
+            if (Console.IsInputRedirected && options.Command is "" or "chat" &&
+                !(options.Detach && options.Arguments.Count > 0))
             {
                 var text = await Console.In.ReadToEndAsync(cancellation.Token);
                 if (!string.IsNullOrWhiteSpace(text)) pipedInput = text.Trim();

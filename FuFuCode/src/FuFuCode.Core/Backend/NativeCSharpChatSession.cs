@@ -49,7 +49,11 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
     private SessionActivity _activity = SessionActivity.Idle;
     private SessionOutcome? _lastOutcome;
     private bool _stopRequested;
+    private volatile bool _hostShuttingDown;
     private bool _disposed;
+
+    /// <summary>由 FumoHost 关机流程标记：随后因 DisposeAsync 触发的回合取消写入 host-shutdown 标记，不视为人工/操作者显式取消。</summary>
+    public void MarkHostShutdown() => _hostShuttingDown = true;
 
     private readonly string? _persistFilePath;
     private string? _turnLockDirectory;

@@ -527,7 +527,7 @@ public sealed partial class NativeCSharpChatSession
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
             outcome = SessionOutcome.Interrupted;
-            summary = "已中断";
+            summary = _hostShuttingDown ? "host-shutdown" : "已中断";
             turnSpan.Cancel();
         }
         catch (Exception error)

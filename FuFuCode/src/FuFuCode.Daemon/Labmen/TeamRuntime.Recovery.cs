@@ -50,7 +50,13 @@ internal sealed partial class TeamRuntime
         if (pending.Any(n => !consumed.Contains(n.DeliveryId)) || history.Any(e =>
             e.Inbound is { Delivery: not InboundDelivery.Passive } input && !consumed.Contains(input.Id))) return null;
         var separator = detail.IndexOf(':');
-        return separator > 0 && Enum.TryParse<SessionOutcome>(detail.AsSpan(0, separator), out var outcome) &&
-            Enum.IsDefined(outcome) && outcome != SessionOutcome.Suspended ? outcome : null;
+        if (separator <= 0 || !Enum.TryParse<SessionOutcome>(detail.AsSpan(0, separator), out var outcome) ||
+            !Enum.IsDefined(outcome) || outcome == SessionOutcome.Suspended)
+            return null;
+        // 宿主关机/热重启引起的中断不是人工或操作者显式取消：不结算为不可逆 canceled，留给恢复流程续跑。
+        if (outcome == SessionOutcome.Interrupted &&
+            detail.AsSpan(separator + 1).Trim().Equals("host-shutdown", StringComparison.Ordinal))
+            return null;
+        return outcome;
     }
 }

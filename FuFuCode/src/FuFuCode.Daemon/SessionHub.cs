@@ -488,6 +488,7 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
                 }
                 foreach (var session in sessions)
                 {
+                    session.MarkHostShutdown();
                     try { await session.DisposeAsync().ConfigureAwait(false); }
                     catch (Exception e) { services.Log.Write("dispose " + session.Info.Id + " failed: " + e); }
                 }

@@ -299,5 +299,36 @@ internal static class LabmenRecoveryTests
             fixture.Model.Hold = null;
             hold4.TrySetResult();
         }
+
+        // 5. Force host restart while a KeepAlive=finish subordinate is actively running must NOT permanently cancel it;
+        //    host-shutdown marks the interruption so restart auto-resumes the subordinate cleanly to idle!
+        await Run(new("lifetime", teamId, Body: "finish"));
+        var hold5 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Model.ResetFirstChunk();
+        fixture.Model.Hold = hold5.Task;
+        try
+        {
+            await Run(new("send", teamId, child, Body: "in-flight across force restart"));
+            await fixture.Model.FirstChunkSent.Task.WaitAsync(token);
+            // Release hold5 AFTER RestartAsync begins shutting down so the live turn exits via host shutdown.
+            var releaseOnShutdown = Task.Run(async () =>
+            {
+                await Task.Delay(120, CancellationToken.None);
+                fixture.Model.Hold = null;
+                hold5.TrySetResult();
+            });
+            await fixture.RestartAsync();
+            await releaseOnShutdown;
+            // On the restarted KeepAlive=finish host, the subordinate must auto-resume (NOT become permanently canceled)!
+            while (Current(child).State is "suspended" or "running")
+                await Task.Delay(25, token);
+            check.Equal("idle", Current(child).State,
+                "force host restart auto-resumes running KeepAlive=finish subordinate instead of permanently canceling it");
+        }
+        finally
+        {
+            fixture.Model.Hold = null;
+            hold5.TrySetResult();
+        }
     }
 }
