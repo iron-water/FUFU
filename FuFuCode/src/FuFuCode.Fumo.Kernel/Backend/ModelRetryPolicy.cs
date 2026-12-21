@@ -11,8 +11,19 @@ namespace FuFuCode.Core.Backend;
 /// </summary>
 public static class ModelRetryPolicy
 {
+    /// <summary>判断错误是否属于周期配额/余额/套餐额度耗尽（即使返回 HTTP 429 也不应短窗高频空转重试）。</summary>
+    public static bool IsQuotaOrAllowanceExhausted(Exception? error) => error switch
+    {
+        ModelClientException mapped =>
+            ModelClientErrorMapper.IsQuotaOrAllowanceExhaustedText(mapped.ErrorCode) ||
+            ModelClientErrorMapper.IsQuotaOrAllowanceExhaustedText(mapped.Message) ||
+            ModelClientErrorMapper.IsQuotaOrAllowanceExhaustedText(mapped.ErrorBody),
+        _ => false,
+    };
+
     public static bool IsRetryable(Exception error) => error switch
     {
+        ModelClientException mapped when IsQuotaOrAllowanceExhausted(mapped) => false,
         ModelClientException mapped => mapped.IsRetryable ||
                                        mapped.Kind == ModelClientErrorKind.Transport ||
                                        mapped.StatusCode == 408 ||

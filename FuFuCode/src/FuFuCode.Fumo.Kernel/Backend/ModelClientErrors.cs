@@ -182,9 +182,25 @@ public static class ModelClientErrorMapper
         return new ModelClientException(kind, message, effectiveStatus, errorCode, body, retryAfter: retryAfter);
     }
 
+    /// <summary>识别账号额度/周期配额/计费耗尽等长窗硬限制，区分于短时 RPM/并发限流，避免明知数分钟至数小时内必败仍盲目空转重试。</summary>
+    internal static bool IsQuotaOrAllowanceExhaustedText(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        return text.Contains("usage limit has been reached", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("out of its allowance", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("not asked again before", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("insufficient_quota", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("exceeded your current quota", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("balance billing is disabled", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("redeem or upgrade a plan", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("credit balance is too low", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("out of credits", StringComparison.OrdinalIgnoreCase);
+    }
+
     internal static bool IsRateLimitText(string? text)
     {
         if (string.IsNullOrWhiteSpace(text)) return false;
+        if (IsQuotaOrAllowanceExhaustedText(text)) return false;
         return text.Contains("rate_limit", StringComparison.OrdinalIgnoreCase) ||
                text.Contains("rate-limit", StringComparison.OrdinalIgnoreCase) ||
                text.Contains("rate limit", StringComparison.OrdinalIgnoreCase) ||

@@ -577,6 +577,22 @@ internal static class LongHorizonTests
             new PureModelRequest(new[] { new PureAgentMessage(PureAgentRole.User, "hi") }, Array.Empty<string>(), "m")));
         checks.Equal(ModelClientErrorKind.RateLimited, cappedErr?.Kind, "超出重试时间窗上限时保留 RateLimited 异常");
         checks.Equal(1, cappedCalls, "下一次退避（60s）已超 MaxRetryWindow（30s）时立即止损不盲等");
+
+        // 5. HTTP 429 周期配额/账号额度耗尽（如 ChatGPT allowance reset / OpenAI insufficient_quota）立即快速失败，
+        //    保留 RateLimited 诊断语义，不再盲目重放 5 次浪费数分钟。
+        var allowanceCalls = 0;
+        var allowanceClient = ClientWith((_, _) =>
+        {
+            allowanceCalls++;
+            return ScriptedHttpMessageHandler.JsonError(HttpStatusCode.TooManyRequests,
+                "{\"error\":{\"message\":\"ChatGPT: The usage limit has been reached (out of its allowance: not asked again before 23:46 UTC+8)\"}}");
+        }, out _);
+        var allowanceErr = await checks.CapturesAsync<ModelClientException>(() => allowanceClient.GenerateStreamingAsync(
+            new PureModelRequest(new[] { new PureAgentMessage(PureAgentRole.User, "hi") }, Array.Empty<string>(), "m")));
+        checks.Equal(ModelClientErrorKind.RateLimited, allowanceErr?.Kind, "周期配额耗尽 HTTP 429 保留 RateLimited 诊断分类");
+        checks.Check(ModelRetryPolicy.IsQuotaOrAllowanceExhausted(allowanceErr), "周期配额耗尽被准确识别为 QuotaOrAllowanceExhausted");
+        checks.Check(!ModelRetryPolicy.IsRetryable(allowanceErr!), "周期配额耗尽不走短窗高频重试");
+        checks.Equal(1, allowanceCalls, "周期配额耗尽在第 1 次尝试即快速失败不空转重试");
     }
 
     private static async Task Proxy502BackoffNoDowngradeAfterDeliveryAndRetryingActivityAsync(Checks checks)
