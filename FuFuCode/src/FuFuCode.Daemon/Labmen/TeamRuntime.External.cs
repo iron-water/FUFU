@@ -67,7 +67,7 @@ internal sealed partial class TeamRuntime
         return root;
     }
 
-    private static TeamSnapshot ExternalView(TeamSnapshot team) => View(team, null) with
+    private TeamSnapshot ExternalView(TeamSnapshot team) => View(team, null) with
     {
         Inbox = [],
         Members = team.Members.Select(m => m with { Project = null, Identity = null, PolicyCeiling = null,

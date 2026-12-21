@@ -55,31 +55,48 @@ internal sealed partial class HostConnection
             var subscribed = _teamWatch != null;
             await StopTeamWatchAsync().ConfigureAwait(false);
             if (request.Op == HostProtocol.Ops.TeamUnsubscribe) return subscribed;
-            var (snapshot, changed) = hub.Teams.CaptureTeamWatch();
+            var (snapshot, changed, journalVersion) = hub.Teams.CaptureTeamWatchWithVersion();
             var epoch = Guid.NewGuid().ToString("N");
             Reply(request.Id, new HostTeamSubscription(epoch, 0, snapshot));
             _teamWatch = CancellationTokenSource.CreateLinkedTokenSource(token);
-            _teamPump = PumpTeamsAsync(epoch, changed, _teamWatch.Token);
+            _teamPump = PumpTeamsAsync(epoch, changed, journalVersion, _teamWatch.Token);
             return Responded;
         }
         finally { _subscriptionGate.Release(); }
     }
 
-    private async Task PumpTeamsAsync(string epoch, Task changed, CancellationToken token)
+    private static readonly TimeSpan TransientTeamActivityCoalesce = TimeSpan.FromMilliseconds(200);
+
+    private async Task PumpTeamsAsync(string epoch, Task changed, long lastJournalVersion, CancellationToken token)
     {
         long seq = 0;
+        var lastSentTicks = System.Diagnostics.Stopwatch.GetTimestamp();
         try
         {
             while (!token.IsCancellationRequested)
             {
                 await changed.WaitAsync(token).ConfigureAwait(false);
-                var next = runtime.Hub.Teams.CaptureTeamWatch();
+                // 持久化日志变化立即推送（0ms）；纯瞬态活动阶段抖动在 200ms 窗口内合并，
+                // 避免 10+ 并发成员高频工具调用把大快照推送撑成广播风暴。
+                if (runtime.Hub.Teams.JournalWatchVersion == lastJournalVersion)
+                {
+                    var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(lastSentTicks);
+                    if (elapsed < TransientTeamActivityCoalesce)
+                    {
+                        var delay = Task.Delay(TransientTeamActivityCoalesce - elapsed, token);
+                        var journal = runtime.Hub.Teams.WaitJournalWatchChange(lastJournalVersion);
+                        await Task.WhenAny(delay, journal).WaitAsync(token).ConfigureAwait(false);
+                    }
+                }
+                var next = runtime.Hub.Teams.CaptureTeamWatchWithVersion();
                 changed = next.Changed;
+                lastJournalVersion = next.JournalVersion;
                 var chunks = HostProtocol.SerializeTeamFrameChunks(epoch, ++seq, next.Snapshot);
                 // Only one full projection in flight. Changes during the send coalesce into the next one.
                 var flushed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 if (!TryDeliverChunks(chunks, flushed)) { Lagged(); return; }
                 await flushed.Task.WaitAsync(token).ConfigureAwait(false);
+                lastSentTicks = System.Diagnostics.Stopwatch.GetTimestamp();
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }

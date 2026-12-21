@@ -28,6 +28,7 @@ internal static class LabmenUpgradesTests
         await FailedRecoveryAndHumanSideChatAsync(checks);
         await ForkSyncAndSingleMemberRetireAsync(checks);
         await EventWakeupsCronHeartbeatAndTokenBudgetAsync(checks);
+        await MidTurnToolsLiveTokensAndCompactListAsync(checks);
     }
 
     private static async Task UntilAsync(Func<bool> condition, CancellationToken token)
@@ -377,6 +378,90 @@ internal static class LabmenUpgradesTests
         await UntilAsync(() => !hub.AnyBusy, token);
         checks.Equal("idle", (await client.TeamAsync(new("status", teamId), token)).Teams.Single().Members.Single(m => m.Id == worker).State,
             "clearing TokenBudget restores autonomous dispatch cleanly");
+    }
+
+    private static async Task MidTurnToolsLiveTokensAndCompactListAsync(Checks checks)
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+        var token = cts.Token;
+        await using var fixture = await Fixture.CreateAsync();
+        await using var client = await fixture.ConnectAsync("mid-turn-tools-live-tokens");
+        var hub = fixture.Runtime.Hub;
+
+        // 1. Fresh root session calls team(summon) inside Turn 1 -> msg & board appear immediately on the next request in the SAME turn!
+        var root = (await client.RequestAsync<HostSessionInfo>(HostProtocol.Ops.Create,
+            new HostCreateArgs(fixture.ProjectDirectory, Trust: true, ExecutionMode: "full"), token)).Id;
+        var reqStart = fixture.Model.Requests.Count;
+        fixture.Model.ToolCalls.Enqueue(("team", """{"action":"summon","goal":"mid-turn board","tasks":[{"prompt":"quick check","name":"scout","workspace":"shared_ro"}]}"""));
+        fixture.Model.ToolCalls.Enqueue(("board", """{"action":"post","title":"Contract G1","body":"frozen in turn 1","tags":["g1"]}"""));
+        await client.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(root, "summon then post on board in turn 1"), token);
+        await UntilAsync(() => hub.Teams.List().Length == 1 && !hub.AnyBusy, token);
+
+        var team = (await client.TeamAsync(new("status", hub.Teams.List().Single().Id), token)).Teams.Single();
+        checks.Equal(1, team.Board.Length, "fresh root session can post to Labmen board within Turn 1 right after team(summon)");
+        checks.Equal("Contract G1", team.Board[0].Title, "mid-turn board post persisted with title");
+        var turnRequests = fixture.Model.Requests.Skip(reqStart).ToArray();
+        checks.Check(turnRequests.Any(r => r.Contains("\"name\":\"board\"", StringComparison.Ordinal) &&
+            r.Contains("\"name\":\"msg\"", StringComparison.Ordinal)),
+            "mid-turn frame refresh exposes board and msg schemas on the next model call in Turn 1");
+
+        // 2. Live in-flight tokens are projected on running members and enforced by TokenBudget BEFORE turn settles!
+        var worker = team.Members.Single(m => m.OperatorId == root).Id;
+        var settledWorkerTokens = team.Members.Single(m => m.Id == worker).Tokens;
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var beforeTool = fixture.Model.Requests.Count;
+        fixture.Model.ToolCalls.Enqueue(("team", """{"action":"status"}"""));
+        await client.TeamAsync(new("send", team.Id, worker, Body: "multi-step live token burn"), token);
+        // After the first assistant response (which carries usage) executes team(status), hold the second model call.
+        await UntilAsync(() => fixture.Model.Requests.Count > beforeTool, token);
+        fixture.Model.Hold = hold.Task;
+        try
+        {
+            await UntilAsync(() =>
+            {
+                var liveSnap = hub.Teams.ExecuteAsync(new("status", team.Id), null, token).GetAwaiter().GetResult().Teams.Single();
+                var w = liveSnap.Members.Single(m => m.Id == worker);
+                return w.State == "running" && w.Tokens > settledWorkerTokens;
+            }, token);
+            var runningStatus = (await client.TeamAsync(new("status", team.Id), token)).Teams.Single();
+            var runningWorker = runningStatus.Members.Single(m => m.Id == worker);
+            checks.Check(runningWorker.Tokens > settledWorkerTokens && runningStatus.Bill.Tokens > team.Bill.Tokens,
+                "running member and team bill expose live in-flight tokens before settlement");
+
+            // Set TokenBudget below live bill (but above settled bill!) -> mid-flight budget guard blocks new autonomous summon!
+            var midFlightBudget = team.Bill.Tokens + 1;
+            await client.TeamAsync(new("policy", team.Id, root, Policy: new TeamPolicy { TokenBudget = midFlightBudget }), token);
+            await checks.ThrowsAsync<InvalidOperationException>(() =>
+                hub.Teams.ExecuteAsync(new("summon", TeamId: team.Id, Goal: "over live budget", Tasks: [new("x", "extra", "shared_ro")]), root, token),
+                "TokenBudget guard enforces live in-flight tokens before running turns settle");
+            await client.TeamAsync(new("policy", team.Id, root, Policy: new TeamPolicy { TokenBudget = 0 }), token);
+        }
+        finally
+        {
+            fixture.Model.Hold = null;
+            hold.TrySetResult();
+        }
+        await UntilAsync(() => !hub.AnyBusy, token);
+
+        // 3. Compact list/watch view omits Identity/PolicyPrefill and trims oversized Inbox result bodies while status preserves full data.
+        var bigResult = new string('R', 2000);
+        fixture.Model.Chunks = [bigResult];
+        await client.TeamAsync(new("send", team.Id, worker, Body: "produce large report"), token);
+        await client.TeamAsync(new("wait", team.Id, worker), token);
+        await UntilAsync(() => !hub.AnyBusy, token);
+        fixture.Model.Chunks = ["Hello world"];
+
+        var listView = (await client.TeamAsync(new("list"), token)).Teams.Single();
+        var statusView = (await client.TeamAsync(new("status", team.Id), token)).Teams.Single();
+        checks.Check(listView.Members.All(m => m.Identity == null && m.PolicyPrefill == null),
+            "compact list view omits Identity and PolicyPrefill to avoid payload bloat");
+        checks.Check(statusView.Members.Any(m => m.Identity != null && m.PolicyPrefill != null),
+            "detailed status view preserves Identity and PolicyPrefill");
+        var latestResultNotice = listView.Inbox.Last(n => n.Delivery == "result");
+        checks.Check(latestResultNotice.Body.Length <= 405 && latestResultNotice.Body.EndsWith('…'),
+            "stored Inbox result notices are trimmed instead of duplicating multi-KB Member.Result");
+        checks.Check(statusView.Members.Single(m => m.Id == worker).Result == bigResult,
+            "full Member.Result remains intact in status / read_result");
     }
 
     private static async Task GitAsync(string workingDirectory, params string[] args)

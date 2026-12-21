@@ -80,6 +80,25 @@ public sealed partial class KernelEventLog : IKernelEventLog
     }
     public IReadOnlyList<KernelEvent> Read(long after = 0)
     { lock (_gate) return _events.Skip((int)Math.Clamp(after, 0, _events.Count)).ToArray(); }
+    /// <summary>无分配逆序统计 <paramref name="afterSequence"/> 之后尚未结算的可计费 token 用量，与 TeamRuntime.ChargeUsage 口径严格一致。</summary>
+    public (long Tokens, int UnknownMessages) CountBillableUsageAfter(long afterSequence)
+    {
+        lock (_gate)
+        {
+            long tokens = 0;
+            var unknown = 0;
+            for (var i = _events.Count - 1; i >= 0; i--)
+            {
+                var entry = _events[i];
+                if (entry.Sequence <= afterSequence) break;
+                if (!(entry.Kind == "message" && entry.Message?.Role == PureAgentRole.Assistant) &&
+                    !(entry.Kind == "request-failed" && entry.Usage != null)) continue;
+                if ((entry.Usage ?? entry.Message?.Usage)?.TotalTokens is >= 0 and long total) tokens += total;
+                else ++unknown;
+            }
+            return (tokens, unknown);
+        }
+    }
     public IReadOnlyList<KernelEvent> ReadFull(long after = 0)
     {
         lock (_gate)

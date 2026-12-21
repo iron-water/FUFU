@@ -259,7 +259,8 @@ internal sealed partial class TeamRuntime
                     if (humanIntervened) summary = $"（人类曾实时介入指导）\n{summary}";
                     var report = new TeamNotice(Key(), id, parent, summary,
                         "result", DateTimeOffset.UtcNow);
-                    team = team with { Inbox = AppendResultNoticeBounded(team.Inbox, report) };
+                    var inboxReport = report with { Body = TrimTextPreview(report.Body, 400) };
+                    team = team with { Inbox = AppendResultNoticeBounded(team.Inbox, inboxReport) };
                     var owner = Member(team, parent);
                     if (!CannotAct(owner) && owner.WaitCall == null && !wasCanceled && !member.IsScribe)
                     {

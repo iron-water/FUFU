@@ -45,12 +45,58 @@ internal sealed partial class TeamRuntime
         }
     }
 
+    private (long Tokens, int Unknown) InFlightUsage(TeamMember member)
+    {
+        if (member.State != "running") return (0, 0);
+        if (_hub.FindLive(member.Id)?.Session.Chat is not NativeCSharpChatSession { KernelEvents: KernelEventLog log })
+            return (0, 0);
+        return log.CountBillableUsageAfter(Math.Max(member.UsageThrough, member.SettledThrough));
+    }
+
+    private long TotalInFlightTokens(TeamSnapshot team)
+    {
+        long delta = 0;
+        foreach (var m in team.Members)
+            if (m.State == "running") delta += InFlightUsage(m).Tokens;
+        return delta;
+    }
+
+    private TeamSnapshot WithLiveUsage(TeamSnapshot team)
+    {
+        long totalDelta = 0;
+        var unknownDelta = 0;
+        TeamMember[]? updated = null;
+        for (var i = 0; i < team.Members.Length; i++)
+        {
+            var m = team.Members[i];
+            if (m.State != "running") continue;
+            var (tokens, unknown) = InFlightUsage(m);
+            if (tokens <= 0 && unknown <= 0) continue;
+            updated ??= team.Members.ToArray();
+            updated[i] = m with { Tokens = m.Tokens + tokens, UnknownTokenMessages = m.UnknownTokenMessages + unknown };
+            totalDelta += tokens;
+            unknownDelta += unknown;
+        }
+        if (updated == null) return team;
+        var nextTokens = team.Bill.Tokens + totalDelta;
+        var bill = team.Bill with
+        {
+            Tokens = nextTokens,
+            UnknownTokenMessages = team.Bill.UnknownTokenMessages + unknownDelta,
+        };
+        return team with { Members = updated, Bill = bill };
+    }
+
     private bool IsBudgetExceeded(TeamSnapshot team, out string reason)
     {
-        if (team.TokenBudget is > 0 and var teamLimit && team.Bill.Tokens >= teamLimit)
+        if (team.TokenBudget is > 0 and var teamLimit)
         {
-            reason = $"团队 token 用量已达预算上限（{team.Bill.Tokens:N0} / {teamLimit:N0}），已暂停自动派发；人类仍可直接对话、查看状态或通过 policy 调整/清除 tokenBudget。";
-            return true;
+            var effectiveTokens = team.Bill.Tokens + TotalInFlightTokens(team);
+            if (effectiveTokens >= teamLimit)
+            {
+                reason = $"团队 token 用量已达预算上限（{effectiveTokens:N0} / {teamLimit:N0}），已暂停自动派发；人类仍可直接对话、查看状态或通过 policy 调整/清除 tokenBudget。";
+                return true;
+            }
         }
         if (_services.Resources.IsBudgetExceeded(out var hostUsed, out var hostLimit))
         {

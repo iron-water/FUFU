@@ -45,6 +45,7 @@ internal sealed partial class TeamRuntime : IDisposable
         {
             _changed.TrySetCanceled();
             Interlocked.Exchange(ref _watchChanged, null)?.TrySetCanceled();
+            Interlocked.Exchange(ref _journalWatchChanged, null)?.TrySetCanceled();
         }
     }
 
@@ -113,7 +114,7 @@ internal sealed partial class TeamRuntime : IDisposable
     {
         _changed.TrySetResult();
         _changed = Signal();
-        NotifyTeamWatch();
+        NotifyJournalWatch();
     }
     private TeamSnapshot Resolve(string? id, string? actor)
     {
@@ -135,9 +136,9 @@ internal sealed partial class TeamRuntime : IDisposable
             throw new UnauthorizedAccessException("前台批次只能由人类发起。");
         if (command.Action == "list")
         {
-            if (actor == null) return new(List().Select(t => View(t, null)).ToArray());
+            if (actor == null) return new(List().Select(t => View(t, null, compact: true)).ToArray());
             return _store.ForMember(actor) is { } own && Member(own, actor).Identity?.MemberId == actor
-                ? new([View(own, actor)]) : new([]);
+                ? new([View(own, actor, compact: true)]) : new([]);
         }
         if (command.Action == "summon") return await SummonAsync(command, actor, token);
         if (command.Action == "policy") return await PolicyAsync(command, actor, token);
@@ -264,22 +265,47 @@ internal sealed partial class TeamRuntime : IDisposable
         }
         return team with { Edges = [.. edges] };
     }
-    private static TeamSnapshot View(TeamSnapshot t, string? actor)
+    internal static string TrimTextPreview(string text, int maxChars)
     {
+        if (string.IsNullOrEmpty(text) || text.Length <= maxChars) return text;
+        var cut = maxChars > 0 && char.IsHighSurrogate(text[maxChars - 1]) ? maxChars - 1 : maxChars;
+        return text[..cut] + "…";
+    }
+
+    private TeamSnapshot View(TeamSnapshot t, string? actor, bool compact = false)
+    {
+        t = WithLiveUsage(t);
         var now = DateTimeOffset.UtcNow;
         var adjacent = actor == null ? null : t.Edges.Where(e => (e.Expires == null || e.Expires > now) &&
             (e.From == actor || e.To == actor)).Select(e => e.From == actor ? e.To : e.From).ToHashSet(StringComparer.Ordinal);
         var hidden = t.Board.SelectMany(e => e.Supersedes ?? []).ToHashSet();
+        var hasActive = compact && t.Members.Any(m => m.State is "running" or "suspended");
+        var inbox = t.Inbox
+            .Where(n => actor == null || n.To == actor || n.From == actor)
+            .Select(n => n.Delivery == "result" && n.Body.Length > 400 ? n with { Body = TrimTextPreview(n.Body, 400) } : n)
+            .ToArray();
         return t with
         {
             Edges = t.Edges.Where(e => e.Expires == null || e.Expires > now).ToArray(),
             Board = t.Board.Where(e => !hidden.Contains(e.Id)).Select(e => e with { Body = null }).ToArray(),
-            Inbox = t.Inbox.Where(n => actor == null || n.To == actor || n.From == actor).ToArray(),
-            Members = t.Members.Select(m => m with { Project = actor == null ? m.Project : null, ForkKey = null, Identity = actor == null ? m.Identity : null,
-                Policy = m.Identity == null ? null : Issued(m), PolicyCeiling = null,
-                PolicyPrefill = actor == null ? m.PolicyPrefill : null,
-                BoardSubscription = actor == null || actor == m.Id ? m.BoardSubscription : null,
-                Result = actor == null || actor == m.Id || adjacent!.Contains(m.Id) ? m.Result : null }).ToArray()
+            Inbox = inbox,
+            Members = t.Members.Select(m =>
+            {
+                var visibleResult = actor == null || actor == m.Id || adjacent!.Contains(m.Id) ? m.Result : null;
+                if (compact && !hasActive && visibleResult is { Length: > 1500 })
+                    visibleResult = TrimTextPreview(visibleResult, 1500);
+                return m with
+                {
+                    Project = actor == null ? m.Project : null,
+                    ForkKey = null,
+                    Identity = actor == null && !compact ? m.Identity : null,
+                    Policy = m.Identity == null ? null : Issued(m),
+                    PolicyCeiling = null,
+                    PolicyPrefill = actor == null && !compact ? m.PolicyPrefill : null,
+                    BoardSubscription = actor == null || actor == m.Id ? m.BoardSubscription : null,
+                    Result = visibleResult
+                };
+            }).ToArray()
         };
     }
 }

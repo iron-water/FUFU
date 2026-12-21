@@ -107,6 +107,7 @@ public sealed partial class PureCSharpAgentEngine
     /// </summary>
     private async Task PrepareRequestAsync(string? modelId, CancellationToken cancellationToken)
     {
+        RefreshToolFrameIfChanged();
         if (_compactionDeferred) return;
         if (_consecutiveAutoCompactionFailures >= AutoCompactionFailureCircuitBreaker) return;
 

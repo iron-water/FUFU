@@ -341,6 +341,28 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
     public ICapabilityBus? Bus { get; init; }
     public CapabilityDescriptor Describe(string name) =>
         Bus?.Find(name) ?? _toolDispatcher?.DescribeTool(name) ?? Primitives?.DescribeTool(name) ?? KernelToolDefaults.Describe(name);
+
+    /// <summary>
+    /// 回合中工具面发生变化时（例如根会话调用 team(summon) 后新增 msg/board、人类 policy --override 放开/收紧工具或脚本热挂载），
+    /// 自动追加新 frame 事件以便本回合下一轮模型请求立即看到最新工具定义；工具集合未变时零开销、不破坏前缀缓存。
+    /// </summary>
+    private void RefreshToolFrameIfChanged()
+    {
+        if (Bus is null) return;
+        lock (_gate)
+        {
+            if (!_isRunning || _requestedFrame is null || Events.Frame is not { } prior) return;
+            var planOnly = Mode == PermissionMode.Plan;
+            var currentDefs = Bus.Catalog()
+                .Where(d => !planOnly || d.PlanSafe || d.IsReadOnlyCall is not null)
+                .Select(d => d.Definition)
+                .ToArray();
+            var currentNames = currentDefs.Select(d => d.Name).ToArray();
+            if (prior.Names.SequenceEqual(currentNames, StringComparer.Ordinal)) return;
+            _requestedFrame = prior with { Names = currentNames, Tools = currentDefs };
+            Events.Append(new("frame") { Frame = _requestedFrame, Agent = Host?.EffectiveAgent });
+        }
+    }
     public IPrimitivesDispatcher? Primitives { get; init; }
     private IPrimitivesDispatcher? ResolvePrimitives() => Primitives ?? _toolDispatcher as IPrimitivesDispatcher;
 
