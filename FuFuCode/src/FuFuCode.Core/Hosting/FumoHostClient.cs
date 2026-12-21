@@ -1,9 +1,13 @@
 using System.Buffers;
 using System.Collections.Concurrent;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Net.WebSockets;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
+using Microsoft.Win32.SafeHandles;
 
 namespace FuFuCode.Core.Hosting;
 
@@ -414,7 +418,7 @@ public static class HostLauncher
         }
     }
 
-    /// <summary>启动宿主进程：脱离当前终端会话/前景进程组，不重定向管道、不建窗口，环境变量随本进程继承。</summary>
+    /// <summary>启动宿主进程：脱离当前终端会话/前景进程组及 Windows Job Object，不继承管道句柄、不建窗口，环境变量随本进程继承。</summary>
     public static Process Start(string executable, AppDataLayout layout)
     {
         ProcessStartInfo info;
@@ -434,8 +438,118 @@ public static class HostLauncher
         info.ArgumentList.Add(layout.Root);
         info.ArgumentList.Add("--background");
         BundledRuntimeEnvironment.ApplyToProcessStartInfo(info, baseDirectory: Path.GetDirectoryName(executable));
+        if (OperatingSystem.IsWindows())
+            return StartDetachedWindows(info);
         return Process.Start(info) ?? throw new HostUnavailableException("无法启动 FumoHost。");
     }
+
+    /// <summary>
+    /// Windows 常驻宿主独立拉起：使用 <c>CreateProcessW</c> 关闭句柄继承（防止占用调用方重定向管道）并附带
+    /// <c>CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB</c>，避免终端/IDE/自动化任务
+    /// 退出关闭 Job Object 时将机器级常驻 <c>FumoHost</c> 一并强杀；若外层 Job 禁止逃逸（ERROR_ACCESS_DENIED）则自动降级重试。
+    /// </summary>
+    internal static Process StartDetachedWindows(ProcessStartInfo info)
+    {
+        const uint CreateSuspended = 0x00000004;
+        const uint CreateNewProcessGroup = 0x00000200;
+        const uint CreateUnicodeEnvironment = 0x00000400;
+        const uint CreateBreakawayFromJob = 0x01000000;
+        const uint CreateNoWindow = 0x08000000;
+        const int ErrorAccessDenied = 5;
+
+        var args = info.ArgumentList.Count == 0
+            ? info.Arguments
+            : string.Join(' ', info.ArgumentList.Select(QuoteWindowsArgument));
+        var commandText = string.IsNullOrEmpty(args)
+            ? QuoteWindowsArgument(info.FileName)
+            : QuoteWindowsArgument(info.FileName) + " " + args;
+        var environment = string.Join('\0',
+            info.Environment
+                .OrderBy(k => k.Key, StringComparer.OrdinalIgnoreCase)
+                .Select(k => k.Key + "=" + (k.Value ?? string.Empty))) + "\0\0";
+        var envBlock = Marshal.StringToHGlobalUni(environment);
+        try
+        {
+            var baseFlags = CreateNoWindow | CreateNewProcessGroup | CreateUnicodeEnvironment | CreateSuspended;
+            var startup = new WinStartupInfo { Size = Marshal.SizeOf<WinStartupInfo>() };
+            var workingDir = string.IsNullOrWhiteSpace(info.WorkingDirectory) ? null : info.WorkingDirectory;
+            var command = new StringBuilder(commandText);
+            var ok = CreateProcessW(info.FileName, command, 0, 0, false,
+                baseFlags | CreateBreakawayFromJob, envBlock, workingDir, ref startup, out var pi);
+            if (!ok && Marshal.GetLastWin32Error() == ErrorAccessDenied)
+            {
+                startup = new WinStartupInfo { Size = Marshal.SizeOf<WinStartupInfo>() };
+                command = new StringBuilder(commandText);
+                ok = CreateProcessW(info.FileName, command, 0, 0, false,
+                    baseFlags, envBlock, workingDir, ref startup, out pi);
+            }
+            if (!ok)
+                throw new HostUnavailableException("无法启动 FumoHost。", new Win32Exception(Marshal.GetLastWin32Error()));
+
+            using var processHandle = new SafeFileHandle(pi.Process, ownsHandle: true);
+            using var threadHandle = new SafeFileHandle(pi.Thread, ownsHandle: true);
+            Process? child = null;
+            try
+            {
+                child = Process.GetProcessById(pi.Id);
+                _ = child.Handle; // 在恢复线程前持独立进程句柄，避免瞬时退出造成竞态。
+                if (ResumeThread(threadHandle) == uint.MaxValue)
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                return child;
+            }
+            catch (Exception error)
+            {
+                TerminateProcess(processHandle, 1);
+                child?.Dispose();
+                throw new HostUnavailableException("无法恢复已启动的 FumoHost 进程。", error);
+            }
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(envBlock);
+        }
+    }
+
+    internal static string QuoteWindowsArgument(string value)
+    {
+        var b = new StringBuilder("\"");
+        var slashes = 0;
+        foreach (var c in value)
+        {
+            if (c == '\\') { slashes++; continue; }
+            b.Append('\\', c == '"' ? 2 * slashes + 1 : slashes);
+            b.Append(c);
+            slashes = 0;
+        }
+        return b.Append('\\', 2 * slashes).Append('"').ToString();
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WinStartupInfo
+    {
+        public int Size;
+        public nint Reserved, Desktop, Title;
+        public uint X, Y, XSize, YSize, XChars, YChars, Fill, Flags;
+        public ushort Show, ReservedSize;
+        public nint Reserved2, Input, Output, Error;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WinProcessInfo
+    {
+        public nint Process, Thread;
+        public int Id, ThreadId;
+    }
+
+    [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool CreateProcessW(string app, StringBuilder cmd, nint processAttr, nint threadAttr,
+        bool inherit, uint flags, nint env, string? cwd, ref WinStartupInfo startup, out WinProcessInfo info);
+
+    [DllImport("kernel32", SetLastError = true)]
+    private static extern uint ResumeThread(SafeFileHandle thread);
+
+    [DllImport("kernel32", SetLastError = true)]
+    private static extern bool TerminateProcess(SafeFileHandle process, uint exitCode);
 
     private static string? TryFindSetsid()
     {

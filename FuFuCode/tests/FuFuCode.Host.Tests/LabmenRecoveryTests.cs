@@ -330,5 +330,34 @@ internal static class LabmenRecoveryTests
             fixture.Model.Hold = null;
             hold5.TrySetResult();
         }
+
+        // 6. Real HostLauncher.ConnectOrStartAsync boots detached FumoHost cleanly on Windows (CREATE_BREAKAWAY_FROM_JOB +
+        //    bInheritHandles=false + quoted path containing spaces) and shuts down cleanly.
+        var hostExe = Path.Combine(AppContext.BaseDirectory,
+            HostProtocol.ExecutableName + (OperatingSystem.IsWindows() ? ".exe" : ""));
+        if (File.Exists(hostExe))
+        {
+            var detachedRoot = Fixture.NewRoot("detached host");
+            var prevExtRoot = Environment.GetEnvironmentVariable(FuFuCode.Core.Extensions.ExtensionCatalog.RootVariable);
+            Environment.SetEnvironmentVariable(FuFuCode.Core.Extensions.ExtensionCatalog.RootVariable, Path.Combine(detachedRoot, "no-extensions"));
+            try
+            {
+                var spacedLayout = new FuFuCode.Core.AppDataLayout(Path.Combine(detachedRoot, "data with spaces"));
+                await using var hostClient = await HostLauncher.ConnectOrStartAsync(
+                    spacedLayout, "detached-launcher-test", hostExe, TimeSpan.FromSeconds(45), token);
+                check.Check(hostClient.Welcome.Pid != Environment.ProcessId && hostClient.Welcome.DataRoot == spacedLayout.Root,
+                    "detached HostLauncher starts real FumoHost with spaced data root cleanly");
+                using var hostProc = System.Diagnostics.Process.GetProcessById(hostClient.Welcome.Pid);
+                await hostClient.RequestAsync(HostProtocol.Ops.Shutdown, new HostShutdownArgs(), token);
+                await hostProc.WaitForExitAsync(token).WaitAsync(TimeSpan.FromSeconds(20), token);
+                check.Check(hostProc.HasExited && (!OperatingSystem.IsWindows() || hostProc.ExitCode == 0),
+                    "detached FumoHost shuts down cleanly with exit code 0");
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(FuFuCode.Core.Extensions.ExtensionCatalog.RootVariable, prevExtRoot);
+                try { Directory.Delete(detachedRoot, recursive: true); } catch { }
+            }
+        }
     }
 }
