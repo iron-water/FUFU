@@ -305,8 +305,8 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
                 await DelayBeforeRetryAsync(attempt, error, cancellationToken).ConfigureAwait(false);
             }
             // SSE 通道持续失败但普通通道可用时，降级为一次性请求完成本轮。
-            // 工具尚未执行，因此这不是重放副作用；UI 通过 OnRestart 丢弃半成品。
-            catch (Exception error) when (attempt >= MaxAttempts && IsRetryable(error))
+            // 限流（429）属于账号/渠道速率受限而非 SSE 通道故障，切非流式只会加倍撞限流或在纯流式端点掩盖 429。
+            catch (Exception error) when (attempt >= MaxAttempts && IsRetryable(error) && !ModelRetryPolicy.IsRateLimited(error))
             {
                 http.Tag("fallback", "non-streaming");
                 if (delivered) callbacks?.OnRestart?.Invoke();

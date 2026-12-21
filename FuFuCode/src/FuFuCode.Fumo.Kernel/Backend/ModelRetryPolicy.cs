@@ -6,7 +6,8 @@ namespace FuFuCode.Core.Backend;
 
 /// <summary>
 /// 所有原生模型客户端共用的重试规则：只对限流、5xx、传输与明确的上游瞬时流错误重试；
-/// 鉴权、参数与内容错误立即失败。退避无随机抖动，便于测试与诊断复现。
+/// 鉴权、参数与内容错误立即失败。<see cref="ComputeDelay"/> 保持确定性便于测试与诊断复现；
+/// 真实限流等待在 <see cref="DelayBeforeRetryAsync"/> 中加入小幅正向抖动以打散多代理惊群。
 /// </summary>
 public static class ModelRetryPolicy
 {
@@ -19,24 +20,51 @@ public static class ModelRetryPolicy
         _ => false,
     };
 
+    /// <summary>判断错误是否属于限流（HTTP 429 或流内包装的 429 / Cloudflare 1015 限流）。</summary>
+    public static bool IsRateLimited(Exception? error) => error switch
+    {
+        ModelClientException { Kind: ModelClientErrorKind.RateLimited } => true,
+        ModelClientException { StatusCode: 429 } => true,
+        ModelClientException { Kind: ModelClientErrorKind.StreamError } mapped =>
+            ModelClientErrorMapper.IsRateLimitText(mapped.ErrorCode) ||
+            ModelClientErrorMapper.IsRateLimitText(mapped.Message) ||
+            ModelClientErrorMapper.IsRateLimitText(mapped.ErrorBody),
+        _ => false,
+    };
+
     /// <summary>
-    /// 网关会把上游断流包装成流内 error 帧（StreamError），而不是 HTTP/传输异常。
-    /// 只有明确是连接/上游瞬时故障的文本才重试。
+    /// 网关会把上游断流或限流包装成流内 error 帧（StreamError），而不是 HTTP/传输异常。
+    /// 只有明确是连接/限流/上游瞬时故障的文本才重试。
     /// </summary>
     public static bool IsTransientStreamError(ModelClientException error)
     {
         if (error.Kind != ModelClientErrorKind.StreamError) return false;
         var text = string.Join(' ', error.ErrorCode ?? "", error.ErrorBody ?? "", error.Message ?? "");
-        return text.Contains("ECONNRESET", StringComparison.OrdinalIgnoreCase) ||
+        return ModelClientErrorMapper.IsRateLimitText(text) ||
+               text.Contains("ECONNRESET", StringComparison.OrdinalIgnoreCase) ||
                text.Contains("broke off", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("reset by peer", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("unexpected eof", StringComparison.OrdinalIgnoreCase) ||
                text.Contains("socket", StringComparison.OrdinalIgnoreCase) ||
                text.Contains("connection", StringComparison.OrdinalIgnoreCase) ||
                text.Contains("upstream", StringComparison.OrdinalIgnoreCase) ||
                text.Contains("timed out", StringComparison.OrdinalIgnoreCase) ||
                text.Contains("overloaded", StringComparison.OrdinalIgnoreCase) ||
-               text.Contains("502", StringComparison.Ordinal) ||
-               text.Contains("503", StringComparison.Ordinal) ||
-               text.Contains("504", StringComparison.Ordinal);
+               text.Contains("service unavailable", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("bad gateway", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("gateway timeout", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("internal server error", StringComparison.OrdinalIgnoreCase) ||
+               ModelClientErrorMapper.ContainsStatusCode(text, 408) ||
+               ModelClientErrorMapper.ContainsStatusCode(text, 500) ||
+               ModelClientErrorMapper.ContainsStatusCode(text, 502) ||
+               ModelClientErrorMapper.ContainsStatusCode(text, 503) ||
+               ModelClientErrorMapper.ContainsStatusCode(text, 504) ||
+               ModelClientErrorMapper.ContainsStatusCode(text, 520) ||
+               ModelClientErrorMapper.ContainsStatusCode(text, 521) ||
+               ModelClientErrorMapper.ContainsStatusCode(text, 522) ||
+               ModelClientErrorMapper.ContainsStatusCode(text, 523) ||
+               ModelClientErrorMapper.ContainsStatusCode(text, 524) ||
+               ModelClientErrorMapper.ContainsStatusCode(text, 529);
     }
 
     private static readonly AsyncLocal<Func<TimeSpan, CancellationToken, Task>?> DelayOverride = new();
@@ -57,12 +85,32 @@ public static class ModelRetryPolicy
         public void Dispose() => DelayOverride.Value = previous;
     }
 
-    /// <summary>计算指数退避时长（500ms、1s、2s、4s、8s… 封顶 30s），若有 HTTP Retry-After 则取较大值（封顶 60s）。</summary>
+    /// <summary>
+    /// 计算指数退避时长：常规瞬时故障走 500ms、1s、2s、4s、8s…（封顶 30s）；
+    /// 限流错误（429 / Cloudflare 1015）走 3s、8s、20s、40s、60s 窗口跨度（4 次重试合计 71s，避免在 7.5s 内耗尽尝试）；
+    /// 若上游提供 HTTP Retry-After 则取较大值（封顶 60s）。
+    /// </summary>
     public static TimeSpan ComputeDelay(int attempt, Exception? error = null)
     {
-        var exponent = Math.Max(0, attempt - 1);
-        var backoffMs = Math.Min(30_000, 500 * Math.Pow(2, exponent));
-        var delay = TimeSpan.FromMilliseconds(backoffMs);
+        TimeSpan delay;
+        if (IsRateLimited(error))
+        {
+            delay = attempt switch
+            {
+                <= 1 => TimeSpan.FromSeconds(3),
+                2 => TimeSpan.FromSeconds(8),
+                3 => TimeSpan.FromSeconds(20),
+                4 => TimeSpan.FromSeconds(40),
+                _ => TimeSpan.FromSeconds(60),
+            };
+        }
+        else
+        {
+            var exponent = Math.Max(0, attempt - 1);
+            var backoffMs = Math.Min(30_000, 500 * Math.Pow(2, exponent));
+            delay = TimeSpan.FromMilliseconds(backoffMs);
+        }
+
         if (error is ModelClientException { RetryAfter: { } retryAfter } && retryAfter > delay)
         {
             var cap = TimeSpan.FromSeconds(60);
@@ -75,13 +123,24 @@ public static class ModelRetryPolicy
     public static Task DelayBeforeRetryAsync(int attempt, CancellationToken cancellationToken) =>
         DelayBeforeRetryAsync(attempt, error: null, cancellationToken);
 
-    /// <summary>结合上次错误（含 Retry-After）执行退避等待。</summary>
+    /// <summary>结合上次错误（含 Retry-After 与限流惊群抖动）执行退避等待。</summary>
     public static Task DelayBeforeRetryAsync(int attempt, Exception? error, CancellationToken cancellationToken)
     {
         var delay = ComputeDelay(attempt, error);
-        return DelayOverride.Value is { } handler
-            ? handler(delay, cancellationToken)
-            : Task.Delay(delay, cancellationToken);
+        if (DelayOverride.Value is { } handler)
+            return handler(delay, cancellationToken);
+        if (IsRateLimited(error))
+            delay = ApplyRateLimitJitter(delay);
+        return Task.Delay(delay, cancellationToken);
+    }
+
+    private static TimeSpan ApplyRateLimitJitter(TimeSpan delay)
+    {
+        // 多代理共享渠道撞限流时加入 0~25% 正向抖动（上限 60s），避免同时重放再次触发限流窗口。
+        var cap = TimeSpan.FromSeconds(60);
+        if (delay >= cap) return cap;
+        var jitteredMs = delay.TotalMilliseconds * (1.0 + 0.25 * Random.Shared.NextDouble());
+        return TimeSpan.FromMilliseconds(Math.Min(cap.TotalMilliseconds, jitteredMs));
     }
 
     /// <summary>

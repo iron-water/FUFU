@@ -909,7 +909,7 @@ public sealed partial class PureCSharpAgentEngine
             }
             catch (Exception ex) when (attempt <= SummarizerMaxTransientRetries && ModelRetryPolicy.IsRetryable(ex))
             {
-                await ModelRetryPolicy.DelayBeforeRetryAsync(attempt, cancellationToken).ConfigureAwait(false);
+                await ModelRetryPolicy.DelayBeforeRetryAsync(attempt, ex, cancellationToken).ConfigureAwait(false);
             }
         }
     }

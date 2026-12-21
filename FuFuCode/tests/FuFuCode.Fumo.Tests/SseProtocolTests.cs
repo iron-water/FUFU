@@ -251,10 +251,10 @@ internal static class ModelClientStreamingTests
 
     private static async Task StreamErrorFrameAsync(Checks checks)
     {
-        // 先给一段正常增量，再在流中抛出标准 error 对象：必须中断而不是当成正常结束。
+        // 先给一段正常增量，再在流中抛出不可重试的标准 error 对象：必须中断而不是当成正常结束。
         const string frames =
             "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"}}]}\n\n" +
-            "data: {\"error\":{\"message\":\"rate limit exceeded\",\"type\":\"rate_limit_error\",\"code\":\"rate_limit_exceeded\"}}\n\n" +
+            "data: {\"error\":{\"message\":\"content policy violation\",\"type\":\"content_filter\",\"code\":\"content_filter_error\"}}\n\n" +
             Sse.Done;
 
         var handler = new ScriptedHttpMessageHandler((_, _) =>
@@ -273,9 +273,9 @@ internal static class ModelClientStreamingTests
             }));
 
         checks.Check(error is not null, "流内 error 对象抛出 ModelClientException");
-        checks.Equal(ModelClientErrorKind.StreamError, error!.Kind, "流内错误归类为 StreamError");
-        checks.Equal("rate_limit_exceeded", error.ErrorCode, "提取 error.code");
-        checks.Check(error.Message.Contains("rate limit exceeded"), "提取 error.message 进入异常消息");
+        checks.Equal(ModelClientErrorKind.StreamError, error!.Kind, "非限流/非5xx 的流内错误归类为 StreamError");
+        checks.Equal("content_filter_error", error.ErrorCode, "提取 error.code");
+        checks.Check(error.Message.Contains("content policy violation"), "提取 error.message 进入异常消息");
         checks.Equal(1, deltas.Count, "错误发生前已派发的分片仍然送达");
         checks.Equal(0, completed, "出错后不触发 OnCompleted");
     }

@@ -32,6 +32,7 @@ internal static class LongHorizonTests
         await StreamingRetryBeforeDeltaAsync(checks);
         await MidStreamRestartAsync(checks);
         await StreamErrorRetryAsync(checks);
+        await SseWrappedRateLimitRetryAsync(checks);
         await NonStreamingFallbackAsync(checks);
         await RetryAfterAndHttp408RetryAsync(checks);
         await HttpClientTimeoutIsRetryableAsync(checks);
@@ -432,6 +433,93 @@ internal static class LongHorizonTests
 
         checks.Equal(2, calls, "网关以 SSE error 帧报告上游断流时同样重试");
         checks.Equal("OK", response.Text, "SSE error 重试后返回真实内容");
+    }
+
+    private static async Task SseWrappedRateLimitRetryAsync(Checks checks)
+    {
+        // 1. 分类回归：网关在 HTTP 200 SSE error 帧里包装的 429 / Cloudflare 1015 / 5xx 必须正确归类，
+        //    同时不能把含大数字（如 429502 tokens）的上下文超限误判为限流。
+        using (var doc1015 = System.Text.Json.JsonDocument.Parse(
+            "{\"message\":\"Krill: You are being rate-limited by the website owner's configuration. (HTTP 429, https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-1xxx-errors/error-1015/)\"}"))
+        {
+            var err = ModelClientErrorMapper.FromStreamError(doc1015.RootElement);
+            checks.Equal(ModelClientErrorKind.RateLimited, err.Kind, "SSE 包装的 Cloudflare 1015 / HTTP 429 归类为 RateLimited");
+            checks.Equal(429, err.StatusCode, "SSE 包装的 429 补全状态码 429");
+            checks.Check(ModelRetryPolicy.IsRetryable(err) && ModelRetryPolicy.IsRateLimited(err),
+                "Cloudflare 1015 识别为可重试限流");
+        }
+        using (var doc502 = System.Text.Json.JsonDocument.Parse("{\"message\":\"upstream HTTP 502 bad gateway\"}"))
+        {
+            var err = ModelClientErrorMapper.FromStreamError(doc502.RootElement);
+            checks.Equal(ModelClientErrorKind.ServerError, err.Kind, "SSE 包装的 502 归类为 ServerError");
+            checks.Equal(502, err.StatusCode, "SSE 包装的 502 保留推断状态码");
+        }
+        using (var docOverflow = System.Text.Json.JsonDocument.Parse(
+            "{\"message\":\"This model's maximum context length is 200000 tokens. However, you requested 429502 tokens.\"}"))
+        {
+            var err = ModelClientErrorMapper.FromStreamError(docOverflow.RootElement);
+            checks.Equal(ModelClientErrorKind.StreamError, err.Kind, "token 计数包含 429502 不误判为 RateLimited");
+            checks.Check(!ModelRetryPolicy.IsRetryable(err), "上下文超限不走瞬时重试");
+            checks.Check(NativeAgentLoop.IsContextOverflow(err), "上下文超限仍可触发自动压缩恢复");
+        }
+
+        // 2. 端到端流式重试：连续两次 SSE 429 走限流退避曲线（3s、8s）后恢复成功。
+        var delays = new List<TimeSpan>();
+        using var delayHook = ModelRetryPolicy.UseDelayOverrideForTesting((delay, ct) =>
+        {
+            ct.ThrowIfCancellationRequested();
+            delays.Add(delay);
+            return Task.CompletedTask;
+        });
+
+        var calls = 0;
+        var client = ClientWith((_, _) =>
+        {
+            calls++;
+            if (calls == 1)
+            {
+                const string cf1015 =
+                    "data: {\"error\":{\"message\":\"Krill: You are being rate-limited by the website owner's configuration. (HTTP 429, https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-1xxx-errors/error-1015/)\"}}\n\n";
+                return ScriptedHttpMessageHandler.SseResponse(Sse.Utf8(cf1015));
+            }
+            if (calls == 2)
+            {
+                const string rl =
+                    "data: {\"error\":{\"message\":\"rate limit exceeded\",\"type\":\"rate_limit_error\",\"code\":\"rate_limit_exceeded\"}}\n\n";
+                return ScriptedHttpMessageHandler.SseResponse(Sse.Utf8(rl));
+            }
+            const string ok = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"recovered-1015\"}}]}\n\n";
+            return ScriptedHttpMessageHandler.SseResponse(Sse.Utf8(ok + Sse.Done));
+        }, out _);
+
+        var response = await client.GenerateStreamingAsync(new PureModelRequest(
+            new[] { new PureAgentMessage(PureAgentRole.User, "hi") }, Array.Empty<string>(), "m"));
+        checks.Equal(3, calls, "SSE 包装的 429 / Cloudflare 1015 自动重试并在第 3 次成功");
+        checks.Equal("recovered-1015", response.Text, "限流重试后返回完整内容");
+        checks.Equal(2, delays.Count, "记录 2 次限流退避");
+        checks.Equal(TimeSpan.FromSeconds(3), delays[0], "限流第 1 次退避为 3s");
+        checks.Equal(TimeSpan.FromSeconds(8), delays[1], "限流第 2 次退避为 8s");
+        checks.Equal(TimeSpan.FromSeconds(20), ModelRetryPolicy.ComputeDelay(3, new ModelClientException(ModelClientErrorKind.RateLimited, "429")),
+            "限流第 3 次退避为 20s");
+        checks.Equal(TimeSpan.FromSeconds(40), ModelRetryPolicy.ComputeDelay(4, new ModelClientException(ModelClientErrorKind.RateLimited, "429")),
+            "限流第 4 次退避为 40s（4 次重试跨度 71s，覆盖 60s 限流窗口）");
+
+        // 3. 持续限流耗尽重试后不得降级到非流式通道（防止双倍撞限流或在纯流式端点掩盖 429）。
+        var persistentCalls = 0;
+        var sawNonStream = false;
+        var rateLimitedClient = ClientWith((_, body) =>
+        {
+            persistentCalls++;
+            if (body.Contains("\"stream\":false", StringComparison.Ordinal)) sawNonStream = true;
+            const string cf1015 =
+                "data: {\"error\":{\"message\":\"Krill: You are being rate-limited (HTTP 429, error-1015)\"}}\n\n";
+            return ScriptedHttpMessageHandler.SseResponse(Sse.Utf8(cf1015));
+        }, out _);
+        var exhausted = await checks.CapturesAsync<ModelClientException>(() => rateLimitedClient.GenerateStreamingAsync(
+            new PureModelRequest(new[] { new PureAgentMessage(PureAgentRole.User, "hi") }, Array.Empty<string>(), "m")));
+        checks.Equal(ModelClientErrorKind.RateLimited, exhausted?.Kind, "持续 429 耗尽重试后保留 RateLimited 语义");
+        checks.Equal(rateLimitedClient.MaxAttempts, persistentCalls, "持续 429 不再降级触发额外非流式请求");
+        checks.Check(!sawNonStream, "持续 429 未发送 stream:false 降级请求");
     }
 
     private static async Task NonStreamingFallbackAsync(Checks checks)

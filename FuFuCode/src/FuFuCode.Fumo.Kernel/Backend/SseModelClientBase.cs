@@ -238,7 +238,8 @@ public abstract class SseModelClientBase : IPureModelClient, IStreamingModelClie
                 await ModelRetryPolicy.DelayBeforeRetryAsync(attempt, error, cancellationToken).ConfigureAwait(false);
             }
             // SSE 通道持续失败但普通通道可用时，降级为一次性请求并整块回放（真实一次性投递，不伪造分片）。
-            catch (Exception error) when (attempt >= MaxAttempts && ModelRetryPolicy.IsRetryable(error))
+            // 限流（429）属于账号/渠道速率受限而非 SSE 通道故障，切非流式只会加倍撞限流或在纯流式端点掩盖 429。
+            catch (Exception error) when (attempt >= MaxAttempts && ModelRetryPolicy.IsRetryable(error) && !ModelRetryPolicy.IsRateLimited(error))
             {
                 http.Tag("fallback", "non-streaming");
                 if (delivered) callbacks?.OnRestart?.Invoke();

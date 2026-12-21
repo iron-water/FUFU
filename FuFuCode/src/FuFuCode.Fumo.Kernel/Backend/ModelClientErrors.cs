@@ -130,17 +130,152 @@ public static class ModelClientErrorMapper
     public static ModelClientException FromStreamError(JsonElement errorElement, int? statusCode = null)
     {
         var (errorCode, errorMessage) = ReadErrorElement(errorElement);
+        var errorType = TryReadStringProperty(errorElement, "type");
         var body = Bound(errorElement.GetRawText());
         var detail = string.IsNullOrWhiteSpace(errorMessage) ? body : errorMessage;
         var message = string.IsNullOrWhiteSpace(detail)
             ? "模型流式响应返回错误对象。"
             : $"模型流式响应错误：{detail}";
 
-        var kind = statusCode is { } status && KindFromStatus(status) != ModelClientErrorKind.Unknown
-            ? KindFromStatus(status)
-            : ModelClientErrorKind.StreamError;
-        return new ModelClientException(kind, message, statusCode, errorCode, body);
+        var effectiveStatus = statusCode ?? TryReadNestedStatus(errorElement);
+        ModelClientErrorKind kind;
+        if (effectiveStatus is { } status && KindFromStatus(status) != ModelClientErrorKind.Unknown)
+        {
+            kind = KindFromStatus(status);
+        }
+        else
+        {
+            kind = InferStreamErrorKind(errorCode, errorType, errorMessage, body, out var inferredStatus);
+            effectiveStatus ??= inferredStatus;
+        }
+        return new ModelClientException(kind, message, effectiveStatus, errorCode, body);
     }
+
+    internal static bool IsRateLimitText(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        return text.Contains("rate_limit", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("rate-limit", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("rate limit", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("too many requests", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("too_many_requests", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("error-1015", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("error 1015", StringComparison.OrdinalIgnoreCase) ||
+               ContainsStatusCode(text, 429);
+    }
+
+    internal static bool ContainsStatusCode(string? text, int statusCode)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        var code = statusCode.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var index = 0;
+        while ((index = text.IndexOf(code, index, StringComparison.Ordinal)) >= 0)
+        {
+            var end = index + code.Length;
+            var beforeOk = index == 0 || !char.IsAsciiDigit(text[index - 1]);
+            var afterOk = end >= text.Length || !char.IsAsciiDigit(text[end]);
+            if (beforeOk && afterOk && HasStatusPrefix(text, index))
+                return true;
+            index = end;
+        }
+        return false;
+    }
+
+    private static bool HasStatusPrefix(string text, int codeIndex)
+    {
+        var i = codeIndex - 1;
+        while (i >= 0 && text[i] is ' ' or '\t' or ':' or '=' or '"' or '\'' or '(' or '[' or '/') i--;
+        if (i < 0) return false;
+        var end = i + 1;
+        while (i >= 0 && (char.IsAsciiLetter(text[i]) || text[i] is '_' or '-')) i--;
+        var token = text.AsSpan(i + 1, end - (i + 1));
+        return token.Equals("http", StringComparison.OrdinalIgnoreCase) ||
+               token.Equals("status", StringComparison.OrdinalIgnoreCase) ||
+               token.Equals("status_code", StringComparison.OrdinalIgnoreCase) ||
+               token.Equals("status-code", StringComparison.OrdinalIgnoreCase) ||
+               token.Equals("code", StringComparison.OrdinalIgnoreCase) ||
+               token.Equals("error", StringComparison.OrdinalIgnoreCase) ||
+               token.Equals("upstream", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static ModelClientErrorKind InferStreamErrorKind(
+        string? errorCode, string? errorType, string? errorMessage, string? body, out int? inferredStatus)
+    {
+        if (IsRateLimitText(errorCode) || IsRateLimitText(errorType) ||
+            IsRateLimitText(errorMessage) || IsRateLimitText(body))
+        {
+            inferredStatus = 429;
+            return ModelClientErrorKind.RateLimited;
+        }
+
+        if (TryInferServerErrorStatus(errorCode, errorType, errorMessage, body, out inferredStatus))
+            return ModelClientErrorKind.ServerError;
+
+        inferredStatus = null;
+        return ModelClientErrorKind.StreamError;
+    }
+
+    private static bool TryInferServerErrorStatus(
+        string? errorCode, string? errorType, string? errorMessage, string? body, out int? status)
+    {
+        ReadOnlySpan<int> serverCodes = [500, 502, 503, 504, 520, 521, 522, 523, 524, 529];
+        foreach (var candidate in serverCodes)
+        {
+            if (ContainsStatusCode(errorMessage, candidate) || ContainsStatusCode(body, candidate))
+            {
+                status = candidate;
+                return true;
+            }
+        }
+
+        var tag = string.Join(' ', errorCode ?? "", errorType ?? "");
+        if (tag.Contains("overloaded", StringComparison.OrdinalIgnoreCase))
+        {
+            status = 529;
+            return true;
+        }
+        if (tag.Contains("server_error", StringComparison.OrdinalIgnoreCase) ||
+            tag.Contains("internal_server_error", StringComparison.OrdinalIgnoreCase) ||
+            tag.Equals("api_error", StringComparison.OrdinalIgnoreCase) ||
+            tag.Contains("service_unavailable", StringComparison.OrdinalIgnoreCase) ||
+            tag.Contains("bad_gateway", StringComparison.OrdinalIgnoreCase) ||
+            tag.Contains("gateway_timeout", StringComparison.OrdinalIgnoreCase))
+        {
+            status = null;
+            return true;
+        }
+
+        var text = string.Join(' ', errorMessage ?? "", body ?? "");
+        if (text.Contains("overloaded", StringComparison.OrdinalIgnoreCase) ||
+            text.Contains("service unavailable", StringComparison.OrdinalIgnoreCase) ||
+            text.Contains("bad gateway", StringComparison.OrdinalIgnoreCase) ||
+            text.Contains("gateway timeout", StringComparison.OrdinalIgnoreCase) ||
+            text.Contains("internal server error", StringComparison.OrdinalIgnoreCase))
+        {
+            status = null;
+            return true;
+        }
+
+        status = null;
+        return false;
+    }
+
+    private static int? TryReadNestedStatus(JsonElement element)
+    {
+        if (element.ValueKind != JsonValueKind.Object) return null;
+        if (element.TryGetProperty("status", out var status) && status.ValueKind == JsonValueKind.Number && status.TryGetInt32(out var s1))
+            return s1;
+        if (element.TryGetProperty("status_code", out var statusCode) && statusCode.ValueKind == JsonValueKind.Number && statusCode.TryGetInt32(out var s2))
+            return s2;
+        return null;
+    }
+
+    private static string? TryReadStringProperty(JsonElement element, string name) =>
+        element.ValueKind == JsonValueKind.Object &&
+        element.TryGetProperty(name, out var prop) &&
+        prop.ValueKind == JsonValueKind.String
+            ? prop.GetString()
+            : null;
 
     /// <summary>从 OpenAI 标准错误响应体提取 error.message（无则返回 null）。</summary>
     public static string? TryExtractErrorMessage(string? responseBody)
@@ -188,6 +323,7 @@ public static class ModelClientErrorMapper
 
     private static (string? Code, string? Message) ReadErrorElement(JsonElement element)
     {
+        if (element.ValueKind == JsonValueKind.String) return (null, element.GetString());
         if (element.ValueKind != JsonValueKind.Object) return (null, null);
 
         string? code = null;
