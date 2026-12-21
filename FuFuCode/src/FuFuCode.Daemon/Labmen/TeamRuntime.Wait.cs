@@ -121,6 +121,21 @@ internal sealed partial class TeamRuntime
 
     internal Task SettledAsync(HubSession session) => SettleTurnAsync(session, null, 0);
 
+    private static string? ExtractFailureDetail(IReadOnlyList<KernelEvent>? recent, long start, long terminalSequence)
+    {
+        if (recent == null) return null;
+        var settledDetail = recent.LastOrDefault(e => e.Sequence == terminalSequence && e.Kind == "settled")?.Detail?.Trim();
+        if (!string.IsNullOrWhiteSpace(settledDetail))
+        {
+            var colon = settledDetail.IndexOf(':');
+            if (colon < 0 || !string.IsNullOrWhiteSpace(settledDetail[(colon + 1)..]))
+                return settledDetail;
+        }
+        var requestFailed = recent.LastOrDefault(e => e.Sequence > start && e.Sequence <= terminalSequence &&
+            e.Kind == "request-failed" && !string.IsNullOrWhiteSpace(e.Detail))?.Detail?.Trim();
+        return !string.IsNullOrWhiteSpace(requestFailed) ? requestFailed : settledDetail;
+    }
+
     private async Task SettleTurnAsync(HubSession session, SessionOutcome? recovered, long terminalSequence)
     {
         if (_shutdown.IsCancellationRequested) return;
@@ -147,6 +162,14 @@ internal sealed partial class TeamRuntime
             SessionOutcome.Interrupted => IsRoot(member) ? "idle" : "canceled",
             _ => "failed"
         };
+        if (!blocked && status == "failed")
+        {
+            // 模型或内核失败时往往没有新的助手文本；把 settled / request-failed 的真实错误摘要写入 Result，
+            // 让上级协调者与人类通过 status / read_result / 收件箱直接看到失败原因，而不是空串。
+            var failureDetail = ExtractFailureDetail(recent, start, terminalSequence);
+            if (!string.IsNullOrWhiteSpace(failureDetail))
+                result = string.IsNullOrWhiteSpace(result) ? failureDetail : $"{failureDetail}\n{result}";
+        }
         var canCheckpoint = !blocked && !IsTerminated(member) && member.ForkKey != null;
         if (canCheckpoint)
         {

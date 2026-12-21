@@ -10,18 +10,42 @@ public abstract partial class WorkspaceBranch
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static WorkspaceBranch OpenStore(string location, string branch, string? source, CancellationToken ct)
     {
-        var store = SnapshotStore.Open(location, new()
+        HashSet<string>? excluded = null;
+        SnapshotStore OpenWithPolicy() => SnapshotStore.Open(location, new()
         {
             PolicyVersion = "labmen-1",
-            Policy = path => Path.GetFileName(path).Equals(".git", StringComparison.OrdinalIgnoreCase)
+            Policy = path => Path.GetFileName(path).Equals(".git", StringComparison.OrdinalIgnoreCase) ||
+                             (excluded != null && excluded.Contains(path))
                 ? EntryPolicy.Exclude : EntryPolicy.Track
         });
+        var store = OpenWithPolicy();
         if (source != null)
         {
             // Only a fresh, exclusively reserved location reaches this path. Do not strand a format
             // marker with no head after cancellation; existing stores are never repaired this way.
-            try { store.Initialize(branch, source, ct); }
-            catch { WorkspaceFiles.DeleteTree(location); throw; }
+            // 源仓库可能残留无读权限的测试沙箱目录或独占锁定文件（如 AppContainer 临时目录）；
+            // 仅在捕获到源内严格非链接子路径的访问/共享拒绝时跳过该路径重试建基，不放宽符号链接防线。
+            const int maxExcludedUnreadable = 32;
+            while (true)
+            {
+                try
+                {
+                    store.Initialize(branch, source, ct);
+                    break;
+                }
+                catch (Exception ex) when ((excluded?.Count ?? 0) < maxExcludedUnreadable &&
+                                           TryExtractUnreadableSourceChild(ex, source, out var unreadable) &&
+                                           (excluded ??= new HashSet<string>(WorkspaceFiles.Comparer)).Add(unreadable))
+                {
+                    WorkspaceFiles.DeleteTree(location);
+                    store = OpenWithPolicy();
+                }
+                catch
+                {
+                    WorkspaceFiles.DeleteTree(location);
+                    throw;
+                }
+            }
         }
         else if (!store.TryHead(branch, out _)) throw new InvalidDataException("团队工作区分支已丢失。");
         // CreateProcessW limits the working directory even with long-path IO enabled. Keep the
@@ -32,6 +56,69 @@ public abstract partial class WorkspaceBranch
         if (shortKeys && Directory.Exists(Path.Combine(location + ".views", WorkspaceFiles.Hash(branch))))
             throw new InvalidDataException("工作区视图布局不唯一。");
         return new StoreBranch(store, branch, shortKeys ? 32 : 64);
+    }
+
+    private static bool TryExtractUnreadableSourceChild(Exception ex, string source, out string relative)
+    {
+        relative = string.Empty;
+        if (!IsAccessOrSharingError(ex)) return false;
+        var root = WorkspaceFiles.Full(source);
+        foreach (var candidate in EnumerateErrorPathCandidates(ex))
+        {
+            string full;
+            try { full = WorkspaceFiles.Full(candidate); }
+            catch { continue; }
+            if (!WorkspaceFiles.Within(full, root) || WorkspaceFiles.Comparer.Equals(root, full))
+                continue;
+            try
+            {
+                if ((File.GetAttributes(full) & FileAttributes.ReparsePoint) != 0)
+                    return false;
+            }
+            catch (Exception attrEx) when (attrEx is IOException or UnauthorizedAccessException)
+            {
+                // 属性读取同样拒绝访问时放行跳过（FuFuReFS 已在权限判定前先拦截 reparse point）。
+            }
+            var rel = Path.GetRelativePath(root, full).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (string.IsNullOrEmpty(rel) || rel == "." || rel.StartsWith("..", StringComparison.Ordinal))
+                continue;
+            relative = rel;
+            return true;
+        }
+        return false;
+    }
+
+    private static bool IsAccessOrSharingError(Exception ex)
+    {
+        if (ex.Message.Contains("must not pass through links", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (ex is UnauthorizedAccessException) return true;
+        if (ex is not IOException) return false;
+        if (ex.InnerException is UnauthorizedAccessException) return true;
+        if (ex.InnerException is System.ComponentModel.Win32Exception { NativeErrorCode: 5 or 32 or 33 }) return true;
+        return (ex.HResult & 0xFFFF) is 5 or 32 or 33;
+    }
+
+    private static IEnumerable<string> EnumerateErrorPathCandidates(Exception ex)
+    {
+        if (ExtractPathFromMessage(ex.InnerException?.Message) is { } innerPath) yield return innerPath;
+        if (ExtractPathFromMessage(ex.Message) is { } directPath) yield return directPath;
+    }
+
+    private static string? ExtractPathFromMessage(string? message)
+    {
+        if (string.IsNullOrWhiteSpace(message)) return null;
+        var trimmed = message.Trim();
+        var firstQuote = trimmed.IndexOf('\'');
+        if (firstQuote >= 0)
+        {
+            var secondQuote = trimmed.IndexOf('\'', firstQuote + 1);
+            if (secondQuote > firstQuote + 1)
+                trimmed = trimmed[(firstQuote + 1)..secondQuote].Trim();
+        }
+        if (trimmed.StartsWith(@"\\?\", StringComparison.Ordinal))
+            trimmed = trimmed[4..];
+        return Path.IsPathFullyQualified(trimmed) ? trimmed : null;
     }
 
     public WarmPool CreateWarmPool() => this is StoreBranch branch ? branch.CreatePool() :

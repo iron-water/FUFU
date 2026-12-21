@@ -473,6 +473,38 @@ internal static class LabmenUpgradesTests
             "stored Inbox result notices are trimmed instead of duplicating multi-KB Member.Result");
         checks.Check(statusView.Members.Single(m => m.Id == worker).Result == bigResult,
             "full Member.Result remains intact in status / read_result");
+
+        // 4. Human direct message to idle/failed root immediately marks root as running (RefreshState before HumanInputAccepted).
+        var rootHold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Model.Hold = rootHold.Task;
+        try
+        {
+            await client.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(root, "human turn on root"), token);
+            var rootLive = (await client.TeamAsync(new("status", team.Id), token)).Teams.Single().Members.Single(m => m.Id == root);
+            checks.Equal("running", rootLive.State, "human message immediately transitions root member state to running");
+        }
+        finally
+        {
+            fixture.Model.Hold = null;
+            rootHold.TrySetResult();
+        }
+        await UntilAsync(() => !hub.AnyBusy, token);
+
+        // 5. Failed turn preserves settled failure diagnostics in Member.Result and parent inbox report (not empty string).
+        fixture.Model.ErrorStatuses.Enqueue(400);
+        await client.TeamAsync(new("send", team.Id, worker, Body: "trigger model error"), token);
+        await client.TeamAsync(new("wait", team.Id, worker), token);
+        await UntilAsync(() => !hub.AnyBusy, token);
+
+        var failedStatus = (await client.TeamAsync(new("status", team.Id), token)).Teams.Single();
+        var failedWorker = failedStatus.Members.Single(m => m.Id == worker);
+        checks.Equal("failed", failedWorker.State, "model 400 error settles worker into failed state");
+        checks.Check(!string.IsNullOrWhiteSpace(failedWorker.Result) &&
+                     failedWorker.Result.Contains("injected failure", StringComparison.Ordinal),
+            "failed member preserves diagnostic detail in Member.Result instead of blank string");
+        var failedNotice = failedStatus.Inbox.Last(n => n.Delivery == "result" && n.From == worker);
+        checks.Check(failedNotice.Body.Contains("injected failure", StringComparison.Ordinal),
+            "parent inbox failure report carries the actual error detail");
     }
 
     private static async Task GitAsync(string workingDirectory, params string[] args)

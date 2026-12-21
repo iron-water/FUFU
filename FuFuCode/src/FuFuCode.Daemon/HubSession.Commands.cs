@@ -283,6 +283,9 @@ internal sealed partial class HubSession
             lock (_gate)
                 if (_origins.Any(pending => ReferenceEquals(pending, origin))) _turnOwner = client;
         }
+        // 先刷新 _state（使 _workerPending 立刻反映到 State.Busy），再通知 TeamRuntime；
+        // 否则 HumanInputAccepted 读到旧的 State.Busy==false，会把刚启动的根会话错留在 idle 态。
+        RefreshState();
         _services.Teams?.HumanInputAccepted(this,
             isDirectImmediate: effectiveDelivery == HostDelivery.Immediate && !string.Equals(client, "cron", StringComparison.Ordinal),
             isCron: string.Equals(client, "cron", StringComparison.Ordinal));
@@ -293,7 +296,6 @@ internal sealed partial class HubSession
         }
         catch (Exception e) when (e is IOException or InvalidOperationException) { _services.Log.Write($"Touch {Info.Id}: {e.Message}"); }
         Publish(HostProtocol.Frames.Sent, HostProtocol.ToElement(new HostSent(client, args.Text, effectiveDelivery, images.Count)));
-        RefreshState();
     }
 
     /// <summary>

@@ -60,6 +60,57 @@ internal static class LabmenWorkspaceTests
             checks.Equal(checkpoint, restored.Current, "resume member from durable binding");
             restored.Destroy();
             checks.Check(!Directory.Exists(restored.Root), "explicit retirement removes only owned fork");
+
+            // Unreadable / locked child entries in source (e.g. AppContainer sandbox leftover or exclusively locked file)
+            // must be skipped during initial fork baseline instead of crashing workspace: "fork" for the whole repo.
+            var dirtySource = Directory.CreateDirectory(Path.Combine(temp, "dirty-repo")).FullName;
+            File.WriteAllText(Path.Combine(dirtySource, "keep.txt"), "keep-content");
+            var workDir = Directory.CreateDirectory(Path.Combine(dirtySource, ".work")).FullName;
+            var lockedPath = Path.Combine(workDir, "locked.tmp");
+            string? deniedDir = null;
+            System.Security.AccessControl.FileSystemAccessRule? denyRule = null;
+            using (var exclusiveLock = new FileStream(lockedPath, FileMode.Create, FileAccess.ReadWrite, FileShare.None))
+            {
+                exclusiveLock.Write("busy"u8);
+                exclusiveLock.Flush();
+                try
+                {
+                    if (OperatingSystem.IsWindows())
+                    {
+                        deniedDir = Directory.CreateDirectory(Path.Combine(workDir, "denied-sandbox")).FullName;
+                        var dirInfo = new DirectoryInfo(deniedDir);
+                        var denyAcl = dirInfo.GetAccessControl();
+                        var me = System.Security.Principal.WindowsIdentity.GetCurrent().User!;
+                        denyRule = new System.Security.AccessControl.FileSystemAccessRule(
+                            me,
+                            System.Security.AccessControl.FileSystemRights.ListDirectory |
+                            System.Security.AccessControl.FileSystemRights.ReadData,
+                            System.Security.AccessControl.AccessControlType.Deny);
+                        denyAcl.AddAccessRule(denyRule);
+                        dirInfo.SetAccessControl(denyAcl);
+                    }
+
+                    var resilient = LabmenWorkspace.Open(data, dirtySource, "unreadable-skip");
+                    using var isolated = resilient.Fork("worker-1");
+                    checks.Equal("keep-content", File.ReadAllText(Path.Combine(isolated.Root, "keep.txt")),
+                        "fork succeeds and preserves normal files despite unreadable/locked source children");
+                    checks.Check(!File.Exists(Path.Combine(isolated.Root, ".work", "locked.tmp")),
+                        "exclusively locked child file is excluded from baseline");
+                    if (deniedDir != null)
+                        checks.Check(!Directory.Exists(Path.Combine(isolated.Root, ".work", "denied-sandbox")),
+                            "ACL-denied child directory is excluded from baseline");
+                }
+                finally
+                {
+                    if (deniedDir != null && denyRule != null && OperatingSystem.IsWindows())
+                    {
+                        var dirInfo = new DirectoryInfo(deniedDir);
+                        var restoreAcl = dirInfo.GetAccessControl();
+                        restoreAcl.RemoveAccessRule(denyRule);
+                        dirInfo.SetAccessControl(restoreAcl);
+                    }
+                }
+            }
         }
         finally { FuFuReFS.ReFS.DeleteDirectory(temp); }
     }
