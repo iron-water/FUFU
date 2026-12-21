@@ -526,9 +526,26 @@ internal static class LabmenUpgradesTests
         checks.Equal("backup-fast-model", switchedWorker.Model, "team(model) updates subordinate Model in team snapshot");
         checks.Equal("high", switchedWorker.Effort, "team(model) updates subordinate Effort in team snapshot");
 
-        // Send follow-up turn to the switched failed worker -> resumes cleanly on backup-fast-model with preserved history!
+        // Send follow-up turn to the switched failed worker -> clears stale Failed Result while running and resumes on backup-fast-model!
         var reqCountBefore = fixture.Model.Requests.Count;
-        await client.TeamAsync(new("send", team.Id, worker, Body: "continue on backup channel"), token);
+        var resumeHold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Model.ResetFirstChunk();
+        fixture.Model.Hold = resumeHold.Task;
+        try
+        {
+            await client.TeamAsync(new("send", team.Id, worker, Body: "continue on backup channel"), token);
+            await fixture.Model.FirstChunkSent.Task.WaitAsync(token);
+            var runningAgain = (await client.TeamAsync(new("status", team.Id), token)).Teams.Single()
+                .Members.Single(m => m.Id == worker);
+            checks.Equal("running", runningAgain.State, "failed worker transitions cleanly to running on recovery send");
+            checks.Check(string.IsNullOrEmpty(runningAgain.Result),
+                "resuming a failed member immediately clears stale failure Result while running");
+        }
+        finally
+        {
+            fixture.Model.Hold = null;
+            resumeHold.TrySetResult();
+        }
         await client.TeamAsync(new("wait", team.Id, worker), token);
         await UntilAsync(() => !hub.AnyBusy, token);
         var lastReq = fixture.Model.Requests.Skip(reqCountBefore).Last();
@@ -559,6 +576,16 @@ internal static class LabmenUpgradesTests
             busyHold.TrySetResult();
         }
         await UntilAsync(() => !hub.AnyBusy, token);
+
+        // 8. Model/Effort persisted on settlement survives session unload / host restart (never drops back to null).
+        await fixture.RestartAsync();
+        await using var afterRestartClient = await fixture.ConnectAsync("labmen-upgrades-post-restart");
+        var afterRestartTeam = (await afterRestartClient.TeamAsync(new("status", team.Id), token)).Teams.Single();
+        var afterRestartRoot = afterRestartTeam.Members.Single(m => m.Id == root);
+        var afterRestartWorker = afterRestartTeam.Members.Single(m => m.Id == worker);
+        checks.Equal("main-chat-model", afterRestartRoot.Model, "root Model persists across host restart even before live session reload");
+        checks.Equal("backup-fast-model", afterRestartWorker.Model, "worker Model persists across host restart even before live session reload");
+        checks.Equal("high", afterRestartWorker.Effort, "worker Effort persists across host restart even before live session reload");
     }
 
     private static async Task GitAsync(string workingDirectory, params string[] args)

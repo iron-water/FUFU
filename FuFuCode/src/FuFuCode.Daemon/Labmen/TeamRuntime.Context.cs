@@ -143,9 +143,11 @@ internal sealed partial class TeamRuntime
             {
                 if (session.State.Busy)
                 {
+                    var wasFailedOrIdle = member.State is "idle" or "failed";
+                    member = ClearStaleFailureOnResume(member);
                     if (!IsRoot(member) && !isCron)
                     {
-                        if (isDirectImmediate && (member.State is "idle" or "failed" || member.ActiveTurnOrigin == "human"))
+                        if (isDirectImmediate && (wasFailedOrIdle || member.ActiveTurnOrigin == "human"))
                             member = member with { State = "running", ActiveTurnOrigin = "human", HumanIntervened = false };
                         else if (member.ActiveTurnOrigin != "human")
                             member = member with { State = "running", HumanIntervened = true };
@@ -162,6 +164,7 @@ internal sealed partial class TeamRuntime
                     member = member with { State = "idle", ActiveTurnOrigin = null, HumanIntervened = false };
                 }
             }
+            member = WithSessionModel(member, session.State);
             Save(Replace(team, member), "human-input");
         }
     }

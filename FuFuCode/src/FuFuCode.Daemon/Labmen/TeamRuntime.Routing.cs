@@ -92,7 +92,7 @@ internal sealed partial class TeamRuntime
             }
             if (ask || target == null) team = team with { Inbox = [.. team.Inbox, notice] };
             if (target != null && target.WaitCall == null && !passiveSend)
-                team = Replace(team, target with
+                team = Replace(team, ClearStaleFailureOnResume(target) with
                 {
                     State = _pausedWaitTeams.Contains(teamId) ? "suspended" : "running",
                     ActiveTurnOrigin = actor == null ? "human_command" : "operator",

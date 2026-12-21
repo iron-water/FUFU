@@ -177,8 +177,9 @@ internal sealed partial class TeamRuntime
                         member.State is "idle" or "suspended" or "running" or "failed")
                     {
                         if (log.IsBlocked) member = member with { State = "suspended" };
-                        else if (session.State.Busy) member = member with { State = "running" };
+                        else if (session.State.Busy) member = ClearStaleFailureOnResume(member) with { State = "running" };
                     }
+                    member = WithSessionModel(member, session.State);
                     Save(Replace(team, member), "delivered", notice);
                 }
             }
@@ -222,7 +223,7 @@ internal sealed partial class TeamRuntime
                             var failWake = new TeamNotice(Key(), failedMember.Id, failParent,
                                 $"成员 {failedMember.Name} ({failedMember.Id}) 投递失败：{ex.Message}", "followup", DateTimeOffset.UtcNow);
                             team = Save(Replace(Replace(team, failedMember with { ResultSeenRevision = nextRevision }),
-                                failOwner with { State = "running", ActiveTurnOrigin = "operator", HumanIntervened = false }), "intent", failWake);
+                                ClearStaleFailureOnResume(failOwner) with { State = "running", ActiveTurnOrigin = "operator", HumanIntervened = false }), "intent", failWake);
                             wakeups.Add(failWake);
                         }
                         else if (failOwner.State == "running" &&

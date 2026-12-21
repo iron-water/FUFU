@@ -212,7 +212,8 @@ internal sealed partial class TeamRuntime
                 log.Read(terminalSequence).Any(IsNewWork))) return;
             if (lockedWatermark != member.SettledThrough)
                 member = member with { SettledThrough = lockedWatermark, UsageThrough = Math.Min(member.UsageThrough, lockedWatermark) };
-            member = ChargeUsage(member, recent, terminalSequence) with { SettledThrough = terminalSequence };
+            var liveState = session.State;
+            member = WithSessionModel(ChargeUsage(member, recent, terminalSequence) with { SettledThrough = terminalSequence }, liveState);
             var wasCanceled = !IsRoot(member) && member.State == "canceled";
             if (wasCanceled) status = "canceled";
             else if (blocked)
@@ -296,7 +297,7 @@ internal sealed partial class TeamRuntime
                         if (followup)
                         {
                             member = member with { ResultSeenRevision = nextRevision };
-                            team = Replace(Replace(team, member), owner with { State = "running", ActiveTurnOrigin = "operator", HumanIntervened = false });
+                            team = Replace(Replace(team, member), ClearStaleFailureOnResume(owner) with { State = "running", ActiveTurnOrigin = "operator", HumanIntervened = false });
                             notices.Add(report with { Delivery = "followup" });
                         }
                         else

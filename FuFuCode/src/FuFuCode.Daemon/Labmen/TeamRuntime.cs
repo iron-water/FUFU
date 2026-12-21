@@ -273,6 +273,18 @@ internal sealed partial class TeamRuntime : IDisposable
         return text[..cut] + "…";
     }
 
+    /// <summary>将活会话当前的实际模型与思考强度持久回写到成员快照，避免空闲卸载或重启后退回空值。</summary>
+    private static TeamMember WithSessionModel(TeamMember member, HostSessionState state) =>
+        member with
+        {
+            Model = string.IsNullOrWhiteSpace(state.Model) ? member.Model : state.Model,
+            Effort = string.IsNullOrWhiteSpace(state.ThinkingLevel) ? member.Effort : state.ThinkingLevel,
+        };
+
+    /// <summary>成员从 failed 恢复进入新一轮运行时清除上轮遗留的失败错误摘要，避免运行中仍展示旧 Failed 文案。</summary>
+    private static TeamMember ClearStaleFailureOnResume(TeamMember member) =>
+        member.State == "failed" ? member with { Result = null, OutputWarning = null } : member;
+
     private TeamSnapshot View(TeamSnapshot t, string? actor, bool compact = false)
     {
         t = WithLiveUsage(t);
