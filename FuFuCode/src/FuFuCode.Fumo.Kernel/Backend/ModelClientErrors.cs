@@ -1,7 +1,9 @@
 using System;
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace FuFuCode.Core.Backend;
 
@@ -105,6 +107,33 @@ public static class ModelClientErrorMapper
         return value > cap ? cap : value;
     }
 
+    private static readonly Regex RetryAfterTextPattern = new(
+        @"\b(?:try\s+again\s+in|retry\s+(?:after|in)|retry-after\s*[:=]?)\s*(?<val>\d+(?:\.\d+)?)\s*(?<unit>ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?)?\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary>从上游错误文本提取显式建议等待时长（如 <c>try again in 60s</c>、<c>retry after 30 seconds</c>），最高封顶 60 秒。</summary>
+    public static TimeSpan? TryParseRetryAfterFromText(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        var match = RetryAfterTextPattern.Match(text);
+        if (!match.Success) return null;
+        if (!double.TryParse(match.Groups["val"].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) ||
+            value <= 0 || double.IsNaN(value) || double.IsInfinity(value))
+            return null;
+        var unit = match.Groups["unit"].Value.ToLowerInvariant();
+        if (unit.Length == 0 && !match.Value.Contains("retry-after", StringComparison.OrdinalIgnoreCase))
+            return null;
+        var seconds = unit switch
+        {
+            "ms" or "millisecond" or "milliseconds" => value / 1000.0,
+            "m" or "min" or "mins" or "minute" or "minutes" => value * 60.0,
+            _ => value,
+        };
+        if (seconds <= 0) return null;
+        var cap = 60.0;
+        return TimeSpan.FromSeconds(Math.Min(seconds, cap));
+    }
+
     /// <summary>按 HTTP 状态码与响应体构造结构化异常。</summary>
     public static ModelClientException FromStatus(HttpStatusCode statusCode, string? responseBody, TimeSpan? retryAfter = null)
     {
@@ -123,7 +152,8 @@ public static class ModelClientErrorMapper
             ? $"模型请求失败（{reason}）。"
             : $"模型请求失败（{reason}）：{detail}";
 
-        return new ModelClientException(kind, message, code, errorCode, body, retryAfter: retryAfter);
+        var effectiveRetryAfter = retryAfter ?? TryParseRetryAfterFromText(detail);
+        return new ModelClientException(kind, message, code, errorCode, body, retryAfter: effectiveRetryAfter);
     }
 
     /// <summary>从流内错误对象构造结构化异常（SSE data 中的 error 字段）。</summary>
@@ -148,7 +178,8 @@ public static class ModelClientErrorMapper
             kind = InferStreamErrorKind(errorCode, errorType, errorMessage, body, out var inferredStatus);
             effectiveStatus ??= inferredStatus;
         }
-        return new ModelClientException(kind, message, effectiveStatus, errorCode, body);
+        var retryAfter = TryParseRetryAfterFromText(detail) ?? TryParseRetryAfterFromText(body);
+        return new ModelClientException(kind, message, effectiveStatus, errorCode, body, retryAfter: retryAfter);
     }
 
     internal static bool IsRateLimitText(string? text)
@@ -161,6 +192,14 @@ public static class ModelClientErrorMapper
                text.Contains("too_many_requests", StringComparison.OrdinalIgnoreCase) ||
                text.Contains("error-1015", StringComparison.OrdinalIgnoreCase) ||
                text.Contains("error 1015", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("queued the request", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("try again later", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("throttl", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("concurrency limit", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("too many concurrent", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("at capacity", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("server is busy", StringComparison.OrdinalIgnoreCase) ||
+               TryParseRetryAfterFromText(text) is not null ||
                ContainsStatusCode(text, 429);
     }
 

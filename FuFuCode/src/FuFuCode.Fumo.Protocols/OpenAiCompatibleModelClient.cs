@@ -73,6 +73,7 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
         cancellationToken.ThrowIfCancellationRequested();
 
         using var span = PerfTracer.Step("model.http", "mode", "non-streaming");
+        var loopStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         for (var attempt = 1; ; attempt++)
         {
             var (httpRequest, attemptState) = CreateRequest(request, streaming: false);
@@ -107,7 +108,10 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
                 attempt--;
                 continue;
             }
-            catch (Exception error) when (attempt < MaxAttempts && IsRetryable(error))
+            catch (Exception error) when (attempt < MaxAttempts && IsRetryable(error) &&
+                                          ModelRetryPolicy.HasRetryBudget(
+                                              System.Diagnostics.Stopwatch.GetElapsedTime(loopStarted),
+                                              ModelRetryPolicy.ComputeDelay(attempt, error), MaxRetryWindow))
             {
                 span.Tag($"retry{attempt}", error.GetType().Name);
                 await DelayBeforeRetryAsync(attempt, error, cancellationToken).ConfigureAwait(false);
@@ -249,6 +253,7 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
 
         using var http = PerfTracer.Step("model.http", "mode", "streaming");
         var everDelivered = false;
+        var loopStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         for (var attempt = 1; ; attempt++)
         {
             var (httpRequest, attemptState) = CreateRequest(request, streaming: true);
@@ -299,7 +304,10 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
             }
             // 瞬时故障可以重放：已经交付过增量时先通知 UI 丢弃半成品，
             // 否则重试文本会拼在旧文本后面。工具尚未执行，重放不会产生副作用。
-            catch (Exception error) when (attempt < MaxAttempts && IsRetryable(error))
+            catch (Exception error) when (attempt < MaxAttempts && IsRetryable(error) &&
+                                          ModelRetryPolicy.HasRetryBudget(
+                                              System.Diagnostics.Stopwatch.GetElapsedTime(loopStarted),
+                                              ModelRetryPolicy.ComputeDelay(attempt, error), MaxRetryWindow))
             {
                 http.Tag($"retry{attempt}", error.GetType().Name);
                 if (delivered) callbacks?.OnRestart?.Invoke();
@@ -559,6 +567,9 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
     /// 4xx 参数/鉴权错误重试没有意义，会立即失败。
     /// </summary>
     public int MaxAttempts { get; set; } = 6;
+
+    /// <summary>单次调用自动重试的累计墙钟预算上限；null 表示不限制。</summary>
+    public TimeSpan? MaxRetryWindow { get; set; } = ModelRetryPolicy.DefaultMaxRetryWindow;
 
     private readonly Lock _stateGate = new();
 

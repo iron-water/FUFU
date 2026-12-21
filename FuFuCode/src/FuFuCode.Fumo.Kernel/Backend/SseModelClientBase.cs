@@ -72,6 +72,9 @@ public abstract class SseModelClientBase : IPureModelClient, IStreamingModelClie
     /// <summary>单个请求的最大尝试次数（含首次）。</summary>
     public int MaxAttempts { get; set; } = 6;
 
+    /// <summary>单次调用自动重试的累计墙钟预算上限；null 表示不限制。</summary>
+    public TimeSpan? MaxRetryWindow { get; set; } = ModelRetryPolicy.DefaultMaxRetryWindow;
+
     /// <summary>每次请求允许的特性降级次数上限，防止网关反复拒绝时无限重发。</summary>
     private const int MaxRecoveries = 6;
 
@@ -127,6 +130,7 @@ public abstract class SseModelClientBase : IPureModelClient, IStreamingModelClie
         using var span = PerfTracer.Step("model.http", "mode", "non-streaming");
         span.Tag("api", ProtocolId);
         var recoveries = 0;
+        var loopStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         for (var attempt = 1; ; attempt++)
         {
             var (httpRequest, attemptState) = CreateRequest(request, streaming: false);
@@ -175,7 +179,10 @@ public abstract class SseModelClientBase : IPureModelClient, IStreamingModelClie
                 span.Tag($"recovered{recoveries}", error.ErrorCode ?? "invalid_request");
                 attempt--;
             }
-            catch (Exception error) when (attempt < MaxAttempts && ModelRetryPolicy.IsRetryable(error))
+            catch (Exception error) when (attempt < MaxAttempts && ModelRetryPolicy.IsRetryable(error) &&
+                                          ModelRetryPolicy.HasRetryBudget(
+                                              System.Diagnostics.Stopwatch.GetElapsedTime(loopStarted),
+                                              ModelRetryPolicy.ComputeDelay(attempt, error), MaxRetryWindow))
             {
                 span.Tag($"retry{attempt}", error.GetType().Name);
                 await ModelRetryPolicy.DelayBeforeRetryAsync(attempt, error, cancellationToken).ConfigureAwait(false);
@@ -197,6 +204,7 @@ public abstract class SseModelClientBase : IPureModelClient, IStreamingModelClie
         http.Tag("api", ProtocolId);
         var recoveries = 0;
         var everDelivered = false;
+        var loopStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         for (var attempt = 1; ; attempt++)
         {
             var (httpRequest, attemptState) = CreateRequest(request, streaming: true);
@@ -232,7 +240,10 @@ public abstract class SseModelClientBase : IPureModelClient, IStreamingModelClie
                 attempt--;
             }
             // 瞬时故障可以重放：已交付过增量时先通知 UI 丢弃半成品。工具尚未执行，重放没有副作用。
-            catch (Exception error) when (attempt < MaxAttempts && ModelRetryPolicy.IsRetryable(error))
+            catch (Exception error) when (attempt < MaxAttempts && ModelRetryPolicy.IsRetryable(error) &&
+                                          ModelRetryPolicy.HasRetryBudget(
+                                              System.Diagnostics.Stopwatch.GetElapsedTime(loopStarted),
+                                              ModelRetryPolicy.ComputeDelay(attempt, error), MaxRetryWindow))
             {
                 http.Tag($"retry{attempt}", error.GetType().Name);
                 if (delivered) callbacks?.OnRestart?.Invoke();

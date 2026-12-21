@@ -83,6 +83,65 @@ internal static class CheckpointBackendTests
                 "启动参数优先于环境变量，环境变量优先于项目");
             check.Check(Open("invalid") is { History: ShadowGitHistory, Notice.Length: > 0 },
                 "未知配置继续提示并安全回退影子 Git");
+
+            if (hasStore)
+            {
+                // 真实 Windows ACL 拒绝目录 + 独占锁文件回归：RefsCheckpointHistory 不得整条时间线 checkpoint-skipped；
+                // 持久 ACL 拒绝目录持续跳过，瞬时独占锁文件在解锁后自动恢复跟踪。
+                var dirtyRoot = Directory.CreateDirectory(Path.Combine(temp, "dirty-refs")).FullName;
+                var dirtyData = Path.Combine(temp, "dirty-data");
+                File.WriteAllText(Path.Combine(dirtyRoot, "keep.txt"), "v1");
+                var workDir = Directory.CreateDirectory(Path.Combine(dirtyRoot, ".work")).FullName;
+                var lockedPath = Path.Combine(workDir, "transient.lock");
+                var deniedDir = Directory.CreateDirectory(Path.Combine(workDir, "denied-sandbox")).FullName;
+                System.Security.AccessControl.FileSystemAccessRule? denyRule = null;
+                try
+                {
+                    if (OperatingSystem.IsWindows())
+                    {
+                        var dirInfo = new DirectoryInfo(deniedDir);
+                        var denyAcl = dirInfo.GetAccessControl();
+                        var me = System.Security.Principal.WindowsIdentity.GetCurrent().User!;
+                        denyRule = new System.Security.AccessControl.FileSystemAccessRule(
+                            me,
+                            System.Security.AccessControl.FileSystemRights.ListDirectory |
+                            System.Security.AccessControl.FileSystemRights.ReadData,
+                            System.Security.AccessControl.AccessControlType.Deny);
+                        denyAcl.AddAccessRule(denyRule);
+                        dirInfo.SetAccessControl(denyAcl);
+                    }
+
+                    var setup = CheckpointBackends.Create(dirtyRoot, dirtyRoot, dirtyData, "on", null, null, backendOverride: "refs");
+                    check.Check(setup is { Backend: "refs", History: not null }, "含不可读子目录的工作区仍正常打开 refs 后端");
+                    string cp1;
+                    using (var locked = new FileStream(lockedPath, FileMode.Create, FileAccess.ReadWrite, FileShare.None))
+                    {
+                        locked.Write("busy"u8);
+                        locked.Flush();
+                        cp1 = await setup.History!.CheckpointAsync(default);
+                    }
+                    check.Check(Guid.TryParseExact(cp1, "N", out _), "含 ACL 拒绝目录与独占锁文件时首次基线检查点成功");
+
+                    File.WriteAllText(Path.Combine(dirtyRoot, "keep.txt"), "v2");
+                    var cp2 = await setup.History!.CheckpointAsync(default);
+                    var diff12 = await setup.History.DiffAsync(cp1, cp2, default);
+                    check.Check(diff12.Contains("keep.txt", StringComparison.OrdinalIgnoreCase), "后续检查点正常记录普通文件变更");
+                    check.Check(diff12.Contains("transient.lock", StringComparison.OrdinalIgnoreCase), "独占锁释放后下一次检查点自动恢复跟踪该文件");
+
+                    await setup.History.RestoreAsync(cp1, default);
+                    check.Equal("v1", File.ReadAllText(Path.Combine(dirtyRoot, "keep.txt")), "存在持久不可读目录时 RestoreAsync 仍可还原普通文件");
+                }
+                finally
+                {
+                    if (OperatingSystem.IsWindows() && denyRule != null && Directory.Exists(deniedDir))
+                    {
+                        var dirInfo = new DirectoryInfo(deniedDir);
+                        var acl = dirInfo.GetAccessControl();
+                        acl.RemoveAccessRule(denyRule);
+                        dirInfo.SetAccessControl(acl);
+                    }
+                }
+            }
         }
         finally
         {

@@ -11,8 +11,11 @@ public sealed class RefsCheckpointHistory : IWorkspaceHistory, ICheckpointForkHi
 {
     private readonly string Branch = "history";
     private readonly WorkspaceService workspaces;
-    private readonly SnapshotStore store;
+    private readonly ShadowCheckpointLimits limits;
     private readonly HashSet<string> shared;
+    private readonly HashSet<string> excludedUnreadable = new(WorkspaceFiles.Comparer);
+    private HashSet<string>? transientExcluded;
+    private SnapshotStore store;
     public string Root { get; }
     public string StorePath { get; }
     public WorkspaceCaps Caps => WorkspaceCaps.Checkpoint | WorkspaceCaps.Restore | WorkspaceCaps.Fork;
@@ -56,11 +59,32 @@ public sealed class RefsCheckpointHistory : IWorkspaceHistory, ICheckpointForkHi
         if (view?.HistoryStoreKey != null) Branch = ForkBranch(Root);
         limits ??= ShadowCheckpointLimits.Unlimited;
         limits.Validate();
+        this.limits = limits;
         if (WorkspaceFiles.Within(StorePath, Root) || WorkspaceFiles.Within(Root, StorePath)) throw new IOException("检查点存储与工作区不能重叠。");
         shared = new(view?.Dependencies.SelectMany(d => d.Share)
             ?? WorkspaceConfiguration.Load(Root).Dependencies?.SelectMany(d => d.Share) ?? [], WorkspaceFiles.Comparer);
-        store = SnapshotStore.Open(StorePath, new() { Policy = Policy, MaxFiles = limits.MaxFiles, MaxLogicalBytes = limits.MaxTotalBytes,
-            PolicyVersion = WorkspaceFiles.Hash("refs-v1\n" + string.Join('\n', shared.Order(StringComparer.Ordinal))) });
+        store = OpenStore();
+    }
+
+    private SnapshotStore OpenStore()
+    {
+        var policyKey = new StringBuilder("refs-v1\n");
+        policyKey.Append(string.Join('\n', shared.Order(StringComparer.Ordinal)));
+        if (excludedUnreadable.Count > 0 || transientExcluded is { Count: > 0 })
+        {
+            policyKey.Append("\n!unreadable\n");
+            var combined = transientExcluded is { Count: > 0 }
+                ? excludedUnreadable.Union(transientExcluded, WorkspaceFiles.Comparer)
+                : (IEnumerable<string>)excludedUnreadable;
+            policyKey.Append(string.Join('\n', combined.Order(StringComparer.Ordinal)));
+        }
+        return SnapshotStore.Open(StorePath, new()
+        {
+            Policy = Policy,
+            MaxFiles = limits.MaxFiles,
+            MaxLogicalBytes = limits.MaxTotalBytes,
+            PolicyVersion = WorkspaceFiles.Hash(policyKey.ToString())
+        });
     }
 
     public async Task<IWorkspaceView> ForkAsync(WorkspaceRequest request, string checkpoint, CancellationToken ct)
@@ -143,7 +167,11 @@ public sealed class RefsCheckpointHistory : IWorkspaceHistory, ICheckpointForkHi
     private EntryPolicy Policy(string path)
     {
         string name = path.Replace(Path.DirectorySeparatorChar, '/');
-        if (shared.Contains(name) || Path.GetFileName(path).Equals(".git", StringComparison.OrdinalIgnoreCase)) return EntryPolicy.Exclude;
+        if (shared.Contains(name) ||
+            excludedUnreadable.Contains(name) ||
+            (transientExcluded != null && transientExcluded.Contains(name)) ||
+            Path.GetFileName(path).Equals(".git", StringComparison.OrdinalIgnoreCase))
+            return EntryPolicy.Exclude;
         return Path.GetFileName(path) is "bin" or "obj" or "target" or "node_modules" ? EntryPolicy.SnapshotOnly : EntryPolicy.Track;
     }
 
@@ -200,11 +228,14 @@ public sealed class RefsCheckpointHistory : IWorkspaceHistory, ICheckpointForkHi
 #if FUFUREFS_DEFERRED
         await DeferredRefsFork.BeforeAccess(Root, null, ct).ConfigureAwait(false);
 #endif
-        using var workspace = Connect(ct);
-        var expected = store.Head(Branch);
-        var checkpoint = workspace.Checkpoint(ct);
-        Publish(workspace, expected, ct);
-        return checkpoint.Id.Value;
+        return RunWithUnreadableExclusion(ct, () =>
+        {
+            using var workspace = Connect(ct);
+            var expected = store.Head(Branch);
+            var checkpoint = workspace.Checkpoint(ct);
+            Publish(workspace, expected, ct);
+            return checkpoint.Id.Value;
+        });
     }
     public async Task RestoreAsync(string id, CancellationToken ct)
     {
@@ -212,14 +243,69 @@ public sealed class RefsCheckpointHistory : IWorkspaceHistory, ICheckpointForkHi
 #if FUFUREFS_DEFERRED
         await DeferredRefsFork.BeforeAccess(Root, null, ct).ConfigureAwait(false);
 #endif
-        using var workspace = Connect(ct);
-        var expected = store.Head(Branch);
-        var previous = LastProtectionCheckpoint;
-        // Store.Restore itself pins the newly captured undo before touching files. Keep that protection
-        // until another restore has durably replaced it; releasing it never drops named references.
-        LastProtectionCheckpoint = workspace.Restore(new(id), ct).Id.Value;
-        Publish(workspace, expected, ct);
-        if (previous != null && previous != LastProtectionCheckpoint) store.Unpin(new(previous));
+        RunWithUnreadableExclusion(ct, () =>
+        {
+            using var workspace = Connect(ct);
+            var expected = store.Head(Branch);
+            var previous = LastProtectionCheckpoint;
+            // Store.Restore itself pins the newly captured undo before touching files. Keep that protection
+            // until another restore has durably replaced it; releasing it never drops named references.
+            LastProtectionCheckpoint = workspace.Restore(new(id), ct).Id.Value;
+            Publish(workspace, expected, ct);
+            if (previous != null && previous != LastProtectionCheckpoint) store.Unpin(new(previous));
+            return 0;
+        });
+    }
+
+    /// <summary>
+    /// 工作区若包含无读权限的测试沙箱目录（如 AppContainer 临时目录）或短暂独占锁定文件，
+    /// 仅跳过严格位于工作区内的非链接子路径后重试，不让单个不可读目录长期废掉整条检查点时间线。
+    /// 持久 ACL 拒绝记入实例排除集以保持后续增量扫描；瞬时共享锁仅在本次拍照跳过，解锁后自动恢复跟踪。
+    /// </summary>
+    private T RunWithUnreadableExclusion<T>(CancellationToken ct, Func<T> action)
+    {
+        const int maxPerCallSkips = 32;
+        const int maxPersistentExclusions = 64;
+        var hadTransient = false;
+        var skippedInCall = 0;
+        transientExcluded = null;
+        try
+        {
+            while (true)
+            {
+                ct.ThrowIfCancellationRequested();
+                try
+                {
+                    return action();
+                }
+                catch (Exception ex) when (skippedInCall < maxPerCallSkips &&
+                                           UnreadableWorkspacePaths.TryExtract(ex, Root, out var unreadable, out var isTransientLock))
+                {
+                    bool added;
+                    if (isTransientLock)
+                    {
+                        added = (transientExcluded ??= new(WorkspaceFiles.Comparer)).Add(unreadable);
+                        hadTransient |= added;
+                    }
+                    else if (excludedUnreadable.Count < maxPersistentExclusions)
+                    {
+                        added = excludedUnreadable.Add(unreadable);
+                    }
+                    else
+                    {
+                        added = false;
+                    }
+                    if (!added) throw;
+                    skippedInCall++;
+                    store = OpenStore();
+                }
+            }
+        }
+        finally
+        {
+            transientExcluded = null;
+            if (hadTransient) store = OpenStore();
+        }
     }
     public async Task<string> DiffAsync(string from, string to, CancellationToken ct)
     {

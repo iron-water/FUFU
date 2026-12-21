@@ -94,6 +94,16 @@ public static class ModelRetryPolicy
         _ => false,
     };
 
+    /// <summary>单次模型调用自动重试的默认累计墙钟上限：快速 429/502 走完 5 次退避仅需约 2 分钟；上游卡队列 5–7 分钟时最多自动重试一次后交回协调器切渠道。</summary>
+    public static readonly TimeSpan DefaultMaxRetryWindow = TimeSpan.FromMinutes(10);
+
+    /// <summary>判断累计耗时加上下一次退避是否仍在重试时间窗内；<paramref name="maxWindow"/> 为 null 或非正值表示不设上限。</summary>
+    public static bool HasRetryBudget(TimeSpan elapsed, TimeSpan nextDelay, TimeSpan? maxWindow)
+    {
+        if (maxWindow is not { } cap || cap <= TimeSpan.Zero) return true;
+        return elapsed + nextDelay <= cap;
+    }
+
     /// <summary>
     /// 计算指数退避时长：
     /// - 限流错误（429 / Cloudflare 1015）：3s、8s、20s、40s、60s（5 次重试跨度 131s，覆盖 60s 限流窗）；

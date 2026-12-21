@@ -521,6 +521,62 @@ internal static class LongHorizonTests
         checks.Equal(ModelClientErrorKind.RateLimited, exhausted?.Kind, "持续 429 耗尽重试后保留 RateLimited 语义");
         checks.Equal(rateLimitedClient.MaxAttempts, persistentCalls, "持续 429 不再降级触发额外非流式请求");
         checks.Check(!sawNonStream, "持续 429 未发送 stream:false 降级请求");
+
+        // 4. 上游排队背压（如 Qoder queued / try again in 60s）归类为 RateLimited 并解析 RetryAfter，
+        //    同时严禁将余额/套餐耗尽误判为可重试限流；累计重试时间窗超限时及时止损交回协调器。
+        using (var docQueue = System.Text.Json.JsonDocument.Parse(
+            "{\"message\":\"Qoder queued the request for dfmodel (this plan's queue: p4); try again in 60s (the queue hasn't moved in 5 minutes with nothing ahead)\"}"))
+        {
+            var err = ModelClientErrorMapper.FromStreamError(docQueue.RootElement);
+            checks.Equal(ModelClientErrorKind.RateLimited, err.Kind, "上游队列背压 + try again in 60s 归类为 RateLimited");
+            checks.Equal(429, err.StatusCode, "上游队列背压补全状态码 429");
+            checks.Equal(TimeSpan.FromSeconds(60), err.RetryAfter, "从错误文本提取 try again in 60s 到 RetryAfter");
+            checks.Equal(TimeSpan.FromSeconds(60), ModelRetryPolicy.ComputeDelay(1, err), "存在文本 RetryAfter=60s 时首次退避尊重 60s");
+            checks.Check(ModelRetryPolicy.IsRetryable(err) && ModelRetryPolicy.IsRateLimited(err), "队列背压可重试且计为限流");
+        }
+        using (var docBilling = System.Text.Json.JsonDocument.Parse(
+            "{\"message\":\"Krill: balance billing is disabled for this key; redeem or upgrade a plan to continue\"}"))
+        {
+            var err = ModelClientErrorMapper.FromStreamError(docBilling.RootElement);
+            checks.Equal(ModelClientErrorKind.StreamError, err.Kind, "套餐/余额耗尽不误判为 RateLimited");
+            checks.Check(!ModelRetryPolicy.IsRetryable(err), "套餐/余额耗尽立即失败不空转重试");
+        }
+        checks.Check(ModelRetryPolicy.HasRetryBudget(TimeSpan.FromSeconds(423), TimeSpan.FromSeconds(60), TimeSpan.FromMinutes(10)),
+            "7 分钟首次慢队列失败后仍保留 1 次 60s 重试预算（483s <= 600s）");
+        checks.Check(!ModelRetryPolicy.HasRetryBudget(TimeSpan.FromSeconds(840), TimeSpan.FromSeconds(60), TimeSpan.FromMinutes(10)),
+            "二次慢队列失败累计超 10 分钟后停止重试交回上层");
+
+        var queueCalls = 0;
+        var queueClient = ClientWith((_, _) =>
+        {
+            queueCalls++;
+            if (queueCalls == 1)
+            {
+                const string q =
+                    "data: {\"error\":{\"message\":\"Qoder queued the request for dfmodel (this plan's queue: p4); try again in 60s\"}}\n\n";
+                return ScriptedHttpMessageHandler.SseResponse(Sse.Utf8(q));
+            }
+            const string ok = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"queue-recovered\"}}]}\n\n";
+            return ScriptedHttpMessageHandler.SseResponse(Sse.Utf8(ok + Sse.Done));
+        }, out _);
+        var queueRecovered = await queueClient.GenerateStreamingAsync(new PureModelRequest(
+            new[] { new PureAgentMessage(PureAgentRole.User, "hi") }, Array.Empty<string>(), "m"));
+        checks.Equal(2, queueCalls, "SSE 上游队列背压自动重试一次后恢复");
+        checks.Equal("queue-recovered", queueRecovered.Text, "队列背压重试后返回真实内容");
+
+        var cappedCalls = 0;
+        var cappedClient = ClientWith((_, _) =>
+        {
+            cappedCalls++;
+            const string q =
+                "data: {\"error\":{\"message\":\"Qoder queued the request for dfmodel; try again in 60s\"}}\n\n";
+            return ScriptedHttpMessageHandler.SseResponse(Sse.Utf8(q));
+        }, out _);
+        cappedClient.MaxRetryWindow = TimeSpan.FromSeconds(30);
+        var cappedErr = await checks.CapturesAsync<ModelClientException>(() => cappedClient.GenerateStreamingAsync(
+            new PureModelRequest(new[] { new PureAgentMessage(PureAgentRole.User, "hi") }, Array.Empty<string>(), "m")));
+        checks.Equal(ModelClientErrorKind.RateLimited, cappedErr?.Kind, "超出重试时间窗上限时保留 RateLimited 异常");
+        checks.Equal(1, cappedCalls, "下一次退避（60s）已超 MaxRetryWindow（30s）时立即止损不盲等");
     }
 
     private static async Task Proxy502BackoffNoDowngradeAfterDeliveryAndRetryingActivityAsync(Checks checks)
