@@ -2,6 +2,8 @@ using FuFuCode.Core.Hosting;
 
 namespace FuFuCode.Daemon;
 
+internal sealed record TeamActivityState(Dictionary<string, double> Paths, double Critical, int HumanWaiters);
+
 /// <summary>Fold the causal path in journal order. A branch inherits the preceding operator work;
 /// a join takes the longest prerequisite rather than adding overlapping sibling intervals.</summary>
 internal sealed class TeamActivity
@@ -9,6 +11,19 @@ internal sealed class TeamActivity
     private readonly Dictionary<string, double> _paths = new(StringComparer.Ordinal);
     private double _critical;
     private int _humanWaiters;
+
+    internal TeamActivityState ExportState() =>
+        new(new Dictionary<string, double>(_paths, StringComparer.Ordinal), _critical, _humanWaiters);
+
+    internal void RestoreState(TeamActivityState state)
+    {
+        _paths.Clear();
+        if (state.Paths != null)
+            foreach (var (key, value) in state.Paths)
+                _paths[key] = value;
+        _critical = state.Critical;
+        _humanWaiters = state.HumanWaiters;
+    }
 
     internal TeamBill Advance(TeamBill previous, TeamBill totals, TeamSnapshot? old, TeamMember[] members, TeamNotice[] inbox,
         TeamEvent change, double interval, bool firstReceipt)

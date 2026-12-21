@@ -110,7 +110,7 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
             catch (Exception error) when (attempt < MaxAttempts && IsRetryable(error))
             {
                 span.Tag($"retry{attempt}", error.GetType().Name);
-                await DelayBeforeRetryAsync(attempt, cancellationToken).ConfigureAwait(false);
+                await DelayBeforeRetryAsync(attempt, error, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception error)
             {
@@ -302,7 +302,7 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
             {
                 http.Tag($"retry{attempt}", error.GetType().Name);
                 if (delivered) callbacks?.OnRestart?.Invoke();
-                await DelayBeforeRetryAsync(attempt, cancellationToken).ConfigureAwait(false);
+                await DelayBeforeRetryAsync(attempt, error, cancellationToken).ConfigureAwait(false);
             }
             // SSE 通道持续失败但普通通道可用时，降级为一次性请求完成本轮。
             // 工具尚未执行，因此这不是重放副作用；UI 通过 OnRestart 丢弃半成品。
@@ -555,7 +555,7 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
     /// 单个请求的最大尝试次数（含首次）。只对限流、5xx 与传输层失败重试；
     /// 4xx 参数/鉴权错误重试没有意义，会立即失败。
     /// </summary>
-    public int MaxAttempts { get; set; } = 3;
+    public int MaxAttempts { get; set; } = 5;
 
     private readonly Lock _stateGate = new();
 
@@ -664,8 +664,8 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
                 text.Contains("unknown", StringComparison.OrdinalIgnoreCase));
     }
 
-    private static Task DelayBeforeRetryAsync(int attempt, CancellationToken cancellationToken) =>
-        ModelRetryPolicy.DelayBeforeRetryAsync(attempt, cancellationToken);
+    private static Task DelayBeforeRetryAsync(int attempt, Exception? error, CancellationToken cancellationToken) =>
+        ModelRetryPolicy.DelayBeforeRetryAsync(attempt, error, cancellationToken);
 
     private static ModelStreamCallbacks? TrackDeliveries(ModelStreamCallbacks? callbacks, Action delivered) =>
         ModelRetryPolicy.TrackDeliveries(callbacks, delivered);
@@ -713,7 +713,8 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
         try
         {
             var errorBody = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-            throw ModelClientErrorMapper.FromStatus(response.StatusCode, errorBody);
+            throw ModelClientErrorMapper.FromStatus(response.StatusCode, errorBody,
+                ModelClientErrorMapper.TryParseRetryAfter(response.Headers));
         }
         finally
         {

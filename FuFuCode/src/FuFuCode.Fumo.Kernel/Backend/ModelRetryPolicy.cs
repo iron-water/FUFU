@@ -14,6 +14,7 @@ public static class ModelRetryPolicy
     {
         ModelClientException mapped => mapped.IsRetryable ||
                                        mapped.Kind == ModelClientErrorKind.Transport ||
+                                       mapped.StatusCode == 408 ||
                                        IsTransientStreamError(mapped),
         _ => false,
     };
@@ -56,10 +57,28 @@ public static class ModelRetryPolicy
         public void Dispose() => DelayOverride.Value = previous;
     }
 
-    /// <summary>400ms、800ms、1.6s…… 封顶 5s。</summary>
-    public static Task DelayBeforeRetryAsync(int attempt, CancellationToken cancellationToken)
+    /// <summary>计算指数退避时长（500ms、1s、2s、4s、8s… 封顶 30s），若有 HTTP Retry-After 则取较大值（封顶 60s）。</summary>
+    public static TimeSpan ComputeDelay(int attempt, Exception? error = null)
     {
-        var delay = TimeSpan.FromMilliseconds(Math.Min(5000, 400 * Math.Pow(2, attempt - 1)));
+        var exponent = Math.Max(0, attempt - 1);
+        var backoffMs = Math.Min(30_000, 500 * Math.Pow(2, exponent));
+        var delay = TimeSpan.FromMilliseconds(backoffMs);
+        if (error is ModelClientException { RetryAfter: { } retryAfter } && retryAfter > delay)
+        {
+            var cap = TimeSpan.FromSeconds(60);
+            delay = retryAfter > cap ? cap : retryAfter;
+        }
+        return delay;
+    }
+
+    /// <summary>退避等待，支持测试替身覆盖。</summary>
+    public static Task DelayBeforeRetryAsync(int attempt, CancellationToken cancellationToken) =>
+        DelayBeforeRetryAsync(attempt, error: null, cancellationToken);
+
+    /// <summary>结合上次错误（含 Retry-After）执行退避等待。</summary>
+    public static Task DelayBeforeRetryAsync(int attempt, Exception? error, CancellationToken cancellationToken)
+    {
+        var delay = ComputeDelay(attempt, error);
         return DelayOverride.Value is { } handler
             ? handler(delay, cancellationToken)
             : Task.Delay(delay, cancellationToken);

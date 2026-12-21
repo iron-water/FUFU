@@ -294,4 +294,61 @@ internal sealed partial class TeamRuntime
             return new([View(latest, actor)], message);
         }
     }
+
+    private TeamResult SyncFork(TeamSnapshot team, string memberId, string? actor, CancellationToken token)
+    {
+        TeamMember member;
+        lock (_gate)
+        {
+            var current = Get(team.Id);
+            member = Member(current, memberId);
+            if (member.Workspace != "fork" || member.Identity is not { } identity || identity.TeamId != current.Id ||
+                identity.MemberId != memberId || string.IsNullOrWhiteSpace(member.ForkKey))
+                throw new UnauthorizedAccessException("只能同步当前团队签发的 fork 工作区。");
+            if (IsTerminated(member))
+                throw new InvalidOperationException("成员已结束，不能同步工作区。");
+            if (actor != null && actor != member.Id && actor != member.OperatorId && !identity.OperatorChain.Contains(actor))
+                throw new UnauthorizedAccessException("只能同步自己或下属的 fork 工作区。");
+            var selfCall = actor == memberId;
+            if (!selfCall && member.State == "running" ||
+                current.Members.Any(m => m.Id != memberId && m.ForkKey == member.ForkKey && m.State == "running"))
+                throw new InvalidOperationException("工作区正在执行回合，请等待空闲后再同步。");
+            if (_batchViews.Contains((current.Id, member.ForkKey)))
+                throw new InvalidOperationException("工作区正在执行前台批次，请等待结束后再同步。");
+        }
+
+        var workspace = OpenFork(member, token);
+        using var fork = workspace.Resume(member.ForkKey!);
+        NoteLogical(member.Id, fork.IsLogical);
+        var head = workspace.Head;
+        if (string.Equals(fork.Current, head, StringComparison.Ordinal) ||
+            string.Equals(fork.Base, head, StringComparison.Ordinal))
+            return new([View(Get(team.Id), actor)], $"工作区已在最新分支版本 {head}，无需同步。");
+
+        var prior = fork.Current;
+        WorkspaceBranch.Merge refresh;
+        try
+        {
+            refresh = fork.RefreshFrom(head, ct: token);
+        }
+        finally
+        {
+            if (prior != fork.Current) RecordCheckpoint(member, workspace.Branch, fork.Current);
+        }
+
+        var conflicts = refresh.Conflicts.ToArray();
+        if (!refresh.HasConflicts && string.Equals(prior, fork.Current, StringComparison.Ordinal))
+            return new([View(Get(team.Id), actor)], $"工作区已包含分支 {workspace.Branch} 最新提交 {head}，无需同步。");
+        var kind = refresh.HasConflicts ? "sync_conflict" : "sync";
+        var message = refresh.HasConflicts
+            ? $"同步分支 {workspace.Branch}（版本 {head}）存在 {conflicts.Length} 处冲突：" + string.Join("、", conflicts.Take(20))
+            : $"已将分支 {workspace.Branch} 最新版本 {head} 同步到成员工作区（当前 {fork.Current}）。";
+        var notice = new TeamNotice(Key(), actor ?? "human", member.Id, message, "passive", DateTimeOffset.UtcNow,
+            Refs: [workspace.Branch, head, fork.Current, .. conflicts]);
+        lock (_gate)
+        {
+            var latest = Save(Get(team.Id), kind, notice);
+            return new([View(latest, actor)], message);
+        }
+    }
 }

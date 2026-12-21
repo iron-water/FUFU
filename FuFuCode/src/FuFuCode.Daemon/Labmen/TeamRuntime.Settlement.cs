@@ -29,13 +29,14 @@ internal sealed partial class TeamRuntime
     // Optional local scripts run outside the journal lock. Their only choice here is whether
     // an already authorized, passive report should wake its immediate operator. A block, a
     // pending reply, cancellation, or an already active turn always wins over the suggestion.
-    private async Task<bool> RequestWakeAsync(TeamSnapshot snapshot, TeamMember member)
+    private async Task<bool> RequestWakeAsync(TeamSnapshot snapshot, TeamMember member, bool allowFailed)
     {
         var policy = _services.Manager.Settings.Current.TeamSchedule;
-        if (policy?.WakeSource == null || member.OperatorId == null || member.IsScribe || member.State != "idle") return false;
+        if (policy?.WakeSource == null || member.OperatorId == null || member.IsScribe ||
+            !(member.State == "idle" || allowFailed && member.State == "failed")) return false;
         try
         {
-            return await TeamSchedule.WakeAsync(policy, Replace(snapshot, member), member, _shutdown.Token).ConfigureAwait(false);
+            return await TeamSchedule.WakeAsync(policy, Replace(snapshot, member), member, allowFailed, _shutdown.Token).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -44,9 +45,62 @@ internal sealed partial class TeamRuntime
         }
     }
 
-    private bool MayWake(TeamSnapshot team, TeamMember member, TeamMember owner) =>
-        !_pausedWaitTeams.Contains(team.Id) && TeamSchedule.CanWake(team, member, owner) && CanRoute(team, member, owner) &&
+    private bool IsBudgetExceeded(TeamSnapshot team, out string reason)
+    {
+        if (team.TokenBudget is > 0 and var teamLimit && team.Bill.Tokens >= teamLimit)
+        {
+            reason = $"团队 token 用量已达预算上限（{team.Bill.Tokens:N0} / {teamLimit:N0}），已暂停自动派发；人类仍可直接对话、查看状态或通过 policy 调整/清除 tokenBudget。";
+            return true;
+        }
+        if (_services.Resources.IsBudgetExceeded(out var hostUsed, out var hostLimit))
+        {
+            reason = $"宿主全局 token 用量已达预算上限（{hostUsed:N0} / {hostLimit:N0}），已暂停自动派发；人类仍可直接对话或调整预算。";
+            return true;
+        }
+        reason = string.Empty;
+        return false;
+    }
+
+    private TeamSnapshot WithBudgetNotice(TeamSnapshot team, string reason)
+    {
+        if (team.Inbox.Any(n => n.From == "host" && n.To == "human" && n.Delivery == "budget" && n.Body == reason))
+            return team;
+        var notice = new TeamNotice(Key(), "host", "human", reason, "budget", DateTimeOffset.UtcNow);
+        return team with { Inbox = [.. team.Inbox, notice] };
+    }
+
+    private bool MayWake(TeamSnapshot team, TeamMember member, TeamMember owner, bool allowFailed = false) =>
+        !_pausedWaitTeams.Contains(team.Id) && !IsBudgetExceeded(team, out _) &&
+        TeamSchedule.CanWake(team, member, owner, allowFailed) && CanRoute(team, member, owner) &&
         (team.RunsWithoutWindow || team.Members.Any(m => Hooks.HasInteractiveSubscriber(m.Id)));
+
+    private readonly Dictionary<string, DateTimeOffset> _boardWakeTimes = new(StringComparer.Ordinal);
+
+    /// <summary>当事实板条目命中配置的唤醒标签时，带冷却地唤醒空闲的团队根协调者（不唤醒发帖者本人）。</summary>
+    private TeamNotice? TryBuildBoardWakeLocked(ref TeamSnapshot team, BoardEntry entry)
+    {
+        var reports = CurrentReportSettings();
+        if (reports.BoardWakeTags is not { Length: > 0 } wakeTags || entry.Tags is not { Length: > 0 } entryTags)
+            return null;
+        var matched = entryTags.Where(t => wakeTags.Any(w => string.Equals(w, t, StringComparison.OrdinalIgnoreCase))).ToArray();
+        if (matched.Length == 0) return null;
+        var root = team.Members.FirstOrDefault(m => m.OperatorId == null);
+        if (root == null || root.Id == entry.Author || root.State != "idle" || root.WaitCall != null || root.WaitingFor != null)
+            return null;
+        if (_pausedWaitTeams.Contains(team.Id) || IsBudgetExceeded(team, out _) ||
+            !(team.RunsWithoutWindow || team.Members.Any(m => Hooks.HasInteractiveSubscriber(m.Id))) ||
+            team.Inbox.Any(n => n.From == root.Id && n.Delivery is "ask" or "approval"))
+            return null;
+        var now = DateTimeOffset.UtcNow;
+        var cooldown = TimeSpan.FromSeconds(reports.BoardWakeCooldownSeconds > 0 ? reports.BoardWakeCooldownSeconds : 30);
+        if (_boardWakeTimes.TryGetValue(team.Id, out var last) && now - last < cooldown)
+            return null;
+        var body = $"共享事实板收到高优先级条目（标签：{string.Join(", ", matched)}，id：{entry.Id}，作者：{entry.Author}）：{entry.Title}。请用 board(action=\"read\", id=\"{entry.Id}\") 查阅并统筹处理。";
+        var notice = new TeamNotice(Key(), "host", root.Id, body, "followup", now, Refs: [entry.Id]);
+        _boardWakeTimes[team.Id] = now;
+        team = Save(Replace(team, root with { State = "running", ActiveTurnOrigin = "board", HumanIntervened = false }), "intent", notice);
+        return notice;
+    }
 
     // Completion is an observation, not an approval or another turn. Ignore a stale review
     // if a new task arrived or another member finished while the script was running.

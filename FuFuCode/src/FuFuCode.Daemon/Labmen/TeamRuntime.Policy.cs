@@ -204,6 +204,47 @@ internal sealed partial class TeamRuntime
         return Issued(m with { Identity = identity with { Permissions = hard with { Dispatch = dispatch } }, Tools = tools?.ToArray() });
     }
 
+    private static bool HasPolicyChanges(TeamPolicy? patch) =>
+        patch is not null && patch != new TeamPolicy() && patch with { Override = false } != new TeamPolicy();
+
+    private static TeamPolicy ExpandCeiling(TeamPolicy current, TeamPolicy granted)
+    {
+        static int? MaxBound(int? x, int? y) => x == null || y == null ? null : Math.Max(x.Value, y.Value);
+        static IReadOnlyList<string>? UnionTools(IReadOnlyList<string>? x, IReadOnlyList<string>? y) =>
+            x == null || y == null ? null : Array.AsReadOnly(x.Union(y, StringComparer.Ordinal).ToArray());
+        static IReadOnlyList<string> UnionModels(IReadOnlyList<string>? x, IReadOnlyList<string>? y) =>
+            x == null || x.Count == 0 || y == null || y.Count == 0
+                ? Array.Empty<string>()
+                : Array.AsReadOnly(x.Union(y, StringComparer.OrdinalIgnoreCase).ToArray());
+        return new(
+            Approval: (ApprovalLevel)Math.Min((int)(current.Approval ?? ApprovalLevel.Human), (int)(granted.Approval ?? ApprovalLevel.Human)),
+            Effects: (current.Effects ?? ToolEffect.None) | (granted.Effects ?? ToolEffect.None),
+            Grants: (current.Grants ?? AgentGrants.None) | (granted.Grants ?? AgentGrants.None),
+            Edges: (current.Edges ?? AgentEdges.None) | (granted.Edges ?? AgentEdges.None),
+            Workspaces: (current.Workspaces ?? MemberWorkspaceFlags.None) | (granted.Workspaces ?? MemberWorkspaceFlags.None),
+            Enabled: (current.Enabled ?? false) || (granted.Enabled ?? false),
+            AllowAttach: (current.AllowAttach ?? false) || (granted.AllowAttach ?? false),
+            AllowFork: (current.AllowFork ?? false) || (granted.AllowFork ?? false),
+            RequirePublishCheck: (current.RequirePublishCheck ?? true) && (granted.RequirePublishCheck ?? true),
+            MaxDepth: MaxBound(current.MaxDepth, granted.MaxDepth),
+            MaxConcurrency: MaxBound(current.MaxConcurrency, granted.MaxConcurrency),
+            MaxBatchSize: MaxBound(current.MaxBatchSize, granted.MaxBatchSize),
+            Tools: UnionTools(current.Tools, granted.Tools),
+            AllowMcp: (current.AllowMcp ?? false) || (granted.AllowMcp ?? false),
+            AllowSkills: (current.AllowSkills ?? false) || (granted.AllowSkills ?? false),
+            AllowScripts: (current.AllowScripts ?? false) || (granted.AllowScripts ?? false),
+            AllowExtensions: (current.AllowExtensions ?? false) || (granted.AllowExtensions ?? false),
+            ModelGrants: (current.ModelGrants ?? ModelGrant.None) | (granted.ModelGrants ?? ModelGrant.None),
+            AllowModelOverride: (current.AllowModelOverride ?? false) || (granted.AllowModelOverride ?? false),
+            Locks: granted.Locks ?? current.Locks,
+            DefaultModel: granted.DefaultModel ?? current.DefaultModel,
+            DefaultEffort: granted.DefaultEffort ?? current.DefaultEffort,
+            AllowedModels: UnionModels(current.AllowedModels, granted.AllowedModels),
+            MaxTurnsCeiling: MaxBound(current.MaxTurnsCeiling, granted.MaxTurnsCeiling),
+            Transferable: (current.Transferable ?? AgentGrants.None) | (granted.Transferable ?? AgentGrants.None),
+            NonTransferable: granted.NonTransferable ?? current.NonTransferable);
+    }
+
     internal static TeamMember ApplyPolicy(TeamMember m, TeamPolicy patch, bool human, TeamMember? parent,
         SecuritySettings? settings = null, SessionLaunch? launch = null, bool plan = false)
     {
@@ -215,6 +256,85 @@ internal sealed partial class TeamRuntime
         var prefill = m.PolicyPrefill ?? (parent == null ? Issued(m) : m.PolicyCeiling ?? Issued(m));
         if (m.PolicyPrefill?.Transferable == null) prefill = prefill with { Transferable = p.Transferable };
         if (m.PolicyPrefill?.NonTransferable == null) prefill = prefill with { NonTransferable = p.NonTransferable };
+        const AgentPolicyField restorable = AgentPolicyField.Tools | AgentPolicyField.MaxDepth | AgentPolicyField.MaxBatchSize |
+            AgentPolicyField.MaxConcurrency | AgentPolicyField.MaxTurnsCeiling | AgentPolicyField.DefaultModel | AgentPolicyField.DefaultEffort;
+        if ((patch.Restore & ~restorable) != 0) throw new ArgumentException("restore 含不可恢复的字段。");
+        bool Restore(AgentPolicyField field) => (patch.Restore & field) != 0;
+        if (!human && (patch.Reset || patch.Locks != null || patch.Transferable != null || patch.NonTransferable != null ||
+            patch.Override || patch.Workspace != null || patch.TokenBudget != null))
+            throw new UnauthorizedAccessException("仅人类可重置预填值、修改锁、传递掩码、覆写上限或调整工作区/预算。");
+        if (patch.Workspace != null && !patch.Override)
+            throw new UnauthorizedAccessException("调整成员工作区必须由人类显式设置 override=true。");
+
+        // 人类显式 override：动态放开或收紧任意节点权限，可突破上级/初始上限、不可传递项与锁，同时保持树状隶属关系完整。
+        if (human && patch.Override)
+        {
+            var targetWorkspace = m.Workspace;
+            if (patch.Workspace is { } requestedWorkspace)
+            {
+                if (requestedWorkspace is not ("none" or "shared_ro" or "shared_rw" or "fork"))
+                    throw new ArgumentException("未知的成员工作区，可选：none、shared_ro、shared_rw。");
+                if (m.Workspace == "fork" && requestedWorkspace != "fork")
+                    throw new InvalidOperationException("不能用 policy 剥离活跃的 fork 工作区绑定。");
+                if (m.Workspace != "fork" && requestedWorkspace == "fork")
+                    throw new InvalidOperationException("不能用 policy 将非 fork 成员直接切换为 fork 工作区。");
+                targetWorkspace = requestedWorkspace;
+            }
+            else if (m.Workspace is "none" or "shared_ro" && patch.Effects is { } requestedEffects &&
+                (requestedEffects & ~(ToolEffect.Read | ToolEffect.Session)) != 0)
+            {
+                targetWorkspace = "shared_rw";
+            }
+
+            var effectivePatch = patch;
+            if (patch.Workspace == "shared_rw" && patch.Effects == null && m.Workspace is "none" or "shared_ro")
+                effectivePatch = effectivePatch with { Effects = ToolEffect.All };
+            else if (patch.Workspace == "shared_ro" && patch.Effects == null && m.Workspace == "none")
+                effectivePatch = effectivePatch with { Effects = ToolEffect.Read | ToolEffect.Session };
+
+            var overrideBasis = patch.Reset ? ReadValues(p, prefill, snapshot: true) : p;
+            IReadOnlyList<string>? overrideTools = patch.Reset ? prefill.Tools : m.Tools;
+            if (patch.Restore != AgentPolicyField.None)
+            {
+                var d = overrideBasis.Dispatch;
+                overrideBasis = overrideBasis with
+                {
+                    Dispatch = d with
+                    {
+                        MaxDepth = Restore(AgentPolicyField.MaxDepth) ? null : d.MaxDepth,
+                        MaxBatchSize = Restore(AgentPolicyField.MaxBatchSize) ? null : d.MaxBatchSize,
+                        MaxConcurrency = Restore(AgentPolicyField.MaxConcurrency) ? null : d.MaxConcurrency,
+                        MaxTurnsCeiling = Restore(AgentPolicyField.MaxTurnsCeiling) ? null : d.MaxTurnsCeiling,
+                        DefaultModel = Restore(AgentPolicyField.DefaultModel) ? null : d.DefaultModel,
+                        DefaultEffort = Restore(AgentPolicyField.DefaultEffort) ? null : d.DefaultEffort,
+                    }
+                };
+                if (Restore(AgentPolicyField.Tools)) overrideTools = null;
+            }
+
+            var nextOverride = ReadValues(overrideBasis, effectivePatch);
+            nextOverride = nextOverride with { Dispatch = InWorkspace(nextOverride.Dispatch, targetWorkspace) };
+            overrideTools = patch.Tools ?? overrideTools;
+            if (overrideTools?.Any(string.IsNullOrWhiteSpace) == true) throw new ArgumentException("工具名不能为空。");
+            if (patch.Locks is { } overrideLocks)
+            {
+                overrideLocks.Validate();
+                nextOverride = nextOverride with { Locks = overrideLocks };
+            }
+            var overridden = m with
+            {
+                Workspace = targetWorkspace,
+                Identity = identity with { Permissions = nextOverride },
+                Tools = overrideTools?.Distinct().ToArray(),
+                HumanOverridden = true,
+            };
+            return overridden with
+            {
+                PolicyCeiling = ExpandCeiling(original, Issued(overridden)),
+                PolicyPrefill = prefill,
+            };
+        }
+
         var limit = ReadValues(p, original, snapshot: true);
         // Only the issuer's mask constrains this member. Its own mask is for the next generation.
         var upper = parent == null ? null : IssuerOf(identity, parent);
@@ -228,12 +348,6 @@ internal sealed partial class TeamRuntime
         var basis = (patch.Reset ? ReadValues(p, prefill, snapshot: true) : p).Intersect(limit);
         string[]? allowedTools = inherited.Has(AgentPolicyField.Tools) ? [] : LimitTools(original.Tools, parent?.Tools);
         IReadOnlyList<string>? tools = LimitTools(patch.Reset ? prefill.Tools : m.Tools, allowedTools);
-        const AgentPolicyField restorable = AgentPolicyField.Tools | AgentPolicyField.MaxDepth | AgentPolicyField.MaxBatchSize |
-            AgentPolicyField.MaxConcurrency | AgentPolicyField.MaxTurnsCeiling | AgentPolicyField.DefaultModel | AgentPolicyField.DefaultEffort;
-        if ((patch.Restore & ~restorable) != 0) throw new ArgumentException("restore 含不可恢复的字段。");
-        bool Restore(AgentPolicyField field) => (patch.Restore & field) != 0;
-        if (!human && (patch.Reset || patch.Locks != null || patch.Transferable != null || patch.NonTransferable != null))
-            throw new UnauthorizedAccessException("仅人类可重置预填值、修改锁、传递掩码或覆盖受限项。");
         if (patch.Restore != AgentPolicyField.None)
         {
             var d = basis.Dispatch;
@@ -265,7 +379,8 @@ internal sealed partial class TeamRuntime
             next = next with { Locks = locks };
         }
         return m with { Identity = identity with { Permissions = next }, Tools = tools?.Distinct().ToArray(),
-            PolicyCeiling = original, PolicyPrefill = prefill };
+            PolicyCeiling = original, PolicyPrefill = prefill,
+            HumanOverridden = patch.Reset ? false : m.HumanOverridden };
     }
 
     private TeamMember EffectivePolicy(TeamMember m, TeamMember? parent, HubSession? session, TeamPolicy values,
@@ -286,18 +401,38 @@ internal sealed partial class TeamRuntime
         return ApplyPolicy(m, values, human, parent, settings, _services.Launches.Of(m.Id), session?.State.ExecutionMode == "plan");
     }
 
-    // Project without editing the issuers. A dormant intermediate issuer cannot hide a stricter grandparent.
+    // Project without editing the issuers. A dormant intermediate issuer cannot hide a stricter grandparent,
+    // except when the human explicitly overrode an intermediate member's authority.
     private TeamMember? EffectiveIssuer(TeamSnapshot team, IEnumerable<string> chain, SecuritySettings settings)
     {
         TeamMember? upper = null;
         foreach (var key in chain.Reverse())
-            upper = EffectivePolicy(Member(team, key), upper, _hub.FindLive(key), new(), true, settings);
+        {
+            var member = Member(team, key);
+            upper = member.HumanOverridden
+                ? member
+                : EffectivePolicy(member, upper, _hub.FindLive(key), new(), true, settings);
+        }
         return upper;
+    }
+
+    internal void SyncHumanModeOverride(string sessionId, ApprovalLevel approval)
+    {
+        lock (_gate)
+        {
+            if (_shutdown.IsCancellationRequested || _store.ForMember(sessionId) is not { } team) return;
+            var member = team.Members.FirstOrDefault(m => m.Id == sessionId);
+            if (member == null || IsTerminated(member) || member.Identity?.Permissions.Approval == approval) return;
+            var parent = member.OperatorId is { } op ? Member(team, op) : null;
+            var updated = ApplyPolicy(member, new TeamPolicy(Approval: approval) { Override = true },
+                human: true, parent: parent, launch: _services.Launches.Of(sessionId));
+            Save(Replace(team, updated), "policy");
+        }
     }
 
     internal async Task<TeamResult> PolicyAsync(TeamCommand command, string? actor, CancellationToken token)
     {
-        if (command.Policy is not { } patch || patch == new TeamPolicy()) throw new ArgumentException("缺少 policy 字段。");
+        if (command.Policy is not { } patch || !HasPolicyChanges(patch)) throw new ArgumentException("缺少 policy 字段。");
         var id = Require(command.MemberId);
         await _creation.WaitAsync(token).ConfigureAwait(false);
         try
@@ -317,6 +452,45 @@ internal sealed partial class TeamRuntime
                 if (!members.TryGetValue(m.OperatorId, out var issuer)) throw new UnauthorizedAccessException("成员缺失上级身份。");
                 IssuerOf(identity, issuer);
             }
+
+            // 仅调整团队预算时直接热更新，不要求全队停工。
+            if (actor == null && patch.TokenBudget != null && !patch.Override &&
+                patch with { TokenBudget = null } == new TeamPolicy())
+            {
+                lock (_gate)
+                {
+                    team = Get(team.Id);
+                    var budget = patch.TokenBudget is > 0 ? patch.TokenBudget : null;
+                    team = Save(team with { TokenBudget = budget }, "policy");
+                    return new([View(team, null)], Policy: Issued(Member(team, id)));
+                }
+            }
+
+            // 人类显式 override：允许直接对活跃或空闲成员热生效，不要求整棵子树停机。
+            if (actor == null && patch.Override)
+            {
+                var settings = new SecurityPolicyStore(_services.Manager.Layout.Root).Current;
+                TeamMember updatedTarget;
+                TeamSnapshot saved;
+                lock (_gate)
+                {
+                    team = Get(team.Id);
+                    var currentTarget = Member(team, id);
+                    if (IsTerminated(currentTarget))
+                        throw new InvalidOperationException("成员已结束，不能调整权限。");
+                    var parent = currentTarget.OperatorId is { } op ? Member(team, op) : null;
+                    updatedTarget = ApplyPolicy(currentTarget, patch, human: true, parent, settings, _services.Launches.Of(id), plan: false);
+                    team = Replace(team, updatedTarget);
+                    if (patch.TokenBudget is { } budget)
+                        team = team with { TokenBudget = budget > 0 ? budget : null };
+                    token.ThrowIfCancellationRequested();
+                    saved = Save(team, "policy");
+                }
+                if (_hub.FindLive(id) is { } liveSession)
+                    liveSession.ApplyLabmenPolicyOverride(updatedTarget, syncMode: patch.Approval != null);
+                return new([View(saved, null)], Policy: Issued(updatedTarget));
+            }
+
             // The creation gate fixes the subtree until the journal and every idle binding have switched together.
             var ids = team.Members.Where(m => m.Id == id || m.Identity!.OperatorChain.Contains(id))
                 .OrderBy(m => m.Identity!.OperatorChain.Count).Select(m => m.Id).ToArray();
@@ -339,6 +513,8 @@ internal sealed partial class TeamRuntime
                         updated[key] = EffectivePolicy(m, parent, live.GetValueOrDefault(key), key == id ? patch : new(), actor == null, settings);
                     }
                     team = team with { Members = team.Members.Select(m => updated[m.Id]).ToArray() };
+                    if (actor == null && patch.TokenBudget is { } budget)
+                        team = team with { TokenBudget = budget > 0 ? budget : null };
                     token.ThrowIfCancellationRequested();
                     team = Save(team, "policy");
                     return new([View(team, actor)], Policy: Issued(Member(team, id)));
@@ -377,7 +553,7 @@ internal sealed partial class TeamRuntime
             var settings = new SecurityPolicyStore(_services.Manager.Layout.Root).Current;
             owner = EffectiveIssuer(team, [owner.Id, .. MemberIdentity(owner).OperatorChain], settings)!;
             var ownerIdentity = MemberIdentity(owner);
-            var policy = settings.Dispatch.Intersect(host.Dispatch).Intersect(ownerIdentity.Permissions.Dispatch);
+            var policy = settings.Dispatch.Intersect(host.EffectiveDispatch).Intersect(ownerIdentity.Permissions.Dispatch);
             if (!policy.Enabled || !policy.AllowAttach || owner.ForkKey != null || ownerIdentity.TeamId != team.Id)
                 throw new UnauthorizedAccessException("当前操作者不允许接入。");
             return await _hub.RebindIdleAsync([id], true, live =>

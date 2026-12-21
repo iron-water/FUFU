@@ -383,6 +383,15 @@ internal sealed partial class TuiController
             case "cmd:publish":
                 LabmenKey(new('\0', ConsoleKey.P, false, false, false));
                 return;
+            case "cmd:sync":
+                LabmenKey(new('\0', ConsoleKey.U, false, false, false));
+                return;
+            case "cmd:override-toggle":
+                LabmenKey(new('\0', ConsoleKey.G, false, false, false));
+                return;
+            case "cmd:retire":
+                LabmenKey(new('\0', ConsoleKey.K, false, false, false));
+                return;
             case "cmd:stop":
                 LabmenKey(new('\0', ConsoleKey.X, false, false, false));
                 return;
@@ -565,14 +574,50 @@ internal sealed partial class TuiController
                 EditLabmen(new(key == ConsoleKey.S ? "send" : "steer", team.Id, member.Id),
                     (key == ConsoleKey.S ? "发送给 " : "插话给 ") + TerminalText.SingleLine(member.Name));
                 break;
-            case ConsoleKey.P when team != null && member is { Workspace: "fork" }:
+            case ConsoleKey.P when team != null && member is { Workspace: "fork", State: not "ended" }:
                 RequestLabmen(new("publish", team.Id, member.Id));
+                break;
+            case ConsoleKey.U when team != null && member is { Workspace: "fork", State: not "ended" }:
+                RequestLabmen(new("sync", team.Id, member.Id));
+                break;
+            case ConsoleKey.G when team != null && member is { State: not "ended" }:
+                RequestLabmen(BuildHumanOverrideToggle(team.Id, member));
+                break;
+            case ConsoleKey.K when team != null && member is { OperatorId: not null, State: not "ended" }:
+                RequestLabmen(new("retire", team.Id, member.Id));
                 break;
             case ConsoleKey.X when team != null && member != null:
                 if (v.ConfirmStop) RequestLabmen(new("stop", team.Id, member.Id));
                 else _labmen = clear with { ConfirmStop = true };
                 break;
         }
+    }
+
+    private static TeamCommand BuildHumanOverrideToggle(string teamId, TeamMember member)
+    {
+        var widened = member.Policy?.Approval == FuFuCode.Core.Backend.ApprovalLevel.Full &&
+            member.Workspace is "fork" or "shared_rw";
+        var patch = widened
+            ? new TeamPolicy(
+                Approval: FuFuCode.Core.Backend.ApprovalLevel.Human,
+                Effects: member.Workspace == "fork" ? null : (FuFuCode.Core.Backend.ToolEffect.Read | FuFuCode.Core.Backend.ToolEffect.Session))
+            {
+                Override = true,
+                Workspace = member.Workspace == "fork" ? null : "shared_ro",
+            }
+            : new TeamPolicy(
+                Approval: FuFuCode.Core.Backend.ApprovalLevel.Full,
+                Effects: FuFuCode.Core.Backend.ToolEffect.All,
+                Grants: FuFuCode.Core.Backend.AgentGrants.All,
+                Edges: FuFuCode.Core.Backend.AgentEdges.All,
+                AllowAttach: true,
+                AllowFork: true,
+                AllowModelOverride: true)
+            {
+                Override = true,
+                Workspace = member.Workspace == "fork" ? null : "shared_rw",
+            };
+        return new("policy", teamId, member.Id, Policy: patch);
     }
 
     private void FollowLabmen(string id)

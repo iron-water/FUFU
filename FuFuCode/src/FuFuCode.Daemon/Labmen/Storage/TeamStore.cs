@@ -19,6 +19,11 @@ internal sealed class TeamStore : IDisposable
     private TeamIndex? _index;
     private bool _disposed;
 
+    /// <summary>日志自动压缩字节阈值（默认 2 MiB；测试可调低以验证压缩链路）。</summary>
+    internal long AutoCompactBytes { get; set; } = 2 * 1024 * 1024;
+    /// <summary>距离上次压缩至少追加的事件数阈值（默认 250 条）。</summary>
+    internal int AutoCompactEvents { get; set; } = 250;
+
     public TeamStore(string root)
     {
         _root = Directory.CreateDirectory(Path.Combine(root, "teams")).FullName;
@@ -216,6 +221,7 @@ internal sealed class TeamStore : IDisposable
                 team.Bytes = stream.Position;
             }
             team.Apply(change);
+            team.EventsSinceCompact++;
             committed = team.Current!;
             _teams[teamId] = team;
             if (change.Members is { } members)
@@ -227,11 +233,57 @@ internal sealed class TeamStore : IDisposable
                     if (i < prior.Length) _membership.Remove(prior[i].Id);
                 foreach (int i in members.Items.Keys) _membership[committed.Members[i].Id] = (team, i);
             }
+            if (AutoCompactBytes > 0 && team.Bytes >= AutoCompactBytes && team.EventsSinceCompact >= AutoCompactEvents)
+            {
+                try { CompactLocked(teamId, team); }
+                catch (IOException ex) { Trace.TraceWarning("Labmen log auto-compaction deferred for {0}: {1}", teamId, ex.Message); }
+            }
             // A failed cache update must never make a committed command appear to have failed.
             try { _index?.Update(committed, change, previous); }
             catch (Exception ex) when (ex is SqliteException or InvalidDataException) { DisableIndex(ex); }
         }
         return TeamProjection.Copy(committed);
+    }
+
+    /// <summary>原子将指定团队的 team.jsonl 压缩为单条无损检查点事件，释放长期运行累积的日志体积。</summary>
+    public bool Compact(string teamId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(teamId);
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (!_teams.TryGetValue(teamId, out var team) || team.Current is null) return false;
+            CompactLocked(teamId, team);
+            return true;
+        }
+    }
+
+    private void CompactLocked(string teamId, TeamProjection team)
+    {
+        var path = LogPath(teamId);
+        var tempPath = path + ".compact.tmp";
+        var compactEvent = team.BuildCompactionEvent();
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(compactEvent, Json);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        long written;
+        try
+        {
+            using (var stream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                stream.Write(bytes);
+                stream.WriteByte((byte)'\n');
+                stream.Flush(flushToDisk: true);
+                written = stream.Position;
+            }
+            File.Move(tempPath, path, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(tempPath))
+                try { File.Delete(tempPath); } catch { }
+        }
+        team.Bytes = written;
+        team.EventsSinceCompact = 0;
     }
 
     private static TeamProjection Replay(string path)

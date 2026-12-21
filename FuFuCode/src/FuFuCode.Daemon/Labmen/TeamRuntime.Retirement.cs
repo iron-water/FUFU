@@ -59,7 +59,111 @@ internal sealed partial class TeamRuntime
         finally { _creation.Release(); }
     }
 
-    // A per-team reference count prevents retirement during a publish/export without serializing
+    private static HashSet<string> CollectSubtree(TeamSnapshot team, string rootId)
+    {
+        var subtree = new HashSet<string>(StringComparer.Ordinal) { rootId };
+        var children = team.Members.ToLookup(m => m.OperatorId);
+        var queue = new Queue<string>();
+        queue.Enqueue(rootId);
+        while (queue.TryDequeue(out var parent))
+            foreach (var child in children[parent])
+                if (subtree.Add(child.Id)) queue.Enqueue(child.Id);
+        return subtree;
+    }
+
+    private async Task<TeamResult> RetireAsync(string id, string memberId, string? actor, CancellationToken token)
+    {
+        await _creation.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            await _handoff.WaitAsync(token).ConfigureAwait(false);
+            try
+            {
+                string[] subtreeIds;
+                lock (_gate)
+                {
+                    var probe = Get(id);
+                    var target = Member(probe, memberId);
+                    if (IsRoot(target))
+                        throw new InvalidOperationException("不能退役团队根会话，如需清理整队请使用 delete。");
+                    if (actor != null)
+                    {
+                        var caller = Member(probe, actor);
+                        if (IsTerminated(caller) || !Allowed(caller, FuFuCode.Core.Backend.AgentGrants.StopDescendants) ||
+                            target.OperatorId != actor && target.Identity?.OperatorChain.Contains(actor) != true)
+                            throw new UnauthorizedAccessException("只能退役已获授权的下属子树。");
+                    }
+                    subtreeIds = CollectSubtree(probe, memberId).ToArray();
+                }
+
+                TeamMember[] forksToCollect = [];
+                TeamSnapshot? afterRetire = null;
+                var wakeups = new List<TeamNotice>();
+                void ValidateRetireLocked(TeamSnapshot team, HashSet<string> subtree)
+                {
+                    if (_publishing.ContainsKey(id) || _scribes.Contains(id) && subtree.Any(k => Member(team, k).IsScribe))
+                        throw new InvalidOperationException("成员正在发布、同步或写入摘要，请稍后再退役。");
+                    var subMembers = team.Members.Where(m => subtree.Contains(m.Id)).ToArray();
+                    if (subMembers.Any(m => Unsettled(m) || m.WaitCall != null || m.WaitingFor != null) ||
+                        team.Inbox.Any(n => n.Delivery is "ask" or "approval" && (subtree.Contains(n.From) || subtree.Contains(n.To))) ||
+                        subMembers.Any(m => m.ForkKey != null && _batchViews.Contains((id, m.ForkKey))))
+                        throw new InvalidOperationException("请先停止或完成该成员及其下属的运行、等待、提问和前台批次，再退役。");
+                }
+
+                await _hub.RebindIdleAsync(subtreeIds, false, _ =>
+                {
+                    lock (_gate)
+                    {
+                        var team = Get(id);
+                        ValidateRetireLocked(team, CollectSubtree(team, memberId));
+                    }
+                    return new TeamResult([]);
+                }, token, afterUnload: () =>
+                {
+                    lock (_gate)
+                    {
+                        var team = Get(id);
+                        var subtree = CollectSubtree(team, memberId);
+                        ValidateRetireLocked(team, subtree);
+                        var subMembers = team.Members.Where(m => subtree.Contains(m.Id)).ToArray();
+                        forksToCollect = subMembers
+                            .Where(m => m.Workspace == "fork" && m.State != "ended" && !string.IsNullOrWhiteSpace(m.ForkKey) && !string.IsNullOrWhiteSpace(m.Project))
+                            .ToArray();
+                        var updatedTeam = team with
+                        {
+                            Members = team.Members.Select(m => !subtree.Contains(m.Id) ? m : m with
+                            {
+                                State = "ended",
+                                WaitingFor = null,
+                                WaitCall = null,
+                                WaitDeadline = null,
+                                ActiveTurnOrigin = null,
+                                HumanIntervened = false,
+                            }).ToArray(),
+                            Edges = team.Edges.Where(e => e.Kind == "operator" || !subtree.Contains(e.From) && !subtree.Contains(e.To)).ToArray(),
+                            Inbox = team.Inbox.Where(n => PublishCheckRefs(n) is not [_, _, _, var targetId] || !subtree.Contains(targetId)).ToArray(),
+                        };
+                        updatedTeam = Save(updatedTeam, "retire");
+                        foreach (var retiredId in subtree) DisarmWaitLocked(retiredId);
+                        afterRetire = WakeWaitersLocked(updatedTeam, wakeups, memberId);
+                    }
+                }).ConfigureAwait(false);
+
+                foreach (var wake in wakeups) Dispatch(id, wake);
+                if (forksToCollect.Length > 0)
+                    QueueMemberForkCollection(id, forksToCollect);
+                var latest = afterRetire ?? Get(id);
+                var summary = forksToCollect.Length > 0
+                    ? $"已退役 {subtreeIds.Length} 名成员并安排回收 {forksToCollect.Length} 个隔离工作区（账单与事实板引用已保留）。"
+                    : $"已退役 {subtreeIds.Length} 名成员（账单与事实板引用已保留）。";
+                return new([View(latest, actor)], summary);
+            }
+            finally { _handoff.Release(); }
+        }
+        finally { _creation.Release(); }
+    }
+
+    // A per-team reference count prevents retirement during a publish/export/sync without serializing
     // independent publishers. The provider, not this bookkeeping, implements compare-and-swap.
     private readonly Dictionary<string, int> _publishing = new(StringComparer.Ordinal);
     private async Task<TeamResult> PublishOrExportAsync(TeamSnapshot team, TeamCommand command, string? actor, CancellationToken token)
@@ -71,9 +175,12 @@ internal sealed partial class TeamRuntime
         }
         try
         {
-            return command.Action == "export"
-                ? await ExportAsync(team, command.MemberId, actor, token).ConfigureAwait(false)
-                : Publish(team, Require(command.MemberId), actor, token, command.VerifiedGeneration, command.Id);
+            return command.Action switch
+            {
+                "export" => await ExportAsync(team, command.MemberId, actor, token).ConfigureAwait(false),
+                "sync" => SyncFork(team, Require(command.MemberId ?? actor, "memberId"), actor, token),
+                _ => Publish(team, Require(command.MemberId), actor, token, command.VerifiedGeneration, command.Id),
+            };
         }
         finally
         {

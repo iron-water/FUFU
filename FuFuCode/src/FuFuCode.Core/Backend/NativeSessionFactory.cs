@@ -54,18 +54,37 @@ public static class NativeSessionFactory
         var projectRoot = identity.ProjectPath;
         var agent = host.Agent ?? new AgentIdentity(string.IsNullOrWhiteSpace(sessionId) ? host.Identity : sessionId);
         var permissions = agent.Permissions;
-        var dispatch = permissions.Dispatch.Validate().Intersect(host.Dispatch);
-        var effects = permissions.Dispatch.AllowedEffects & host.Allowed;
+        var baseAllowed = host.Allowed;
+        var baseDispatch = host.Dispatch;
+        var dispatch = permissions.Dispatch.Validate().Intersect(baseDispatch);
+        var effects = permissions.Dispatch.AllowedEffects & baseAllowed;
         var effectiveApproval = (ApprovalLevel)Math.Max((int)host.Permissions.Level, (int)permissions.Approval);
         var effectiveDispatch = dispatch with { AllowedEffects = dispatch.AllowedEffects & effects };
+        var dynamicAgent = host.ResolveAgent is not null;
+        var existingResolveAllowed = host.ResolveAllowed;
+        var existingResolveDispatch = host.ResolveDispatch;
         host = host with
         {
             WorkspaceIdentity = identity,
             Agent = agent with { Permissions = permissions with { Approval = effectiveApproval, Dispatch = effectiveDispatch } },
             Allowed = effects,
+            ResolveAllowed = existingResolveAllowed is not null
+                ? () => existingResolveAllowed() & baseAllowed
+                : dynamicAgent
+                    ? () => (host.ResolveAgent!() ?? agent).Permissions.Dispatch.AllowedEffects & baseAllowed
+                    : null,
             Dispatch = effectiveDispatch,
+            ResolveDispatch = existingResolveDispatch is not null
+                ? () => existingResolveDispatch()?.Validate().Intersect(baseDispatch)
+                : dynamicAgent
+                    ? () =>
+                    {
+                        var currentDispatch = (host.ResolveAgent!() ?? agent).Permissions.Dispatch.Validate().Intersect(baseDispatch);
+                        return currentDispatch with { AllowedEffects = currentDispatch.AllowedEffects & baseAllowed };
+                    }
+                    : null,
             Permissions = permissions.Approval > host.Permissions.Level ? new KernelPermissions(effectiveApproval) : host.Permissions,
-            GrantCeiling = permissions.Grants.HasFlag(AgentGrants.DynamicTools) ? host.GrantCeiling :
+            GrantCeiling = dynamicAgent || permissions.Grants.HasFlag(AgentGrants.DynamicTools) ? host.GrantCeiling :
                 host.GrantCeiling & ~(ModelGrant.SessionScripts | ModelGrant.SessionCSharp),
         };
         var log = new KernelEventLog();
@@ -91,7 +110,7 @@ public static class NativeSessionFactory
         string? SharedScriptTeam()
         {
             var identity = CurrentIdentity();
-            return identity.Permissions.Dispatch.AllowScripts && effectiveDispatch.AllowScripts ? identity.TeamId : null;
+            return identity.Permissions.Dispatch.AllowScripts && (baseDispatch?.AllowScripts ?? true) ? identity.TeamId : null;
         }
         var evaluator = new Security.SecurityPolicyEvaluator(new(settings.DataRoot), workspaceRoot)
         {
@@ -100,7 +119,7 @@ public static class NativeSessionFactory
             CommandDirectories = directoryGrants,
             CommandPrefixes = prefixGrants
         };
-        log.RulesStamp = () => $"1:{host.Allowed}:{host.Permissions.Level}:{evaluator.Store.Revision}";
+        log.RulesStamp = () => $"1:{host.EffectiveAllowed}:{host.Permissions.Level}:{evaluator.Store.Revision}";
         var audit = new Security.SecurityAuditStore(settings.DataRoot);
         var sessionLocks = new SessionLockTracker(log);
         var sessionElevations = new SessionElevationTracker(log);
@@ -177,7 +196,7 @@ public static class NativeSessionFactory
             {
                 var snapshot = settings.Current;
                 var ep = snapshot.Endpoint;
-                var memberPolicy = evaluator.Store.Current.Dispatch.Intersect(host.Dispatch);
+                var memberPolicy = evaluator.Store.Current.Dispatch.Intersect(host.EffectiveDispatch);
                 var currentModel = activeChat?.CurrentModel ?? modelId ?? snapshot.ResolveEffectiveModelId();
                 var currentLevel = activeChat?.ThinkingLevel ?? snapshot.ThinkingLevel;
                 var available = (ep?.AvailableModels is { Count: > 0 } epModels

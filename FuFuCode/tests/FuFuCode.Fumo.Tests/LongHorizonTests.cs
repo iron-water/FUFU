@@ -33,6 +33,7 @@ internal static class LongHorizonTests
         await MidStreamRestartAsync(checks);
         await StreamErrorRetryAsync(checks);
         await NonStreamingFallbackAsync(checks);
+        await RetryAfterAndHttp408RetryAsync(checks);
         await HttpClientTimeoutIsRetryableAsync(checks);
         await StreamUsageFallbackAsync(checks);
         ContextOverflowClassification(checks);
@@ -441,7 +442,7 @@ internal static class LongHorizonTests
         {
             calls++;
             lastBody = requestBody;
-            if (calls <= 3)
+            if (requestBody.Contains("\"stream\":true", StringComparison.Ordinal))
                 return ScriptedHttpMessageHandler.JsonError(HttpStatusCode.BadGateway,
                     "{\"error\":{\"message\":\"upstream reset\"}}");
             return new HttpResponseMessage(HttpStatusCode.OK)
@@ -457,12 +458,64 @@ internal static class LongHorizonTests
                 new[] { new PureAgentMessage(PureAgentRole.User, "hi") }, Array.Empty<string>(), "m"),
             new ModelStreamCallbacks { OnTextDelta = delta => deltas.Add(delta) });
 
-        checks.Equal(4, calls, "SSE 连续失败后改用一次性通道，而不是把长任务判死");
+        checks.Equal(5, client.MaxAttempts, "默认重试上限提升至 5 次以覆盖长任务瞬时抖动");
+        checks.Equal(client.MaxAttempts + 1, calls, "SSE 连续失败后改用一次性通道，而不是把长任务判死");
         checks.Check(lastBody?.Contains("\"stream\":false", StringComparison.Ordinal) == true,
             "降级请求确实是非流式");
         checks.Equal("fallback ok", response.Text, "降级路径返回真实模型结果");
         checks.Check(deltas.SequenceEqual(new[] { "fallback ok" }),
             "降级结果整块回放给 UI，不伪造分片");
+    }
+
+    private static async Task RetryAfterAndHttp408RetryAsync(Checks checks)
+    {
+        var delays = new List<TimeSpan>();
+        using var delayHook = ModelRetryPolicy.UseDelayOverrideForTesting((delay, ct) =>
+        {
+            ct.ThrowIfCancellationRequested();
+            delays.Add(delay);
+            return Task.CompletedTask;
+        });
+
+        var calls = 0;
+        var client = ClientWith((_, _) =>
+        {
+            calls++;
+            if (calls == 1)
+            {
+                var limited = ScriptedHttpMessageHandler.JsonError(HttpStatusCode.TooManyRequests,
+                    "{\"error\":{\"message\":\"rate limited\"}}");
+                limited.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(12));
+                return limited;
+            }
+            if (calls == 2)
+            {
+                var huge = ScriptedHttpMessageHandler.JsonError(HttpStatusCode.ServiceUnavailable,
+                    "{\"error\":{\"message\":\"busy\"}}");
+                huge.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(300));
+                return huge;
+            }
+            if (calls == 3)
+            {
+                return ScriptedHttpMessageHandler.JsonError(HttpStatusCode.RequestTimeout,
+                    "{\"error\":{\"message\":\"request timeout\"}}");
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    "{\"choices\":[{\"message\":{\"content\":\"recovered\"},\"finish_reason\":\"stop\"}]}",
+                    Encoding.UTF8, "application/json")
+            };
+        }, out _);
+
+        var response = await client.GenerateAsync(new PureModelRequest(
+            new[] { new PureAgentMessage(PureAgentRole.User, "hi") }, Array.Empty<string>(), "m"));
+        checks.Equal("recovered", response.Text, "429(Retry-After) + 503 + 408 连续瞬时故障可自动恢复");
+        checks.Equal(4, calls, "3 次可重试故障后第 4 次成功");
+        checks.Equal(3, delays.Count, "记录 3 次退避等待");
+        checks.Equal(TimeSpan.FromSeconds(12), delays[0], "429 严格遵循 Retry-After 秒数");
+        checks.Equal(TimeSpan.FromSeconds(60), delays[1], "超大 Retry-After 封顶在 60 秒");
+        checks.Equal(TimeSpan.FromSeconds(2), delays[2], "无 Retry-After 的 408 回落到指数退避（第 3 次为 2s）");
     }
 
     private sealed class DelayingHandler(TimeSpan delay) : HttpMessageHandler

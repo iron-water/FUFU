@@ -396,10 +396,12 @@ public sealed partial class NativeCSharpChatSession
         try
         {
             if (!string.IsNullOrWhiteSpace(_turnLockDirectory) &&
-                !SessionTurnLock.TryAcquire(_turnLockDirectory, SessionId, _turnLockClientName, out turnLock, out _))
+                !SessionTurnLock.TryAcquire(_turnLockDirectory, SessionId, _turnLockClientName, out turnLock, out var lockHolder))
             {
                 outcome = SessionOutcome.Failed;
-                summary = "该会话正在另一个客户端（App/FUI）中运行回合，请等待完成后再发送。";
+                summary = string.IsNullOrWhiteSpace(lockHolder)
+                    ? "该会话正在另一个客户端（App/FUI）中运行回合，请等待完成后再发送。"
+                    : $"该会话正在另一个客户端（App/FUI）中运行回合（{lockHolder}），请等待完成后再发送。";
                 return;
             }
             // Shared App/FUI session sync: pick up any turns completed by another client before building our prompt.
@@ -434,7 +436,7 @@ public sealed partial class NativeCSharpChatSession
                 var messages = BuildTurnMessages(text, images);
                 var toolDefinitions = BuildToolDefinitions();
                 var nativeWebSearch = Shell.FumoRuntimeSettings.Current.NativeWebSearch &&
-                                      (Host?.Allowed.HasFlag(ToolEffect.Network) ?? true);
+                                      (Host?.EffectiveAllowed.HasFlag(ToolEffect.Network) ?? true);
                 request = new PureModelRequest(
                     messages,
                     toolDefinitions.Select(d => d.Name).ToArray(),
@@ -512,11 +514,34 @@ public sealed partial class NativeCSharpChatSession
         finally
         {
             turnSpan.Tag("outcome", outcome.ToString());
-            if (_engine is PureCSharpAgentEngine finished) finished.Events.Append(new("settled", Detail: $"{outcome}: {summary}"));
-            recorder.Finish(outcome);
-            if (turnLock is not null || string.IsNullOrWhiteSpace(_turnLockDirectory))
-                PersistHistory();
-            turnLock?.Dispose();
+            try
+            {
+                try
+                {
+                    if (_engine is PureCSharpAgentEngine finished) finished.Events.Append(new("settled", Detail: $"{outcome}: {summary}"));
+                }
+                catch (Exception error)
+                {
+                    Trace.TraceError("Native settled event append failed: {0}", error);
+                }
+                try
+                {
+                    recorder.Finish(outcome);
+                }
+                catch (Exception error)
+                {
+                    Trace.TraceError("Native recorder finish failed: {0}", error);
+                }
+                if (turnLock is not null || string.IsNullOrWhiteSpace(_turnLockDirectory))
+                {
+                    try { PersistHistory(); }
+                    catch (Exception error) { Trace.TraceError("Native persist history failed: {0}", error); }
+                }
+            }
+            finally
+            {
+                turnLock?.Dispose();
+            }
 
             bool ownsTurn;
             List<string>? blockedCleared = null;
@@ -539,37 +564,42 @@ public sealed partial class NativeCSharpChatSession
                 // 宿主 SettleAsync 也借此确认工作线程彻底放手后再宣布 Idle。
             }
 
-            // 事件在锁外派发：订阅者可以安全地再次调用会话方法，不会被持锁回调卡住。
-            if (blockedCleared is { Count: > 0 })
-                Emit(new SessionEvent.QueueCleared(blockedCleared));
-            if (outcome == SessionOutcome.Failed)
-                Emit(new SessionEvent.SessionError(SessionErrorKind.ModelFailed, summary ?? "模型请求失败。", null));
-            Emit(new SessionEvent.ActivityChanged(SessionActivity.Idle));
-            Emit(new SessionEvent.TurnSettled(outcome, summary));
-            var handled = PromptHandled;
-            if (handled is not null)
+            try
             {
-                foreach (Action handler in handled.GetInvocationList())
+                // 事件在锁外派发：订阅者可以安全地再次调用会话方法，不会被持锁回调卡住。
+                if (blockedCleared is { Count: > 0 })
+                    Emit(new SessionEvent.QueueCleared(blockedCleared));
+                if (outcome == SessionOutcome.Failed)
+                    Emit(new SessionEvent.SessionError(SessionErrorKind.ModelFailed, summary ?? "模型请求失败。", null));
+                Emit(new SessionEvent.ActivityChanged(SessionActivity.Idle));
+                Emit(new SessionEvent.TurnSettled(outcome, summary));
+                var handled = PromptHandled;
+                if (handled is not null)
                 {
-                    try { handler(); }
-                    catch (Exception error) { Trace.TraceError("Native prompt subscriber: {0}", error); }
+                    foreach (Action handler in handled.GetInvocationList())
+                    {
+                        try { handler(); }
+                        catch (Exception error) { Trace.TraceError("Native prompt subscriber: {0}", error); }
+                    }
                 }
             }
-
-            var queueAdvanced = false;
-            lock (_gate)
+            finally
             {
-                if (ownsTurn && ReferenceEquals(_activeCts, cts))
+                var queueAdvanced = false;
+                lock (_gate)
                 {
-                    _activeCts = null;
-                    _activity = SessionActivity.Idle;
-                    // 插话可能恰好在模型终态检查之后或终态回调期间抵达；不能静默遗留到下次人工发送。
-                    if (!_disposed && !_stopRequested)
-                        queueAdvanced = TryStartNextPendingTurnLocked();
+                    if (ownsTurn && ReferenceEquals(_activeCts, cts))
+                    {
+                        _activeCts = null;
+                        _activity = SessionActivity.Idle;
+                        // 插话可能恰好在模型终态检查之后或终态回调期间抵达；不能静默遗留到下次人工发送。
+                        if (!_disposed && !_stopRequested)
+                            queueAdvanced = TryStartNextPendingTurnLocked();
+                    }
+                    cts.Dispose();
                 }
-                cts.Dispose();
+                if (queueAdvanced) EmitQueueChanged();
             }
-            if (queueAdvanced) EmitQueueChanged();
         }
     }
 

@@ -136,7 +136,7 @@ public sealed class PermissionCatalogService : IPermissionGovernance
         var agentLocks = agent?.Permissions.EffectiveLocks ?? default;
         var grantCeiling = (_host?.GrantCeiling ?? ModelGrant.All) & (agent?.Permissions.ModelGrants ?? ModelGrant.All);
         var projectGrants = sec.GrantsFor(_projectRoot) | (_sessionElevations?.GetElevatedModelGrants() ?? ModelGrant.None);
-        var effectiveDispatch = _host is null ? sec.Dispatch : sec.Dispatch.Intersect(_host.Dispatch);
+        var effectiveDispatch = _host is null ? sec.Dispatch : sec.Dispatch.Intersect(_host.EffectiveDispatch);
 
         var entries = new List<PolicyEntry>(96);
         foreach (var def in CapabilityRegistry.StaticEntries)

@@ -31,10 +31,19 @@ internal sealed record TeamChanges<T>(int Length, Dictionary<int, T> Items)
     }
 }
 
+internal sealed record TeamCompactionState(
+    TeamSnapshot Snapshot,
+    DateTimeOffset StartTime,
+    string[] DeliveredIds,
+    TeamNotice[] PendingIntents,
+    string[] SummonedIds,
+    TeamActivityState Activity);
+
 internal sealed record TeamEvent(int Version, long Seq, string TeamId, string Kind, DateTimeOffset Time,
     string? Goal, string? DoneWhen, bool DoneWhenChanged, TeamChanges<TeamMember>? Members,
     TeamChanges<TeamEdge>? Edges, TeamChanges<TeamNotice>? Inbox, TeamChanges<BoardEntry>? Board,
-    TeamNotice? Notice, bool AfterRestart, bool? Headless = null, string? KeepAlive = null, TeamNotice[]? Intents = null);
+    TeamNotice? Notice, bool AfterRestart, bool? Headless = null, string? KeepAlive = null, TeamNotice[]? Intents = null,
+    TeamCompactionState? Checkpoint = null, long? TokenBudget = null, bool TokenBudgetChanged = false);
 
 internal sealed class TeamProjection
 {
@@ -47,9 +56,24 @@ internal sealed class TeamProjection
     public TeamSnapshot? Current { get; private set; }
     public long Sequence { get; private set; }
     public long Bytes { get; set; }
+    public int EventsSinceCompact { get; set; }
     public bool AfterRestart { get; set; }
     public bool IsPending(string deliveryId) => _pending.ContainsKey(deliveryId);
     public TeamNotice[] Pending() => _pending.Values.Select(CloneNotice).ToArray();
+
+    public TeamEvent BuildCompactionEvent()
+    {
+        if (Current is not { } current) throw new InvalidOperationException("Cannot compact an empty team projection.");
+        var checkpoint = new TeamCompactionState(
+            Copy(current),
+            _start,
+            _delivered.ToArray(),
+            _pending.Values.Select(CloneNotice).ToArray(),
+            _summoned.ToArray(),
+            _activity.ExportState());
+        return new(1, Sequence, current.Id, "checkpoint_compact", current.Updated, null, null, false,
+            null, null, null, null, null, false, Checkpoint: checkpoint);
+    }
 
     // Callers build new snapshots by editing arrays. Never share those arrays with the replay baseline.
     private static TeamNotice CloneNotice(TeamNotice n) => n with { Refs = n.Refs?.ToArray() };
@@ -117,12 +141,39 @@ internal sealed class TeamProjection
             TeamChanges<BoardEntry>.Diff(before?.Board ?? [], next.Board, SameEntry),
             notice is null ? null : CloneNotice(notice), AfterRestart,
             before is null ? (next.Headless ? true : null) : before.Headless == next.Headless ? null : next.Headless,
-            (before?.KeepAlive ?? "auto") == next.KeepAlive ? null : next.KeepAlive, intents?.Select(CloneNotice).ToArray());
+            (before?.KeepAlive ?? "auto") == next.KeepAlive ? null : next.KeepAlive, intents?.Select(CloneNotice).ToArray(),
+            TokenBudget: before?.TokenBudget == next.TokenBudget ? null : next.TokenBudget,
+            TokenBudgetChanged: before?.TokenBudget != next.TokenBudget);
     }
 
     public void Apply(TeamEvent e)
     {
         var old = Current;
+        if (e.Kind == "checkpoint_compact" && e.Checkpoint is { } checkpoint)
+        {
+            if (old is not null || e.Version != 1 || e.Seq < 1 || checkpoint.Snapshot.Id != e.TeamId || checkpoint.Snapshot.Goal is null)
+                throw new InvalidDataException($"Invalid Labmen compaction checkpoint at {e.TeamId}/{e.Seq}.");
+            _start = checkpoint.StartTime;
+            _delivered.Clear();
+            if (checkpoint.DeliveredIds != null)
+                foreach (var deliveredId in checkpoint.DeliveredIds) _delivered.Add(deliveredId);
+            _pending.Clear();
+            if (checkpoint.PendingIntents != null)
+                foreach (var pending in checkpoint.PendingIntents) _pending[pending.DeliveryId] = CloneNotice(pending);
+            _summoned.Clear();
+            if (checkpoint.SummonedIds != null)
+                foreach (var summonedId in checkpoint.SummonedIds) _summoned.Add(summonedId);
+            _activity.RestoreState(checkpoint.Activity);
+            var restored = Copy(checkpoint.Snapshot);
+            restored = restored with
+            {
+                Members = restored.Members.Select(m => FreezeIdentity(m, e.TeamId)).ToArray(),
+            };
+            Current = restored;
+            Sequence = e.Seq;
+            AfterRestart = false;
+            return;
+        }
         if (e.Version != 1 || e.Seq != Sequence + 1 || (old != null && old.Id != e.TeamId))
             throw new InvalidDataException($"Invalid Labmen log version, team or sequence at {e.TeamId}/{e.Seq}.");
         if (old is null) _start = e.Time;
@@ -180,10 +231,13 @@ internal sealed class TeamProjection
                 _pending.Remove(question.DeliveryId);
         }
         bill = _activity.Advance(b, bill, old, members, inbox, e, e.AfterRestart ? 0 : elapsed, messages != b.Messages);
-        Current = new(e.TeamId, e.Goal ?? old?.Goal ?? throw new InvalidDataException("Missing team goal."), e.Time,
+        Current = new TeamSnapshot(e.TeamId, e.Goal ?? old?.Goal ?? throw new InvalidDataException("Missing team goal."), e.Time,
             members, e.Edges?.Apply(old?.Edges ?? []) ?? old?.Edges ?? [],
             inbox, e.Board?.Apply(old?.Board ?? []) ?? old?.Board ?? [],
-            bill, e.DoneWhenChanged ? e.DoneWhen : old?.DoneWhen, e.Headless ?? old?.Headless ?? false, e.KeepAlive ?? old?.KeepAlive ?? "auto");
+            bill, e.DoneWhenChanged ? e.DoneWhen : old?.DoneWhen, e.Headless ?? old?.Headless ?? false, e.KeepAlive ?? old?.KeepAlive ?? "auto")
+        {
+            TokenBudget = e.TokenBudgetChanged ? e.TokenBudget : old?.TokenBudget,
+        };
         Sequence = e.Seq;
         AfterRestart = false;
     }

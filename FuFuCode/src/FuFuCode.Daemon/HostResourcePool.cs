@@ -44,6 +44,30 @@ internal sealed class HostResourcePool : IAsyncDisposable
     public int? MaxConcurrentTurns { get; }
     public long? TokenBudget { get; }
 
+    public long TotalTokens
+    {
+        get
+        {
+            long total = 0;
+            foreach (var entry in _sessionUsage.Values)
+                total += entry.Input + entry.Output;
+            return total;
+        }
+    }
+
+    public bool IsBudgetExceeded(out long used, out long limit)
+    {
+        if (TokenBudget is > 0 and var cap)
+        {
+            used = TotalTokens;
+            limit = cap;
+            return used >= cap;
+        }
+        used = 0;
+        limit = 0;
+        return false;
+    }
+
     public async ValueTask<IDisposable> AcquireTurnSlotAsync(CancellationToken ct)
     {
         if (_turnGate is not null)

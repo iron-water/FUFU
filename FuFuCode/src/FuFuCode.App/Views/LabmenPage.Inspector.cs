@@ -27,6 +27,9 @@ internal sealed partial class LabmenView
     private readonly Border _inspectorInboxHint = new() { IsVisible = false };
     private readonly TextBlock _inspectorInboxHintText = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap };
     private readonly Button _publishButton;
+    private readonly Button _syncButton;
+    private readonly Button _overrideButton;
+    private readonly Button _retireButton;
     private readonly Button _summonConfirm;
     private readonly Button _emptySummonButton;
     private readonly Border _summonCard = new() { IsVisible = false, Width = 420, ZIndex = 15 };
@@ -93,12 +96,18 @@ internal sealed partial class LabmenView
         ToolTip.SetTip(follow, "只打开所选成员的对话，不改变团队成员关系。");
 
         ToolTip.SetTip(_publishButton, "从所选 fork 工作区发起发布。");
+        ToolTip.SetTip(_syncButton, "将团队/上级分支的最新提交同步到所选 fork 工作区。");
+        ToolTip.SetTip(_overrideButton, "以人类权限直接放开或收紧所选成员（热生效，不破坏树状隶属）。");
+        ToolTip.SetTip(_retireButton, "退役空闲的非根成员并回收其隔离工作区，保留账单与事实板引用。");
         var stop = CompactActionButton("停止", () => ActAsync("stop"), "labmen-member-stop");
 
         var actionRow = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 6 };
         actionRow.Children.Add(follow);
         actionRow.Children.Add(_publishButton);
+        actionRow.Children.Add(_syncButton);
+        actionRow.Children.Add(_overrideButton);
         actionRow.Children.Add(_inspectorToggleSubteam);
+        actionRow.Children.Add(_retireButton);
         actionRow.Children.Add(stop);
 
         var footer = new StackPanel { Spacing = 8 };
@@ -285,7 +294,7 @@ internal sealed partial class LabmenView
         _statsBody.Children.Add(Hairline());
         Section("结果", $"发布核验 {b.PublishChecks} · 已核验发布 {b.VerifiedPublications} · 发布 {b.Publications} · 导出 {b.Exports} · 发布失败 {b.PublicationFailures}");
         Section("速度", $"运行槽 {team.ActiveSlots} · 耗时 {b.WallSeconds:F1}s · 活跃 {b.ActiveSeconds:F1}s · 并行度 {b.EffectiveParallelism:F2}× · 关键路径 {b.CriticalSeconds:F1}s · 墙钟差 {b.LossSeconds:F1}s · 等待 {b.WaitSeconds:F1}s");
-        Section("成本", $"{b.TokenDisplay} tokens" + (b.UnknownTokenMessages > 0 ? $" · 未报告 {b.UnknownTokenMessages} 条" : "") + $" · 消息 {b.Messages}" + (b.TokensPerPublication is { } per ? $" · 每次发布 {per:N0} tokens" : ""));
+        Section("成本", $"{b.TokenDisplay} tokens" + (team.TokenBudget is { } budget ? $" / 预算 {budget:N0}" : "") + (b.UnknownTokenMessages > 0 ? $" · 未报告 {b.UnknownTokenMessages} 条" : "") + $" · 消息 {b.Messages}" + (b.TokensPerPublication is { } per ? $" · 每次发布 {per:N0} tokens" : ""));
         Section("摩擦", $"失败 {b.Failures} · 取消 {b.Cancellations} · 冲突 {b.Conflicts} · 死锁 {b.Deadlocks}");
         Section("人工", $"等人 {b.HumanWaitSeconds:F1}s · 提问 {b.Questions} · 人工消息 {b.HumanMessages} · 收件 {b.InboxItems}");
     }
@@ -340,6 +349,8 @@ internal sealed partial class LabmenView
             AddField("等待状态", waitText);
         if (node is { Descendants: > 0 })
             AddField("子团队", SubteamSummary(node), node.AttentionDescendants > 0 ? "AppCriticalForeground" : null);
+        if (member.Policy is { } policy)
+            AddField("权限", $"审批 {policy.Approval} · 工作区 {member.Workspace}{(member.HumanOverridden ? " · 人类已覆写" : " · 树状默认")}");
         if (!string.IsNullOrWhiteSpace(member.OutputWarning))
             AddField("输出提示", member.OutputWarning, "AppCriticalForeground");
         AddField("目标", member.Goal);

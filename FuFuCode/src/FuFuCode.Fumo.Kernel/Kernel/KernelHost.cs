@@ -14,10 +14,10 @@ public interface IKernelPermissions
 public sealed class KernelPermissions(ApprovalLevel minimum = ApprovalLevel.Full, bool locked = false) : IKernelPermissions
 {
     private readonly Lock _gate = new();
-    private readonly ApprovalLevel _minimum = minimum;
+    private ApprovalLevel _minimum = minimum;
     private ApprovalLevel _level = minimum;
     private bool _locked = locked;
-    public ApprovalLevel Minimum => _minimum;
+    public ApprovalLevel Minimum { get { lock (_gate) return _minimum; } }
     public ApprovalLevel Level { get { lock (_gate) return _level; } }
     public bool Locked { get { lock (_gate) return _locked; } }
     public void SetLocked(bool value) { lock (_gate) _locked = value; }
@@ -56,8 +56,22 @@ public sealed class KernelPermissions(ApprovalLevel minimum = ApprovalLevel.Full
     }
     public void SetByHost(ApprovalLevel level)
     {
-        if (!Enum.IsDefined(level) || level < _minimum) throw new UnauthorizedAccessException("不能放宽宿主设定的审批上限。");
-        lock (_gate) _level = level;
+        lock (_gate)
+        {
+            if (!Enum.IsDefined(level) || level < _minimum) throw new UnauthorizedAccessException("不能放宽宿主设定的审批上限。");
+            _level = level;
+        }
+    }
+    /// <summary>仅限宿主人工覆写入口：动态放开或收紧审批底线与当前档位，模型侧无权调用。</summary>
+    public void OverrideByHost(ApprovalLevel minimum, ApprovalLevel level)
+    {
+        if (!Enum.IsDefined(minimum) || !Enum.IsDefined(level) || level < minimum)
+            throw new ArgumentOutOfRangeException(nameof(level), "无效的宿主审批覆写档位。");
+        lock (_gate)
+        {
+            _minimum = minimum;
+            _level = level;
+        }
     }
 }
 
@@ -105,7 +119,13 @@ public sealed record KernelHost(string Identity, string Workspace, ToolEffect Al
         }
     }
     public Func<CapabilityDescriptor,bool>? Authorize { get; init; }
-    public bool Allows(CapabilityDescriptor tool) => (tool.Effects & ~Allowed) == 0 && (Authorize?.Invoke(tool) ?? true);
+    /// <summary>宿主实时解析的最新效应上限（用于人类动态放开或收紧活成员权限）；null 时退回静态 <see cref="Allowed"/>。</summary>
+    public Func<ToolEffect>? ResolveAllowed { get; init; }
+    public ToolEffect EffectiveAllowed => ResolveAllowed?.Invoke() ?? Allowed;
+    /// <summary>宿主实时解析的最新派发策略；null 时退回静态 <see cref="Dispatch"/>。</summary>
+    public Func<DispatchPolicy?>? ResolveDispatch { get; init; }
+    public DispatchPolicy? EffectiveDispatch => ResolveDispatch is not null ? ResolveDispatch() : Dispatch;
+    public bool Allows(CapabilityDescriptor tool) => (tool.Effects & ~EffectiveAllowed) == 0 && (Authorize?.Invoke(tool) ?? true);
 }
 
 public interface IApprover { Task<bool> ApproveAsync(PureToolCall call, CancellationToken token); }

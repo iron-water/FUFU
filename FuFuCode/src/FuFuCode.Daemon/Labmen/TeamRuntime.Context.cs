@@ -104,9 +104,35 @@ internal sealed partial class TeamRuntime
         return text[..cut] + "…";
     }
 
+    /// <summary>人类在空闲非根专项成员的会话内直接发消息前预先标注侧聊来源，消除快回合与结算的竞态窗口。</summary>
+    internal void BeginHumanDirectTurn(string sessionId)
+    {
+        lock (_gate)
+        {
+            if (_shutdown.IsCancellationRequested || _store.ForMember(sessionId) is not { } team) return;
+            var member = team.Members.FirstOrDefault(m => m.Id == sessionId);
+            if (member == null || IsRoot(member) || IsTerminated(member) || member.WaitCall != null) return;
+            if (member.State is "idle" or "failed")
+            {
+                Save(Replace(team, member with { ActiveTurnOrigin = "human", HumanIntervened = false }), "human-side-turn");
+            }
+        }
+    }
+
+    internal void RollbackHumanDirectTurn(string sessionId)
+    {
+        lock (_gate)
+        {
+            if (_shutdown.IsCancellationRequested || _store.ForMember(sessionId) is not { } team) return;
+            var member = team.Members.FirstOrDefault(m => m.Id == sessionId);
+            if (member is { ActiveTurnOrigin: "human", State: "idle" or "failed" })
+                Save(Replace(team, member with { ActiveTurnOrigin = null }), "human-side-turn-rollback");
+        }
+    }
+
     // Only a successful Submit counts as a human message. A failed image probe or racing send
     // must not leave a phantom active member. A very fast turn may already have settled here.
-    internal void HumanInputAccepted(HubSession session)
+    internal void HumanInputAccepted(HubSession session, bool isDirectImmediate = true, bool isCron = false)
     {
         lock (_gate)
         {
@@ -115,8 +141,26 @@ internal sealed partial class TeamRuntime
             if (!IsTerminated(member) && member.WaitCall == null &&
                 session.Session.Chat is NativeCSharpChatSession { KernelEvents: KernelEventLog { IsBlocked: false } })
             {
-                if (session.State.Busy) member = member with { State = "running" };
-                else if (IsRoot(member) && member.State is "canceled" or "failed") member = member with { State = "idle" };
+                if (session.State.Busy)
+                {
+                    if (!IsRoot(member) && !isCron)
+                    {
+                        if (isDirectImmediate && (member.State is "idle" or "failed" || member.ActiveTurnOrigin == "human"))
+                            member = member with { State = "running", ActiveTurnOrigin = "human", HumanIntervened = false };
+                        else if (member.ActiveTurnOrigin != "human")
+                            member = member with { State = "running", HumanIntervened = true };
+                        else
+                            member = member with { State = "running" };
+                    }
+                    else
+                    {
+                        member = member with { State = "running" };
+                    }
+                }
+                else if (member.State == "failed" || IsRoot(member) && member.State == "canceled")
+                {
+                    member = member with { State = "idle", ActiveTurnOrigin = null, HumanIntervened = false };
+                }
             }
             Save(Replace(team, member), "human-input");
         }

@@ -83,18 +83,23 @@ internal sealed record TeamSchedule(int[]? Order = null, int? MaxRunning = null)
 
     // Recheck against the latest snapshot before committing a followup. This only narrows the
     // ordinary upward result path; it cannot replace the host's route and lifetime checks.
-    internal static bool CanWake(TeamSnapshot team, TeamMember member, TeamMember owner) =>
-        member is { State: "idle", IsScribe: false, WaitCall: null, WaitingFor: null } &&
+    internal static bool CanWake(TeamSnapshot team, TeamMember member, TeamMember owner, bool allowFailed = false) =>
+        member is { IsScribe: false, WaitCall: null, WaitingFor: null } &&
+        (member.State == "idle" || allowFailed && member.State == "failed") &&
         owner is { State: "idle", IsScribe: false, WaitCall: null, WaitingFor: null } &&
         member.OperatorId == owner.Id && member.Id != owner.Id && owner.OperatorId != member.Id &&
         team.Members.Contains(member) && team.Members.Contains(owner) &&
         !team.Inbox.Any(n => (n.From == owner.Id || n.From == member.Id) && n.Delivery is "ask" or "approval");
 
-    public static async Task<bool> WakeAsync(TeamScheduleSettings? policy, TeamSnapshot team, TeamMember member, CancellationToken token)
+    public static async Task<bool> WakeAsync(TeamScheduleSettings? policy, TeamSnapshot team, TeamMember member, CancellationToken token) =>
+        await WakeAsync(policy, team, member, allowFailed: false, token).ConfigureAwait(false);
+
+    internal static async Task<bool> WakeAsync(TeamScheduleSettings? policy, TeamSnapshot team, TeamMember member,
+        bool allowFailed, CancellationToken token)
     {
         if (policy?.WakeSource is not { } source || member.OperatorId is not { } parent) return false;
         var owner = team.Members.FirstOrDefault(m => m.Id == parent);
-        if (owner == null || !CanWake(team, member, owner)) return false;
+        if (owner == null || !CanWake(team, member, owner, allowFailed)) return false;
         var decision = await EvaluateAsync<WakeDecision>(policy, source, "结果唤醒策略", new
         {
             member = Metadata(member), @operator = Metadata(owner), running = team.ActiveSlots

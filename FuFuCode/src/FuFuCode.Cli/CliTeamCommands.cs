@@ -15,7 +15,9 @@ internal static partial class CliTeamCommands
         fufucode team summon [--session ID] [--project PATH] [--wait [--timeout SECONDS]] <goal...>
         fufucode team send|steer <team> <member> <text...>
         fufucode team stop <team> <member>
+        fufucode team retire <team> <member>              Retire an idle non-root member and reclaim its fork view
         fufucode team publish <team> <member> [--verified-generation ID]
+        fufucode team sync <team> <member>                Refresh a fork member from the latest team/parent branch head
         fufucode team batch <team> <member>              Read a JSON array of PowerShell steps from stdin (Windows, human only)
         fufucode team export <teamId> [memberId]           Export to the project working tree
         fufucode team delete <teamId>                      Delete the entire team only
@@ -23,7 +25,7 @@ internal static partial class CliTeamCommands
         fufucode team read_result <team> [member]
         fufucode team attach <team> <sessionId> [ownerId]
         fufucode team connect <team> <member> <other> [--timeout SECONDS]  Introduce two members; no expiry by default
-        fufucode team policy <team> <member>                Read a TeamPolicy JSON patch from stdin
+        fufucode team policy <team> <member> [--override]   Read a TeamPolicy JSON patch from stdin (--override widens/tightens live)
         fufucode team board list <team> | board read <team> <entryId> | board post <team> <title> <body...>
         fufucode team reply <team> <receiptId-or-callId> <text...>
         fufucode team lifetime <team> auto|finish|suspend|cancel
@@ -97,7 +99,7 @@ internal static partial class CliTeamCommands
                     new TeamCommand("publish", team, member, VerifiedGeneration: generation),
                 ["batch", var team, var member] when json != null =>
                     new TeamCommand("batch", team, member) { Steps = ParseBatchSteps(json) },
-                ["stop" or "publish", var team, var member] => new TeamCommand(args[0], team, member),
+                ["stop" or "publish" or "sync" or "retire", var team, var member] => new TeamCommand(args[0], team, member),
                 ["attach", var team, var session] => new TeamCommand("attach", team, session),
                 ["attach", var team, var session, var owner] => new TeamCommand("attach", team, session, OtherId: owner),
                 ["connect", var team, var a, var b] => new TeamCommand("connect", team, a, OtherId: b),
@@ -105,6 +107,8 @@ internal static partial class CliTeamCommands
                     new TeamCommand("connect", team, a, OtherId: b, TimeoutSeconds: PositiveSeconds(lifetime)),
                 ["policy", var team, var member] when json != null =>
                     new TeamCommand("policy", team, member, Policy: JsonSerializer.Deserialize<TeamPolicy>(json, PolicyPatch)),
+                ["policy", var team, var member, "--override"] when json != null =>
+                    new TeamCommand("policy", team, member, Policy: JsonSerializer.Deserialize<TeamPolicy>(json, PolicyPatch) is { } p ? p with { Override = true } : null),
                 ["board", "list", var team] => new TeamCommand("board_list", team),
                 ["board", "read", var team, var id] => new TeamCommand("read", team, Id: id),
                 ["board", "post", var team, var title, _, ..] => new TeamCommand("post", team, Title: title, Body: Text(4)),
@@ -130,7 +134,8 @@ internal static partial class CliTeamCommands
                 MissingId(command.OtherId) || command.MemberId == command.OtherId))
                 throw new ArgumentException("Expected a team ID and two different member IDs.");
             if (command.Action == "policy" && (MissingId(command.TeamId) || MissingId(command.MemberId) ||
-                command.Policy == null || command.Policy == new TeamPolicy()))
+                command.Policy == null || command.Policy == new TeamPolicy() ||
+                command.Policy with { Override = false } == new TeamPolicy()))
                 throw new ArgumentException("Expected a team ID, a member ID and a non-empty policy patch.");
             if (wait && command.Action != "summon") throw new ArgumentException("--wait requires a summon command.");
             if (timeout != null && command.TimeoutSeconds != null)
@@ -191,7 +196,7 @@ internal static partial class CliTeamCommands
         var wait = false;
         if (!mcp)
         {
-            var json = args is ["invoke", ..] or ["policy", _, _] or ["batch", _, _] ? await (input ?? Console.In).ReadToEndAsync(ct) : null;
+            var json = args is ["invoke", ..] or ["policy", _, _] or ["policy", _, _, "--override"] or ["batch", _, _] ? await (input ?? Console.In).ReadToEndAsync(ct) : null;
             (command, wait) = ParseCall(args, json, options.LiteralArguments);
             if (command.Action == "delete" && options.SessionId != null) throw new ArgumentException(DeleteUsage);
             if (command.Action == "summon")

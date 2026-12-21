@@ -266,7 +266,100 @@ internal static class TeamStoreTests
             check.Equal("finish", store.List().Single().KeepAlive, "Labmen index failure after log commit cannot hide the team or reject the command");
             expected = JsonSerializer.Serialize(saved);
         }
-        using var replay = new TeamStore(root);
-        check.Equal(expected, JsonSerializer.Serialize(replay.ForMember("m63")), "Labmen replays a committed transition after index failure");
+        using (var replay = new TeamStore(root))
+            check.Equal(expected, JsonSerializer.Serialize(replay.ForMember("m63")), "Labmen replays a committed transition after index failure");
+
+        // Atomic log compaction + auto-compaction round-trip (preserving exact projection, bill, pending intents, summoned set & TokenBudget).
+        CompactionRoundTrip(check);
+    }
+
+    private static void CompactionRoundTrip(Checks check)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "labmen-compact-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var t0 = DateTimeOffset.UtcNow;
+            var rootId = new AgentIdentity("root", "t-compact");
+            var childId = new AgentIdentity("child", "t-compact") { OperatorChain = ["root"] };
+            var startSnap = new TeamSnapshot("t-compact", "long run", t0,
+                [new("root", "Root", "long run", "idle", null, "shared_rw", Identity: rootId),
+                 new("child", "Child", "work", "running", "root", "fork", Identity: childId)],
+                [new("root", "child", "operator")],
+                [], [], new(0, 0, 0, 0, 0, 0, 0, 0, 0))
+            { TokenBudget = 50_000 };
+
+            string beforeJson;
+            long compactedSize;
+            long rawSize;
+            using (var store = new TeamStore(root))
+            {
+                var pendingIntent = new TeamNotice("wake-1", "root", "child", "go", "wake", t0);
+                var current = store.Append("t-compact", "summon", startSnap, intents: [pendingIntent]);
+                current = store.Append("t-compact", "delivered", current with { Updated = t0.AddSeconds(2) }, pendingIntent);
+                // Emit enough events to make team.jsonl grow substantially.
+                for (var i = 0; i < 40; i++)
+                {
+                    var m = current.Members[1] with { Tokens = (i + 1) * 100, Result = new string('R', 200) + i };
+                    current = store.Append("t-compact", "settled", current with
+                    {
+                        Updated = t0.AddSeconds(3 + i),
+                        Members = [current.Members[0], m],
+                    });
+                }
+                var pending2 = new TeamNotice("send-2", "root", "child", "next", "send", t0.AddSeconds(50));
+                current = store.Append("t-compact", "intent", current with
+                {
+                    Updated = t0.AddSeconds(50),
+                    Members = [current.Members[0], current.Members[1] with { State = "running" }],
+                }, pending2);
+
+                var logFile = Directory.EnumerateFiles(root, "team.jsonl", SearchOption.AllDirectories).Single();
+                rawSize = new FileInfo(logFile).Length;
+                beforeJson = JsonSerializer.Serialize(current);
+
+                check.Check(store.Compact("t-compact"), "manual TeamStore.Compact succeeds");
+                compactedSize = new FileInfo(logFile).Length;
+                check.Check(compactedSize < rawSize / 2, $"compacted log shrinks significantly ({compactedSize} < {rawSize}/2)");
+                check.Equal(1, File.ReadAllLines(logFile).Length, "compacted log is a single atomic checkpoint line");
+                check.Check(store.WasSummoned("t-compact", "child"), "compaction preserves summoned set in memory");
+                check.Check(store.IsPending("t-compact", "send-2"), "compaction preserves pending intents in memory");
+            }
+
+            // Reopen from compacted disk file and verify lossless replay + subsequent append + auto-compaction.
+            using (var reopened = new TeamStore(root))
+            {
+                reopened.AutoCompactBytes = 1024;
+                reopened.AutoCompactEvents = 3;
+                var restored = reopened.Get("t-compact")!;
+                check.Equal(beforeJson, JsonSerializer.Serialize(restored), "replaying compacted checkpoint reproduces exact TeamSnapshot and Bill");
+                check.Equal(50_000L, restored.TokenBudget, "compaction preserves TeamSnapshot.TokenBudget");
+                check.Check(reopened.WasSummoned("t-compact", "child"), "replaying compacted checkpoint preserves summoned member ownership");
+                check.Check(reopened.IsPending("t-compact", "send-2"), "replaying compacted checkpoint preserves pending intents");
+
+                // Append 3 more events to trigger automatic compaction.
+                var cur = restored;
+                for (var j = 0; j < 3; j++)
+                {
+                    cur = reopened.Append("t-compact", "policy", cur with
+                    {
+                        Updated = t0.AddSeconds(60 + j),
+                        TokenBudget = 60_000 + j,
+                    });
+                }
+                var logFile = Directory.EnumerateFiles(root, "team.jsonl", SearchOption.AllDirectories).Single();
+                check.Equal(1, File.ReadAllLines(logFile).Length, "auto-compaction triggers once byte and event thresholds are reached");
+                beforeJson = JsonSerializer.Serialize(cur);
+            }
+
+            using (var finalCheck = new TeamStore(root))
+            {
+                check.Equal(beforeJson, JsonSerializer.Serialize(finalCheck.Get("t-compact")),
+                    "post-auto-compaction restart replays the latest state identically");
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
     }
 }

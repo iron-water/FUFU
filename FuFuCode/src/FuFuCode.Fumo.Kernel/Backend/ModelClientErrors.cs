@@ -1,5 +1,6 @@
 using System;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Text.Json;
 
 namespace FuFuCode.Core.Backend;
@@ -43,13 +44,15 @@ public sealed class ModelClientException : Exception
         int? statusCode = null,
         string? errorCode = null,
         string? errorBody = null,
-        Exception? innerException = null)
+        Exception? innerException = null,
+        TimeSpan? retryAfter = null)
         : base(message, innerException)
     {
         Kind = kind;
         StatusCode = statusCode;
         ErrorCode = errorCode;
         ErrorBody = errorBody;
+        RetryAfter = retryAfter;
     }
 
     /// <summary>失败类别。</summary>
@@ -63,6 +66,9 @@ public sealed class ModelClientException : Exception
 
     /// <summary>原始错误响应体（已限长，便于诊断且不无限增长）。</summary>
     public string? ErrorBody { get; }
+
+    /// <summary>上游通过 HTTP Retry-After 建议的重试等待时长（已封顶，无或无效时为 null）。</summary>
+    public TimeSpan? RetryAfter { get; }
 
     /// <summary>是否为可重试类别（限流与服务端错误）。</summary>
     public bool IsRetryable => Kind is ModelClientErrorKind.RateLimited or ModelClientErrorKind.ServerError;
@@ -84,8 +90,23 @@ public static class ModelClientErrorMapper
         _ => ModelClientErrorKind.Unknown,
     };
 
+    /// <summary>解析 HTTP Retry-After 响应头（秒数或 HTTP 日期），无效或非正值返回 null，最高封顶 60 秒。</summary>
+    public static TimeSpan? TryParseRetryAfter(HttpResponseHeaders? headers, DateTimeOffset? now = null)
+    {
+        var header = headers?.RetryAfter;
+        if (header is null) return null;
+        TimeSpan? delay = null;
+        if (header.Delta is { } delta)
+            delay = delta;
+        else if (header.Date is { } date)
+            delay = date - (now ?? DateTimeOffset.UtcNow);
+        if (delay is not { } value || value <= TimeSpan.Zero) return null;
+        var cap = TimeSpan.FromSeconds(60);
+        return value > cap ? cap : value;
+    }
+
     /// <summary>按 HTTP 状态码与响应体构造结构化异常。</summary>
-    public static ModelClientException FromStatus(HttpStatusCode statusCode, string? responseBody)
+    public static ModelClientException FromStatus(HttpStatusCode statusCode, string? responseBody, TimeSpan? retryAfter = null)
     {
         var code = (int)statusCode;
         var kind = KindFromStatus(code);
@@ -102,7 +123,7 @@ public static class ModelClientErrorMapper
             ? $"模型请求失败（{reason}）。"
             : $"模型请求失败（{reason}）：{detail}";
 
-        return new ModelClientException(kind, message, code, errorCode, body);
+        return new ModelClientException(kind, message, code, errorCode, body, retryAfter: retryAfter);
     }
 
     /// <summary>从流内错误对象构造结构化异常（SSE data 中的 error 字段）。</summary>

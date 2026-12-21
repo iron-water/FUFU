@@ -37,16 +37,24 @@ internal sealed partial class TeamRuntime : IDisposable
         StartConflictWatch();
     }
 
-    public void Dispose()
+    internal void BeginShutdown()
     {
-        _shutdown.Cancel();
+        if (!_shutdown.IsCancellationRequested) _shutdown.Cancel();
         StopWaitTimers();
-        DrainConflictWatch();
-        DrainWorkspaceCollection();
         lock (_gate)
         {
             _changed.TrySetCanceled();
             Interlocked.Exchange(ref _watchChanged, null)?.TrySetCanceled();
+        }
+    }
+
+    public void Dispose()
+    {
+        BeginShutdown();
+        DrainConflictWatch();
+        DrainWorkspaceCollection();
+        lock (_gate)
+        {
             _store.Dispose();
         }
     }
@@ -58,8 +66,10 @@ internal sealed partial class TeamRuntime : IDisposable
         ?? throw new UnauthorizedAccessException("目标不在团队内。");
     private static bool IsRoot(TeamMember member) => member.OperatorId == null;
     // The root conversation belongs to the human and stays reusable across turn interrupts and team stops.
+    // Non-root members in "failed" state stay recoverable (via send/steer/ask/human chat); only "ended"
+    // and non-root "canceled" are permanently terminated.
     private static bool IsTerminated(TeamMember member) => member.State == "ended" || !IsRoot(member) && member.State == "canceled";
-    private static bool CannotAct(TeamMember member) => IsTerminated(member) || !IsRoot(member) && member.State == "failed";
+    private static bool CannotAct(TeamMember member) => IsTerminated(member);
     private static bool IsPassiveDelivery(string? delivery) => delivery is "passive" or "passive_in_turn";
     private FuFuCode.Core.TeamReportSettings CurrentReportSettings()
     {
@@ -184,9 +194,12 @@ internal sealed partial class TeamRuntime : IDisposable
             case "delete" when actor == null:
                 if (command.MemberId != null || command.TeamId == null) throw new ArgumentException("delete 仅接受团队 ID，不支持按成员删除。");
                 return await DeleteAsync(team.Id, token);
-            case "publish": case "export": return await PublishOrExportAsync(team, command, actor, token);
+            case "publish": case "export": case "sync": return await PublishOrExportAsync(team, command, actor, token);
+            case "retire": return await RetireAsync(team.Id, Require(command.MemberId, "memberId"), actor, token);
             case "batch": return await BatchAsync(team, command, token);
         }
+        TeamNotice? boardWake = null;
+        TeamResult boardResult;
         lock (_gate)
         {
             team = Get(team.Id);
@@ -201,10 +214,11 @@ internal sealed partial class TeamRuntime : IDisposable
                 if (command.Supersedes?.Any(id => !team.Board.Any(e => e.Id == id)) == true) throw new ArgumentException("未知的被替代条目。");
                 var entry = new BoardEntry(Key(), actor ?? "human", DateTimeOffset.UtcNow, title, body, command.Refs, command.Tags, command.Supersedes);
                 team = CommitBoardEntry(team, entry);
+                boardWake = TryBuildBoardWakeLocked(ref team, entry);
                 ScheduleScribe(team);
-                return new([View(team, actor)], Entry: entry);
+                boardResult = new([View(team, actor)], Entry: entry);
             }
-            if (command.Action == "connect")
+            else if (command.Action == "connect")
             {
                 var a = Member(team, command.MemberId);
                 var b = Member(team, command.OtherId);
@@ -221,8 +235,13 @@ internal sealed partial class TeamRuntime : IDisposable
                         new(a.Id, b.Id, "introduction", expires)] }, "connect");
                 return new([View(team, actor)]);
             }
-            throw new ArgumentException("未知团队命令。");
+            else
+            {
+                throw new ArgumentException("未知团队命令。");
+            }
         }
+        if (boardWake != null) Dispatch(team.Id, boardWake);
+        return boardResult;
     }
 
     private static bool Allowed(TeamMember m, AgentGrants grant) => m.Identity?.MemberId == m.Id && m.Identity.Permissions.Grants.HasFlag(grant);

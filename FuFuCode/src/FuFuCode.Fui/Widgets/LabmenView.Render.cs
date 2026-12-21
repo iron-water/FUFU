@@ -497,23 +497,33 @@ internal sealed partial record LabmenView
         var meta = $"{TeamPresentation.Activity(member)} · {member.Workspace} · {member.TokenDisplay} tok · 上级 {opName}";
         screen.Draw(rect.Top + 1, innerX, innerW, meta, Ink.Quiet, "card-bg");
 
-        // Build actions list (matching App: Follow, Send, Steer, fork-only Publish, Subteam toggle, Stop)
+        // Build actions list (matching App: Follow, Send, Steer, fork-only Publish/Sync, Override, Subteam toggle, Retire, Stop)
         var foldable = node is { Column: > 0, Descendants: > 0 };
-        var actions = new List<(string Text, Ink Ink, string Action)>(6)
+        var widened = member.Policy?.Approval == FuFuCode.Core.Backend.ApprovalLevel.Full &&
+            member.Workspace is "fork" or "shared_rw";
+        var actions = new List<(string Text, Ink Ink, string Action)>(10)
         {
             ("[F 跟随]", Ink.Header, "cmd:follow"),
             ("[S 发送]", Ink.Info, "cmd:send"),
             ("[T 插话]", Ink.Info, "cmd:steer")
         };
-        if (member.Workspace == "fork")
+        if (member.Workspace == "fork" && member.State != "ended")
+        {
             actions.Add(("[P 发布]", Ink.ToolSuccess, "cmd:publish"));
+            actions.Add(("[U 同步]", Ink.Info, "cmd:sync"));
+        }
+        if (member.State != "ended")
+            actions.Add((widened ? "[G 收紧]" : "[G 放开]", widened ? Ink.ToolWarn : Ink.Header, "cmd:override-toggle"));
         if (foldable)
             actions.Add((node!.Collapsed ? "[▸ 展开子队]" : "[▾ 收起子队]", Ink.Info, "fold:" + member.Id));
+        if (member.OperatorId != null && member.State != "ended")
+            actions.Add(("[K 退役]", Ink.ToolWarn, "cmd:retire"));
         actions.Add((ConfirmStop ? "[X 确认停止]" : "[X 停止]", ConfirmStop ? Ink.Approval : Ink.Error, "cmd:stop"));
 
-        // Calculate whether actions need 1 or 2 rows inside the card footer.
+        // Calculate whether actions need 1-3 rows inside the card footer.
         var actionRows = LayoutActionRows(actions, innerW);
-        var footerActionCount = Math.Min(actionRows.Count, rect.Height >= 9 ? 2 : 1);
+        var maxFooterRows = rect.Height >= 11 ? 3 : rect.Height >= 9 ? 2 : 1;
+        var footerActionCount = Math.Min(actionRows.Count, maxFooterRows);
         var hasTopDivider = rect.Height >= 7;
         var hasBottomDivider = rect.Height >= 8;
 
@@ -630,7 +640,13 @@ internal sealed partial record LabmenView
             AddWrapped(subText, node.AttentionDescendants > 0 ? Ink.Error : Ink.Info);
         }
 
-        // 4. Output warning
+        // 4. Permission summary & output warning
+        if (member.Policy is { } policy)
+        {
+            var overrideTag = member.HumanOverridden ? " · 人工覆写" : "";
+            AddWrapped($"权限：审批 {policy.Approval} · 工作区 {member.Workspace}{overrideTag}",
+                member.HumanOverridden ? Ink.Approval : Ink.Quiet);
+        }
         if (!string.IsNullOrWhiteSpace(member.OutputWarning))
             AddWrapped("⚠ " + member.OutputWarning, Ink.ToolWarn);
 
@@ -676,7 +692,8 @@ internal sealed partial record LabmenView
         Add($"发布核验 {b.PublishChecks} · 已核验发布 {b.VerifiedPublications}");
         Add($"速度 · 墙钟 {b.WallSeconds:F1}s · 活跃 {b.ActiveSeconds:F1}s · 有效并行 {b.EffectiveParallelism:F2}×");
         Add($"关键路径 {b.CriticalSeconds:F1}s · 墙钟差 {b.LossSeconds:F1}s · 等待 {b.WaitSeconds:F1}s");
-        Add($"成本 · {b.TokenDisplay} tokens · 未报告 {b.UnknownTokenMessages} 条 · 消息 {b.Messages}");
+        Add($"成本 · {b.TokenDisplay} tokens" + (team.TokenBudget is { } budget ? $" / 预算 {budget:N0}" : "") +
+            $" · 未报告 {b.UnknownTokenMessages} 条 · 消息 {b.Messages}");
         if (b.TokensPerPublication is { } per) Add($"每次发布 {per:N0} tokens");
         Add($"摩擦 · 失败 {b.Failures} · 取消 {b.Cancellations} · 冲突 {b.Conflicts} · 死锁 {b.Deadlocks}");
         Add($"人工 · 等人 {b.HumanWaitSeconds:F1}s · 提问 {b.Questions} · 人工消息 {b.HumanMessages} · 收件 {b.InboxItems}");

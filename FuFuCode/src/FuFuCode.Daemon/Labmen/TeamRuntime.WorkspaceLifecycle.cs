@@ -87,7 +87,7 @@ internal sealed partial class TeamRuntime
             foreach (var entry in team.Board.Where(e => retire || superseded.Contains(e.Id))) ReleaseBoardRefs(team, entry);
             if (retire)
             {
-                foreach (var member in owners.OrderByDescending(m => m.ForkBranch?.Length ?? 0))
+                foreach (var member in owners.Where(m => m.State != "ended").OrderByDescending(m => m.ForkBranch?.Length ?? 0))
                 {
                     try { DestroyFork(member); }
                     catch (Exception error) { Trace.TraceWarning($"保留无法回收的工作区 {member.Id}：{error.Message}"); }
@@ -98,6 +98,29 @@ internal sealed partial class TeamRuntime
                 var root = LabmenWorkspace.Open(_services.Manager.Layout.Root, member.Project!, team.Id, initialize: false);
                 if (retire) root.RetireStorage();
                 else root.CollectGarbage();
+            }
+        });
+    }
+
+    private void QueueMemberForkCollection(string teamId, TeamMember[] retiredForks)
+    {
+        if (retiredForks.Length == 0) return;
+        EnqueueWorkspaceCleanup(() =>
+        {
+            SyncConflictWatchAsync(teamId).GetAwaiter().GetResult();
+            foreach (var member in retiredForks.OrderByDescending(m => m.ForkBranch?.Length ?? 0))
+            {
+                try { DestroyFork(member); }
+                catch (Exception error) { Trace.TraceWarning($"保留无法回收的退役工作区 {member.Id}：{error.Message}"); }
+            }
+            foreach (var member in retiredForks.DistinctBy(m => m.Project))
+            {
+                try
+                {
+                    var root = LabmenWorkspace.Open(_services.Manager.Layout.Root, member.Project!, teamId, initialize: false);
+                    root.CollectGarbage();
+                }
+                catch (Exception error) { Trace.TraceWarning($"退役成员工作区 GC 延后 {teamId}：{error.Message}"); }
             }
         });
     }

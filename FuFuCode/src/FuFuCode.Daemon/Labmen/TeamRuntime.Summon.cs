@@ -89,6 +89,23 @@ internal sealed partial class TeamRuntime
         {
             var current = _store.ForMember(origin);
             authorizeOrigin?.Invoke(current);
+            if (actor != null || authorizeOrigin != null)
+            {
+                lock (_gate)
+                {
+                    var latestCurrent = current == null ? null : _store.Get(current.Id);
+                    if (latestCurrent != null && IsBudgetExceeded(latestCurrent, out var teamBudgetReason))
+                    {
+                        var noted = WithBudgetNotice(latestCurrent, teamBudgetReason);
+                        if (!ReferenceEquals(noted, latestCurrent)) Save(noted, "budget");
+                        throw new InvalidOperationException(teamBudgetReason);
+                    }
+                    if (latestCurrent == null && _services.Resources.IsBudgetExceeded(out var hostUsed, out var hostLimit))
+                    {
+                        throw new InvalidOperationException($"宿主全局 token 用量已达预算上限（{hostUsed:N0} / {hostLimit:N0}），已暂停自动派发；人类仍可直接对话或调整预算。");
+                    }
+                }
+            }
             // A child would inherit this view or need a checkpoint of it. Neither is available
             // while a foreground batch owns the fork, including the time spent awaiting approval.
             if (current != null && Member(current, origin).ForkKey is { } forkKey)
@@ -103,8 +120,8 @@ internal sealed partial class TeamRuntime
             var signed = AgentIdentity.Require(host.Agent, origin);
             if (signed.TeamId != current?.Id) throw new UnauthorizedAccessException("当前会话与团队身份不符。");
             var settings = new FuFuCode.Core.Security.SecurityPolicyStore(_services.Manager.Layout.Root).Current;
-            var policy = signed.Permissions.Dispatch.Intersect(settings.Dispatch).Intersect(host.Dispatch);
-            policy = policy with { AllowedEffects = policy.AllowedEffects & host.Allowed };
+            var policy = signed.Permissions.Dispatch.Intersect(settings.Dispatch).Intersect(host.EffectiveDispatch);
+            policy = policy with { AllowedEffects = policy.AllowedEffects & host.EffectiveAllowed };
             if (parent.State.ExecutionMode == "plan")
                 policy = policy with { AllowedEffects = policy.AllowedEffects & (ToolEffect.Read | ToolEffect.Session),
                     AllowedWorkspaces = policy.AllowedWorkspaces & (MemberWorkspaceFlags.SharedRo | MemberWorkspaceFlags.None) };
@@ -190,6 +207,7 @@ internal sealed partial class TeamRuntime
                 {
                     BatchDoneWhen = command.DoneWhen == team.DoneWhen || string.IsNullOrWhiteSpace(command.DoneWhen)
                         ? null : command.DoneWhen,
+                    ActiveTurnOrigin = "operator",
                 };
                 member = ApplySubscription(member, role);
                 member = InitializeMember(member, owner, teamIdentity.Permissions.Delegate(), settings, role.Locked);
@@ -256,7 +274,7 @@ internal sealed partial class TeamRuntime
                     var latestOwner = Member(team, origin);
                     if (CannotAct(latestOwner))
                         throw new InvalidOperationException("操作者已结束。");
-                    if (IsRoot(latestOwner) && latestOwner.State is "canceled" or "failed")
+                    if (latestOwner.State == "failed" || IsRoot(latestOwner) && latestOwner.State == "canceled")
                         team = Replace(team, latestOwner with { State = parent.State.Busy ? "running" : "idle",
                             WaitingFor = null, WaitCall = null, WaitDeadline = null });
                     team = Save(team with { Members = [.. team.Members, .. created.Select(c => c.Member)],

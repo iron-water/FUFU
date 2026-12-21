@@ -174,7 +174,7 @@ internal sealed partial class TeamRuntime
                     // The intent already retired its wait. A new model batch may have started
                     // immediately on receipt and reused the provider call ID; never clear it here.
                     if (delivery != InboundDelivery.Passive && member.WaitingFor == null && member.WaitCall == null &&
-                        member.State is "idle" or "suspended" or "running")
+                        member.State is "idle" or "suspended" or "running" or "failed")
                     {
                         if (log.IsBlocked) member = member with { State = "suspended" };
                         else if (session.State.Busy) member = member with { State = "running" };
@@ -197,10 +197,33 @@ internal sealed partial class TeamRuntime
                 if (IsTerminated(member) || !_store.IsPending(teamId, notice.DeliveryId)) return;
                 var nextRevision = member.OperatorId != null && !member.IsScribe
                     ? member.ResultRevision + 1 : member.ResultRevision;
-                team = Save(Replace(team, member with { State = "failed", Result = ex.Message,
-                    ResultRevision = nextRevision, WaitingFor = null, WaitCall = null, WaitDeadline = null }), "failed", notice);
+                var failedMember = member with
+                {
+                    State = "failed",
+                    Result = ex.Message,
+                    ResultRevision = nextRevision,
+                    WaitingFor = null,
+                    WaitCall = null,
+                    WaitDeadline = null,
+                    ActiveTurnOrigin = null,
+                    HumanIntervened = false,
+                };
+                team = Save(Replace(team, failedMember), "failed", notice);
                 DisarmWaitLocked(member.Id);
-                WakeWaitersLocked(team, wakeups, member.Id);
+                team = WakeWaitersLocked(team, wakeups, member.Id);
+                if (failedMember.OperatorId is { } failParent && !failedMember.IsScribe && CurrentReportSettings().WakeOnFailure)
+                {
+                    var failOwner = Member(team, failParent);
+                    if (!CannotAct(failOwner) && failOwner.WaitCall == null &&
+                        MayWake(team, failedMember, failOwner, allowFailed: true))
+                    {
+                        var failWake = new TeamNotice(Key(), failedMember.Id, failParent,
+                            $"成员 {failedMember.Name} ({failedMember.Id}) 投递失败：{ex.Message}", "followup", DateTimeOffset.UtcNow);
+                        team = Save(Replace(Replace(team, failedMember with { ResultSeenRevision = nextRevision }),
+                            failOwner with { State = "running", ActiveTurnOrigin = "operator", HumanIntervened = false }), "intent", failWake);
+                        wakeups.Add(failWake);
+                    }
+                }
                 recordedFailure = true;
             }
             if (recordedFailure)
@@ -381,8 +404,16 @@ internal sealed partial class TeamRuntime
             if (reconciled && team != null && member != null && IsRoot(member) &&
                 member.State is "failed" or "suspended" && member.WaitCall == null && !log.IsBlocked)
             {
-                Save(Replace(team, member with { State = "idle", WaitingFor = null, WaitCall = null, WaitDeadline = null }),
-                    "root-restored");
+                var clampedSettled = Math.Min(member.SettledThrough, log.Count);
+                Save(Replace(team, member with
+                {
+                    State = "idle",
+                    WaitingFor = null,
+                    WaitCall = null,
+                    WaitDeadline = null,
+                    SettledThrough = clampedSettled,
+                    UsageThrough = Math.Min(member.UsageThrough, clampedSettled),
+                }), "root-restored");
             }
         }
         if (reconciled)
@@ -463,5 +494,39 @@ internal sealed partial class TeamRuntime
         finally { _handoff.Release(); }
         if (wakeupTeamId != null)
             foreach (var wake in wakeups) Dispatch(wakeupTeamId, wake);
+    }
+
+    /// <summary>定时心跳任务唤醒已有团队的空闲协调者（或指定成员），尊重无窗策略、并发忙态与 token 预算。</summary>
+    internal Task<bool> TriggerScheduledHeartbeatAsync(string teamId, string? memberId, string prompt, CancellationToken token)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(teamId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(prompt);
+        TeamNotice? wakeup = null;
+        lock (_gate)
+        {
+            token.ThrowIfCancellationRequested();
+            var team = Get(teamId);
+            var target = string.IsNullOrWhiteSpace(memberId)
+                ? team.Members.Single(m => m.OperatorId == null)
+                : Member(team, memberId);
+            if (IsTerminated(target))
+                throw new InvalidOperationException("定时心跳目标成员已结束。");
+            if (_pausedWaitTeams.Contains(team.Id) ||
+                !(team.RunsWithoutWindow || team.Members.Any(m => Hooks.HasInteractiveSubscriber(m.Id))))
+                return Task.FromResult(false);
+            if (IsBudgetExceeded(team, out var budgetReason))
+            {
+                var noted = WithBudgetNotice(team, budgetReason);
+                if (!ReferenceEquals(noted, team)) Save(noted, "budget");
+                return Task.FromResult(false);
+            }
+            if (target.State != "idle" || target.WaitCall != null || target.WaitingFor != null ||
+                team.Inbox.Any(n => n.From == target.Id && n.Delivery is "ask" or "approval"))
+                return Task.FromResult(false);
+            wakeup = new TeamNotice(Key(), "host", target.Id, prompt, "followup", DateTimeOffset.UtcNow);
+            Save(Replace(team, target with { State = "running", ActiveTurnOrigin = "cron", HumanIntervened = false }), "intent", wakeup);
+        }
+        Dispatch(teamId, wakeup);
+        return Task.FromResult(true);
     }
 }

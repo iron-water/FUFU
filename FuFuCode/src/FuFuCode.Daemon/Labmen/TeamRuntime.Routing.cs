@@ -59,6 +59,13 @@ internal sealed partial class TeamRuntime
                         ? "passive_in_turn" : "passive";
                 }
             }
+            if (command.Action != "reply" && actor != null && target != null && !passiveSend &&
+                IsBudgetExceeded(team, out var budgetReason))
+            {
+                var noted = WithBudgetNotice(team, budgetReason);
+                if (!ReferenceEquals(noted, team)) Save(noted, "budget");
+                throw new InvalidOperationException(budgetReason);
+            }
             var id = ask ? Require(command.Id) : Key();
             notice = new(id, from, to, body, delivery, DateTimeOffset.UtcNow, question?.Id, command.Refs, ReceiptId: ask ? Key() : null)
             {
@@ -85,7 +92,12 @@ internal sealed partial class TeamRuntime
             }
             if (ask || target == null) team = team with { Inbox = [.. team.Inbox, notice] };
             if (target != null && target.WaitCall == null && !passiveSend)
-                team = Replace(team, target with { State = _pausedWaitTeams.Contains(teamId) ? "suspended" : "running" });
+                team = Replace(team, target with
+                {
+                    State = _pausedWaitTeams.Contains(teamId) ? "suspended" : "running",
+                    ActiveTurnOrigin = actor == null ? "human_command" : "operator",
+                    HumanIntervened = false,
+                });
 
             var route = (teamId, from, to);
             if (!_routeTimes.TryGetValue(route, out var times)) _routeTimes[route] = times = new();

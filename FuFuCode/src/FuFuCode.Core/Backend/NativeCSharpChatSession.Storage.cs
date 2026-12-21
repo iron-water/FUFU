@@ -235,27 +235,47 @@ public sealed partial class NativeCSharpChatSession
         Dispose();
         Task turn;
         lock (_gate) turn = _activeTurn;
-        await turn.ConfigureAwait(false);
-        await DrainDetachedTasksAsync(CancellationToken.None).ConfigureAwait(false);
-        if (_scripts is not null) await _scripts.DisposeAsync().ConfigureAwait(false);
-        if (_mcp is not null)
-            await _mcp.DisposeAsync().ConfigureAwait(false);
-        // 回合与后台任务均已结束再释放模型客户端与 CTS，避免关闭中途拆掉连接池或仍在链接的令牌。
-        var owned = Interlocked.Exchange(ref _ownedResource, null);
-        owned?.Dispose();
-        List<IDisposable> retired;
-        List<CancellationTokenSource> retiredBg;
-        CancellationTokenSource activeBg;
-        lock (_gate)
+        try
         {
-            retired = [.. _retiredResources];
-            _retiredResources.Clear();
-            retiredBg = [.. _retiredBackgroundCts];
-            _retiredBackgroundCts.Clear();
-            activeBg = _backgroundToolsCts;
+            await turn.ConfigureAwait(false);
         }
-        foreach (var resource in retired) resource.Dispose();
-        foreach (var bg in retiredBg) bg.Dispose();
-        activeBg.Dispose();
+        catch (Exception error)
+        {
+            Trace.TraceError("Native session active turn faulted during dispose: {0}", error);
+        }
+        try
+        {
+            await DrainDetachedTasksAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception error)
+        {
+            Trace.TraceError("Native session detached tasks faulted during dispose: {0}", error);
+        }
+        try
+        {
+            if (_scripts is not null) await _scripts.DisposeAsync().ConfigureAwait(false);
+            if (_mcp is not null)
+                await _mcp.DisposeAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            // 回合与后台任务均已结束再释放模型客户端与 CTS，避免关闭中途拆掉连接池或仍在链接的令牌。
+            var owned = Interlocked.Exchange(ref _ownedResource, null);
+            owned?.Dispose();
+            List<IDisposable> retired;
+            List<CancellationTokenSource> retiredBg;
+            CancellationTokenSource activeBg;
+            lock (_gate)
+            {
+                retired = [.. _retiredResources];
+                _retiredResources.Clear();
+                retiredBg = [.. _retiredBackgroundCts];
+                _retiredBackgroundCts.Clear();
+                activeBg = _backgroundToolsCts;
+            }
+            foreach (var resource in retired) resource.Dispose();
+            foreach (var bg in retiredBg) bg.Dispose();
+            activeBg.Dispose();
+        }
     }
 }

@@ -70,6 +70,9 @@ internal sealed partial class LabmenView : Grid
         _transform = new LayoutTransformControl { LayoutTransform = _scaleTransform };
         _overview = new Overview(this);
         _publishButton = CompactActionButton("发布", () => ActAsync("publish"), "labmen-member-publish");
+        _syncButton = CompactActionButton("同步", () => ActAsync("sync"), "labmen-member-sync");
+        _overrideButton = CompactActionButton("放开全权", ToggleMemberOverrideAsync, "labmen-member-override");
+        _retireButton = CompactActionButton("退役", () => ActAsync("retire"), "labmen-member-retire");
         _inspectorToggleSubteam = CompactActionButton("展开子团队", () => { ToggleSelectedSubteam(); return Task.CompletedTask; }, "labmen-inspector-toggle-subteam");
         _summonConfirm = CompactActionButton("确认调集", SummonAsync, "labmen-summon-confirm");
         _emptySummonButton = CompactActionButton("调集成员", () => { ToggleSummonPopover(true); return Task.CompletedTask; }, "labmen-empty-summon");
@@ -318,9 +321,37 @@ internal sealed partial class LabmenView : Grid
     private Task ActAsync(string action)
     {
         if (_member is null || _team is null) return Task.CompletedTask;
-        var body = action is "stop" or "publish" ? null : _text.Text;
-        if (action is not ("stop" or "publish") && string.IsNullOrWhiteSpace(body)) { _status.Text = "请先填写消息。"; return Task.CompletedTask; }
+        var body = action is "stop" or "publish" or "sync" or "retire" ? null : _text.Text;
+        if (action is not ("stop" or "publish" or "sync" or "retire") && string.IsNullOrWhiteSpace(body)) { _status.Text = "请先填写消息。"; return Task.CompletedTask; }
         return ExecuteAsync(new(action, _team.Id, _member.Id, Body: body), () => { if (_text.Text == body) _text.Text = ""; });
+    }
+
+    private Task ToggleMemberOverrideAsync()
+    {
+        if (_member is null || _team is null || _member.State == "ended") return Task.CompletedTask;
+        var widened = _member.Policy?.Approval == FuFuCode.Core.Backend.ApprovalLevel.Full &&
+            _member.Workspace is "fork" or "shared_rw";
+        var patch = widened
+            ? new TeamPolicy(
+                Approval: FuFuCode.Core.Backend.ApprovalLevel.Human,
+                Effects: _member.Workspace == "fork" ? null : (FuFuCode.Core.Backend.ToolEffect.Read | FuFuCode.Core.Backend.ToolEffect.Session))
+            {
+                Override = true,
+                Workspace = _member.Workspace == "fork" ? null : "shared_ro",
+            }
+            : new TeamPolicy(
+                Approval: FuFuCode.Core.Backend.ApprovalLevel.Full,
+                Effects: FuFuCode.Core.Backend.ToolEffect.All,
+                Grants: FuFuCode.Core.Backend.AgentGrants.All,
+                Edges: FuFuCode.Core.Backend.AgentEdges.All,
+                AllowAttach: true,
+                AllowFork: true,
+                AllowModelOverride: true)
+            {
+                Override = true,
+                Workspace = _member.Workspace == "fork" ? null : "shared_rw",
+            };
+        return ExecuteAsync(new("policy", _team.Id, _member.Id, Policy: patch));
     }
 
     private static bool IsPendingNotice(TeamSnapshot team, TeamNotice notice) =>

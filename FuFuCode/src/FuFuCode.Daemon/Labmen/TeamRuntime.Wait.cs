@@ -7,9 +7,33 @@ namespace FuFuCode.Daemon;
 
 internal sealed partial class TeamRuntime
 {
+    private const int MaxStoredResultNotices = 200;
+
+    private static TeamNotice[] AppendResultNoticeBounded(TeamNotice[] inbox, TeamNotice report)
+    {
+        var resultCount = inbox.Count(n => n.Delivery == "result");
+        if (resultCount < MaxStoredResultNotices) return [.. inbox, report];
+        var drop = resultCount - MaxStoredResultNotices + 1;
+        var kept = new List<TeamNotice>(inbox.Length - drop + 1);
+        foreach (var item in inbox)
+        {
+            if (drop > 0 && item.Delivery == "result")
+            {
+                drop--;
+                continue;
+            }
+            kept.Add(item);
+        }
+        kept.Add(report);
+        return [.. kept];
+    }
+
     // Pending answers still block a wait, but only an active turn consumes dispatch quota.
     internal static bool OccupiesSlot(TeamMember member) => member.State == "running";
     private static bool Unsettled(TeamMember member) => member.State is "running" or "suspended" or "waiting";
+    // 人类对空闲专项成员发起的直接侧聊（ActiveTurnOrigin == "human"）不劫持上级的宽泛 wait-all；显式指定 memberId 时照常等待。
+    private static bool UnsettledForWait(TeamMember member, string? explicitTarget) =>
+        Unsettled(member) && (explicitTarget != null || member.ActiveTurnOrigin != "human");
 
     private InvalidOperationException Deadlock(string id, string from, string target)
     {
@@ -56,7 +80,7 @@ internal sealed partial class TeamRuntime
                 var waiter = actor == null ? null : Member(team, actor);
                 if (waiter != null && targets.Any(m => !CanRoute(team, waiter, m)))
                     throw new UnauthorizedAccessException("只能等待已连接的成员。");
-                if (!targets.Any(Unsettled))
+                if (!targets.Any(t => UnsettledForWait(t, command.MemberId)))
                 {
                     if (actor != null)
                     {
@@ -70,7 +94,7 @@ internal sealed partial class TeamRuntime
                 {
                     if (waiter.WaitCall != null || waiter.WaitingFor != null || IsTerminated(waiter))
                         throw new InvalidOperationException("成员已结束或已有等待中的调用。");
-                    if (WouldDeadlock(team, waiter.Id, targets.Where(Unsettled).Select(t => t.Id)))
+                    if (WouldDeadlock(team, waiter.Id, targets.Where(t => UnsettledForWait(t, command.MemberId)).Select(t => t.Id)))
                         throw Deadlock(team.Id, waiter.Id, command.MemberId ?? "所有下属");
                     // K1 records the suspension after this tool returns. Delivery waits for that record.
                     waiter = waiter with { State = "suspended", WaitCall = Require(command.Id),
@@ -108,9 +132,10 @@ internal sealed partial class TeamRuntime
         if (state.Busy || member.State == "ended") return;
         var log = (session.Session.Chat as NativeCSharpChatSession)?.KernelEvents as KernelEventLog;
         var blocked = log?.IsBlocked == true;
-        var recent = log?.Read(member.SettledThrough);
+        var watermark = log != null && log.Count < member.SettledThrough ? 0 : member.SettledThrough;
+        var recent = log?.Read(watermark);
         if (recovered == null) terminalSequence = recent?.LastOrDefault(e => e.Kind == "settled")?.Sequence ?? 0;
-        if (log != null && terminalSequence <= member.SettledThrough) return;
+        if (log != null && terminalSequence <= watermark) return;
         var start = recent?.LastOrDefault(e => e.Kind == "turn-started")?.Sequence ?? 0;
         var result = blocked ? null : recent == null ? session.RunSummary().LastAssistantText :
             recent.LastOrDefault(e => e.Sequence > start && e.Sequence <= terminalSequence &&
@@ -147,18 +172,23 @@ internal sealed partial class TeamRuntime
         var notices = new List<TeamNotice>();
         TeamSnapshot settled;
         var reportSettings = CurrentReportSettings();
+        var allowFailureWake = reportSettings.WakeOnFailure;
         var hasWakeScript = _services.Manager.Settings.Current.TeamSchedule?.WakeSource != null;
-        var wake = !blocked && !IsTerminated(member) && hasWakeScript &&
+        var isHumanSideChatProbe = !IsRoot(member) && member.ActiveTurnOrigin == "human";
+        var wake = !blocked && !IsTerminated(member) && !isHumanSideChatProbe && hasWakeScript &&
             await RequestWakeAsync(snapshot, ChargeUsage(member, recent, terminalSequence) with
-                { State = status, Result = result, OutputWarning = outputWarning }).ConfigureAwait(false);
+                { State = status, Result = result, OutputWarning = outputWarning }, allowFailureWake).ConfigureAwait(false);
         lock (_gate)
         {
             if (_shutdown.IsCancellationRequested || session.State.Busy) return;
             var team = Get(snapshot.Id);
             member = Member(team, id);
-            if (member.State == "ended" || log != null && terminalSequence <= member.SettledThrough) return;
+            var lockedWatermark = log != null && log.Count < member.SettledThrough ? 0 : member.SettledThrough;
+            if (member.State == "ended" || log != null && terminalSequence <= lockedWatermark) return;
             if (recovered != null && (member.State != "suspended" || log!.IsBlocked ||
                 log.Read(terminalSequence).Any(IsNewWork))) return;
+            if (lockedWatermark != member.SettledThrough)
+                member = member with { SettledThrough = lockedWatermark, UsageThrough = Math.Min(member.UsageThrough, lockedWatermark) };
             member = ChargeUsage(member, recent, terminalSequence) with { SettledThrough = terminalSequence };
             var wasCanceled = !IsRoot(member) && member.State == "canceled";
             if (wasCanceled) status = "canceled";
@@ -176,35 +206,86 @@ internal sealed partial class TeamRuntime
                 return;
             }
 
-            var nextRevision = member.OperatorId != null && !member.IsScribe && !wasCanceled
-                ? member.ResultRevision + 1 : member.ResultRevision;
-            member = member with { State = status, Result = result, OutputWarning = outputWarning,
-                ResultRevision = nextRevision, WaitingFor = null, WaitCall = null, WaitDeadline = null };
-            team = Replace(team, member);
-            if (member.OperatorId is { } parent)
+            var isHumanSideChat = !IsRoot(member) && member.ActiveTurnOrigin == "human";
+            var humanIntervened = member.HumanIntervened;
+            if (isHumanSideChat)
             {
-                var summary = string.IsNullOrWhiteSpace(result) ? status : result;
-                if (outputWarning != null) summary = $"{outputWarning}\n{summary}";
-                var report = new TeamNotice(Key(), id, parent, summary,
-                    "result", DateTimeOffset.UtcNow);
-                team = team with { Inbox = [.. team.Inbox, report] };
-                var owner = Member(team, parent);
-                if (!CannotAct(owner) && owner.WaitCall == null && !wasCanceled && !member.IsScribe)
+                // 人类对空闲专项成员的直接侧聊：保留原任务交付结果，不触发上级结果修订号，仅向下属上级投递轻量被动告知。
+                var keepPreviousResult = status == "idle" && !string.IsNullOrWhiteSpace(member.Result);
+                member = member with
                 {
-                    var deliveryMode = reportSettings.EffectiveCompletionDelivery;
-                    var wantFollowup = hasWakeScript ? wake : deliveryMode == FuFuCode.Core.TeamReportSettings.DeliveryFollowup;
-                    var followup = wantFollowup && MayWake(team, member, owner);
-                    if (followup)
+                    State = status,
+                    Result = keepPreviousResult ? member.Result : result,
+                    OutputWarning = keepPreviousResult ? member.OutputWarning : outputWarning,
+                    WaitingFor = null,
+                    WaitCall = null,
+                    WaitDeadline = null,
+                    ActiveTurnOrigin = null,
+                    HumanIntervened = false,
+                };
+                team = Replace(team, member);
+                if (member.OperatorId is { } sideParent && !wasCanceled && !member.IsScribe)
+                {
+                    var sideOwner = Member(team, sideParent);
+                    if (!CannotAct(sideOwner))
                     {
-                        member = member with { ResultSeenRevision = nextRevision };
-                        team = Replace(Replace(team, member), owner with { State = "running" });
-                        notices.Add(report with { Delivery = "followup" });
+                        var sideSummary = $"人类直接与下属 {member.Name} ({member.Id}) 进行了侧聊（状态：{status}，原任务结果已保留）。摘要：{SummarizeResult(result, outputWarning)}";
+                        var sideNotice = new TeamNotice(Key(), "host", sideParent, sideSummary, "passive", DateTimeOffset.UtcNow);
+                        notices.Add(sideNotice);
                     }
-                    else if (deliveryMode == FuFuCode.Core.TeamReportSettings.DeliveryPassive)
+                }
+            }
+            else
+            {
+                var nextRevision = member.OperatorId != null && !member.IsScribe && !wasCanceled
+                    ? member.ResultRevision + 1 : member.ResultRevision;
+                member = member with
+                {
+                    State = status,
+                    Result = result,
+                    OutputWarning = outputWarning,
+                    ResultRevision = nextRevision,
+                    WaitingFor = null,
+                    WaitCall = null,
+                    WaitDeadline = null,
+                    ActiveTurnOrigin = null,
+                    HumanIntervened = false,
+                };
+                team = Replace(team, member);
+                if (member.OperatorId is { } parent)
+                {
+                    var summary = string.IsNullOrWhiteSpace(result) ? status : result;
+                    if (outputWarning != null) summary = $"{outputWarning}\n{summary}";
+                    if (humanIntervened) summary = $"（人类曾实时介入指导）\n{summary}";
+                    var report = new TeamNotice(Key(), id, parent, summary,
+                        "result", DateTimeOffset.UtcNow);
+                    team = team with { Inbox = AppendResultNoticeBounded(team.Inbox, report) };
+                    var owner = Member(team, parent);
+                    if (!CannotAct(owner) && owner.WaitCall == null && !wasCanceled && !member.IsScribe)
                     {
-                        member = member with { ResultSeenRevision = nextRevision };
-                        team = Replace(team, member);
-                        notices.Add(report with { Delivery = "passive" });
+                        var deliveryMode = reportSettings.EffectiveCompletionDelivery;
+                        var wantFollowup = hasWakeScript
+                            ? wake
+                            : deliveryMode == FuFuCode.Core.TeamReportSettings.DeliveryFollowup ||
+                              allowFailureWake && status == "failed";
+                        var followup = wantFollowup && MayWake(team, member, owner, allowFailed: allowFailureWake);
+                        if (followup)
+                        {
+                            member = member with { ResultSeenRevision = nextRevision };
+                            team = Replace(Replace(team, member), owner with { State = "running", ActiveTurnOrigin = "operator", HumanIntervened = false });
+                            notices.Add(report with { Delivery = "followup" });
+                        }
+                        else
+                        {
+                            if (wantFollowup && IsBudgetExceeded(team, out var budgetReason))
+                                team = WithBudgetNotice(team, budgetReason);
+                            if (deliveryMode == FuFuCode.Core.TeamReportSettings.DeliveryPassive)
+                            {
+                                member = member with { ResultSeenRevision = nextRevision };
+                                team = Replace(team, member);
+                                notices.Add(report with { Delivery = "passive" });
+                            }
+                        }
                     }
                 }
             }
@@ -241,9 +322,10 @@ internal sealed partial class TeamRuntime
             var target = team.Members.FirstOrDefault(m => m.Id == question.To);
             var asker = Member(team, question.From);
             var active = target != null && target.State is not ("failed" or "canceled" or "ended");
-            if (active && !CannotAct(asker) && CanRoute(team, target!, asker)) continue;
+            var askerStopped = IsTerminated(asker) || asker.State == "failed";
+            if (active && !askerStopped && CanRoute(team, target!, asker)) continue;
             team = team with { Inbox = team.Inbox.Where(n => n.DeliveryId != question.DeliveryId).ToArray() };
-            if (CannotAct(asker))
+            if (askerStopped)
             {
                 team = Save(team, "interaction-closed");
                 continue;

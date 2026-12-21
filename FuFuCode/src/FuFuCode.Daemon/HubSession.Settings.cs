@@ -127,10 +127,27 @@ internal sealed partial class HubSession
             mode = mode.Trim().ToLowerInvariant();
             if (!ExecutionModes.Contains(mode)) throw new ArgumentException($"未知执行模式：{mode}");
             if (Session.Chat is not IExecutionModeSession modes) throw new InvalidOperationException("当前会话不支持执行模式。");
+            // 人类在 FUI/App 中直接切换团队成员的执行模式时，动态同步到团队权限并刷新宿主审批底线。
+            if (Session.Chat is NativeCSharpChatSession native && _services.Teams?.Binding(Info.Id) is not null && mode != "plan")
+            {
+                var approval = NativeCSharpChatSession.ApprovalForMode(mode);
+                _services.Teams.SyncHumanModeOverride(Info.Id, approval);
+                native.Host?.Permissions.OverrideByHost(approval, approval);
+            }
             await modes.SetExecutionModeAsync(mode, cancellationToken).ConfigureAwait(false);
             if (modes.ExecutionMode != mode) throw new InvalidOperationException("FUMO 未确认执行模式变更。");
             await SaveSettingsAsync(cancellationToken).ConfigureAwait(false);
         }, cancellationToken);
+
+    /// <summary>人类通过 Labmen override 调整活成员权限后，立即刷新该会话的审批底线与状态快照。</summary>
+    internal void ApplyLabmenPolicyOverride(TeamMember member, bool syncMode)
+    {
+        if (Session.Chat is NativeCSharpChatSession native && member.Identity is { } identity)
+        {
+            native.ApplyHostApprovalOverride(identity.Permissions.Approval, syncMode);
+            RefreshState();
+        }
+    }
 
     /// <summary>
     /// 新建会话的初始设置，在交给客户端之前完成并落盘。模型必须被接受；思考级别是沿用的默认值，

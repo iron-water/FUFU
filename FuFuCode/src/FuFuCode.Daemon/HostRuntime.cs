@@ -149,7 +149,26 @@ internal sealed class HostRuntime : IAsyncDisposable
                 // 同一次 Resume 取 (工作目录, 取租约工厂)：是否逻辑视图只看持久绑定，与当前 env 无关。
                 var memberWorkspace = teams.WorkspaceBinding(member);
                 var workingDir = memberWorkspace.Directory ?? exec?.Workspace?.WorkingDirectory ?? project.Path;
-                var allowedEffects = (exec?.AllowedEffects ?? ToolEffect.All) & baseIdentity.Permissions.Dispatch.AllowedEffects;
+                var lastMember = member;
+                TeamMember? CurrentMember()
+                {
+                    try
+                    {
+                        var live = teams.Binding(session.Id);
+                        if (live is not null)
+                        {
+                            lastMember = live;
+                            return live;
+                        }
+                        return lastMember is { OperatorId: not null } ? lastMember : null;
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        return lastMember;
+                    }
+                }
+                var baseAllowed = exec?.AllowedEffects ?? ToolEffect.All;
+                var baseGrantCeiling = exec?.GrantCeiling ?? ModelGrant.All;
                 var allowedNames = exec?.AllowedToolNames is { Count: > 0 } names
                     ? new HashSet<string>(names, StringComparer.Ordinal)
                     : null;
@@ -167,13 +186,15 @@ internal sealed class HostRuntime : IAsyncDisposable
                 WorkspaceIdentity? wi = exec?.Workspace is { TaskId.Length: > 0 } ws
                     ? new WorkspaceIdentity(project.Path, project.Id, ws.BaseCommit, ws.TaskId, ws.WorkingDirectory)
                     : null;
-                var kernelHost = new KernelHost(exec?.Identity ?? "host", workingDir, allowedEffects)
+                var kernelHost = new KernelHost(exec?.Identity ?? "host", workingDir, baseAllowed)
                 {
                     Agent = baseIdentity,
-                    ResolveAgent = member is not null ? null : () => teams.Binding(session.Id) is { } now
+                    ResolveAgent = () => CurrentMember() is { } now
                         ? AgentIdentity.Require(now.Identity, session.Id) : baseIdentity,
+                    ResolveAllowed = () => baseAllowed &
+                        (CurrentMember()?.Identity?.Permissions.Dispatch.AllowedEffects ?? baseIdentity.Permissions.Dispatch.AllowedEffects),
                     LabmenCapabilities = () => new TeamTools(teams, session.Id,
-                            !string.IsNullOrWhiteSpace((member?.Identity ?? teams.Binding(session.Id)?.Identity)?.TeamId)).Capabilities,
+                            !string.IsNullOrWhiteSpace(CurrentMember()?.Identity?.TeamId)).Capabilities,
                     ProcessEnvironment = launch?.Environment,
                     CheckpointsMode = launch?.CheckpointsMode,
                     WorkspaceIdentity = wi,
@@ -182,7 +203,7 @@ internal sealed class HostRuntime : IAsyncDisposable
                     Permissions = member?.Identity?.Permissions.Approval is { } approval
                         ? new KernelPermissions(approval)
                         : new KernelPermissions(),
-                    GrantCeiling = (exec?.GrantCeiling ?? ModelGrant.All) & baseIdentity.Permissions.ModelGrants,
+                    GrantCeiling = baseGrantCeiling,
                     Budget = new KernelBudget(launch?.MaxIterations, exec?.BudgetMinutes is > 0 ? TimeSpan.FromMinutes(exec.BudgetMinutes.Value) : null),
                     RoundCheckpoint = exec?.Workspace?.CheckpointPerRound == true
                         ? id => services.Bridges.NotifyCheckpoint(session.Id, workingDir, id)
@@ -190,7 +211,7 @@ internal sealed class HostRuntime : IAsyncDisposable
                     CapabilityProviders = exec?.DelegatedTools is { Count: > 0 } specs && exec.BlockAllTools != true
                         ? () => [services.Bridges.CreateDelegatedProvider(session.Id, specs)]
                         : null,
-                    Authorize = member is null ? authorize : d => (authorize?.Invoke(d) ?? true) && TeamRuntime.Permitted(member, d),
+                    Authorize = d => (authorize?.Invoke(d) ?? true) && (CurrentMember() is not { } now || TeamRuntime.Permitted(now, d)),
                 };
                 if (exec?.BlockAllTools == true)
                 {

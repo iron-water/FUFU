@@ -475,17 +475,26 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
             if (_disposed) return;
             _disposed = true;
             _reclaimer.Dispose();
-            Teams.Dispose();
-            HubSession[] sessions;
-            lock (_live)
+            // 先停止团队派发与定时器，待全部活会话安全结束回合后再关闭 TeamStore，
+            // 避免收尾中的回合在读取动态成员权限/RulesStamp 时命中已释放的 TeamStore。
+            Teams.BeginShutdown();
+            try
             {
-                sessions = [.. _live.Values];
-                _live.Clear();
+                HubSession[] sessions;
+                lock (_live)
+                {
+                    sessions = [.. _live.Values];
+                    _live.Clear();
+                }
+                foreach (var session in sessions)
+                {
+                    try { await session.DisposeAsync().ConfigureAwait(false); }
+                    catch (Exception e) { services.Log.Write("dispose " + session.Info.Id + " failed: " + e); }
+                }
             }
-            foreach (var session in sessions)
+            finally
             {
-                try { await session.DisposeAsync().ConfigureAwait(false); }
-                catch (Exception e) { services.Log.Write("dispose " + session.Info.Id + " failed: " + e.Message); }
+                Teams.Dispose();
             }
         }
         finally { _gate.Release(); }

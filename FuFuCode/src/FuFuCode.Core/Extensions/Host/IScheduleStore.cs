@@ -31,6 +31,18 @@ public sealed record ScheduledTaskItem(
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string[]? CreatedMemberIds { get; init; }
+
+    /// <summary>可选周期心跳间隔（秒，大于 0 时在每次派发后自动滚动到下一次到期）。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? RepeatSeconds { get; init; }
+
+    /// <summary>周期任务剩余触发次数（null 表示持续重复直至手动移除）。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? RemainingRuns { get; init; }
+
+    /// <summary>若指定已有团队 ID，则作为团队内心跳巡检唤醒目标协调者，而不是创建新团队。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TargetTeamId { get; init; }
 }
 
 /// <summary>

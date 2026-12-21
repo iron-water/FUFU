@@ -70,7 +70,7 @@ public abstract class SseModelClientBase : IPureModelClient, IStreamingModelClie
     public IDictionary<string, string> AdditionalHeaders { get; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>单个请求的最大尝试次数（含首次）。</summary>
-    public int MaxAttempts { get; set; } = 3;
+    public int MaxAttempts { get; set; } = 5;
 
     /// <summary>每次请求允许的特性降级次数上限，防止网关反复拒绝时无限重发。</summary>
     private const int MaxRecoveries = 6;
@@ -178,7 +178,7 @@ public abstract class SseModelClientBase : IPureModelClient, IStreamingModelClie
             catch (Exception error) when (attempt < MaxAttempts && ModelRetryPolicy.IsRetryable(error))
             {
                 span.Tag($"retry{attempt}", error.GetType().Name);
-                await ModelRetryPolicy.DelayBeforeRetryAsync(attempt, cancellationToken).ConfigureAwait(false);
+                await ModelRetryPolicy.DelayBeforeRetryAsync(attempt, error, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception error)
             {
@@ -235,7 +235,7 @@ public abstract class SseModelClientBase : IPureModelClient, IStreamingModelClie
             {
                 http.Tag($"retry{attempt}", error.GetType().Name);
                 if (delivered) callbacks?.OnRestart?.Invoke();
-                await ModelRetryPolicy.DelayBeforeRetryAsync(attempt, cancellationToken).ConfigureAwait(false);
+                await ModelRetryPolicy.DelayBeforeRetryAsync(attempt, error, cancellationToken).ConfigureAwait(false);
             }
             // SSE 通道持续失败但普通通道可用时，降级为一次性请求并整块回放（真实一次性投递，不伪造分片）。
             catch (Exception error) when (attempt >= MaxAttempts && ModelRetryPolicy.IsRetryable(error))
@@ -383,7 +383,8 @@ public abstract class SseModelClientBase : IPureModelClient, IStreamingModelClie
         try
         {
             var errorBody = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-            throw ModelClientErrorMapper.FromStatus(response.StatusCode, errorBody);
+            throw ModelClientErrorMapper.FromStatus(response.StatusCode, errorBody,
+                ModelClientErrorMapper.TryParseRetryAfter(response.Headers));
         }
         finally { response.Dispose(); }
     }

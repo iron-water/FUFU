@@ -92,6 +92,16 @@ public sealed record TeamReportSettings(
     string BusyOperatorSend = TeamReportSettings.SendInTurn,
     string IdleRootSend = TeamReportSettings.IdleRootPassive)
 {
+    /// <summary>子成员进入 failed 状态时是否主动唤醒空闲上级处理/重派（默认 false）。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool WakeOnFailure { get; init; }
+    /// <summary>事实板帖子命中这些标签时主动唤醒空闲团队协调者（带冷却；默认 null 关闭）。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? BoardWakeTags { get; init; }
+    /// <summary>事实板标签唤醒冷却秒数（默认 30 秒）。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int BoardWakeCooldownSeconds { get; init; }
+
     public const string DeliveryPull = "pull";
     public const string DeliveryPassive = "passive";
     public const string DeliveryFollowup = "followup";

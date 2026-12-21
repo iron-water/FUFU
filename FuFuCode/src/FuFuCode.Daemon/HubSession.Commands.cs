@@ -232,9 +232,13 @@ internal sealed partial class HubSession
                         _origins.Add(origin);
                         var wasPending = _workerPending;
                         _workerPending = true;
+                        var markedHumanSideTurn = effectiveDelivery == HostDelivery.Immediate &&
+                            !string.Equals(client, "cron", StringComparison.Ordinal);
+                        if (markedHumanSideTurn) _services.Teams?.BeginHumanDirectTurn(Info.Id);
                         try { submitted = Submit(effectiveArgs, images); }
                         catch
                         {
+                            if (markedHumanSideTurn) _services.Teams?.RollbackHumanDirectTurn(Info.Id);
                             _origins.Remove(origin);
                             _workerPending = wasPending;
                             throw;
@@ -257,6 +261,8 @@ internal sealed partial class HubSession
         try { await submitted.ConfigureAwait(false); }
         catch
         {
+            if (effectiveDelivery == HostDelivery.Immediate && !string.Equals(client, "cron", StringComparison.Ordinal))
+                _services.Teams?.RollbackHumanDirectTurn(Info.Id);
             var released = false;
             lock (_gate)
             {
@@ -277,7 +283,9 @@ internal sealed partial class HubSession
             lock (_gate)
                 if (_origins.Any(pending => ReferenceEquals(pending, origin))) _turnOwner = client;
         }
-        _services.Teams?.HumanInputAccepted(this);
+        _services.Teams?.HumanInputAccepted(this,
+            isDirectImmediate: effectiveDelivery == HostDelivery.Immediate && !string.Equals(client, "cron", StringComparison.Ordinal),
+            isCron: string.Equals(client, "cron", StringComparison.Ordinal));
         try
         {
             var metadata = _services.Manager.Metadata;

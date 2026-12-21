@@ -515,7 +515,7 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
         return Task.CompletedTask;
     }
 
-    internal static ApprovalLevel ApprovalForMode(string mode) => mode switch
+    public static ApprovalLevel ApprovalForMode(string mode) => mode switch
     {
         "full" => ApprovalLevel.Full,
         "auto" => ApprovalLevel.Automatic,
@@ -564,6 +564,39 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
         if (_engine is PureCSharpAgentEngine pureEngine)
         {
             pureEngine.Mode = ToPermissionMode(effectiveMode);
+        }
+    }
+
+    /// <summary>人类通过 Labmen override 动态放开或收紧权限后，立即同步到活跃内核、审批底线与提示词缓存。</summary>
+    public void ApplyHostApprovalOverride(ApprovalLevel approval, bool syncMode = true)
+    {
+        Permissions.OverrideByHost(approval, approval);
+        var targetMode = ModeForApproval(approval);
+        var changed = false;
+        lock (_gate)
+        {
+            if (syncMode && !string.Equals(ExecutionMode, "plan", StringComparison.Ordinal) &&
+                !string.Equals(ExecutionMode, targetMode, StringComparison.Ordinal))
+            {
+                ExecutionMode = targetMode;
+                changed = true;
+            }
+            if (_engine is PureCSharpAgentEngine pureEngine)
+            {
+                if (syncMode && !string.Equals(ExecutionMode, "plan", StringComparison.Ordinal))
+                    pureEngine.Mode = ToPermissionMode(ExecutionMode);
+                _stablePrompt = null;
+                if (changed && Activity is not (SessionActivity.Running or SessionActivity.Cancelling))
+                {
+                    try { pureEngine.ReloadGeneration(); }
+                    catch (InvalidOperationException) { }
+                }
+            }
+        }
+        if (changed)
+        {
+            PersistHistory(persistEmpty: true);
+            ExecutionModeChanged?.Invoke(ExecutionMode);
         }
     }
 

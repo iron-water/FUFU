@@ -19,8 +19,8 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
     };
 
     private static readonly Surface Team = new(CapabilityNames.Team,
-        "召集用 summon + goal 或 tasks[]，每项可选 model/effort。list/status 查团队，send/steer 发消息，wait 等待（可设 timeoutSeconds），reply 用 inReplyTo 答复。publish 发布，stop 停止指定 memberId（省略则停止当前操作者的全部在途下属）。connect 需 memberId 和 otherId，attach 将空闲同项目会话接入（需 memberId）。policy 在宿主授权内调整空闲下属未锁项，未指定项保持，标志用逗号分隔。",
-        ["summon", "send", "steer", "wait", "stop", "status", "list", "read_result", "connect", "attach", "observe", "bill", "policy", "reply", "publish"],
+        "召集用 summon + goal 或 tasks[]，每项可选 model/effort。list/status 查团队，send/steer 发消息，wait 等待（可设 timeoutSeconds），reply 用 inReplyTo 答复。publish 发布，sync 将最新分支更新同步到 fork 工作区，stop 停止指定 memberId（省略则停止当前操作者的全部在途下属），retire 退役空闲下属并回收其隔离工作区。connect 需 memberId 和 otherId，attach 将空闲同项目会话接入（需 memberId）。policy 在宿主授权内调整空闲下属未锁项，未指定项保持，标志用逗号分隔。",
+        ["summon", "send", "steer", "wait", "stop", "retire", "status", "list", "read_result", "connect", "attach", "observe", "bill", "policy", "reply", "publish", "sync"],
         ["memberId", "goal", "tasks", "workspace", "doneWhen", "body", "inReplyTo", "otherId", "timeoutSeconds", "refs", "policy"]);
     private static readonly Surface Msg = new(CapabilityNames.Msg,
         "沿连接边给 memberId 发 body。ask 默认阻塞，可设 blocking=false。reply 用 inReplyTo 关联问题。",
@@ -146,8 +146,10 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
             if (sourceRoot.TryGetProperty("policy", out var policy) &&
                 (policy.ValueKind != JsonValueKind.Object || policy.TryGetProperty("locks", out _) || policy.TryGetProperty("reset", out _) ||
                  policy.TryGetProperty("transferable", out _) || policy.TryGetProperty("nonTransferable", out _) ||
+                 policy.TryGetProperty("override", out _) || policy.TryGetProperty("workspace", out _) ||
+                 policy.TryGetProperty("tokenBudget", out _) ||
                  command.Policy is { } patch && (patch.Restore & AgentPolicyField.Transferable) != 0))
-                throw new ArgumentException("模型不能提交锁、传递掩码或重置预填值。");
+                throw new ArgumentException("模型不能提交锁、传递掩码、人类覆写、工作区/预算调整或重置预填值。");
             if ((command.Action == "policy") != (command.Policy != null) || command.Policy == new TeamPolicy())
                 throw new ArgumentException("仅 policy 动作可提交非空的权限补丁。");
 
@@ -199,7 +201,7 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
         {
             "board_list" => result.Teams.SelectMany(t => t.Board).Select(e => e with { Body = null }),
             "post" or "read" => new { result.Entry, result.Message },
-            "send" or "steer" or "ask" or "reply" or "publish" => new { result.Message },
+            "send" or "steer" or "ask" or "reply" or "publish" or "sync" or "retire" => new { result.Message },
             "policy" => new { result.Policy },
             "status" or "observe" => new { result.Message, teams = result.Teams.Select(t => new
             {

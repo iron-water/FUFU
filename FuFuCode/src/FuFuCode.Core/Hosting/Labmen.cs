@@ -20,7 +20,18 @@ public sealed record TeamPolicy(Backend.ApprovalLevel? Approval = null, Backend.
     bool Reset = false, Backend.ModelGrant? ModelGrants = null, bool? AllowModelOverride = null,
     Backend.AgentPolicyLocks? Locks = null, Backend.AgentPolicyField Restore = Backend.AgentPolicyField.None,
     string? DefaultModel = null, string? DefaultEffort = null, IReadOnlyList<string>? AllowedModels = null,
-    int? MaxTurnsCeiling = null, Backend.AgentGrants? Transferable = null, Backend.AgentPolicyLocks? NonTransferable = null);
+    int? MaxTurnsCeiling = null, Backend.AgentGrants? Transferable = null, Backend.AgentPolicyLocks? NonTransferable = null)
+{
+    /// <summary>仅人类可用：显式越过上级与初始上限、不可传递项与锁，动态放开或收紧任意成员权限。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Override { get; init; }
+    /// <summary>仅人类配合 Override 使用：调整非 fork 成员的工作区级别（none / shared_ro / shared_rw）。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Workspace { get; init; }
+    /// <summary>仅人类可用：团队自主调度 token 预算上限（大于 0 生效，小于等于 0 清除）。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public long? TokenBudget { get; init; }
+}
 public sealed record TeamTask(string Prompt, string? Name = null, string? Workspace = null, string? Template = null,
     string? OutputSchema = null, Backend.MemberSchemaMode? SchemaMode = null, string? Model = null, string? Effort = null);
 public sealed record TeamMember(string Id, string Name, string Goal, string State, string? OperatorId,
@@ -44,6 +55,15 @@ public sealed record TeamMember(string Id, string Name, string Goal, string Stat
     public long ResultRevision { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public long ResultSeenRevision { get; init; }
+    /// <summary>标记该成员已被人类显式 override 放宽/调整，避免后续自动投影被较窄的上级重新压回。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool HumanOverridden { get; init; }
+    /// <summary>当前运行回合来源："human" 表示人类对空闲专项成员的直接侧聊，不覆盖上级交付结果也不劫持 wait。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ActiveTurnOrigin { get; init; }
+    /// <summary>当前上级任务回合中人类是否曾实时插话介入。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool HumanIntervened { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     public string TokenDisplay => TeamBill.FormatTokens(Tokens, UnknownTokenMessages);
 }
@@ -82,6 +102,9 @@ public sealed record TeamSnapshot(string Id, string Goal, DateTimeOffset Updated
     TeamEdge[] Edges, TeamNotice[] Inbox, BoardEntry[] Board, TeamBill Bill, string? DoneWhen = null,
     bool Headless = false, string KeepAlive = "auto")
 {
+    /// <summary>团队级自主派发 token 硬预算上限（null 表示仅按宿主全局预算控制）。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public long? TokenBudget { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     public bool RunsWithoutWindow => KeepAlive == "finish" || KeepAlive == "auto" && Headless;
     public int ActiveSlots => Members.Count(m => m.State == "running");

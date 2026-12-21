@@ -341,15 +341,15 @@ internal sealed class HostScheduleRunner : IAsyncDisposable
             foreach (var candidate in due)
             {
                 ct.ThrowIfCancellationRequested();
-                if (candidate.AutoRun && candidate.Tasks is null && string.IsNullOrWhiteSpace(candidate.SessionId)) continue;
-                if (candidate.AutoRun && candidate.SessionId is { } origin && _hub.FindLive(origin) is { Busy: true }) continue;
+                if (candidate.AutoRun && candidate.Tasks is null && string.IsNullOrWhiteSpace(candidate.TargetTeamId) && string.IsNullOrWhiteSpace(candidate.SessionId)) continue;
+                if (candidate.AutoRun && string.IsNullOrWhiteSpace(candidate.TargetTeamId) && candidate.SessionId is { } origin && _hub.FindLive(origin) is { Busy: true }) continue;
 
                 // TryClaim 重新读取存储。只执行认领时仍有效的定义，不能沿用轮询时的旧 AutoRun 授权。
                 var state = candidate.AutoRun ? "dispatching" : "ready";
                 if (!store.TryClaim(candidate.Id, state)) continue;
                 var task = store.Tasks.SingleOrDefault(t => t.Id == candidate.Id);
                 if (task is null || task.State != state) continue;
-                if (task.AutoRun != candidate.AutoRun || task.SessionId != candidate.SessionId || task.DueAt > now)
+                if (task.AutoRun != candidate.AutoRun || task.SessionId != candidate.SessionId || task.TargetTeamId != candidate.TargetTeamId || task.DueAt > now)
                 {
                     store.Update(task.Id, t => t.State == state ? t with { State = "pending" } : t);
                     continue;
@@ -360,8 +360,73 @@ internal sealed class HostScheduleRunner : IAsyncDisposable
                         _hub.TryNotifySession(task.SessionId, "info", "计划任务已到期，等待确认：" + task.Prompt);
                     continue;
                 }
+                static ScheduledTaskItem CompleteOrReschedule(ScheduledTaskItem current, DateTimeOffset triggeredAt, string? teamId, string[]? createdIds)
+                {
+                    if (current.RepeatSeconds is > 0 and var interval)
+                    {
+                        if (current.RemainingRuns is null)
+                        {
+                            return current with
+                            {
+                                State = "pending",
+                                DueAt = triggeredAt.AddSeconds(interval),
+                                Error = null,
+                                TeamId = teamId ?? current.TeamId,
+                                CreatedMemberIds = createdIds ?? current.CreatedMemberIds,
+                            };
+                        }
+                        if (current.RemainingRuns is > 1 and var left)
+                        {
+                            return current with
+                            {
+                                State = "pending",
+                                DueAt = triggeredAt.AddSeconds(interval),
+                                RemainingRuns = left - 1,
+                                Error = null,
+                                TeamId = teamId ?? current.TeamId,
+                                CreatedMemberIds = createdIds ?? current.CreatedMemberIds,
+                            };
+                        }
+                        return current with
+                        {
+                            State = "accepted",
+                            RemainingRuns = 0,
+                            Error = null,
+                            TeamId = teamId ?? current.TeamId,
+                            CreatedMemberIds = createdIds ?? current.CreatedMemberIds,
+                        };
+                    }
+                    return current with
+                    {
+                        State = "accepted",
+                        Error = null,
+                        TeamId = teamId,
+                        CreatedMemberIds = createdIds,
+                    };
+                }
                 try
                 {
+                    if (!string.IsNullOrWhiteSpace(task.TargetTeamId))
+                    {
+                        var woken = await _hub.Teams.TriggerScheduledHeartbeatAsync(task.TargetTeamId, task.SessionId, task.Prompt, ct)
+                            .ConfigureAwait(false);
+                        if (!woken)
+                        {
+                            store.Update(task.Id, t => t.State == "dispatching"
+                                ? t with
+                                {
+                                    State = "pending",
+                                    DueAt = t.RepeatSeconds is > 0 and var interval ? now.AddSeconds(interval) : t.DueAt,
+                                    Error = null,
+                                }
+                                : t);
+                            continue;
+                        }
+                        store.Update(task.Id, t => t.State == "dispatching"
+                            ? CompleteOrReschedule(t, now, task.TargetTeamId, null) : t);
+                        _log.Write($"cron heartbeat task={task.Id} team={task.TargetTeamId} member={task.SessionId ?? "root"}");
+                        continue;
+                    }
                     if (string.IsNullOrWhiteSpace(task.SessionId))
                         throw new InvalidOperationException("定时调集需要已有的起源会话。");
                     if (task.Tasks is { } tasks)
@@ -387,10 +452,8 @@ internal sealed class HostScheduleRunner : IAsyncDisposable
                         }
                         await session.SendAsync("cron", new HostSendArgs(task.SessionId, task.Prompt, HostDelivery.Immediate))
                             .ConfigureAwait(false);
-                        store.Update(task.Id, t => t.State == "dispatching" ? t with
-                        {
-                            State = "accepted", Error = null, TeamId = null, CreatedMemberIds = null
-                        } : t);
+                        store.Update(task.Id, t => t.State == "dispatching"
+                            ? CompleteOrReschedule(t, now, null, null) : t);
                         _log.Write($"cron dispatched task={task.Id} session={task.SessionId}");
                     }
                 }
