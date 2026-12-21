@@ -355,6 +355,26 @@ internal static class TeamStoreTests
             {
                 check.Equal(beforeJson, JsonSerializer.Serialize(finalCheck.Get("t-compact")),
                     "post-auto-compaction restart replays the latest state identically");
+                // Append 5 uncompacted events without hitting runtime threshold, then reopen with low threshold to verify startup auto-compaction.
+                var cur = finalCheck.Get("t-compact")!;
+                for (var k = 0; k < 5; k++)
+                {
+                    cur = finalCheck.Append("t-compact", "policy", cur with
+                    {
+                        Updated = t0.AddSeconds(80 + k),
+                        TokenBudget = 70_000 + k,
+                    });
+                }
+                beforeJson = JsonSerializer.Serialize(cur);
+            }
+
+            var logPath = Directory.EnumerateFiles(root, "team.jsonl", SearchOption.AllDirectories).Single();
+            check.Equal(6, File.ReadAllLines(logPath).Length, "uncompacted log holds 1 checkpoint + 5 appended events before startup compaction");
+            using (var startupCompacted = new TeamStore(root, autoCompactBytes: 512, autoCompactEvents: 5))
+            {
+                check.Equal(1, File.ReadAllLines(logPath).Length, "startup auto-compaction shrinks oversized historical logs on load");
+                check.Equal(beforeJson, JsonSerializer.Serialize(startupCompacted.Get("t-compact")),
+                    "startup auto-compaction preserves exact TeamSnapshot and Bill");
             }
         }
         finally

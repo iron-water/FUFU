@@ -23,10 +23,21 @@ internal static class LabmenUpgradesTests
 {
     public static async Task RunAsync()
     {
+        await RunCoreUpgradesAsync();
+        await RunLongHorizonUpgradesAsync();
+    }
+
+    public static async Task RunCoreUpgradesAsync()
+    {
         var checks = new Checks();
         await HumanOverrideAndModeSyncAsync(checks);
         await FailedRecoveryAndHumanSideChatAsync(checks);
         await ForkSyncAndSingleMemberRetireAsync(checks);
+    }
+
+    public static async Task RunLongHorizonUpgradesAsync()
+    {
+        var checks = new Checks();
         await EventWakeupsCronHeartbeatAndTokenBudgetAsync(checks);
         await MidTurnToolsLiveTokensAndCompactListAsync(checks);
     }

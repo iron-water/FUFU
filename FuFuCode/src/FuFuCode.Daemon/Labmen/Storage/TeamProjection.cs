@@ -171,6 +171,7 @@ internal sealed class TeamProjection
             };
             Current = restored;
             Sequence = e.Seq;
+            EventsSinceCompact = 0;
             AfterRestart = false;
             return;
         }
@@ -239,6 +240,7 @@ internal sealed class TeamProjection
             TokenBudget = e.TokenBudgetChanged ? e.TokenBudget : old?.TokenBudget,
         };
         Sequence = e.Seq;
+        EventsSinceCompact++;
         AfterRestart = false;
     }
 }

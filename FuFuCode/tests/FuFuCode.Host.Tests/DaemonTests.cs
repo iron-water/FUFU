@@ -131,7 +131,8 @@ internal static class DaemonTests
         await Case("labmen: root reply, policy tightening, attach and batch rollback", LabmenIntegrationTests.RootReplyPolicyAndAttachAsync);
         await Case("labmen: stop ask wakeup and nested fork publish", LabmenIntegrationTests.StopAskFailureAndNestedForkPublishAsync);
         await Case("labmen: pull cursor, upward send timing and configurable report policy", LabmenReportDeliveryTests.RunAsync);
-        await Case("labmen: dynamic override, failed recovery, sync, side-chat, event wakeups, retire and token budget", LabmenUpgradesTests.RunAsync);
+        await Case("labmen: dynamic override, failed recovery, sync and side-chat", LabmenUpgradesTests.RunCoreUpgradesAsync);
+        await Case("labmen: event wakeups, cron heartbeat, token budget, mid-turn tools and compact list", LabmenUpgradesTests.RunLongHorizonUpgradesAsync);
 
         await Case("endpoint: one host per data root, endpoint removed on exit", async () =>
         {

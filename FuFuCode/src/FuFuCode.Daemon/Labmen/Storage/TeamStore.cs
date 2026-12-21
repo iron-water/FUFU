@@ -24,8 +24,10 @@ internal sealed class TeamStore : IDisposable
     /// <summary>距离上次压缩至少追加的事件数阈值（默认 250 条）。</summary>
     internal int AutoCompactEvents { get; set; } = 250;
 
-    public TeamStore(string root)
+    public TeamStore(string root, long? autoCompactBytes = null, int? autoCompactEvents = null)
     {
+        if (autoCompactBytes is { } bytesLimit) AutoCompactBytes = bytesLimit;
+        if (autoCompactEvents is { } eventLimit) AutoCompactEvents = eventLimit;
         _root = Directory.CreateDirectory(Path.Combine(root, "teams")).FullName;
         foreach (var dir in Directory.EnumerateDirectories(_root))
         {
@@ -37,6 +39,11 @@ internal sealed class TeamStore : IDisposable
                 throw new InvalidDataException($"Mismatched Labmen log: {path}");
             for (int i = 0; i < s.Members.Length; i++)
                 if (!_membership.TryAdd(s.Members[i].Id, (team, i))) throw new InvalidDataException("Ambiguous team member binding.");
+            if (AutoCompactBytes > 0 && team.Bytes >= AutoCompactBytes && team.EventsSinceCompact >= AutoCompactEvents)
+            {
+                try { CompactLocked(s.Id, team); }
+                catch (IOException ex) { Trace.TraceWarning("Labmen startup auto-compaction deferred for {0}: {1}", s.Id, ex.Message); }
+            }
         }
         try { _index = new(Path.Combine(_root, "index.sqlite"), _teams.Values.Select(p => p.Current!)); }
         catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException or InvalidDataException) { DisableIndex(ex); }
@@ -221,7 +228,6 @@ internal sealed class TeamStore : IDisposable
                 team.Bytes = stream.Position;
             }
             team.Apply(change);
-            team.EventsSinceCompact++;
             committed = team.Current!;
             _teams[teamId] = team;
             if (change.Members is { } members)
