@@ -416,6 +416,101 @@ internal sealed partial class TeamRuntime
         return upper;
     }
 
+    internal void SyncMemberModel(string sessionId, string? model, string? effort)
+    {
+        lock (_gate)
+        {
+            if (_shutdown.IsCancellationRequested || _store.ForMember(sessionId) is not { } team) return;
+            var member = team.Members.FirstOrDefault(m => m.Id == sessionId);
+            if (member == null || IsTerminated(member)) return;
+            var nextModel = string.IsNullOrWhiteSpace(model) ? member.Model : model.Trim();
+            var nextEffort = string.IsNullOrWhiteSpace(effort) ? member.Effort : ThinkingLevels.Normalize(effort);
+            if (string.Equals(member.Model, nextModel, StringComparison.Ordinal) &&
+                string.Equals(member.Effort, nextEffort, StringComparison.OrdinalIgnoreCase))
+                return;
+            Save(Replace(team, member with { Model = nextModel, Effort = nextEffort }), "model-changed");
+        }
+    }
+
+    internal async Task<TeamResult> SetMemberModelAsync(TeamCommand command, string? actor, CancellationToken token)
+    {
+        var id = Require(command.MemberId, "memberId");
+        var rawModel = string.IsNullOrWhiteSpace(command.Model) ? null : command.Model.Trim();
+        var rawEffort = string.IsNullOrWhiteSpace(command.Effort) ? null : command.Effort.Trim();
+        if (rawModel == null && rawEffort == null)
+            throw new ArgumentException("切换模型必须至少指定 model 或 effort。");
+        if (rawModel != null && (rawModel.Length > 200 || rawModel.Any(char.IsControl)))
+            throw new ArgumentException("成员模型标识无效。");
+        var normalizedEffort = rawEffort == null ? null : ThinkingLevels.Normalize(rawEffort);
+        if (normalizedEffort != null && !ThinkingLevels.IsValidToken(normalizedEffort))
+            throw new ArgumentException("成员推理强度无效。");
+
+        await _creation.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            var team = Resolve(command.TeamId, actor);
+            var target = Member(team, id);
+            if (IsTerminated(target))
+                throw new InvalidOperationException("成员已结束，不能切换模型。");
+            if (target.State is not ("idle" or "failed") || target.WaitCall != null || target.WaitingFor != null)
+                throw new InvalidOperationException("只有空闲或已失败的成员才能切换模型，请等待当前回合结束或先停止。");
+            if (actor != null)
+            {
+                if (CannotAct(Member(team, actor)))
+                    throw new UnauthorizedAccessException("操作者已结束。");
+                if (target.OperatorId == null || (target.OperatorId != actor && !MemberIdentity(target).OperatorChain.Contains(actor)))
+                    throw new UnauthorizedAccessException("模型只能切换下属成员的模型或推理强度。");
+            }
+
+            var (session, lease) = await _hub.AcquireAsync(target.Id, token).ConfigureAwait(false);
+            using var pin = lease;
+            if (session.State.Busy)
+                throw new InvalidOperationException("成员正在执行回合，请等待空闲后再切换模型。");
+
+            if (actor != null)
+            {
+                var settings = new SecurityPolicyStore(_services.Manager.Layout.Root).Current;
+                var effectivePerms = target.HumanOverridden
+                    ? MemberIdentity(target).Permissions
+                    : MemberIdentity(EffectivePolicy(target,
+                        EffectiveIssuer(team, MemberIdentity(target).OperatorChain, settings),
+                        session, new(), human: false, settings)).Permissions;
+                var parentMember = Member(team, target.OperatorId!);
+                var parentLive = _hub.FindLive(parentMember.Id)?.State;
+                var parentModel = parentLive?.Model ?? parentMember.Model;
+                var parentEffort = parentLive?.ThinkingLevel ?? parentMember.Effort;
+                var requestedModel = rawModel ?? session.State.Model ?? target.Model;
+                var requestedEffort = normalizedEffort ?? session.State.ThinkingLevel ?? target.Effort;
+                SelectMemberModel(effectivePerms, new TeamTask("model", Model: requestedModel, Effort: requestedEffort),
+                    templateModel: null, templateEffort: null, parentModel: parentModel, parentEffort: parentEffort);
+            }
+
+            if (rawModel != null)
+                await session.SetModelAsync(rawModel, normalizedEffort, token).ConfigureAwait(false);
+            else if (normalizedEffort != null)
+                await session.SetMemberEffortAsync(normalizedEffort, token).ConfigureAwait(false);
+
+            var finalModel = session.State.Model ?? rawModel ?? target.Model;
+            var finalEffort = session.State.ThinkingLevel ?? normalizedEffort ?? target.Effort;
+            TeamSnapshot saved;
+            lock (_gate)
+            {
+                var latest = Get(team.Id);
+                var currentTarget = Member(latest, id);
+                if (!string.Equals(currentTarget.Model, finalModel, StringComparison.Ordinal) ||
+                    !string.Equals(currentTarget.Effort, finalEffort, StringComparison.OrdinalIgnoreCase))
+                    saved = Save(Replace(latest, currentTarget with { Model = finalModel, Effort = finalEffort }), "model-changed");
+                else
+                    saved = latest;
+            }
+            var msg = $"已将成员 {target.Name} ({target.Id}) 切换至模型 {finalModel ?? "默认"}" +
+                      (string.IsNullOrWhiteSpace(finalEffort) ? "" : $"（推理强度：{finalEffort}）") +
+                      "，原有对话历史与上下文已完整保留。";
+            return new([View(saved, actor)], msg);
+        }
+        finally { _creation.Release(); }
+    }
+
     internal void SyncHumanModeOverride(string sessionId, ApprovalLevel approval)
     {
         lock (_gate)
@@ -581,6 +676,8 @@ internal sealed partial class TeamRuntime
                     workspace.ToWireName(), Identity: identity, Project: session.Info.ProjectPath, Tools: owner.Tools, Excluded: owner.Excluded)
                 {
                     UsageThrough = ((KernelEventLog)((NativeCSharpChatSession)session.Session.Chat).KernelEvents).Count,
+                    Model = session.State.Model,
+                    Effort = session.State.ThinkingLevel,
                 };
                 attached = InitializeMember(attached, owner, identity.Permissions, settings, incoming: incoming.Agent.Permissions);
                 attached = ApplyPolicy(attached, command.Policy ?? new(), actor == null, owner, settings, _services.Launches.Of(id), readOnly);

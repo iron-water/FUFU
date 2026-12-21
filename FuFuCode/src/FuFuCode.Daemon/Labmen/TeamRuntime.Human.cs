@@ -26,9 +26,15 @@ internal sealed partial class TeamRuntime
                     identity.TeamId != null || identity.OperatorChain.Count != 0)
                     throw new UnauthorizedAccessException("未找到当前操作者，不得越级提问。");
                 var id = Key();
+                var liveRoot = _hub.FindLive(info.Id)?.State;
                 var root = new TeamMember(info.Id, info.Name ?? "operator", info.Name ?? "对话", "running", null,
                     "shared_rw", Identity: identity with { TeamId = id, Permissions = identity.Permissions with
-                        { Approval = host.Permissions.Level } }, Project: info.ProjectPath) { UsageThrough = usageThrough };
+                        { Approval = host.Permissions.Level } }, Project: info.ProjectPath)
+                {
+                    UsageThrough = usageThrough,
+                    Model = liveRoot?.Model,
+                    Effort = liveRoot?.ThinkingLevel,
+                };
                 return Save(new(id, root.Goal, DateTimeOffset.UtcNow, [root], [], [], [], new(0,0,0,0,0,0,0,0,0),
                     Headless: !Hooks.HasInteractiveSubscriber(info.Id)), "created").Id;
             }

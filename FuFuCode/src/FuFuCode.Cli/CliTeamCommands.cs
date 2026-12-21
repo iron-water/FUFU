@@ -26,6 +26,7 @@ internal static partial class CliTeamCommands
         fufucode team attach <team> <sessionId> [ownerId]
         fufucode team connect <team> <member> <other> [--timeout SECONDS]  Introduce two members; no expiry by default
         fufucode team policy <team> <member> [--override]   Read a TeamPolicy JSON patch from stdin (--override widens/tightens live)
+        fufucode team model <team> <member> [--model M] [--effort E]  Switch an idle/failed member's model or effort in-place (preserves context)
         fufucode team board list <team> | board read <team> <entryId> | board post <team> <title> <body...>
         fufucode team reply <team> <receiptId-or-callId> <text...>
         fufucode team lifetime <team> auto|finish|suspend|cancel
@@ -109,6 +110,7 @@ internal static partial class CliTeamCommands
                     new TeamCommand("policy", team, member, Policy: JsonSerializer.Deserialize<TeamPolicy>(json, PolicyPatch)),
                 ["policy", var team, var member, "--override"] when json != null =>
                     new TeamCommand("policy", team, member, Policy: JsonSerializer.Deserialize<TeamPolicy>(json, PolicyPatch) is { } p ? p with { Override = true } : null),
+                ["model", var team, var member, ..] => ParseModelSwitch(team, member, args.Skip(3).ToArray()),
                 ["board", "list", var team] => new TeamCommand("board_list", team),
                 ["board", "read", var team, var id] => new TeamCommand("read", team, Id: id),
                 ["board", "post", var team, var title, _, ..] => new TeamCommand("post", team, Title: title, Body: Text(4)),
@@ -169,6 +171,32 @@ internal static partial class CliTeamCommands
         if (command?.Action == "delete" && input.EnumerateObject().Any(p => p.Name is not ("action" or "teamId")))
             throw new ArgumentException(DeleteUsage);
         return command;
+    }
+
+    private static TeamCommand ParseModelSwitch(string team, string member, string[] rest)
+    {
+        if (string.IsNullOrWhiteSpace(team) || team.StartsWith("--", StringComparison.Ordinal) ||
+            string.IsNullOrWhiteSpace(member) || member.StartsWith("--", StringComparison.Ordinal))
+            throw new ArgumentException("Usage: fufucode team model <team> <member> [--model M] [--effort E]");
+        string? model = null;
+        string? effort = null;
+        for (var i = 0; i < rest.Length; i++)
+        {
+            switch (rest[i])
+            {
+                case "--model" when i + 1 < rest.Length && model == null:
+                    model = rest[++i];
+                    break;
+                case "--effort" when i + 1 < rest.Length && effort == null:
+                    effort = rest[++i];
+                    break;
+                default:
+                    throw new ArgumentException("Usage: fufucode team model <team> <member> [--model M] [--effort E]");
+            }
+        }
+        if (string.IsNullOrWhiteSpace(model) && string.IsNullOrWhiteSpace(effort))
+            throw new ArgumentException("Usage: fufucode team model <team> <member> [--model M] [--effort E]");
+        return new TeamCommand("model", team, member) { Model = model, Effort = effort };
     }
 
     // One explicit list of complete PowerShell steps from the human; nothing is split or merged.

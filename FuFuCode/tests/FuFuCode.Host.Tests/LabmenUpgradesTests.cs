@@ -505,6 +505,60 @@ internal static class LabmenUpgradesTests
         var failedNotice = failedStatus.Inbox.Last(n => n.Delivery == "result" && n.From == worker);
         checks.Check(failedNotice.Body.Contains("injected failure", StringComparison.Ordinal),
             "parent inbox failure report carries the actual error detail");
+
+        // 6. Member Model/Effort visibility + hot model failover (`team model`) preserves full history on failed/idle members.
+        fixture.Model.ModelsJsonOverride = """{"data":[{"id":"main-chat-model"},{"id":"backup-fast-model"}]}""";
+        checks.Equal("main-chat-model", failedWorker.Model, "TeamMember exposes active model id");
+
+        var parsedModelCli = CliTeamCommands.Parse(["model", team.Id, worker, "--model", "backup-fast-model", "--effort", "high"]);
+        checks.Check(parsedModelCli is { Action: "model", Model: "backup-fast-model", Effort: "high" },
+            "CLI parses team model command with --model and --effort");
+
+        // Operator cannot switch its own model via team(model).
+        await checks.ThrowsAsync<UnauthorizedAccessException>(() =>
+            hub.Teams.ExecuteAsync(new("model", team.Id, root) { Model = "backup-fast-model" }, root, token),
+            "AI operator cannot switch its own model via team(model)");
+
+        // Operator switches failed worker from dead/old model to backup-fast-model while preserving context!
+        var switched = await hub.Teams.ExecuteAsync(
+            new("model", team.Id, worker) { Model = "backup-fast-model", Effort = "high" }, root, token);
+        var switchedWorker = switched.Teams.Single().Members.Single(m => m.Id == worker);
+        checks.Equal("backup-fast-model", switchedWorker.Model, "team(model) updates subordinate Model in team snapshot");
+        checks.Equal("high", switchedWorker.Effort, "team(model) updates subordinate Effort in team snapshot");
+
+        // Send follow-up turn to the switched failed worker -> resumes cleanly on backup-fast-model with preserved history!
+        var reqCountBefore = fixture.Model.Requests.Count;
+        await client.TeamAsync(new("send", team.Id, worker, Body: "continue on backup channel"), token);
+        await client.TeamAsync(new("wait", team.Id, worker), token);
+        await UntilAsync(() => !hub.AnyBusy, token);
+        var lastReq = fixture.Model.Requests.Skip(reqCountBefore).Last();
+        checks.Check(lastReq.Contains("\"model\":\"backup-fast-model\"", StringComparison.Ordinal),
+            "revived worker actually calls the switched backup model");
+        checks.Check(lastReq.Contains("produce large report", StringComparison.Ordinal),
+            "hot model failover preserves the subordinate's prior conversation context");
+
+        // 7. Busy operator immediately receives passive_in_turn failure alert when a subordinate fails mid-turn.
+        var busyHold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Model.ResetFirstChunk();
+        fixture.Model.Hold = busyHold.Task;
+        try
+        {
+            await client.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(root, "root busy while child fails"), token);
+            await fixture.Model.FirstChunkSent.Task.WaitAsync(token);
+            fixture.Model.ErrorStatuses.Enqueue(400);
+            await client.TeamAsync(new("send", team.Id, worker, Body: "fail while operator busy"), token);
+            await UntilAsync(() => LogOf(fixture, root).Read().Any(e =>
+                e.Inbound is { Delivery: InboundDelivery.Passive, SafePoint: true } i &&
+                i.From == worker && i.Body.Contains("执行失败", StringComparison.Ordinal) &&
+                i.Body.Contains("injected failure", StringComparison.Ordinal)), token);
+            checks.Check(true, "busy operator immediately receives passive_in_turn failure alert with error detail");
+        }
+        finally
+        {
+            fixture.Model.Hold = null;
+            busyHold.TrySetResult();
+        }
+        await UntilAsync(() => !hub.AnyBusy, token);
     }
 
     private static async Task GitAsync(string workingDirectory, params string[] args)

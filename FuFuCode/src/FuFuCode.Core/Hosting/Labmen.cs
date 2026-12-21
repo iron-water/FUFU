@@ -10,6 +10,12 @@ public sealed record TeamCommand(string Action, string? TeamId = null, string? M
 {
     // Host-only; keep the public positional constructor/deconstruction contract intact.
     public string[]? Steps { get; init; }
+    /// <summary>仅 model 动作使用：目标模型标识。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Model { get; init; }
+    /// <summary>仅 model 动作使用：目标推理强度。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Effort { get; init; }
 }
 // Null leaves a field unchanged. An empty list means no tools. Only humans may change transferability, replace locks or reset to the prefill.
 public sealed record TeamPolicy(Backend.ApprovalLevel? Approval = null, Backend.ToolEffect? Effects = null,
@@ -64,6 +70,12 @@ public sealed record TeamMember(string Id, string Name, string Goal, string Stat
     /// <summary>当前上级任务回合中人类是否曾实时插话介入。</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool HumanIntervened { get; init; }
+    /// <summary>成员当前使用的模型标识（供协调者、UI 与故障切换可见）。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Model { get; init; }
+    /// <summary>成员当前使用的推理强度。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Effort { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     public string TokenDisplay => TeamBill.FormatTokens(Tokens, UnknownTokenMessages);
 }

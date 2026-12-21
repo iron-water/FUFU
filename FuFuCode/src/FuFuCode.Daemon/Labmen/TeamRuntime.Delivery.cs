@@ -211,17 +211,28 @@ internal sealed partial class TeamRuntime
                 team = Save(Replace(team, failedMember), "failed", notice);
                 DisarmWaitLocked(member.Id);
                 team = WakeWaitersLocked(team, wakeups, member.Id);
-                if (failedMember.OperatorId is { } failParent && !failedMember.IsScribe && CurrentReportSettings().WakeOnFailure)
+                if (failedMember.OperatorId is { } failParent && !failedMember.IsScribe)
                 {
                     var failOwner = Member(team, failParent);
-                    if (!CannotAct(failOwner) && failOwner.WaitCall == null &&
-                        MayWake(team, failedMember, failOwner, allowFailed: true))
+                    var failReportSettings = CurrentReportSettings();
+                    if (!CannotAct(failOwner) && failOwner.WaitCall == null)
                     {
-                        var failWake = new TeamNotice(Key(), failedMember.Id, failParent,
-                            $"成员 {failedMember.Name} ({failedMember.Id}) 投递失败：{ex.Message}", "followup", DateTimeOffset.UtcNow);
-                        team = Save(Replace(Replace(team, failedMember with { ResultSeenRevision = nextRevision }),
-                            failOwner with { State = "running", ActiveTurnOrigin = "operator", HumanIntervened = false }), "intent", failWake);
-                        wakeups.Add(failWake);
+                        if (failReportSettings.WakeOnFailure && MayWake(team, failedMember, failOwner, allowFailed: true))
+                        {
+                            var failWake = new TeamNotice(Key(), failedMember.Id, failParent,
+                                $"成员 {failedMember.Name} ({failedMember.Id}) 投递失败：{ex.Message}", "followup", DateTimeOffset.UtcNow);
+                            team = Save(Replace(Replace(team, failedMember with { ResultSeenRevision = nextRevision }),
+                                failOwner with { State = "running", ActiveTurnOrigin = "operator", HumanIntervened = false }), "intent", failWake);
+                            wakeups.Add(failWake);
+                        }
+                        else if (failOwner.State == "running" &&
+                                 failReportSettings.EffectiveBusyOperatorSend == FuFuCode.Core.TeamReportSettings.SendInTurn)
+                        {
+                            var failAlert = new TeamNotice(Key(), failedMember.Id, failParent,
+                                $"下属 {failedMember.Name} ({failedMember.Id}) 投递失败：{TrimTextPreview(ex.Message, 500)}", "passive_in_turn", DateTimeOffset.UtcNow);
+                            team = Save(Replace(team, failedMember with { ResultSeenRevision = nextRevision }), "intent", failAlert);
+                            wakeups.Add(failAlert);
+                        }
                     }
                 }
                 recordedFailure = true;

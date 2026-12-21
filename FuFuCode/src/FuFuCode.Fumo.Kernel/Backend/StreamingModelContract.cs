@@ -49,6 +49,12 @@ public sealed class ModelStreamCallbacks
     /// </summary>
     public Action? OnRestart { get; init; }
 
+    /// <summary>
+    /// 瞬时故障触发退避重试时回调（attempt 为已失败次数，maxAttempts 为总尝试上限，delay 为本次退避时长）。
+    /// 用于将 UI 与拓扑活动状态切换为 Retrying 并呈现等待进度。
+    /// </summary>
+    public Action<int, int, TimeSpan, Exception>? OnRetry { get; init; }
+
     /// <summary>空回调集合。</summary>
     public static ModelStreamCallbacks None { get; } = new();
 }

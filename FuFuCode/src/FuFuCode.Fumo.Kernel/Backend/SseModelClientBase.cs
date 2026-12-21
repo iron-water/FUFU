@@ -70,7 +70,7 @@ public abstract class SseModelClientBase : IPureModelClient, IStreamingModelClie
     public IDictionary<string, string> AdditionalHeaders { get; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>单个请求的最大尝试次数（含首次）。</summary>
-    public int MaxAttempts { get; set; } = 5;
+    public int MaxAttempts { get; set; } = 6;
 
     /// <summary>每次请求允许的特性降级次数上限，防止网关反复拒绝时无限重发。</summary>
     private const int MaxRecoveries = 6;
@@ -196,6 +196,7 @@ public abstract class SseModelClientBase : IPureModelClient, IStreamingModelClie
         using var http = PerfTracer.Step("model.http", "mode", "streaming");
         http.Tag("api", ProtocolId);
         var recoveries = 0;
+        var everDelivered = false;
         for (var attempt = 1; ; attempt++)
         {
             var (httpRequest, attemptState) = CreateRequest(request, streaming: true);
@@ -203,7 +204,7 @@ public abstract class SseModelClientBase : IPureModelClient, IStreamingModelClie
             using var timeout = CreateAttemptTimeout(cancellationToken);
             var attemptToken = timeout?.Token ?? cancellationToken;
             var delivered = false;
-            var tracked = ModelRetryPolicy.TrackDeliveries(callbacks, () => delivered = true);
+            var tracked = ModelRetryPolicy.TrackDeliveries(callbacks, () => { delivered = true; everDelivered = true; });
             try
             {
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -235,11 +236,13 @@ public abstract class SseModelClientBase : IPureModelClient, IStreamingModelClie
             {
                 http.Tag($"retry{attempt}", error.GetType().Name);
                 if (delivered) callbacks?.OnRestart?.Invoke();
+                callbacks?.OnRetry?.Invoke(attempt, MaxAttempts, ModelRetryPolicy.ComputeDelay(attempt, error), error);
                 await ModelRetryPolicy.DelayBeforeRetryAsync(attempt, error, cancellationToken).ConfigureAwait(false);
             }
-            // SSE 通道持续失败但普通通道可用时，降级为一次性请求并整块回放（真实一次性投递，不伪造分片）。
-            // 限流（429）属于账号/渠道速率受限而非 SSE 通道故障，切非流式只会加倍撞限流或在纯流式端点掩盖 429。
-            catch (Exception error) when (attempt >= MaxAttempts && ModelRetryPolicy.IsRetryable(error) && !ModelRetryPolicy.IsRateLimited(error))
+            // SSE 通道始终未交付过任何增量且非限流时，才降级为一次性请求并整块回放；
+            // 已流式交付过增量证明端点支持 SSE，断流后切非流式只会在长推理时静默挂死并再次触发代理断连。
+            catch (Exception error) when (attempt >= MaxAttempts && !everDelivered &&
+                                          ModelRetryPolicy.IsRetryable(error) && !ModelRetryPolicy.IsRateLimited(error))
             {
                 http.Tag("fallback", "non-streaming");
                 if (delivered) callbacks?.OnRestart?.Invoke();

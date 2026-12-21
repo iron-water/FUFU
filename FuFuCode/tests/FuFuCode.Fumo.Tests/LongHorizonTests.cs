@@ -33,6 +33,7 @@ internal static class LongHorizonTests
         await MidStreamRestartAsync(checks);
         await StreamErrorRetryAsync(checks);
         await SseWrappedRateLimitRetryAsync(checks);
+        await Proxy502BackoffNoDowngradeAfterDeliveryAndRetryingActivityAsync(checks);
         await NonStreamingFallbackAsync(checks);
         await RetryAfterAndHttp408RetryAsync(checks);
         await HttpClientTimeoutIsRetryableAsync(checks);
@@ -522,6 +523,84 @@ internal static class LongHorizonTests
         checks.Check(!sawNonStream, "持续 429 未发送 stream:false 降级请求");
     }
 
+    private static async Task Proxy502BackoffNoDowngradeAfterDeliveryAndRetryingActivityAsync(Checks checks)
+    {
+        // 1. 5xx / 代理 TCP 断连走 2s -> 5s -> 12s -> 25s -> 45s 退避曲线（合计 89s，覆盖代理重连与网关 502 抖动）。
+        var err502 = new ModelClientException(ModelClientErrorKind.ServerError, "HTTP 502 BadGateway: wsarecv forcibly closed", statusCode: 502);
+        var errTcp = new ModelClientException(ModelClientErrorKind.Transport, "wsarecv: An existing connection was forcibly closed");
+        checks.Equal(TimeSpan.FromSeconds(2), ModelRetryPolicy.ComputeDelay(1, err502), "502 第 1 次退避 2s");
+        checks.Equal(TimeSpan.FromSeconds(5), ModelRetryPolicy.ComputeDelay(2, err502), "502 第 2 次退避 5s");
+        checks.Equal(TimeSpan.FromSeconds(12), ModelRetryPolicy.ComputeDelay(3, err502), "502 第 3 次退避 12s");
+        checks.Equal(TimeSpan.FromSeconds(25), ModelRetryPolicy.ComputeDelay(4, errTcp), "传输断连第 4 次退避 25s");
+        checks.Equal(TimeSpan.FromSeconds(45), ModelRetryPolicy.ComputeDelay(5, errTcp), "传输断连第 5 次退避 45s（5 次合计 89s）");
+
+        // 2. 流式已交付过增量后遇连续 502：只走 SSE 重试与 OnRetry，耗尽后绝不降级到 stream:false（避免长推理静默挂死）。
+        var retryEvents = new List<(int Attempt, int Max, TimeSpan Delay)>();
+        var calls = 0;
+        var sawNonStream = false;
+        var midStreamFailClient = ClientWith((_, body) =>
+        {
+            calls++;
+            if (body.Contains("\"stream\":false", StringComparison.Ordinal)) sawNonStream = true;
+            if (calls == 1)
+            {
+                var first = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"PART\"}}]}\n\n";
+                var content = new StreamContent(new ThrowingByteStream(Encoding.UTF8.GetBytes(first)));
+                content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("text/event-stream");
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+            }
+            return ScriptedHttpMessageHandler.JsonError(HttpStatusCode.BadGateway,
+                "{\"error\":{\"message\":\"wsarecv: An existing connection was forcibly closed\"}}");
+        }, out _);
+
+        var exhausted = await checks.CapturesAsync<ModelClientException>(() => midStreamFailClient.GenerateStreamingAsync(
+            new PureModelRequest(new[] { new PureAgentMessage(PureAgentRole.User, "hi") }, Array.Empty<string>(), "m"),
+            new ModelStreamCallbacks
+            {
+                OnRetry = (attempt, max, delay, _) => retryEvents.Add((attempt, max, delay)),
+            }));
+        checks.Equal(ModelClientErrorKind.ServerError, exhausted?.Kind, "流中交付后持续 502 保留 ServerError");
+        checks.Equal(midStreamFailClient.MaxAttempts, calls, "已交付增量后耗尽 SSE 重试不再降级发 stream:false");
+        checks.Check(!sawNonStream, "已交付增量后未发送 stream:false 降级请求");
+        checks.Equal(midStreamFailClient.MaxAttempts - 1, retryEvents.Count, "每次重试均触发 OnRetry 回调");
+        checks.Check(retryEvents.Select(e => e.Delay).SequenceEqual(new[]
+            { TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(12), TimeSpan.FromSeconds(25), TimeSpan.FromSeconds(45) }),
+            "OnRetry 回调传递完整的 2s/5s/12s/25s/45s 退避序列");
+
+        // 3. 会话层验证：流中未完整工具调用被断连后，UI 收到 SessionActivity.Retrying 与 Cancelled 工具状态，重试成功后平滑恢复 Running 并完成。
+        var sessionCalls = 0;
+        var sessionClient = ClientWith((_, _) =>
+        {
+            sessionCalls++;
+            if (sessionCalls == 1)
+            {
+                var partialTool =
+                    "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_half\",\"type\":\"function\",\"function\":{\"name\":\"write_file\",\"arguments\":\"{\\\"path\\\":\\\"a.c\\\"\"}}]}}]}\n\n";
+                var content = new StreamContent(new ThrowingByteStream(Encoding.UTF8.GetBytes(partialTool)));
+                content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("text/event-stream");
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+            }
+            var ok = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"reconnected-ok\"}}]}\n\n";
+            return ScriptedHttpMessageHandler.SseResponse(Sse.Utf8(ok + Sse.Done));
+        }, out _);
+
+        await using var session = new NativeCSharpChatSession(sessionClient, null, maxIterations: 2);
+        var activities = new List<SessionActivity>();
+        var toolStatuses = new List<ToolCallStatus>();
+        var settled = new TaskCompletionSource<SessionOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.Event += (_, e) =>
+        {
+            if (e is SessionEvent.ActivityChanged a) activities.Add(a.Activity);
+            else if (e is SessionEvent.ToolCallStatusChanged t) toolStatuses.Add(t.Status);
+            else if (e is SessionEvent.TurnSettled s) settled.TrySetResult(s.Outcome);
+        };
+        await session.SendAsync("write file");
+        var outcome = await settled.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        checks.Equal(SessionOutcome.Completed, outcome, "流中工具断连经重试后会话正常完成");
+        checks.Check(activities.Contains(SessionActivity.Retrying), "重试退避期间向 UI 派发 SessionActivity.Retrying");
+        checks.Check(toolStatuses.Contains(ToolCallStatus.Cancelled), "流中断丢弃的未完整工具调用卡片标记为 Cancelled 而非滞留待执行");
+    }
+
     private static async Task NonStreamingFallbackAsync(Checks checks)
     {
         var calls = 0;
@@ -546,7 +625,7 @@ internal static class LongHorizonTests
                 new[] { new PureAgentMessage(PureAgentRole.User, "hi") }, Array.Empty<string>(), "m"),
             new ModelStreamCallbacks { OnTextDelta = delta => deltas.Add(delta) });
 
-        checks.Equal(5, client.MaxAttempts, "默认重试上限提升至 5 次以覆盖长任务瞬时抖动");
+        checks.Equal(6, client.MaxAttempts, "默认重试上限提升至 6 次（5 次退避重试）以覆盖长任务与代理断连恢复");
         checks.Equal(client.MaxAttempts + 1, calls, "SSE 连续失败后改用一次性通道，而不是把长任务判死");
         checks.Check(lastBody?.Contains("\"stream\":false", StringComparison.Ordinal) == true,
             "降级请求确实是非流式");

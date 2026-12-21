@@ -85,9 +85,20 @@ public static class ModelRetryPolicy
         public void Dispose() => DelayOverride.Value = previous;
     }
 
+    /// <summary>判断错误是否属于上游 5xx / 代理断连 / 传输层或流内瞬时断流（不含 HTTP 408 与 429）。</summary>
+    public static bool IsUpstreamOrTransportTransient(Exception? error) => error switch
+    {
+        ModelClientException { Kind: ModelClientErrorKind.ServerError or ModelClientErrorKind.Transport } => true,
+        ModelClientException { Kind: ModelClientErrorKind.StreamError } mapped =>
+            !IsRateLimited(mapped) && IsTransientStreamError(mapped),
+        _ => false,
+    };
+
     /// <summary>
-    /// 计算指数退避时长：常规瞬时故障走 500ms、1s、2s、4s、8s…（封顶 30s）；
-    /// 限流错误（429 / Cloudflare 1015）走 3s、8s、20s、40s、60s 窗口跨度（4 次重试合计 71s，避免在 7.5s 内耗尽尝试）；
+    /// 计算指数退避时长：
+    /// - 限流错误（429 / Cloudflare 1015）：3s、8s、20s、40s、60s（5 次重试跨度 131s，覆盖 60s 限流窗）；
+    /// - 上游 5xx / 代理 TCP 重置 / 传输断流：2s、5s、12s、25s、45s（5 次重试跨度 89s，覆盖代理切换与网关抖动）；
+    /// - 其余可重试故障（含 HTTP 408）：500ms、1s、2s、4s、8s…（封顶 30s）；
     /// 若上游提供 HTTP Retry-After 则取较大值（封顶 60s）。
     /// </summary>
     public static TimeSpan ComputeDelay(int attempt, Exception? error = null)
@@ -102,6 +113,17 @@ public static class ModelRetryPolicy
                 3 => TimeSpan.FromSeconds(20),
                 4 => TimeSpan.FromSeconds(40),
                 _ => TimeSpan.FromSeconds(60),
+            };
+        }
+        else if (IsUpstreamOrTransportTransient(error))
+        {
+            delay = attempt switch
+            {
+                <= 1 => TimeSpan.FromSeconds(2),
+                2 => TimeSpan.FromSeconds(5),
+                3 => TimeSpan.FromSeconds(12),
+                4 => TimeSpan.FromSeconds(25),
+                _ => TimeSpan.FromSeconds(45),
             };
         }
         else
@@ -123,23 +145,25 @@ public static class ModelRetryPolicy
     public static Task DelayBeforeRetryAsync(int attempt, CancellationToken cancellationToken) =>
         DelayBeforeRetryAsync(attempt, error: null, cancellationToken);
 
-    /// <summary>结合上次错误（含 Retry-After 与限流惊群抖动）执行退避等待。</summary>
+    /// <summary>结合上次错误（含 Retry-After 与惊群抖动）执行退避等待。</summary>
     public static Task DelayBeforeRetryAsync(int attempt, Exception? error, CancellationToken cancellationToken)
     {
         var delay = ComputeDelay(attempt, error);
         if (DelayOverride.Value is { } handler)
             return handler(delay, cancellationToken);
         if (IsRateLimited(error))
-            delay = ApplyRateLimitJitter(delay);
+            delay = ApplyJitter(delay, 0.25);
+        else if (IsUpstreamOrTransportTransient(error))
+            delay = ApplyJitter(delay, 0.20);
         return Task.Delay(delay, cancellationToken);
     }
 
-    private static TimeSpan ApplyRateLimitJitter(TimeSpan delay)
+    private static TimeSpan ApplyJitter(TimeSpan delay, double spread)
     {
-        // 多代理共享渠道撞限流时加入 0~25% 正向抖动（上限 60s），避免同时重放再次触发限流窗口。
+        // 多代理共享渠道/代理端口撞限流或断连时加入正向抖动（上限 60s），避免同时重放形成惊群。
         var cap = TimeSpan.FromSeconds(60);
         if (delay >= cap) return cap;
-        var jitteredMs = delay.TotalMilliseconds * (1.0 + 0.25 * Random.Shared.NextDouble());
+        var jitteredMs = delay.TotalMilliseconds * (1.0 + spread * Random.Shared.NextDouble());
         return TimeSpan.FromMilliseconds(Math.Min(cap.TotalMilliseconds, jitteredMs));
     }
 
@@ -172,6 +196,7 @@ public static class ModelRetryPolicy
             OnUsage = callbacks.OnUsage,
             OnCompleted = callbacks.OnCompleted,
             OnRestart = callbacks.OnRestart,
+            OnRetry = callbacks.OnRetry,
         };
     }
 }

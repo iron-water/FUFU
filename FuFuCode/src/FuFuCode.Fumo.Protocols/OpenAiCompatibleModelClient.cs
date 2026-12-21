@@ -248,6 +248,7 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
         cancellationToken.ThrowIfCancellationRequested();
 
         using var http = PerfTracer.Step("model.http", "mode", "streaming");
+        var everDelivered = false;
         for (var attempt = 1; ; attempt++)
         {
             var (httpRequest, attemptState) = CreateRequest(request, streaming: true);
@@ -255,7 +256,7 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
             using var timeout = CreateAttemptTimeout(cancellationToken);
             var attemptToken = timeout?.Token ?? cancellationToken;
             var delivered = false;
-            var tracked = TrackDeliveries(callbacks, () => delivered = true);
+            var tracked = TrackDeliveries(callbacks, () => { delivered = true; everDelivered = true; });
             try
             {
                 var requestStarted = PerfTracer.Enabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
@@ -302,11 +303,13 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
             {
                 http.Tag($"retry{attempt}", error.GetType().Name);
                 if (delivered) callbacks?.OnRestart?.Invoke();
+                callbacks?.OnRetry?.Invoke(attempt, MaxAttempts, ModelRetryPolicy.ComputeDelay(attempt, error), error);
                 await DelayBeforeRetryAsync(attempt, error, cancellationToken).ConfigureAwait(false);
             }
-            // SSE 通道持续失败但普通通道可用时，降级为一次性请求完成本轮。
-            // 限流（429）属于账号/渠道速率受限而非 SSE 通道故障，切非流式只会加倍撞限流或在纯流式端点掩盖 429。
-            catch (Exception error) when (attempt >= MaxAttempts && IsRetryable(error) && !ModelRetryPolicy.IsRateLimited(error))
+            // SSE 通道始终未交付过任何增量且非限流时，才降级为一次性请求完成本轮；
+            // 已交付过增量证明端点支持 SSE，中途断连后切非流式只会在长推理时静默挂死并再次触发代理断连。
+            catch (Exception error) when (attempt >= MaxAttempts && !everDelivered &&
+                                          IsRetryable(error) && !ModelRetryPolicy.IsRateLimited(error))
             {
                 http.Tag("fallback", "non-streaming");
                 if (delivered) callbacks?.OnRestart?.Invoke();
@@ -555,7 +558,7 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
     /// 单个请求的最大尝试次数（含首次）。只对限流、5xx 与传输层失败重试；
     /// 4xx 参数/鉴权错误重试没有意义，会立即失败。
     /// </summary>
-    public int MaxAttempts { get; set; } = 5;
+    public int MaxAttempts { get; set; } = 6;
 
     private readonly Lock _stateGate = new();
 

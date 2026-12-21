@@ -143,7 +143,9 @@ internal sealed partial class TeamRuntime
             var root = new TeamMember(origin, parent.Info.Name ?? "operator", command.Goal ?? tasks[0].Prompt, parent.State.Busy ? "running" : "idle", null, "shared_rw", Identity: teamIdentity, Project: parent.Info.ProjectPath,
                 Tools: execution?.AllowedToolNames is { Count: > 0 } allowed ? allowed.ToArray() : null)
             {
-                UsageThrough = ((KernelEventLog)((NativeCSharpChatSession)parent.Session.Chat).KernelEvents).Count
+                UsageThrough = ((KernelEventLog)((NativeCSharpChatSession)parent.Session.Chat).KernelEvents).Count,
+                Model = parent.State.Model,
+                Effort = parent.State.ThinkingLevel,
             };
             team = current ?? new(id, root.Goal, DateTimeOffset.UtcNow, [root], [], [], [], new(0,0,0,0,0,0,0,0,0), command.DoneWhen, headless);
             var owner = Member(team, origin);
@@ -223,6 +225,7 @@ internal sealed partial class TeamRuntime
                     throw new UnauthorizedAccessException("当前策略不允许使用指定书记模型。");
                 var (childModel, effort) = SelectMemberModel(agent.Permissions, task, scribeModel ?? role.ModelId,
                     role.Effort, parent.State.Model, parent.State.ThinkingLevel);
+                member = member with { Model = childModel, Effort = effort };
                 var childMode = NativeCSharpChatSession.ClampExecutionMode(parent.State.ExecutionMode ?? "manual", agent.Permissions.Approval);
                 var prompt = string.IsNullOrWhiteSpace(role.SystemPrompt) ? task.Prompt : role.SystemPrompt + "\n\n" + task.Prompt;
                 var requireEffort = effort != null && (task.Effort != null || role.Effort != null ||

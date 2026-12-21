@@ -142,6 +142,7 @@ internal sealed partial class TeamRuntime : IDisposable
         }
         if (command.Action == "summon") return await SummonAsync(command, actor, token);
         if (command.Action == "policy") return await PolicyAsync(command, actor, token);
+        if (command.Action == "model") return await SetMemberModelAsync(command, actor, token);
         if (command.Action == "attach") return await AttachAsync(command, actor, token);
         var team = Resolve(command.TeamId, actor);
         switch (command.Action)
@@ -294,6 +295,7 @@ internal sealed partial class TeamRuntime : IDisposable
                 var visibleResult = actor == null || actor == m.Id || adjacent!.Contains(m.Id) ? m.Result : null;
                 if (compact && !hasActive && visibleResult is { Length: > 1500 })
                     visibleResult = TrimTextPreview(visibleResult, 1500);
+                var liveState = m.Model == null || m.Effort == null ? _hub.FindLive(m.Id)?.State : null;
                 return m with
                 {
                     Project = actor == null ? m.Project : null,
@@ -303,7 +305,9 @@ internal sealed partial class TeamRuntime : IDisposable
                     PolicyCeiling = null,
                     PolicyPrefill = actor == null && !compact ? m.PolicyPrefill : null,
                     BoardSubscription = actor == null || actor == m.Id ? m.BoardSubscription : null,
-                    Result = visibleResult
+                    Result = visibleResult,
+                    Model = m.Model ?? liveState?.Model,
+                    Effort = m.Effort ?? liveState?.ThinkingLevel,
                 };
             }).ToArray()
         };

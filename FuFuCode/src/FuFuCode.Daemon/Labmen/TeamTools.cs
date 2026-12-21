@@ -19,9 +19,9 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
     };
 
     private static readonly Surface Team = new(CapabilityNames.Team,
-        "召集用 summon + goal 或 tasks[]，每项可选 model/effort。list/status 查团队，send/steer 发消息，wait 等待（可设 timeoutSeconds），reply 用 inReplyTo 答复。publish 发布，sync 将最新分支更新同步到 fork 工作区，stop 停止指定 memberId（省略则停止当前操作者的全部在途下属），retire 退役空闲下属并回收其隔离工作区。connect 需 memberId 和 otherId，attach 将空闲同项目会话接入（需 memberId）。policy 在宿主授权内调整空闲下属未锁项，未指定项保持，标志用逗号分隔。",
-        ["summon", "send", "steer", "wait", "stop", "retire", "status", "list", "read_result", "connect", "attach", "observe", "bill", "policy", "reply", "publish", "sync"],
-        ["memberId", "goal", "tasks", "workspace", "doneWhen", "body", "inReplyTo", "otherId", "timeoutSeconds", "refs", "policy"]);
+        "召集用 summon + goal 或 tasks[]，每项可选 model/effort。list/status 查团队，send/steer 发消息，wait 等待（可设 timeoutSeconds），reply 用 inReplyTo 答复。model 切换空闲或已失败下属的 model/effort（保留完整历史上下文，便于渠道限流或配额耗尽时热切换）。publish 发布，sync 将最新分支更新同步到 fork 工作区，stop 停止指定 memberId（省略则停止当前操作者的全部在途下属），retire 退役空闲下属并回收其隔离工作区。connect 需 memberId 和 otherId，attach 将空闲同项目会话接入（需 memberId）。policy 在宿主授权内调整空闲下属未锁项，未指定项保持，标志用逗号分隔。",
+        ["summon", "send", "steer", "wait", "stop", "retire", "status", "list", "read_result", "connect", "attach", "observe", "bill", "policy", "model", "reply", "publish", "sync"],
+        ["memberId", "goal", "tasks", "workspace", "doneWhen", "body", "inReplyTo", "otherId", "timeoutSeconds", "refs", "policy", "model", "effort"]);
     private static readonly Surface Msg = new(CapabilityNames.Msg,
         "沿连接边给 memberId 发 body。ask 默认阻塞，可设 blocking=false。reply 用 inReplyTo 关联问题。",
         ["send", "ask", "reply"], ["memberId", "body", "inReplyTo", "blocking", "refs"]);
@@ -167,6 +167,8 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
                 DoneWhen = EmptyToNull(command.DoneWhen),
                 Title = EmptyToNull(command.Title),
                 Id = EmptyToNull(command.Id),
+                Model = EmptyToNull(command.Model),
+                Effort = EmptyToNull(command.Effort),
                 Refs = command.Refs is { Length: 0 } ? null : command.Refs,
                 Tags = command.Tags is { Length: 0 } ? null : command.Tags,
                 Supersedes = command.Supersedes is { Length: 0 } ? null : command.Supersedes,
@@ -184,6 +186,8 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
             }
             if (command.Action == "summon" && command.MemberId is not null)
                 throw new ArgumentException("调集者由宿主确定。");
+            if (command.Action != "model" && (command.Model is not null || command.Effort is not null))
+                throw new ArgumentException("仅 model 动作可指定顶层 model/effort（summon 请在 tasks[] 内指定）。");
             return surface == Board && command.Action == "list" ? command with { Action = "board_list" } : command;
         }
         finally
@@ -201,23 +205,23 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
         {
             "board_list" => result.Teams.SelectMany(t => t.Board).Select(e => e with { Body = null }),
             "post" or "read" => new { result.Entry, result.Message },
-            "send" or "steer" or "ask" or "reply" or "publish" or "sync" or "retire" => new { result.Message },
+            "send" or "steer" or "ask" or "reply" or "publish" or "sync" or "retire" or "model" => new { result.Message },
             "policy" => new { result.Policy },
             "status" or "observe" => new { result.Message, teams = result.Teams.Select(t => new
             {
                 t.Id, t.Goal, t.DoneWhen, t.Edges, members = t.Members.Select(m => new
                 {
-                    m.Id, m.Name, m.State, m.OperatorId, m.WaitingFor, m.WaitDeadline, m.BatchDoneWhen, m.Policy, m.PolicyPrefill,
+                    m.Id, m.Name, m.State, m.Model, m.Effort, m.OperatorId, m.WaitingFor, m.WaitDeadline, m.BatchDoneWhen, m.Policy, m.PolicyPrefill,
                 }),
             }) },
             "bill" => result.Teams.Select(t => new { t.Id, t.Bill }),
             "list" => result.Teams.Select(t => new { t.Id, t.Goal, t.Updated }),
             "read_result" or "wait" => result.Teams.SelectMany(t => t.Members)
                 .Where(m => command.MemberId is null || m.Id == command.MemberId)
-                .Select(m => new { m.Id, m.Name, m.State, m.Result, m.OutputWarning, m.Tokens, m.UnknownTokenMessages }),
+                .Select(m => new { m.Id, m.Name, m.State, m.Model, m.Effort, m.Result, m.OutputWarning, m.Tokens, m.UnknownTokenMessages }),
             _ => new { result.Message, result.CreatedMemberIds, teams = result.Teams.Select(t => new
             {
-                t.Id, t.Goal, t.Edges, members = t.Members.Select(m => new { m.Id, m.Name, m.State, m.OperatorId, m.WaitingFor }),
+                t.Id, t.Goal, t.Edges, members = t.Members.Select(m => new { m.Id, m.Name, m.State, m.Model, m.Effort, m.OperatorId, m.WaitingFor }),
             }) },
         };
         return new(callId, true, JsonSerializer.Serialize(output, Json));

@@ -559,7 +559,7 @@ public sealed partial class NativeCSharpChatSession
     public SessionOutcome? LastOutcome { get { lock (_gate) return _lastOutcome; } }
     public string? CurrentModel => _modelId;
     public bool CanSend { get { lock (_gate) return !_disposed && _activity != SessionActivity.Cancelling; } }
-    public bool CanStop { get { lock (_gate) return _activity is SessionActivity.Running or SessionActivity.Cancelling || _queue.Count > 0 || _steerQueue.Count > 0; } }
+    public bool CanStop { get { lock (_gate) return _activity is SessionActivity.Running or SessionActivity.Retrying or SessionActivity.Cancelling || _queue.Count > 0 || _steerQueue.Count > 0; } }
     public int QueuedCount { get { lock (_gate) return _queue.Count + _steerQueue.Count; } }
     public SessionEvent.QueueChanged PendingQueue
     {

@@ -134,7 +134,7 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
             if (changed)
             {
                 _stablePrompt = null;
-                if (Activity is not (SessionActivity.Running or SessionActivity.Cancelling))
+                if (Activity is not (SessionActivity.Running or SessionActivity.Retrying or SessionActivity.Cancelling))
                 {
                     try { pureEngine.ReloadGeneration(); }
                     catch (InvalidOperationException) { }
@@ -504,7 +504,7 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
         if (_engine is PureCSharpAgentEngine kernel && !string.Equals(previous, mode, StringComparison.Ordinal))
         {
             _stablePrompt = null;
-            if (Activity is not (SessionActivity.Running or SessionActivity.Cancelling))
+            if (Activity is not (SessionActivity.Running or SessionActivity.Retrying or SessionActivity.Cancelling))
             {
                 try { kernel.ReloadGeneration(); }
                 catch (InvalidOperationException) { }
@@ -586,7 +586,7 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
                 if (syncMode && !string.Equals(ExecutionMode, "plan", StringComparison.Ordinal))
                     pureEngine.Mode = ToPermissionMode(ExecutionMode);
                 _stablePrompt = null;
-                if (changed && Activity is not (SessionActivity.Running or SessionActivity.Cancelling))
+                if (changed && Activity is not (SessionActivity.Running or SessionActivity.Retrying or SessionActivity.Cancelling))
                 {
                     try { pureEngine.ReloadGeneration(); }
                     catch (InvalidOperationException) { }

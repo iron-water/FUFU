@@ -81,6 +81,7 @@ internal sealed partial class HubSession
                 if (isNative && Session.Chat.CurrentModel != model) throw new InvalidOperationException("FUMO 未确认模型变更。");
                 if (thinking is not null) await ApplyThinkingAsync(thinking, cancellationToken).ConfigureAwait(false);
                 if (Session.Chat is IExecutionModeSession) await SaveSettingsAsync(cancellationToken).ConfigureAwait(false);
+                _services.Teams?.SyncMemberModel(Info.Id, Session.Chat.CurrentModel, (Session.Chat as NativeCSharpChatSession)?.ThinkingLevel);
             }
             catch
             {
@@ -109,6 +110,7 @@ internal sealed partial class HubSession
         {
             await ApplyThinkingAsync(level, cancellationToken).ConfigureAwait(false);
             await SaveSettingsAsync(cancellationToken).ConfigureAwait(false);
+            _services.Teams?.SyncMemberModel(Info.Id, Session.Chat.CurrentModel, (Session.Chat as NativeCSharpChatSession)?.ThinkingLevel);
         }, cancellationToken);
 
     // An inherited setting is best-effort, but an explicit task/template choice is required.
@@ -119,6 +121,7 @@ internal sealed partial class HubSession
         {
             await SetConfirmedLevelAsync(level, cancellationToken).ConfigureAwait(false);
             await SaveSettingsAsync(cancellationToken).ConfigureAwait(false);
+            _services.Teams?.SyncMemberModel(Info.Id, Session.Chat.CurrentModel, (Session.Chat as NativeCSharpChatSession)?.ThinkingLevel);
         }, cancellationToken);
 
     public Task SetModeAsync(string mode, CancellationToken cancellationToken) =>

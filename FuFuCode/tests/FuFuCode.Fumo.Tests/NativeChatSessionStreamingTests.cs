@@ -127,6 +127,12 @@ internal static class NativeChatSessionStreamingTests
 
     public static async Task RunAsync(Checks checks)
     {
+        using var _ = ModelRetryPolicy.UseDelayOverrideForTesting((_, ct) =>
+        {
+            ct.ThrowIfCancellationRequested();
+            return Task.CompletedTask;
+        });
+
         await SteeringQueueStopAsync(checks);
         await TextOnlyStreamingSequenceAsync(checks);
         await ToolRoundStreamingSequenceAsync(checks);

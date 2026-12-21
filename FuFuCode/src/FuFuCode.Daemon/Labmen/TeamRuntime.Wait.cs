@@ -309,6 +309,19 @@ internal sealed partial class TeamRuntime
                                 team = Replace(team, member);
                                 notices.Add(report with { Delivery = "passive" });
                             }
+                            else if (status == "failed" && owner.State == "running" &&
+                                     reportSettings.EffectiveBusyOperatorSend == FuFuCode.Core.TeamReportSettings.SendInTurn)
+                            {
+                                // 运行中的上级在工具批安全点立刻获知下属失败及真实死因，避免盲跑数分钟误以为下属仍在线；
+                                // 采用 passive_in_turn，绝不唤醒空闲上级，也不产生幽灵续回合。
+                                member = member with { ResultSeenRevision = nextRevision };
+                                team = Replace(team, member);
+                                notices.Add(report with
+                                {
+                                    Body = $"下属 {member.Name} ({member.Id}) 执行失败：{TrimTextPreview(summary, 500)}",
+                                    Delivery = "passive_in_turn",
+                                });
+                            }
                         }
                     }
                 }

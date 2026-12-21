@@ -31,10 +31,24 @@ public sealed partial class NativeCSharpChatSession
         private UsageInfo? _usage;
         private bool _assistantAppended;
 
-        /// <summary>流被瞬时故障丢弃后重启：关闭半成品消息，下一次增量从新消息开始。</summary>
+        /// <summary>流被瞬时故障丢弃后重启：把未完整的工具卡片标记取消并关闭半成品消息，下一次增量从新消息开始。</summary>
         public void OnStreamRestart()
         {
             if (_messageId is null) return;
+            List<SessionEvent>? cancelEvents = null;
+            lock (_gate)
+            {
+                if (_messageId is null) return;
+                foreach (var tool in _toolsByIndex.Values.Concat(_serverSearches.Values))
+                {
+                    if (tool.Status is not (ToolCallStatus.Pending or ToolCallStatus.Running)) continue;
+                    tool.Status = ToolCallStatus.Cancelled;
+                    (cancelEvents ??= []).Add(new SessionEvent.ToolCallStatusChanged(
+                        _messageId, tool.ContentIndex, tool.Id, ToolCallStatus.Cancelled, null, tool.DurationMs));
+                }
+            }
+            if (cancelEvents is not null)
+                foreach (var e in cancelEvents) session.Emit(e);
             OnTextDelta("\n\n[流式连接中断，正在重试…]\n\n");
             CloseMessage();
         }

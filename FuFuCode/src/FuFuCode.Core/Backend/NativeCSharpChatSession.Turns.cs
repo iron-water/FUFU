@@ -66,6 +66,28 @@ public sealed partial class NativeCSharpChatSession
         return Task.CompletedTask;
     }
 
+    private void EnterRetrying()
+    {
+        bool changed;
+        lock (_gate)
+        {
+            changed = _activity == SessionActivity.Running;
+            if (changed) _activity = SessionActivity.Retrying;
+        }
+        if (changed) Emit(new SessionEvent.ActivityChanged(SessionActivity.Retrying));
+    }
+
+    private void ResumeFromRetrying()
+    {
+        bool changed;
+        lock (_gate)
+        {
+            changed = _activity == SessionActivity.Retrying;
+            if (changed) _activity = SessionActivity.Running;
+        }
+        if (changed) Emit(new SessionEvent.ActivityChanged(SessionActivity.Running));
+    }
+
     private static TaskCompletionSource<bool> CreateSteerSignal() =>
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -455,15 +477,17 @@ public sealed partial class NativeCSharpChatSession
                 {
                     Stream = new ModelStreamCallbacks
                     {
-                        OnTextDelta = recorder.OnTextDelta,
-                        OnThinkingDelta = recorder.OnThinkingDelta,
+                        OnTextDelta = delta => { ResumeFromRetrying(); recorder.OnTextDelta(delta); },
+                        OnThinkingDelta = delta => { ResumeFromRetrying(); recorder.OnThinkingDelta(delta); },
                         OnUsage = recorder.OnUsage,
-                        OnToolCallChunkIndexed = recorder.OnToolCallChunk,
-                        OnWebSearch = recorder.OnWebSearch,
+                        OnToolCallChunkIndexed = (index, id, name, args) => { ResumeFromRetrying(); recorder.OnToolCallChunk(index, id, name, args); },
+                        OnWebSearch = search => { ResumeFromRetrying(); recorder.OnWebSearch(search); },
                         OnRestart = recorder.OnStreamRestart,
+                        OnRetry = (_, _, _, _) => EnterRetrying(),
                     },
                     OnMessageAppended = message =>
                     {
+                        ResumeFromRetrying();
                         recorder.OnMessageAppended(message);
                     },
                     OnToolStarting = recorder.OnToolStarting,
