@@ -15,18 +15,30 @@ public static class DiagnosticExport
         int limit = 500, CancellationToken cancellationToken = default)
     {
         if (limit is < 1 or > 5000) throw new ArgumentOutOfRangeException(nameof(limit));
-        var entries = new Queue<PiDiagnosticEvent>();
-        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-        using var reader = new StreamReader(stream);
-        while (await reader.ReadLineAsync(cancellationToken) is { } line)
+        if (!File.Exists(path)) return [];
+        FileStream stream;
+        try
         {
-            if (line.Length > 4096) continue;
-            PiDiagnosticEvent? entry;
-            try { entry = JsonSerializer.Deserialize(line, DiagnosticJsonContext.Default.PiDiagnosticEvent); }
-            catch (JsonException) { continue; }
-            if (entry is null) continue;
-            if (entries.Count == limit) entries.Dequeue();
-            entries.Enqueue(DiagnosticLog.Sanitize(entry));
+            stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        }
+        catch (FileNotFoundException)
+        {
+            return [];
+        }
+        var entries = new Queue<PiDiagnosticEvent>();
+        await using (stream)
+        using (var reader = new StreamReader(stream))
+        {
+            while (await reader.ReadLineAsync(cancellationToken) is { } line)
+            {
+                if (line.Length > 4096) continue;
+                PiDiagnosticEvent? entry;
+                try { entry = JsonSerializer.Deserialize(line, DiagnosticJsonContext.Default.PiDiagnosticEvent); }
+                catch (JsonException) { continue; }
+                if (entry is null) continue;
+                if (entries.Count == limit) entries.Dequeue();
+                entries.Enqueue(DiagnosticLog.Sanitize(entry));
+            }
         }
         return entries.ToArray();
     }

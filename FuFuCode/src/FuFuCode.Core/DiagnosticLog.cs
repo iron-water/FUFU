@@ -83,48 +83,63 @@ public sealed class DiagnosticLog : IBackendDiagnosticSink, IAsyncDisposable
 
     private async Task WriteAsync()
     {
-        await using var stream = new FileStream(_path, FileMode.Append, FileAccess.Write, FileShare.Read,
-            bufferSize: 8192, FileOptions.Asynchronous);
-        await using var writer = new StreamWriter(stream);
-        var reader = _entries.Reader;
-        var batch = new List<PiDiagnosticEvent>(BatchSize);
-        while (await reader.WaitToReadAsync())
+        FileStream? stream = null;
+        StreamWriter? writer = null;
+        try
         {
-            batch.Clear();
-            var deadline = Environment.TickCount64 + (long)BatchWindow.TotalMilliseconds;
-            while (batch.Count < BatchSize)
+            var reader = _entries.Reader;
+            var batch = new List<PiDiagnosticEvent>(BatchSize);
+            while (await reader.WaitToReadAsync())
             {
-                if (reader.TryRead(out var entry))
+                batch.Clear();
+                var deadline = Environment.TickCount64 + (long)BatchWindow.TotalMilliseconds;
+                while (batch.Count < BatchSize)
                 {
-                    batch.Add(entry);
-                    continue;
+                    if (reader.TryRead(out var entry))
+                    {
+                        batch.Add(entry);
+                        continue;
+                    }
+
+                    var remaining = deadline - Environment.TickCount64;
+                    if (remaining <= 0) break;
+                    try
+                    {
+                        using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(remaining));
+                        batch.Add(await reader.ReadAsync(timeout.Token));
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        break;
+                    }
+                    catch (ChannelClosedException)
+                    {
+                        // Writer completed between WaitToReadAsync and ReadAsync: flush what we have.
+                        break;
+                    }
                 }
 
-                var remaining = deadline - Environment.TickCount64;
-                if (remaining <= 0) break;
-                try
+                if (batch.Count == 0) continue;
+                // 延迟到首条诊断记录落盘时再创建文件并打开句柄，避免每个原生会话在 logs/ 留下 0 字节空文件。
+                if (writer is null)
                 {
-                    using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(remaining));
-                    batch.Add(await reader.ReadAsync(timeout.Token));
+                    stream = new FileStream(_path, FileMode.Append, FileAccess.Write, FileShare.Read,
+                        bufferSize: 8192, FileOptions.Asynchronous);
+                    writer = new StreamWriter(stream);
                 }
-                catch (OperationCanceledException)
-                {
-                    break;
-                }
-                catch (ChannelClosedException)
-                {
-                    // Writer completed between WaitToReadAsync and ReadAsync: flush what we have.
-                    break;
-                }
+                foreach (var entry in batch)
+                    await writer.WriteLineAsync(JsonSerializer.Serialize(entry, DiagnosticJsonContext.Default.PiDiagnosticEvent));
+                await writer.FlushAsync();
             }
-
-            if (batch.Count == 0) continue;
-            foreach (var entry in batch)
-                await writer.WriteLineAsync(JsonSerializer.Serialize(entry, DiagnosticJsonContext.Default.PiDiagnosticEvent));
-            await writer.FlushAsync();
+            // DisposeAsync completes the channel; this final flush covers the last partial batch.
+            if (writer is not null)
+                await writer.FlushAsync();
         }
-        // DisposeAsync completes the channel; this final flush covers the last partial batch.
-        await writer.FlushAsync();
+        finally
+        {
+            if (writer is not null) await writer.DisposeAsync();
+            else if (stream is not null) await stream.DisposeAsync();
+        }
     }
 
     public async ValueTask DisposeAsync()

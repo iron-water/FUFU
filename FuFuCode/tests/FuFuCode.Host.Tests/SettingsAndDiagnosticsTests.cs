@@ -135,11 +135,23 @@ internal static class SettingsAndDiagnosticsTests
     {
         var layout = await RunSettingsAsync(root);
 
+        string unusedLogPath;
+        await using (var unusedLog = new DiagnosticLog(layout))
+        {
+            unusedLogPath = unusedLog.FilePath;
+        }
+        Check(!File.Exists(unusedLogPath),
+            "unused diagnostic log does not create an empty 0-byte app-*.jsonl file");
+        Check((await DiagnosticExport.ReadRecentAsync(unusedLogPath)).Count == 0,
+            "ReadRecentAsync returns empty for a lazy diagnostic log that has not been written yet");
+
         var marker = "sensitive-prompt-42";
         string logPath;
         await using (var log = new DiagnosticLog(layout))
         {
             logPath = log.FilePath;
+            Check(!File.Exists(logPath),
+                "diagnostic log defers file creation until the first recorded event");
             log.Record(new PiDiagnosticEvent(DateTimeOffset.UtcNow, marker, marker, marker, 1, null, marker));
             log.Record(new PiDiagnosticEvent(DateTimeOffset.UtcNow, "request_completed", "req-1", "prompt", 3, null, null));
             var liveDeadline = DateTimeOffset.UtcNow.AddSeconds(5);
