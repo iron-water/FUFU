@@ -46,6 +46,22 @@ public static class Program
     /// <summary>本进程启动时携带的审批协议负载；交给窗口在会话就绪后应答。</summary>
     internal static string? StartupActivationPayload { get; set; }
 
+    /// <summary>第二个实例向已运行实例转发的激活负载（供通知、CLI 与任务栏跳转列表共用）。</summary>
+    internal static string? BuildForwardActivationPayload(AppOptions options)
+    {
+        if (options.ActivationPayload is { } payload) return payload;
+        if (options.NewWindow) return "new-window";
+        if (options.SessionId is { } id && Guid.TryParse(id, out _))
+            return "resume:" + id;
+        if (!string.IsNullOrWhiteSpace(options.ProjectPath))
+            return options.NewSession
+                ? "new-session-project:" + options.ProjectPath
+                : "project:" + options.ProjectPath;
+        if (options.NewSession) return "new-session";
+        if (options.StartTopology) return "topology";
+        return null;
+    }
+
     // Initialization code. Don't use any Avalonia, third-party APIs or any
     // SynchronizationContext-reliant code before AppMain is called: things aren't initialized
     // yet and stuff might break.
@@ -76,6 +92,13 @@ public static class Program
         }
 
         var startupOptions = AppOptions.Parse(args);
+        // 任务栏跳转列表「在终端打开 FUI」：无需启动 Avalonia 窗口，直接定位最近项目并拉起终端后退出。
+        if (startupOptions.OpenFui)
+        {
+            Environment.Exit(WindowsJumpListService.TryLaunchFuiInTerminal(startupOptions) ? 0 : 1);
+            return;
+        }
+
         // 显式 --data-root 不进环境变量；撤销备份与激活投递箱必须跟随本进程的实际数据根。
         var startupLayout = startupOptions.CreateAppDataLayout();
         Integration.ActivationInbox.Configure(startupLayout.Root);
@@ -93,12 +116,9 @@ public static class Program
                 startupOptions.AppDataRootOverride);
             if (singleInstance == SingleInstanceAcquireResult.AlreadyRunning)
             {
-                // 通知和 --resume 需要把目标一并交给已运行的窗口，而不只是把旧窗口唤到前台。
-                if (startupOptions.ActivationPayload is { } payload) Integration.ActivationInbox.Enqueue(payload);
-                else if (startupOptions.SessionId is { } id && Guid.TryParse(id, out _))
-                    Integration.ActivationInbox.Enqueue("resume:" + id);
-                else if (startupOptions.NewSession && startupOptions.ProjectPath is null)
-                    Integration.ActivationInbox.Enqueue("new-session");
+                // 通知、--resume、--project、--new-window 等需要把目标一并交给已运行的窗口。
+                if (BuildForwardActivationPayload(startupOptions) is { } forwardPayload)
+                    Integration.ActivationInbox.Enqueue(forwardPayload);
                 SingleInstanceGuard.SignalExisting(null, startupOptions.AppDataRootOverride);
                 return;
             }

@@ -93,8 +93,16 @@ public partial class App : Application
                     Avalonia.Threading.Dispatcher.UIThread.Post(() => ApplicationWindows.Current?.OnExternalActivation());
                 };
             }
+            // 会话/项目元数据变更时同步刷新 Windows 任务栏跳转列表（防抖、后台 STA、自测自动跳过）。
+            Action<object?> onSessionChanged = _ =>
+                Infrastructure.WindowsJumpListService.ScheduleRefresh(_options, ApplicationWindows.Current?.CurrentSessionId);
+            SessionChangeBus.Changed += onSessionChanged;
+            Infrastructure.WindowsJumpListService.ScheduleRefresh(_options);
+
             desktop.Exit += (_, _) =>
             {
+                SessionChangeBus.Changed -= onSessionChanged;
+                Infrastructure.WindowsJumpListService.Shutdown();
                 Program.SingleInstance?.Dispose();
                 try { Task.Run(() => AppExtensionHost.DisposeAllAsync().AsTask()).Wait(TimeSpan.FromSeconds(3)); }
                 catch { }

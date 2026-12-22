@@ -21,6 +21,7 @@ public partial class MainWindow
         if (_extensionHost is { } extHost)
             _ = extHost.SyncWithHostAsync(startHost: false);
         RefreshConversationName();
+        WindowsJumpListService.ScheduleRefresh(_options, CurrentSessionId);
     }
 
     private async void OnLoaded(object? sender, RoutedEventArgs e)
@@ -123,6 +124,7 @@ public partial class MainWindow
             _dialogHost = Approvals.CreateDialogHost(host.ProjectPath);
             await AttachRealSessionLoadedAsync();
             ProjectPreferences.RecordOpened(host.Manager.Metadata, host.ProjectPath);
+            WindowsJumpListService.ScheduleRefresh(_options, host.Current.Session.Id);
             Startup.HideStartupOverlay();
             StartupPickProject.IsVisible = false;
             ScrollToEnd();

@@ -25,7 +25,11 @@ public sealed record AppOptions(
     bool NewSession = false,
     // 新窗口专用：与原窗口同时订阅 FumoHost 中的同一会话。
     bool ShareSession = false,
-    bool StartTopology = false)
+    bool StartTopology = false,
+    // 任务栏跳转列表/命令行：在已运行实例中再开一个窗口。
+    bool NewWindow = false,
+    // 任务栏跳转列表/命令行：直接在终端打开 FUI 并退出当前引导进程。
+    bool OpenFui = false)
 {
     public static readonly AppOptions Mock = new(AppSessionMode.Mock, null, null);
 
@@ -35,7 +39,8 @@ public sealed record AppOptions(
     /// <summary>
     /// 支持开关：--mock（演示会话）、--project &lt;路径&gt;（工作目录；缺省回退最近项目，
     /// 仍无则进入“选择项目”态，不再以当前目录作缺省）、
-    /// --resume / --session &lt;id&gt;（恢复指定对话）；--new-session 始终新建；--topology 打开协作拓扑。
+    /// --resume / --session &lt;id&gt;（恢复指定对话）；--new-session 始终新建；--topology 打开协作拓扑；
+    /// --new-window 打开新窗口；--open-fui 在终端中拉起 FUI。
     /// </summary>
     public static AppOptions Parse(string[] args)
     {
@@ -44,6 +49,8 @@ public sealed record AppOptions(
         var parallelReview = false;
         var newSession = false;
         var startTopology = false;
+        var newWindow = false;
+        var openFui = false;
         string? reviewLabel = null;
         string? activation = null;
         for (var i = 0; i < args.Length; i++)
@@ -87,6 +94,12 @@ public sealed record AppOptions(
                 case "--new-session":
                     newSession = true;
                     break;
+                case "--new-window":
+                    newWindow = true;
+                    break;
+                case "--open-fui":
+                    openFui = true;
+                    break;
                 case "--parallel-review":
                     parallelReview = true;
                     break;
@@ -98,6 +111,7 @@ public sealed record AppOptions(
         }
 
         return new AppOptions(mode, project, newSession ? null : session, dataRoot,
-            parallelReview, reviewLabel, activation, newSession, StartTopology: startTopology);
+            parallelReview, reviewLabel, activation, newSession, StartTopology: startTopology,
+            NewWindow: newWindow, OpenFui: openFui);
     }
 }

@@ -246,8 +246,11 @@ public partial class MainWindow : Window
         if (_host is not { HasLiveSession: true } host || _vm?.Conversation is not { } header || header.Id != host.Current.Session.Id) return;
         try
         {
-            header.CurrentName = host.Manager.Metadata.GetSession(host.Current.Session.Id).Name ?? string.Empty;
+            var nextName = host.Manager.Metadata.GetSession(host.Current.Session.Id).Name ?? string.Empty;
+            var changed = !string.Equals(header.CurrentName, nextName, StringComparison.Ordinal);
+            header.CurrentName = nextName;
             RefreshIsland();
+            if (changed) WindowsJumpListService.ScheduleRefresh(_options, host.Current.Session.Id);
         }
         catch (Exception error) when (error is IOException or Microsoft.Data.Sqlite.SqliteException or KeyNotFoundException)
         {
