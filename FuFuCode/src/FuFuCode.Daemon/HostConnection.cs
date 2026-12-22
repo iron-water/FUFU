@@ -52,6 +52,9 @@ internal sealed partial class HostConnection(HostRuntime runtime, WebSocket sock
 
     public string Client => _client ?? "unknown";
 
+    public IReadOnlyList<string> SubscribedSessionIds =>
+        _subscriptions.Keys.Order(StringComparer.Ordinal).ToArray();
+
     public bool TryDeliver(byte[] message) => _outbound.Writer.TryWrite(new(message));
 
     private bool TryDeliverChunks(ReadOnlyMemory<byte>[] chunks, TaskCompletionSource? flushed = null) =>
@@ -203,6 +206,7 @@ internal sealed partial class HostConnection(HostRuntime runtime, WebSocket sock
         switch (request.Op)
         {
             case HostProtocol.Ops.Status: return runtime.Status();
+            case HostProtocol.Ops.Overview: return runtime.Overview();
             case HostProtocol.Ops.ProjectTrust:
             {
                 var trust = Args<HostProjectTrustArgs>(request);

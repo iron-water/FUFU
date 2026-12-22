@@ -30,6 +30,7 @@ public static class HostProtocol
     {
         public const string Hello = "hello";
         public const string Status = "host.status";
+        public const string Overview = "host.overview";
         public const string Shutdown = "host.shutdown";
         public const string ProjectTrust = "host.project.trust";
         public const string List = "sessions.list";
@@ -517,7 +518,11 @@ public sealed record HostFrame(string Session, string Epoch, long Seq, string Ty
 
 public sealed record HostHello(int Protocol, string Client);
 
-public sealed record HostWelcome(int Protocol, string HostEpoch, int Pid, string DataRoot, bool IsElevated = false);
+public sealed record HostWelcome(int Protocol, string HostEpoch, int Pid, string DataRoot, bool IsElevated = false)
+{
+    // Older same-version peers omit this capability; CLI top falls back to legacy status/team/approvals RPCs.
+    public bool Overview { get; init; }
+}
 
 public sealed record HostSessionInfo(string Id, string ProjectId, string ProjectPath, string? Name, string Backend,
     string? ParentSessionId = null);

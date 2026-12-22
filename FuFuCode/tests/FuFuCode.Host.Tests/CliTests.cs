@@ -16,6 +16,7 @@ internal static class CliTests
         await TestNativeSessionDeletionAsync(root);
         await TestSessionSurfaceAsync(root);
         await TestAuditRegressionsAsync(root);
+        await TestTopOverviewAsync(root);
         // The headless UI group drives the App; it is skipped when the App cannot render in this environment.
         if (Environment.GetEnvironmentVariable("FUFUCODE_SKIP_UI_GROUP") != "1") await RunUiAsync(root);
         await RunContractsAsync(root);
@@ -632,6 +633,180 @@ internal static class CliTests
         }
 
         public Task StopAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+    }
+
+    private static async Task TestTopOverviewAsync(string root)
+    {
+        var work = Path.Combine(root, "tmp", "cli-top", Guid.NewGuid().ToString("N"));
+        var layout = new AppDataLayout(work);
+        var projA = Path.Combine(work, "projA");
+        var projB = Path.Combine(work, "projB");
+        Directory.CreateDirectory(projA);
+        Directory.CreateDirectory(projB);
+
+        var oldIn = Console.In;
+        var oldOut = Console.Out;
+        var oldErr = Console.Error;
+
+        async Task<(int Code, string Out, string Err)> RunAsync(params string[] args)
+        {
+            using var outWriter = new StringWriter();
+            using var errWriter = new StringWriter();
+            Console.SetIn(TextReader.Null);
+            Console.SetOut(outWriter);
+            Console.SetError(errWriter);
+            try
+            {
+                var code = await FuFuCode.Cli.Program.Main(args);
+                return (code, outWriter.ToString(), errWriter.ToString());
+            }
+            finally
+            {
+                Console.SetIn(oldIn);
+                Console.SetOut(oldOut);
+                Console.SetError(oldErr);
+            }
+        }
+
+        // 1. Help & invalid option checks
+        var help = await RunAsync("help", "top");
+        Check(help.Code == 0 && help.Out.Contains("super-commander", StringComparison.OrdinalIgnoreCase),
+            "fufucode help top prints top usage");
+
+        foreach (var bad in new[]
+        {
+            new[] { "top", "--interval", "0", "--app-data", work },
+            new[] { "top", "--watch", "0.05", "--app-data", work },
+            new[] { "top", "--watch", "-1", "--app-data", work },
+            new[] { "top", "--count", "0", "--app-data", work },
+            new[] { "top", "--client" },
+            new[] { "top", "--bogus", "--app-data", work },
+        })
+        {
+            var res = await RunAsync(bad);
+            Check(res.Code == 2 && res.Out.Length == 0 && res.Err.Length > 0,
+                $"fufucode top rejects '{string.Join(' ', bad)}' with exit 2 on stderr");
+        }
+
+        // 2. Offline host returns running=false cleanly without spawning FumoHost
+        var offlineJson = await RunAsync("top", "--app-data", work, "--json");
+        Check(offlineJson.Code == 0, "fufucode top exits 0 when FumoHost is offline");
+        using (var doc = JsonDocument.Parse(offlineJson.Out))
+            Check(!doc.RootElement.GetProperty("running").GetBoolean(),
+                "fufucode top --json reports running=false without starting host");
+
+        var offlineText = await RunAsync("top", "--app-data", work);
+        Check(offlineText.Code == 0 && offlineText.Out.Contains("未运行", StringComparison.Ordinal) &&
+              HostEndpointFile.Read(layout) is null,
+            "fufucode top reports host stopped and leaves no endpoint file");
+
+        // 3. Live in-process FumoHost with distinct clients (fui + app on projA, cli on projB)
+        await using var runtime = await FuFuCode.Daemon.HostRuntime.StartAsync(new FuFuCode.Daemon.HostRuntimeOptions(layout)
+        {
+            ExtensionRoots = [],
+            SchedulePollInterval = TimeSpan.Zero,
+            BrowserRelayEnabled = false,
+            IdleGrace = TimeSpan.FromMinutes(2),
+        });
+        try
+        {
+            var fuiOpts = new RemoteSessionOptions(layout, "fui") { StartHost = false };
+            var appOpts = new RemoteSessionOptions(layout, "app") { StartHost = false };
+            var cliOpts = new RemoteSessionOptions(layout, "cli") { StartHost = false };
+
+            await using var sessA_fui = await RemoteSession.CreateAsync(fuiOpts, new HostCreateArgs(projA, Name: "fui-task", Trust: true));
+            await using var sessA_app = await RemoteSession.OpenAsync(appOpts, sessA_fui.Id);
+            await using var sessB_cli = await RemoteSession.CreateAsync(cliOpts, new HostCreateArgs(projB, Name: "cli-task", Trust: true));
+
+            // All-projects snapshot (no --project passed)
+            var allRes = await RunAsync("top", "--app-data", work, "--json");
+            Check(allRes.Code == 0, "fufucode top --json succeeds against live FumoHost");
+            using (var doc = JsonDocument.Parse(allRes.Out))
+            {
+                var rootEl = doc.RootElement;
+                Check(rootEl.GetProperty("running").GetBoolean() && !rootEl.GetProperty("legacyFallback").GetBoolean(),
+                    "fufucode top uses live host.overview RPC when supported");
+
+                var ov = rootEl.GetProperty("overview");
+                var connected = ov.GetProperty("connectedClients").EnumerateArray()
+                    .Select(c => c.GetProperty("client").GetString() ?? "").ToArray();
+                Check(connected.Any(c => c == "fui" || c.StartsWith("fui:", StringComparison.Ordinal)) &&
+                      connected.Any(c => c == "app" || c.StartsWith("app:", StringComparison.Ordinal)) &&
+                      connected.Any(c => c == "cli" || c.StartsWith("cli:", StringComparison.Ordinal)) &&
+                      !connected.Any(c => c == "cli-top" || c.StartsWith("cli-top:", StringComparison.Ordinal)),
+                    "fufucode top lists online fui/app/cli clients and hides transient cli-top");
+
+                var sessions = ov.GetProperty("sessions").EnumerateArray().ToArray();
+                Check(sessions.Length == 2, "fufucode top without --project shows sessions from all projects");
+
+                var rowA = sessions.Single(s => s.GetProperty("id").GetString() == sessA_fui.Id);
+                var clientsA = rowA.GetProperty("clients").EnumerateArray()
+                    .Select(c => (c.GetString() ?? "").Split(':')[0]).Order(StringComparer.Ordinal).ToArray();
+                Check(clientsA.SequenceEqual(["app", "fui"]),
+                    "host.overview attributes shared session to both app and fui clients");
+                Check(rowA.GetProperty("title").GetString() == "fui-task",
+                    "host.overview exposes session title");
+            }
+
+            // --client filter
+            var fuiOnly = await RunAsync("top", "--app-data", work, "--client", "fui", "--json");
+            using (var doc = JsonDocument.Parse(fuiOnly.Out))
+            {
+                var ids = doc.RootElement.GetProperty("overview").GetProperty("sessions").EnumerateArray()
+                    .Select(s => s.GetProperty("id").GetString()).ToArray();
+                Check(ids.SequenceEqual([sessA_fui.Id]),
+                    "fufucode top --client fui filters to FUI-attached sessions only");
+            }
+
+            // --project filter
+            var projBOnly = await RunAsync("top", "--app-data", work, "--project", projB, "--json");
+            using (var doc = JsonDocument.Parse(projBOnly.Out))
+            {
+                var ids = doc.RootElement.GetProperty("overview").GetProperty("sessions").EnumerateArray()
+                    .Select(s => s.GetProperty("id").GetString()).ToArray();
+                Check(ids.SequenceEqual([sessB_cli.Id]),
+                    "fufucode top --project scopes sessions to the specified project");
+            }
+
+            // --session zoom
+            var zoomRes = await RunAsync("top", "--app-data", work, "--session", sessA_fui.Id, "--json");
+            using (var doc = JsonDocument.Parse(zoomRes.Out))
+            {
+                var zoom = doc.RootElement.GetProperty("zoom");
+                Check(zoom.ValueKind == JsonValueKind.Object &&
+                      zoom.TryGetProperty("kernelTimeline", out _) &&
+                      zoom.TryGetProperty("runSummary", out _),
+                    "fufucode top --session zooms in with kernelTimeline and runSummary");
+            }
+
+            // --active excludes idle sessions
+            var activeRes = await RunAsync("top", "--app-data", work, "--active", "--json");
+            using (var doc = JsonDocument.Parse(activeRes.Out))
+                Check(doc.RootElement.GetProperty("overview").GetProperty("sessions").GetArrayLength() == 0,
+                    "fufucode top --active hides idle sessions with no pending work");
+
+            // --watch --count --json emits compact NDJSON and deduplicates unchanged ticks
+            var watchRes = await RunAsync("top", "--app-data", work, "--watch", "0.2", "--count", "2", "--json");
+            Check(watchRes.Code == 0, "fufucode top --watch 0.2 --count 2 --json exits 0");
+            var lines = watchRes.Out.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+            Check(lines.Length == 1, "fufucode top --watch --json deduplicates semantically unchanged ticks");
+            using (var doc = JsonDocument.Parse(lines[0]))
+                Check(doc.RootElement.GetProperty("overview").GetProperty("sessions").GetArrayLength() == 2,
+                    "fufucode top --watch --json emits valid compact NDJSON snapshot");
+
+            // Plain text mode (redirected stdout has no ANSI escapes)
+            var textRes = await RunAsync("top", "--app-data", work);
+            Check(textRes.Code == 0 &&
+                  !textRes.Out.Contains("\x1b[", StringComparison.Ordinal) &&
+                  textRes.Out.Contains("app,fui", StringComparison.Ordinal) &&
+                  textRes.Out.Contains("projA", StringComparison.Ordinal) &&
+                  textRes.Out.Contains("projB", StringComparison.Ordinal),
+                "fufucode top renders readable cross-client overview without ANSI when redirected");
+        }
+        finally
+        {
+            await runtime.DisposeAsync();
+        }
     }
 
     private static void Check(bool condition, string message)

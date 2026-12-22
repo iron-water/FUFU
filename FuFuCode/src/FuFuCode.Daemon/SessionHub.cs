@@ -214,6 +214,20 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
         return sessions.Select(s => new HostLiveSession(s.Info.Id, s.State.Activity, s.SubscriberCount, s.Busy)).ToArray();
     }
 
+    public IReadOnlyList<HostLiveSessionOverview> LiveOverviews(
+        IReadOnlyDictionary<string, List<HostSessionTeamRef>> teamIndex)
+    {
+        HubSession[] sessions;
+        lock (_live) sessions = [.. _live.Values];
+        return sessions
+            .Select(s => s.ReadOverview(teamIndex.TryGetValue(s.Info.Id, out var refs) ? refs : []))
+            .OrderByDescending(s => s.Busy)
+            .ThenByDescending(s => s.PendingApprovals + s.PendingDialogs)
+            .ThenBy(s => s.ProjectPath, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(s => s.Id, StringComparer.Ordinal)
+            .ToArray();
+    }
+
     public HostPendingApprovalsSnapshot ListPendingApprovals(string? sessionId = null)
     {
         HubSession[] sessions;

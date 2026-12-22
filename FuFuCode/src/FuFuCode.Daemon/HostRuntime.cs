@@ -75,7 +75,10 @@ internal sealed class HostRuntime : IAsyncDisposable
         _resources = resources;
         _extensionService = extensionService;
         _surfaces = surfaces;
-        Welcome = new(HostProtocol.Version, Epoch, Environment.ProcessId, options.Layout.Root, _isElevated);
+        Welcome = new(HostProtocol.Version, Epoch, Environment.ProcessId, options.Layout.Root, _isElevated)
+        {
+            Overview = true,
+        };
     }
 
     public HostRuntimeOptions Options { get; }
@@ -278,6 +281,30 @@ internal sealed class HostRuntime : IAsyncDisposable
     }
 
     public HostStatus Status() => new(Epoch, Environment.ProcessId, StartedAtUtc, Hub.Live(), _isElevated);
+
+    public HostOverview Overview()
+    {
+        var (teams, teamIndex) = Hub.Teams.SnapshotOverview(Hub.FindLive);
+        var sessions = Hub.LiveOverviews(teamIndex);
+        var pending = Hub.ListPendingApprovals();
+        var resources = Resources.Snapshot();
+        var relay = BrowserRelayStatus();
+        var clients = _server?.ConnectedClients() ?? [];
+        return new HostOverview(
+            Epoch,
+            Environment.ProcessId,
+            StartedAtUtc,
+            DateTimeOffset.UtcNow,
+            _isElevated,
+            Hub.FocusedSessionId,
+            Extensions.Project.Path,
+            clients,
+            sessions,
+            teams,
+            pending,
+            resources,
+            relay);
+    }
 
     /// <summary>有会话在跑、在排队或在等审批时只在 <paramref name="force"/> 下退出；强制退出会中断正在跑的工具进程。</summary>
     public bool RequestShutdown(bool force)

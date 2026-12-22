@@ -99,6 +99,7 @@ public static class Program
 
     private static string UsageFor(string? topic) => topic?.ToLowerInvariant() switch
     {
+        "top" => CliTopCommands.Usage,
         "team" => CliTeamCommands.Usage,
         "trust" => CliTrustCommands.Usage,
         "browser-relay" => CliBrowserRelayCommands.Usage,
@@ -116,6 +117,7 @@ public static class Program
         switch (options.Command)
         {
             case "open": return OpenGui(options);
+            case "top": return await CliTopCommands.RunAsync(options, Console.Out, cancellationToken);
             case "status": return await CliStatusCommands.RunAsync(options, Console.Out, cancellationToken);
             case "commands": return await CommandsCommandAsync(active, options, cancellationToken);
             case "changes": return await CliReportCommands.ChangesAsync(options, Console.Out, cancellationToken);
@@ -881,7 +883,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
     {
         "chat", "sessions", "models", "settings", "extensions", "ext", "diag", "approve",
         "changes", "usage", "ui", "open", "runtime",
-        "status", "commands", "team", "trust", "browser-relay", "host", "update", "help"
+        "status", "top", "commands", "team", "trust", "browser-relay", "host", "update", "help"
     };
 
     private static readonly HashSet<string> ValidPermissionModes = new(StringComparer.OrdinalIgnoreCase)
@@ -899,6 +901,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
           fufucode chat <prompt> [options]
           fufucode help [command]
           fufucode status [--json]
+          fufucode top [-w [SEC]] [--client NAME] [--project PATH] [--session ID] [--team ID] [--active] [--all] [--json]
           fufucode commands [--json]
           fufucode open [path] [--session ID] [--json]
           fufucode sessions list [--all] | show <id> [--live|--offline] | fork <id> <entryId> | export <id> [--format md|json] [-o <path>] | rename <id> <name> | delete <id> [options]
@@ -949,7 +952,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
           /sessions fork <entryId>
           /approve list | accept <id> [value] | reject <id>
           /sessions, /models, /settings, /extensions, /diag, /changes, /usage,
-          /status, /commands, /open, /ui, /host, /runtime, /update, /team, /trust,
+          /status, /top, /commands, /open, /ui, /host, /runtime, /update, /team, /trust,
           /browser-relay, /help, /exit, /quit
         """;
 

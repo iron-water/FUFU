@@ -33,6 +33,12 @@ internal sealed class HostServer : IAsyncDisposable
 
     public int Port { get; private set; }
 
+    public IReadOnlyList<HostClientPresence> ConnectedClients() =>
+        _connections.Keys
+            .Select(conn => new HostClientPresence(conn.Client, conn.SubscribedSessionIds))
+            .OrderBy(item => item.Client, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
     public void Start()
     {
         _listener.Start();

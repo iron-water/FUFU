@@ -132,6 +132,9 @@ public sealed class RemoteHostClient(RemoteSessionOptions options)
     public Task<HostStatus> StatusAsync(CancellationToken ct = default) =>
         RemoteSession.QueryAsync<HostStatus>(Options, HostProtocol.Ops.Status, null, ct);
 
+    public Task<HostOverview> OverviewAsync(CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<HostOverview>(Options, HostProtocol.Ops.Overview, null, ct);
+
     public Task<HostPendingApprovalsSnapshot> ListApprovalsAsync(string? sessionId = null, CancellationToken ct = default) =>
         RemoteSession.QueryAsync<HostPendingApprovalsSnapshot>(Options, HostProtocol.Ops.ApprovalsList,
             new HostApprovalsListArgs(sessionId), ct);
