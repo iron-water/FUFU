@@ -10,17 +10,7 @@ internal static class CliHostCommands
 {
     private static readonly JsonSerializerOptions PrettyJson = new() { WriteIndented = true };
 
-    public const string Usage = """
-        FumoHost daemon commands
-
-        Usage:
-          fufucode host status [--json]
-          fufucode host start [--json]
-          fufucode host stop [--force] [--json]
-          fufucode host restart [--force] [--json]
-          fufucode host log [--lines <n>] [--json]
-          fufucode host autostart status | enable [--exe <path>] | disable [--json]
-        """;
+    public static string Usage => CliHelp.RenderTopic("host");
 
     public static async Task<int> RunAsync(CliOptions options, TextWriter output, CancellationToken cancellationToken)
     {

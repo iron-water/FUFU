@@ -17,6 +17,7 @@ internal static class CliTests
         await TestSessionSurfaceAsync(root);
         await TestAuditRegressionsAsync(root);
         await TestTopOverviewAsync(root);
+        await TestInteractiveAndChineseHelpAsync(root);
         // The headless UI group drives the App; it is skipped when the App cannot render in this environment.
         if (Environment.GetEnvironmentVariable("FUFUCODE_SKIP_UI_GROUP") != "1") await RunUiAsync(root);
         await RunContractsAsync(root);
@@ -367,8 +368,11 @@ internal static class CliTests
             "changes diff without path reports diff usage instead of list usage");
 
         var helpMain = await RunAsync("help", "host");
-        Check(helpMain.Code == 0 && helpMain.Out.Contains("FumoHost daemon commands", StringComparison.Ordinal),
-            "fufucode help host exits 0 with host usage without starting a chat session");
+        Check(helpMain.Code == 0 && helpMain.Out.Contains("FumoHost 后台宿主", StringComparison.Ordinal),
+            "fufucode help host exits 0 with Chinese host usage without starting a chat session");
+        var helpHostEn = await RunAsync("help", "host", "--lang", "en");
+        Check(helpHostEn.Code == 0 && helpHostEn.Out.Contains("Manage FumoHost daemon", StringComparison.Ordinal),
+            "fufucode help host --lang en prints English host usage");
 
 
         // 2. Settings: allow-command-timeout-override, bare selectedModel, endpoint round-trip
@@ -670,8 +674,11 @@ internal static class CliTests
 
         // 1. Help & invalid option checks
         var help = await RunAsync("help", "top");
-        Check(help.Code == 0 && help.Out.Contains("super-commander", StringComparison.OrdinalIgnoreCase),
-            "fufucode help top prints top usage");
+        Check(help.Code == 0 && help.Out.Contains("超级总控", StringComparison.Ordinal),
+            "fufucode help top prints Chinese top usage");
+        var helpEn = await RunAsync("help", "top", "--lang", "en");
+        Check(helpEn.Code == 0 && helpEn.Out.Contains("super-commander", StringComparison.OrdinalIgnoreCase),
+            "fufucode help top --lang en prints English top usage");
 
         foreach (var bad in new[]
         {
@@ -806,6 +813,140 @@ internal static class CliTests
         finally
         {
             await runtime.DisposeAsync();
+        }
+    }
+
+    private static async Task TestInteractiveAndChineseHelpAsync(string root)
+    {
+        var oldIn = Console.In;
+        var oldOut = Console.Out;
+        var oldErr = Console.Error;
+        var oldLang = Environment.GetEnvironmentVariable("FUFUCODE_LANG");
+
+        async Task<(int Code, string Out, string Err)> RunAsync(string stdin, params string[] args)
+        {
+            using var inReader = new StringReader(stdin);
+            using var outWriter = new StringWriter();
+            using var errWriter = new StringWriter();
+            Console.SetIn(inReader);
+            Console.SetOut(outWriter);
+            Console.SetError(errWriter);
+            try
+            {
+                var code = await FuFuCode.Cli.Program.Main(args);
+                return (code, outWriter.ToString(), errWriter.ToString());
+            }
+            finally
+            {
+                Console.SetIn(oldIn);
+                Console.SetOut(oldOut);
+                Console.SetError(oldErr);
+            }
+        }
+
+        try
+        {
+            Environment.SetEnvironmentVariable("FUFUCODE_LANG", null);
+
+            // 1. Default Chinese overview when redirected (no ANSI, non-interactive)
+            var overview = await RunAsync("", "help");
+            Check(overview.Code == 0 &&
+                  !overview.Out.Contains("\x1b[", StringComparison.Ordinal) &&
+                  overview.Out.Contains("超级总控", StringComparison.Ordinal) &&
+                  overview.Out.Contains("总控与监控", StringComparison.Ordinal) &&
+                  overview.Out.Contains("对话与会话", StringComparison.Ordinal) &&
+                  overview.Out.Contains("多智能体与审批", StringComparison.Ordinal),
+                "fufucode help defaults to readable Chinese overview without ANSI when redirected");
+
+            // 2. --help / --lang en / FUFUCODE_LANG=en
+            var enFlag = await RunAsync("", "help", "--lang", "en");
+            Check(enFlag.Code == 0 && enFlag.Out.Contains("Overview & Control", StringComparison.Ordinal) &&
+                  enFlag.Out.Contains("Quick Start", StringComparison.Ordinal),
+                "fufucode help --lang en prints English overview");
+
+            Environment.SetEnvironmentVariable("FUFUCODE_LANG", "en");
+            var enEnv = await RunAsync("", "--help");
+            Check(enEnv.Code == 0 && enEnv.Out.Contains("Super-Commander", StringComparison.Ordinal),
+                "FUFUCODE_LANG=en switches --help output to English");
+            Environment.SetEnvironmentVariable("FUFUCODE_LANG", null);
+
+            var zhOverride = await RunAsync("", "help", "--lang=zh", "approve");
+            Check(zhOverride.Code == 0 && zhOverride.Out.Contains("审批", StringComparison.Ordinal),
+                "fufucode help --lang=zh approve renders Chinese topic help");
+
+            // 3. Every registered command renders clean Chinese help (including ext alias)
+            foreach (var topic in new[]
+            {
+                "top", "status", "commands", "chat", "sessions", "team", "approve",
+                "host", "update", "runtime", "diag", "models", "settings", "trust",
+                "changes", "usage", "extensions", "ext", "browser-relay", "open", "ui", "help"
+            })
+            {
+                var topicRes = await RunAsync("", "help", topic);
+                Check(topicRes.Code == 0 && topicRes.Out.Contains("fufucode ", StringComparison.Ordinal),
+                    $"fufucode help {topic} exits 0 with topic details");
+            }
+
+            // 4. Structured --json metadata
+            var jsonAll = await RunAsync("", "help", "--json");
+            Check(jsonAll.Code == 0, "fufucode help --json exits 0");
+            using (var doc = JsonDocument.Parse(jsonAll.Out))
+            {
+                Check(doc.RootElement.GetProperty("language").GetString() == "zh" &&
+                      doc.RootElement.GetProperty("commands").GetArrayLength() == 21,
+                    "fufucode help --json returns zh language and all 21 commands");
+            }
+
+            // 5. Validation errors remain exit 2 on stderr
+            foreach (var bad in new[]
+            {
+                new[] { "help", "a", "b" },
+                new[] { "help", "--bogus" },
+                new[] { "help", "--lang", "fr" },
+                new[] { "help", "--lang=" },
+            })
+            {
+                var badRes = await RunAsync("", bad);
+                Check(badRes.Code == 2 && badRes.Out.Length == 0 && badRes.Err.Length > 0,
+                    $"fufucode rejects invalid help invocation '{string.Join(' ', bad)}' with exit 2");
+            }
+
+            // 6. Interactive help via Program.Main (category -> command -> quit)
+            var mainInteractive = await RunAsync("1\n1\nq\n", "help", "-i");
+            Check(mainInteractive.Code == 0 &&
+                  mainInteractive.Out.Contains("FuFuCode 交互式帮助", StringComparison.Ordinal) &&
+                  mainInteractive.Out.Contains("[总控与监控]", StringComparison.Ordinal) &&
+                  mainInteractive.Out.Contains("fufucode top", StringComparison.Ordinal) &&
+                  mainInteractive.Out.Contains("常用示例", StringComparison.Ordinal),
+                "fufucode help -i navigates categories into topic details and exits 0");
+
+            // 7. Interactive Chinese keyword search, live language toggle, and safe example runner guard
+            var ranArgs = new List<string[]>();
+            using var scriptIn = new StringReader("审批\n1\nl\nr 1\nb\nb\ntop\nr 3\nq\n");
+            using var scriptOut = new StringWriter();
+            var exit = await CliHelp.RunInteractiveAsync(
+                _ => ValueTask.FromResult(scriptIn.ReadLine()),
+                scriptOut,
+                initialTopic: null,
+                initialLang: "zh",
+                useAnsi: false,
+                runSafeExample: (args, writer, _) =>
+                {
+                    ranArgs.Add([.. args]);
+                    writer.WriteLine("SIMULATED_OK");
+                    return Task.FromResult(0);
+                });
+            var text = scriptOut.ToString();
+            Check(exit == 0 &&
+                  text.Contains("搜索「审批」", StringComparison.Ordinal) &&
+                  text.Contains("SIMULATED_OK", StringComparison.Ordinal) &&
+                  text.Contains("mutates state or runs continuously", StringComparison.Ordinal) &&
+                  ranArgs.Count == 1 && ranArgs[0].SequenceEqual(["approve", "list"]),
+                "CliHelp interactive mode searches Chinese keywords, toggles English, runs safe read-only example, and blocks continuous/mutating example");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("FUFUCODE_LANG", oldLang);
         }
     }
 

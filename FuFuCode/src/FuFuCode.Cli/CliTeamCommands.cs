@@ -10,47 +10,7 @@ namespace FuFuCode.Cli;
 
 internal static partial class CliTeamCommands
 {
-    internal const string Usage = """
-        fufucode team list | status <team> | bill <team> | observe <team>
-        fufucode team summon [--session ID] [--project PATH] [--wait [--timeout SECONDS]] <goal...>
-        fufucode team send|steer <team> <member> <text...>
-        fufucode team stop <team> <member>
-        fufucode team retire <team> <member>              Retire an idle non-root member and reclaim its fork view
-        fufucode team publish <team> <member> [--verified-generation ID]
-        fufucode team sync <team> <member>                Refresh a fork member from the latest team/parent branch head
-        fufucode team batch <team> <member>              Read a JSON array of PowerShell steps from stdin (Windows, human only)
-        fufucode team export <teamId> [memberId]           Export to the project working tree
-        fufucode team delete <teamId>                      Delete the entire team only
-        fufucode team wait <team> [member] [timeoutSeconds]
-        fufucode team read_result <team> [member]
-        fufucode team attach <team> <sessionId> [ownerId]
-        fufucode team connect <team> <member> <other> [--timeout SECONDS]  Introduce two members; no expiry by default
-        fufucode team policy <team> <member> [--override]   Read a TeamPolicy JSON patch from stdin (--override widens/tightens live)
-        fufucode team model <team> <member> [--model M] [--effort E]  Switch an idle/failed member's model or effort in-place (preserves context)
-        fufucode team board list <team> | board read <team> <entryId> | board post <team> <title> <body...>
-        fufucode team reply <team> <receiptId-or-callId> <text...>
-        fufucode team lifetime <team> auto|finish|suspend|cancel
-        fufucode team resolve-conflict <team> <noticeId>
-        fufucode team invoke [--session ID] [--wait [--timeout SECONDS]]  Read a TeamCommand JSON object from stdin
-        fufucode team mcp [--project PATH]                  MCP stdio for new and existing teams (non-human operator)
-
-        Summon creates a headless origin in the selected project unless a session is selected.
-        --wait is for summon only. It prints just the new members' results in task order and returns nonzero
-        on failure or cancellation. No deadline unless --timeout (or invoke's timeoutSeconds) is given.
-        Timing out stops waiting, not the members. Policy patches use named permission flags.
-        --wait --json returns {teamId,members:[{id,name,state,result,outputWarning}]}.
-        Batch is a human opt-in for a fork member: one complete PowerShell 7 script runs as a single
-        foreground run_command in that member's view, every finished step seals a checkpoint and
-        nothing is published. Steps are never spliced from model tool calls.
-        Status and bill include doneWhen, bill.publishChecks and bill.verifiedPublications.
-        Policy patch example: {"requirePublishCheck":true,"transferable":"Publish, Introduce"}
-        MCP: list teams, then attach using teamId only. This does not grant human control.
-        Humans: use team reply for questions; use approve --session <member> accept|reject <id> for approvals.
-        Example input for invoke
-          {"action":"summon","goal":"review","tasks":[{"prompt":"read parser"},{"prompt":"read tests"}]}
-          {"action":"policy","teamId":"t","memberId":"m","policy":{"transferable":"Publish, Introduce"}}
-        Use --json for compact JSON output. Without --wait, summon returns the initial snapshot immediately.
-        """;
+    internal static string Usage => CliHelp.RenderTopic("team");
 
     private const string DeleteUsage = "Usage: fufucode team delete <teamId>. Only whole teams can be deleted; do not specify a member or session.";
     private const string BatchUsage = "Usage: fufucode team batch <team> <member>. Read a JSON array of complete PowerShell step scripts from stdin.";

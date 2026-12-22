@@ -42,16 +42,39 @@ public static class Program
             var options = CliOptions.Parse(args);
             if (options.Help)
             {
-                await Console.Out.WriteLineAsync(UsageFor(options.Command));
+                var useAnsi = !Console.IsOutputRedirected && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("NO_COLOR"));
+                var topic = string.IsNullOrEmpty(options.Command) ? null : options.Command;
+                await Console.Out.WriteLineAsync(options.Json
+                    ? CliHelp.RenderJson(topic, options.Language)
+                    : CliHelp.RenderTopic(topic, options.Language, useAnsi));
                 return 0;
             }
             if (options.Command == "help")
             {
-                if (options.Arguments.Count > 1)
-                    throw new ArgumentException("Usage: fufucode help [command].");
-                if (options.Arguments.Count == 1 && !CliOptions.IsKnownCommand(options.Arguments[0]))
-                    throw new ArgumentException($"Unknown command '{options.Arguments[0]}'. Run 'fufucode help'.");
-                await Console.Out.WriteLineAsync(UsageFor(options.Arguments.Count == 1 ? options.Arguments[0] : null));
+                var helpArgs = CliHelp.ParseHelpArgs(options.Arguments);
+                if (options.Json)
+                {
+                    await Console.Out.WriteLineAsync(CliHelp.RenderJson(helpArgs.Topic, options.Language));
+                    return 0;
+                }
+                var useAnsi = !Console.IsOutputRedirected && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("NO_COLOR"));
+                var interactive = helpArgs.Interactive ??
+                    (helpArgs.Topic is null && !Console.IsInputRedirected && !Console.IsOutputRedirected);
+                if (interactive)
+                {
+                    using var helpInput = new CliInputReader(Console.In);
+                    return await CliHelp.RunInteractiveAsync(
+                        helpInput.ReadLineAsync,
+                        Console.Out,
+                        helpArgs.Topic,
+                        options.Language,
+                        useAnsi,
+                        runSafeExample: (exampleArgs, _, ct) => RunSafeHelpExampleAsync(exampleArgs, options, ct),
+                        cancellationToken: cancellation.Token);
+                }
+                await Console.Out.WriteLineAsync(helpArgs.Topic is null
+                    ? CliHelp.RenderOverview(options.Language, useAnsi)
+                    : CliHelp.RenderTopic(helpArgs.Topic, options.Language, useAnsi));
                 return 0;
             }
 
@@ -97,16 +120,22 @@ public static class Program
         }
     }
 
-    private static string UsageFor(string? topic) => topic?.ToLowerInvariant() switch
+    private static string UsageFor(string? topic, string? lang = null, bool useAnsi = false) =>
+        CliHelp.RenderTopic(topic, lang, useAnsi);
+
+    private static async Task<int> RunSafeHelpExampleAsync(IReadOnlyList<string> exampleArgs, CliOptions parent,
+        CancellationToken cancellationToken)
     {
-        "top" => CliTopCommands.Usage,
-        "team" => CliTeamCommands.Usage,
-        "trust" => CliTrustCommands.Usage,
-        "browser-relay" => CliBrowserRelayCommands.Usage,
-        "host" => CliHostCommands.Usage,
-        "update" => CliUpdateCommands.Usage,
-        _ => CliOptions.Usage
-    };
+        var parsed = CliOptions.Parse([.. exampleArgs]);
+        var scoped = parsed with
+        {
+            AppDataRoot = parent.AppDataRoot ?? parsed.AppDataRoot,
+            ProjectPath = parent.ProjectSpecified ? parent.ProjectPath : parsed.ProjectPath,
+            ProjectSpecified = parent.ProjectSpecified || parsed.ProjectSpecified,
+            Language = parent.Language ?? parsed.Language,
+        };
+        return await ExecuteCommandAsync(scoped, null, cancellationToken);
+    }
 
     private static async Task<int> ExecuteCommandAsync(CliOptions options, RemoteAppSession? active,
         CancellationToken cancellationToken)
@@ -532,7 +561,14 @@ public static class Program
         {
             session = await OpenSessionAsync(options, cancellationToken, allowNew: true, conversationHook: true);
             await ApplySessionOverridesAsync(session, options, cancellationToken);
-            if (!options.Json) await Console.Error.WriteLineAsync($"FuFuCode CLI · {session.Chat.CurrentModel ?? "model unavailable"} · /exit to quit; /help for commands");
+            if (!options.Json)
+            {
+                var lang = CliHelp.ResolveLanguage(options.Language);
+                var banner = lang == CliHelp.En
+                    ? $"FuFuCode CLI · {session.Chat.CurrentModel ?? "model unavailable"} · /help for interactive help; /exit to quit"
+                    : $"FuFuCode CLI · {session.Chat.CurrentModel ?? "模型未就绪"} · 输入 /help 查看中文交互帮助，/exit 退出";
+                await Console.Error.WriteLineAsync(banner);
+            }
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -554,10 +590,34 @@ public static class Program
                         var first = tokens[0].ToLowerInvariant();
                         if (first == "help")
                         {
-                            if (tokens.Length > 2) throw new ArgumentException("Usage: /help [command].");
-                            if (tokens.Length == 2 && !CliOptions.IsKnownCommand(tokens[1]))
-                                throw new ArgumentException($"Unknown command '{tokens[1]}'. Run '/help'.");
-                            await Console.Error.WriteLineAsync(UsageFor(tokens.Length == 2 ? tokens[1] : null));
+                            var helpParsed = CliOptions.Parse(tokens);
+                            var helpArgs = CliHelp.ParseHelpArgs(helpParsed.Arguments);
+                            var helpLang = helpParsed.Language ?? options.Language;
+                            if (helpParsed.Json || options.Json)
+                            {
+                                await Console.Out.WriteLineAsync(CliHelp.RenderJson(helpArgs.Topic, helpLang));
+                                continue;
+                            }
+                            var useAnsi = !Console.IsOutputRedirected && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("NO_COLOR"));
+                            var interactive = helpArgs.Interactive ??
+                                (helpArgs.Topic is null && !Console.IsInputRedirected && !Console.IsOutputRedirected);
+                            if (interactive)
+                            {
+                                await CliHelp.RunInteractiveAsync(
+                                    input.ReadLineAsync,
+                                    Console.Error,
+                                    helpArgs.Topic,
+                                    helpLang,
+                                    useAnsi,
+                                    runSafeExample: (exampleArgs, _, ct) => RunSafeHelpExampleAsync(exampleArgs, options, ct),
+                                    cancellationToken: cancellationToken);
+                            }
+                            else
+                            {
+                                await Console.Error.WriteLineAsync(helpArgs.Topic is null
+                                    ? CliHelp.RenderOverview(helpLang, useAnsi)
+                                    : CliHelp.RenderTopic(helpArgs.Topic, helpLang, useAnsi));
+                            }
                             continue;
                         }
                         if (first == "chat")
@@ -572,7 +632,8 @@ public static class Program
                             var parsed = CliOptions.Parse(tokens);
                             if (parsed.Help)
                             {
-                                await Console.Error.WriteLineAsync(UsageFor(parsed.Command));
+                                var useAnsi = !Console.IsOutputRedirected && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("NO_COLOR"));
+                                await Console.Error.WriteLineAsync(UsageFor(parsed.Command, parsed.Language ?? options.Language, useAnsi));
                                 continue;
                             }
                             var commandJson = parsed.Json || options.Json;
@@ -877,7 +938,9 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
     /// <summary>本次运行的影子 Git 检查点覆写（auto / on / off）。</summary>
     string? CheckpointsMode = null,
     /// <summary>提交提示后立即退出，让 <c>FumoHost</c> 在后台继续执行回合。</summary>
-    bool Detach = false)
+    bool Detach = false,
+    /// <summary>帮助界面语言（zh / en），未指定时读取 FUFUCODE_LANG 或默认中文。</summary>
+    string? Language = null)
 {
     private static readonly HashSet<string> KnownCommands = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -893,68 +956,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
 
     internal static bool IsKnownCommand(string command) => KnownCommands.Contains(command);
 
-    public const string Usage = """
-        FuFuCode command line
-
-        Usage:
-          fufucode [prompt] [options]
-          fufucode chat <prompt> [options]
-          fufucode help [command]
-          fufucode status [--json]
-          fufucode top [-w [SEC]] [--client NAME] [--project PATH] [--session ID] [--team ID] [--active] [--all] [--json]
-          fufucode commands [--json]
-          fufucode open [path] [--session ID] [--json]
-          fufucode sessions list [--all] | show <id> [--live|--offline] | fork <id> <entryId> | export <id> [--format md|json] [-o <path>] | rename <id> <name> | delete <id> [options]
-          fufucode sessions import-claude [--from <dir>]... [--all] [--dry-run] [--include-nested] [--force] [options]
-          fufucode approve [--session <id>] list | accept <id> [value] | reject <id> [--json]
-          fufucode models list | set <model> [thinking] | thinking [level] [options]    Team members keep session-local settings
-          fufucode settings get [key] | set <key> <value> [options]
-          fufucode diag export [path] [options]
-          fufucode runtime status [id] | install <id> --from <zip|url> [--sha256 HEX] | remove <id>
-          fufucode extensions [status] | enable <id> | disable <id> | reset <id>   (alias: ext)
-          fufucode changes list [--scope workspace|session] [options]
-          fufucode changes diff <path> [--context N] [options]
-          fufucode usage show [options]
-          fufucode team help                             Labmen collaboration and MCP stdio
-          fufucode trust <trusted|untrusted> [--project PATH] [--json]
-          fufucode browser-relay install|sync|status|pair|devices|serve|native-host
-          fufucode host status|start|stop|restart|log|autostart [--json]
-          fufucode update [check | apply] [--from <zip|tar.gz|url>] [--component all|fui|host|cli|app] [--installer] [--json]
-          fufucode ui snapshot | screenshot <new.png> | invoke <action> [--allow-action]
-          fufucode ui click|focus|toggle <automation-id> | set <automation-id> <value> --allow-action
-                     [--page chat|settings] [--skin NAME] [--theme NAME]
-                     [--settings-category ID] [--settings-page ID] [--settings-scroll N]
-                     [--settings-anchor TEXT] [--shortcuts-group TEXT] [--results DIR] [--timeout SEC] [--ui-host PATH]
-
-        Chat & Session Options:
-          --new                                            Start a new conversation instead of resuming
-          -c, --continue                                   Continue the most recent conversation
-          -r, --resume [id]                                Resume conversation by ID (or recent if omitted)
-          -m, --model <model>                              Temporarily override model for this run
-          -y, --yes, --auto-approve                        Auto-approve tool execution (non-interactive / script safe)
-          -d, --detach                                     Submit turn to FumoHost and exit immediately while host runs in background
-          --plan                                           Run in read-only planning mode
-          --permission-mode <default|plan|auto|full>       Execution permission mode
-          --max-iterations, --max-turns <N>                Optional per-turn iteration budget (default: unlimited)
-          --thinking, --thinking-level <level>             Thinking level (off|minimal|low|medium|high|xhigh|max|ultra|persistent)
-          --checkpoints <auto|on|off>                      Override shadow Git checkpoints mode for this run
-          --no-checkpoints                                 Disable shadow Git checkpoints for this run
-          --project PATH                                   Project working directory (default: current directory)
-          --session ID                                     Specific session ID
-          --json                                           Output machine-readable JSON
-          --help, -h                                       Show this help message
-
-        Piping Examples:
-          git diff | fufucode "explain this diff"
-          cat error.log | fufucode -y "fix the error"
-
-        REPL Commands:
-          /sessions fork <entryId>
-          /approve list | accept <id> [value] | reject <id>
-          /sessions, /models, /settings, /extensions, /diag, /changes, /usage,
-          /status, /top, /commands, /open, /ui, /host, /runtime, /update, /team, /trust,
-          /browser-relay, /help, /exit, /quit
-        """;
+    public static string Usage => CliHelp.RenderOverview();
 
     public static CliOptions Parse(string[] args)
     {
@@ -965,6 +967,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
         int? maxIterations = null; string? thinkingLevel = null;
         var newSession = false; var projectSpecified = false;
         string? checkpointsMode = null;
+        string? language = null;
         var positional = new List<(string Token, bool AfterDash)>();
         void SetCheckpoints(string raw)
         {
@@ -1014,6 +1017,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
                     case "--thinking" or "--thinking-level": thinkingLevel = optValue; continue;
                     case "--checkpoints": SetCheckpoints(optValue); continue;
                     case "--app-data" or "--data-root": data = optValue; continue;
+                    case "--lang": language = CliHelp.NormalizeLanguage(optValue); continue;
                 }
             }
             switch (arg)
@@ -1051,6 +1055,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
                 case "--checkpoints":
                     SetCheckpoints(RequireValue(args, ref index)); break;
                 case "--app-data" or "--data-root": data = RequireValue(args, ref index); break;
+                case "--lang": language = CliHelp.NormalizeLanguage(RequireValue(args, ref index)); break;
                 default: positional.Add((arg, false)); break;
             }
         }
@@ -1096,7 +1101,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
         return new CliOptions(command, commandArgs, json, help,
             Path.GetFullPath(project ?? Environment.CurrentDirectory), session, data, literal,
             autoApprove, modelOverride, permissionMode, continueLast, maxIterations, thinkingLevel,
-            newSession, projectSpecified, checkpointsMode, detach);
+            newSession, projectSpecified, checkpointsMode, detach, language);
     }
 
     private static bool IsOptionLike(string token) =>
@@ -1112,7 +1117,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
             value = arg[(equals + 1)..];
             if (value.Length == 0 && name is "--project" or "--session" or "--resume" or "--model" or "--permission-mode"
                 or "--max-iterations" or "--max-turns" or "--thinking" or "--thinking-level" or "--checkpoints"
-                or "--app-data" or "--data-root")
+                or "--app-data" or "--data-root" or "--lang")
                 throw new ArgumentException($"Missing value for {name}.");
             return true;
         }

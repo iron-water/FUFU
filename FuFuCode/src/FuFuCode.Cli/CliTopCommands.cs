@@ -22,32 +22,7 @@ internal static class CliTopCommands
     private static readonly JsonSerializerOptions PrettyJson = new(HostProtocol.Json) { WriteIndented = true };
     private static readonly JsonSerializerOptions CompactJson = new(HostProtocol.Json) { WriteIndented = false };
 
-    public const string Usage = """
-        FuFuCode live FumoHost overview (super-commander dashboard)
-
-        Usage:
-          fufucode top [options]
-
-        Options:
-          -w, --watch [SEC]      Continuously refresh every SEC seconds (default: 1s)
-          --interval SEC         Refresh interval in seconds (min 0.2, implies --watch)
-          --count N              Stop after N rendered snapshots (useful for scripts)
-          --client NAME          Filter sessions by client (fui, app, cli, browser, headless, ...)
-          --project PATH         Filter sessions to a specific project directory (default: all projects)
-          --session ID           Zoom into one session (plan, bg commands, timeline & run summary)
-          --team ID              Filter to one team (exact or prefix ID)
-          --active               Show only busy/blocked/pending/interrupted sessions and active teams
-          --all                  Include ended/idle teams in full list
-          --json                 Output JSON (NDJSON stream when combined with --watch, emitting on changes)
-          -h, --help             Show this help message
-
-        Examples:
-          fufucode top                          One-shot overview across all FumoHost projects
-          fufucode top -w                       Real-time dashboard refreshing every 1s (Ctrl+C to quit)
-          fufucode top -w 0.5 --client fui      Watch only FUI-attached sessions at 2 Hz
-          fufucode top --session <id>           Inspect one session's live plan, bg commands & checkpoints
-          fufucode top -w --json                Stream compact NDJSON snapshots whenever state changes
-        """;
+    public static string Usage => CliHelp.RenderTopic("top");
 
     internal sealed record TopArgs(
         bool Help,

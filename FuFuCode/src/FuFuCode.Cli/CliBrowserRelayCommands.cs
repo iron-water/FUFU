@@ -7,19 +7,7 @@ namespace FuFuCode.Cli;
 
 internal static class CliBrowserRelayCommands
 {
-    public const string Usage = """
-        FuFuCode browser relay commands
-
-        Usage:
-          fufucode browser-relay install [--id <extensionId>]... [--source <dir>] [--no-copy] [--no-register] [--json]
-          fufucode browser-relay sync [--id <extensionId>]... [--source <dir>] [--no-copy] [--no-register] [--json]
-          fufucode browser-relay status [--json]
-          fufucode browser-relay pair [--json]
-          fufucode browser-relay devices list [--json]
-          fufucode browser-relay devices revoke <deviceId> [--json]
-          fufucode browser-relay serve [--no-pair] [--json]    Use the FumoHost gateway only
-          fufucode browser-relay native-host [--data-root <dir>]
-        """;
+    public static string Usage => CliHelp.RenderTopic("browser-relay");
 
     public static async Task<int> RunAsync(
         CliOptions options,

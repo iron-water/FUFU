@@ -9,19 +9,7 @@ public static class CliUpdateCommands
 {
     private static readonly JsonSerializerOptions PrettyJson = new() { WriteIndented = true };
 
-    public const string Usage = """
-        FuFuCode self-update commands
-
-        Usage:
-          fufucode update [--component <all|fui|host|cli|app>] [--installer] [--force] [--prerelease] [--repo <owner/repo>] [--json]
-          fufucode update check [--prerelease] [--repo <owner/repo>] [--json]
-          fufucode update apply --from <zip|tar.gz|url> [--sha256 <hex>] [--component <all|fui|host|cli|app>] [--install-root <dir>] [--version <x.y.z>] [--json]
-
-        Notes:
-          - 默认下载当前平台发布归档并校验 SHA-256，对 Windows 下的 app/、fui/ 与 host/ 走版本目录 + current.txt 原子热切换，不中断运行中的桌面端、FUI 或 FumoHost。
-          - 若归档为旧平铺布局且桌面端 App 正在运行，默认跳过 app/ 避免破坏窗口；关闭桌面端后重跑 fufucode update 或加 --installer 走静默安装器。
-          - 本地开发构建（channel=local）默认不自动连 GitHub 覆盖；需显式传 --from <归档> 或 --repo <owner/repo>。
-        """;
+    public static string Usage => CliHelp.RenderTopic("update");
 
     private sealed record UpdateArgs(
         string Action,

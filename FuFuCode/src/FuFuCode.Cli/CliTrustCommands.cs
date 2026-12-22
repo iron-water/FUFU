@@ -6,10 +6,7 @@ namespace FuFuCode.Cli;
 
 internal static class CliTrustCommands
 {
-    internal const string Usage = """
-        fufucode trust <trusted|untrusted> [--project PATH] [--app-data PATH] [--json]
-        Record an explicit project trust decision before opening a session.
-        """;
+    internal static string Usage => CliHelp.RenderTopic("trust");
 
     internal const string RequiredMessage =
         "项目尚未确认信任：请在 FUI/App 中打开确认，或在该项目目录运行 fufucode trust trusted 或 fufucode trust untrusted。";
