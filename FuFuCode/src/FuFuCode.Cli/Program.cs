@@ -995,6 +995,9 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
                 positional.AddRange(args.Skip(index + 1).Select(item => (item, true)));
                 break;
             }
+            var inTeamModel = positional.Count >= 2 &&
+                !positional[0].AfterDash && string.Equals(positional[0].Token, "team", StringComparison.OrdinalIgnoreCase) &&
+                !positional[1].AfterDash && string.Equals(positional[1].Token, "model", StringComparison.OrdinalIgnoreCase);
             if (TryReadInlineOption(arg, out var optName, out var optValue))
             {
                 switch (optName)
@@ -1002,7 +1005,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
                     case "--project": project = optValue; projectSpecified = true; continue;
                     case "--session": session = optValue; continue;
                     case "--resume": session = optValue; continue;
-                    case "-m" or "--model": modelOverride = optValue; continue;
+                    case "-m" or "--model" when !inTeamModel: modelOverride = optValue; continue;
                     case "--permission-mode": SetPermissionMode(optValue); continue;
                     case "--max-iterations" or "--max-turns": SetMaxIterations(optValue); continue;
                     case "--thinking" or "--thinking-level": thinkingLevel = optValue; continue;
@@ -1027,7 +1030,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
                     autoApprove = true; break;
                 case "-d" or "--detach":
                     detach = true; break;
-                case "-m" or "--model":
+                case "-m" or "--model" when !inTeamModel:
                     modelOverride = RequireValue(args, ref index); break;
                 case "--plan":
                     SetPermissionMode("plan"); break;

@@ -510,9 +510,19 @@ internal static class LabmenUpgradesTests
         fixture.Model.ModelsJsonOverride = """{"data":[{"id":"main-chat-model"},{"id":"backup-fast-model"}]}""";
         checks.Equal("main-chat-model", failedWorker.Model, "TeamMember exposes active model id");
 
-        var parsedModelCli = CliTeamCommands.Parse(["model", team.Id, worker, "--model", "backup-fast-model", "--effort", "high"]);
+        var parsedModelOptions = CliOptions.Parse(["team", "model", team.Id, worker, "--model", "backup-fast-model", "--effort", "high", "--json"]);
+        checks.Check(parsedModelOptions.ModelOverride is null,
+            "CliOptions leaves --model intact for 'team model' instead of swallowing it globally");
+        var parsedModelCli = CliTeamCommands.Parse(parsedModelOptions.Arguments);
         checks.Check(parsedModelCli is { Action: "model", Model: "backup-fast-model", Effort: "high" },
-            "CLI parses team model command with --model and --effort");
+            "CLI parses full 'team model' command with --model and --effort through CliOptions");
+        var parsedInlineModelCli = CliTeamCommands.Parse(
+            CliOptions.Parse(["team", "model", team.Id, worker, "--model=backup-fast-model", "--effort=xhigh"]).Arguments);
+        checks.Check(parsedInlineModelCli is { Action: "model", Model: "backup-fast-model", Effort: "xhigh" },
+            "CLI parses inline --model= and --effort= forms for 'team model'");
+        checks.Throws<ArgumentException>(() =>
+            CliTeamCommands.Parse(CliOptions.Parse(["team", "model", team.Id, worker, "--model", "a", "--model", "b"]).Arguments),
+            "CLI rejects duplicate --model flags on 'team model'");
 
         // Operator cannot switch its own model via team(model).
         await checks.ThrowsAsync<UnauthorizedAccessException>(() =>

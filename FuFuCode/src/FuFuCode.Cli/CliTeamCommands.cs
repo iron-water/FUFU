@@ -182,16 +182,30 @@ internal static partial class CliTeamCommands
         string? effort = null;
         for (var i = 0; i < rest.Length; i++)
         {
-            switch (rest[i])
+            var token = rest[i];
+            if (token == "--model" && i + 1 < rest.Length && model == null)
             {
-                case "--model" when i + 1 < rest.Length && model == null:
-                    model = rest[++i];
-                    break;
-                case "--effort" when i + 1 < rest.Length && effort == null:
-                    effort = rest[++i];
-                    break;
-                default:
+                model = rest[++i];
+            }
+            else if (token.StartsWith("--model=", StringComparison.Ordinal) && model == null)
+            {
+                model = token["--model=".Length..];
+                if (string.IsNullOrWhiteSpace(model))
                     throw new ArgumentException("Usage: fufucode team model <team> <member> [--model M] [--effort E]");
+            }
+            else if (token == "--effort" && i + 1 < rest.Length && effort == null)
+            {
+                effort = rest[++i];
+            }
+            else if (token.StartsWith("--effort=", StringComparison.Ordinal) && effort == null)
+            {
+                effort = token["--effort=".Length..];
+                if (string.IsNullOrWhiteSpace(effort))
+                    throw new ArgumentException("Usage: fufucode team model <team> <member> [--model M] [--effort E]");
+            }
+            else
+            {
+                throw new ArgumentException("Usage: fufucode team model <team> <member> [--model M] [--effort E]");
             }
         }
         if (string.IsNullOrWhiteSpace(model) && string.IsNullOrWhiteSpace(effort))
@@ -226,6 +240,8 @@ internal static partial class CliTeamCommands
         {
             var json = args is ["invoke", ..] or ["policy", _, _] or ["policy", _, _, "--override"] or ["batch", _, _] ? await (input ?? Console.In).ReadToEndAsync(ct) : null;
             (command, wait) = ParseCall(args, json, options.LiteralArguments);
+            if (command.Action == "model" && options.ModelOverride is not null)
+                throw new ArgumentException("Place '--model <model>' after 'fufucode team model <team> <member>'.");
             if (command.Action == "delete" && options.SessionId != null) throw new ArgumentException(DeleteUsage);
             if (command.Action == "summon")
             {
