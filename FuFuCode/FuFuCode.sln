@@ -33,6 +33,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "FuFuCode.Extensions.Browser
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "FuFuCode.Extensions.AntiFuFu", "ext\antifufu\FuFuCode.Extensions.AntiFuFu.csproj", "{F1A00101-3B7D-4C2E-8A10-100000000001}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "FuFuCode.Extensions.Antigravity", "ext\backend-antigravity\FuFuCode.Extensions.Antigravity.csproj", "{A9C01001-4E2A-4D8B-9B01-100000000001}"
+EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "FuFuCode.Fumo", "src\FuFuCode.Fumo\FuFuCode.Fumo.csproj", "{4481DFE1-6344-4014-8551-F06BA86A4044}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "FuFuCode.Imaging", "src\FuFuCode.Imaging\FuFuCode.Imaging.csproj", "{AEEC0BD6-DDEE-40B3-A966-F05585CF9DBA}"
@@ -228,6 +230,18 @@ Global
 		{F1A00101-3B7D-4C2E-8A10-100000000001}.Release|x64.Build.0 = Release|Any CPU
 		{F1A00101-3B7D-4C2E-8A10-100000000001}.Release|x86.ActiveCfg = Release|Any CPU
 		{F1A00101-3B7D-4C2E-8A10-100000000001}.Release|x86.Build.0 = Release|Any CPU
+		{A9C01001-4E2A-4D8B-9B01-100000000001}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{A9C01001-4E2A-4D8B-9B01-100000000001}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{A9C01001-4E2A-4D8B-9B01-100000000001}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{A9C01001-4E2A-4D8B-9B01-100000000001}.Debug|x64.Build.0 = Debug|Any CPU
+		{A9C01001-4E2A-4D8B-9B01-100000000001}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{A9C01001-4E2A-4D8B-9B01-100000000001}.Debug|x86.Build.0 = Debug|Any CPU
+		{A9C01001-4E2A-4D8B-9B01-100000000001}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{A9C01001-4E2A-4D8B-9B01-100000000001}.Release|Any CPU.Build.0 = Release|Any CPU
+		{A9C01001-4E2A-4D8B-9B01-100000000001}.Release|x64.ActiveCfg = Release|Any CPU
+		{A9C01001-4E2A-4D8B-9B01-100000000001}.Release|x64.Build.0 = Release|Any CPU
+		{A9C01001-4E2A-4D8B-9B01-100000000001}.Release|x86.ActiveCfg = Release|Any CPU
+		{A9C01001-4E2A-4D8B-9B01-100000000001}.Release|x86.Build.0 = Release|Any CPU
 		{4481DFE1-6344-4014-8551-F06BA86A4044}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
 		{4481DFE1-6344-4014-8551-F06BA86A4044}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{4481DFE1-6344-4014-8551-F06BA86A4044}.Debug|x64.ActiveCfg = Debug|Any CPU

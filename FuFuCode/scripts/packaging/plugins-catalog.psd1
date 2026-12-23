@@ -60,6 +60,15 @@
             Keep = @()
         }
         @{
+            Id = 'backend.antigravity'
+            Project = 'ext/backend-antigravity/FuFuCode.Extensions.Antigravity.csproj'
+            Dll = 'FuFuCode.Extensions.Antigravity.dll'
+            StageSubdir = 'ext/backend.antigravity'
+            BundledInNativeSetup = $false
+            AlsoDistZip = $true
+            Keep = @()
+        }
+        @{
             Id = 'tool.headless-ui'
             Project = 'ext/headless-ui/FuFuCode.HeadlessUi.csproj'
             Dll = 'FuFuCode.HeadlessUi.dll'

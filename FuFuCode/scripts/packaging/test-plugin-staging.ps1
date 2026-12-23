@@ -4,7 +4,7 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $catalog = Import-PowerShellDataFile (Join-Path $PSScriptRoot 'plugins-catalog.psd1')
 $public = @($catalog.Plugins | Where-Object { !$_.LocalOnly })
 $bundled = @('agent.browser-use', 'diagram.drawio', 'diagram.plantuml', 'island.token-meter', 'sidebar.context', 'sidebar.info', 'sidebar.plan', 'sidebar.sessions', 'tool.antifufu')
-$optional = @('tool.headless-ui')
+$optional = @('backend.antigravity', 'tool.headless-ui')
 $stage = Join-Path $PSScriptRoot 'stage-plugins.ps1'
 $verify = Join-Path $PSScriptRoot 'assert-native-plugins.ps1'
 

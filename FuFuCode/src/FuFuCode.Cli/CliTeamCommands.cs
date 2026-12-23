@@ -192,8 +192,22 @@ internal static partial class CliTeamCommands
             return 0;
         }
         bool mcp = args is ["mcp"];
-        if (mcp && (options.SessionId != null || active != null || options.AutoApprove || options.PermissionMode != null))
+        bool memberMcp = args is ["mcp", "--member"];
+        if ((mcp || memberMcp) && (options.SessionId != null || active != null || options.AutoApprove || options.PermissionMode != null))
             throw new ArgumentException("Start team mcp outside a session, without permission or approval overrides.");
+        if (memberMcp)
+        {
+            var pipeName = Environment.GetEnvironmentVariable(LabmenMemberPipe.PipeEnvVar);
+            var memberToken = Environment.GetEnvironmentVariable(LabmenMemberPipe.TokenEnvVar);
+            if (string.IsNullOrWhiteSpace(pipeName) || string.IsNullOrWhiteSpace(memberToken))
+                throw new ArgumentException($"team mcp --member requires {LabmenMemberPipe.PipeEnvVar} and {LabmenMemberPipe.TokenEnvVar} set by FumoHost.");
+            var memberUtf8 = new UTF8Encoding(false);
+            using var memberReader = new StreamReader(Console.OpenStandardInput(), memberUtf8, leaveOpen: true);
+            await using var memberWriter = new StreamWriter(Console.OpenStandardOutput(), memberUtf8, leaveOpen: true);
+            await LabmenMemberMcpServer.RunAsync(memberReader, memberWriter,
+                (tool, request, token) => LabmenMemberPipe.InvokeAsync(pipeName, memberToken, tool, request, token), ct);
+            return 0;
+        }
         TeamCommand? command = null;
         var wait = false;
         if (!mcp)

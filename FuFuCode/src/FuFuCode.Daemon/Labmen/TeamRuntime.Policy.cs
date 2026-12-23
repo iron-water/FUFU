@@ -462,6 +462,16 @@ internal sealed partial class TeamRuntime
                     throw new UnauthorizedAccessException("模型只能切换下属成员的模型或推理强度。");
             }
 
+            if (IsExternalMember(target))
+            {
+                await SwitchExternalMemberModelAsync(team.Id, target.Id, rawModel, normalizedEffort, token).ConfigureAwait(false);
+                var updated = Member(Get(team.Id), target.Id);
+                var extMsg = $"已将外部成员 {updated.Name} ({updated.Id}) 切换至模型 {updated.Model ?? "默认"}" +
+                             (string.IsNullOrWhiteSpace(updated.Effort) ? "" : $"（推理强度：{updated.Effort}）") +
+                             "，原有外部会话 ID 与历史已保留。";
+                return new([View(Get(team.Id), actor)], extMsg);
+            }
+
             var (session, lease) = await _hub.AcquireAsync(target.Id, token).ConfigureAwait(false);
             using var pin = lease;
             if (session.State.Busy)

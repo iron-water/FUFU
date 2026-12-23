@@ -13,6 +13,11 @@ internal static class Program
             await BrowserExtensionFixture.RunAsync(browserUseDirectory);
             return 0;
         }
+        if (args is ["--mock-acp-server", var acpMode])
+        {
+            await ExternalAgentFoundationTests.RunMockAcpServerAsync(acpMode);
+            return 0;
+        }
         if (await WorkspaceScenarios.TryRunAsync(args)) return 0;
         var root = FindRepoRoot();
         var dotnet = Path.Combine(
@@ -34,6 +39,7 @@ internal static class Program
         if (args.Contains("--arch-only")) { await ArchitectureTests.RunAsync(root, shrink: false); return 0; }
         if (args.Contains("--relay-only")) { await BrowserRelayTests.RunAsync(); return 0; }
         if (args.Contains("--updates-only")) { await RunUpdateAndRuntimeAsync(); return 0; }
+        if (args.Contains("--external-agent-only")) { await ExternalAgentFoundationTests.RunAsync(root); return 0; }
         if (args.Contains("--daemon-only"))
         {
             var filter = args.SkipWhile(a => a != "--daemon-only").Skip(1).FirstOrDefault();
@@ -49,6 +55,7 @@ internal static class Program
             new("review-fixes", Heavy: false, ParallelSafe: true, () => { ReviewRegressionTests.Run(root); return Task.CompletedTask; }),
             new("a13", Heavy: false, ParallelSafe: true, () => A13ContractTests.RunAsync(root)),
             new("arch", Heavy: false, ParallelSafe: true, () => ArchitectureTests.RunAsync(root, shrink: false)),
+            new("external-agent", Heavy: false, ParallelSafe: true, () => ExternalAgentFoundationTests.RunAsync(root)),
             new("settings", Heavy: true, ParallelSafe: true, () => SettingsAndDiagnosticsTests.RunAsync(root)),
             new("browser-relay", Heavy: true, ParallelSafe: true, BrowserRelayTests.RunAsync),
             new("cli", Heavy: true, ParallelSafe: false, () => CliTests.RunAsync(root, dotnet)), // EnvMut

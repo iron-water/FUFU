@@ -45,6 +45,7 @@ internal sealed partial class TeamRuntime
                             _services.Launches.Forget(member.Id);
                         }
                         _store.Delete(id);
+                        RevokeTeamMemberMcp(id);
                         _pausedWaitTeams.Remove(id);
                         DisarmRoutesLocked(id);
                         foreach (var member in team.Members) DisarmWaitLocked(member.Id);
@@ -144,7 +145,11 @@ internal sealed partial class TeamRuntime
                             Inbox = team.Inbox.Where(n => PublishCheckRefs(n) is not [_, _, _, var targetId] || !subtree.Contains(targetId)).ToArray(),
                         };
                         updatedTeam = Save(updatedTeam, "retire");
-                        foreach (var retiredId in subtree) DisarmWaitLocked(retiredId);
+                        foreach (var retiredId in subtree)
+                        {
+                            DisarmWaitLocked(retiredId);
+                            RevokeMemberMcp(retiredId);
+                        }
                         afterRetire = WakeWaitersLocked(updatedTeam, wakeups, memberId);
                     }
                 }).ConfigureAwait(false);

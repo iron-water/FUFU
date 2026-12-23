@@ -41,6 +41,7 @@ internal sealed partial class TeamRuntime : IDisposable
     {
         if (!_shutdown.IsCancellationRequested) _shutdown.Cancel();
         StopWaitTimers();
+        DisposeMemberMcp();
         lock (_gate)
         {
             _changed.TrySetCanceled();
@@ -54,6 +55,8 @@ internal sealed partial class TeamRuntime : IDisposable
         BeginShutdown();
         DrainConflictWatch();
         DrainWorkspaceCollection();
+        DisposeMemberMcp();
+        DisposeExternalMembers();
         lock (_gate)
         {
             _store.Dispose();

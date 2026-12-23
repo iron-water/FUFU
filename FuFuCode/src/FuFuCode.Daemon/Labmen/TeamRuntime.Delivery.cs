@@ -117,6 +117,11 @@ internal sealed partial class TeamRuntime
             var snapshot = Get(teamId);
             var target = Member(snapshot, notice.To);
             if (CannotAct(target)) return;
+            if (IsExternalMember(target))
+            {
+                await DispatchExternalNoticeAsync(teamId, notice, token).ConfigureAwait(false);
+                return;
+            }
             var authority = notice.From switch
             {
                 "human" => InboundAuthority.Human,
@@ -300,8 +305,12 @@ internal sealed partial class TeamRuntime
         finally { _creation.Release(); }
 
         // Once cancellation is durable, a disconnect must not leave half the subtree running.
-        await Task.WhenAll(subtree.Select(memberId => _hub.FindLive(memberId)?.StopAsync() ?? Task.CompletedTask))
-            .ConfigureAwait(false);
+        await Task.WhenAll(subtree.Select(async memberId =>
+        {
+            await StopExternalMemberAsync(memberId).ConfigureAwait(false);
+            if (_hub.FindLive(memberId) is { } liveSession)
+                await liveSession.StopAsync().ConfigureAwait(false);
+        })).ConfigureAwait(false);
         foreach (var memberId in subtree)
         {
             var live = _hub.FindLive(memberId);

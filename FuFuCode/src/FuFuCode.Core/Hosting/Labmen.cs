@@ -39,7 +39,12 @@ public sealed record TeamPolicy(Backend.ApprovalLevel? Approval = null, Backend.
     public long? TokenBudget { get; init; }
 }
 public sealed record TeamTask(string Prompt, string? Name = null, string? Workspace = null, string? Template = null,
-    string? OutputSchema = null, Backend.MemberSchemaMode? SchemaMode = null, string? Model = null, string? Effort = null);
+    string? OutputSchema = null, Backend.MemberSchemaMode? SchemaMode = null, string? Model = null, string? Effort = null)
+{
+    /// <summary>可选执行后端标识（null 或 "fumo" 表示默认原生内核）。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Backend { get; init; }
+}
 public sealed record TeamMember(string Id, string Name, string Goal, string State, string? OperatorId,
     string Workspace, string? Result = null, long Tokens = 0, string? WaitingFor = null,
     Backend.AgentIdentity? Identity = null, string? ForkKey = null, string? Project = null,
@@ -76,6 +81,15 @@ public sealed record TeamMember(string Id, string Name, string Goal, string Stat
     /// <summary>成员当前使用的推理强度。</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? Effort { get; init; }
+    /// <summary>执行后端标识（null 或 "fumo" 表示原生 FUMO 内核；其他值表示外部 CLI / ACP 代理后端）。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Backend { get; init; }
+    /// <summary>外部代理会话 ID（用于跨回合与宿主重启后恢复原对话）。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExternalSessionId { get; init; }
+    /// <summary>外部代理权限粒度标记（如 "CliSandbox"），供 UI 如实展示。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ApprovalGranularity { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     public string TokenDisplay => TeamBill.FormatTokens(Tokens, UnknownTokenMessages);
 }
