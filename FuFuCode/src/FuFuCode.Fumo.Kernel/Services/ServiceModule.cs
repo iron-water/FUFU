@@ -17,9 +17,10 @@ public sealed class ServiceLifetime : IAsyncDisposable
     private readonly Stack<Func<ValueTask>> _cleanup = [];
     private readonly CancellationTokenSource _cancel = new();
     private readonly Lock _gate = new();
-    private int _calls;
+    private int _calls, _selectedCalls;
     private bool _closing;
     private readonly TaskCompletionSource _drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _selectedDrained = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal ServiceLifetime(IReadOnlyList<ServiceSlot> slots, Dictionary<Type, object[]> inputs, KernelEventBus events)
     { _slots = slots; _inputs = inputs; Events = events; }
     public KernelEventBus Events { get; }
@@ -35,19 +36,44 @@ public sealed class ServiceLifetime : IAsyncDisposable
     internal object Instance(Type contract) => _provided[contract];
     public void On<T>(Func<T, CancellationToken, ValueTask> callback) where T : notnull => OnDispose(Events.On(callback).DisposeAsync);
     public void OnDispose(Func<ValueTask> action) => _cleanup.Push(action);
-    internal IDisposable Lease()
+    internal IDisposable Lease(bool selected = false)
     {
-        lock (_gate) { if (_closing) throw new ObjectDisposedException("服务正在释放"); _calls++; }
-        return new CallLease(this);
+        lock (_gate)
+        {
+            if (_closing) throw new ObjectDisposedException("服务正在释放");
+            _calls++;
+            if (selected) _selectedCalls++;
+        }
+        return new CallLease(this, selected);
     }
     public IDisposable EnterCall() => Lease();
-    private sealed class CallLease(ServiceLifetime owner) : IDisposable
-    { public void Dispose() { lock (owner._gate) if (--owner._calls == 0 && owner._closing) owner._drained.TrySetResult(); } }
+    private sealed class CallLease(ServiceLifetime owner, bool selected) : IDisposable
+    {
+        private ServiceLifetime? _owner = owner;
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _owner, null) is not { } life) return;
+            lock (life._gate)
+            {
+                if (--life._calls == 0 && life._closing) life._drained.TrySetResult();
+                if (selected && --life._selectedCalls == 0 && life._closing) life._selectedDrained.TrySetResult();
+            }
+        }
+    }
     public async ValueTask DisposeAsync()
     {
-        lock (_gate) { _closing = true; if (_calls == 0) _drained.TrySetResult(); }
-        await _cancel.CancelAsync();
+        lock (_gate)
+        {
+            _closing = true;
+            if (_calls == 0) _drained.TrySetResult();
+            if (_selectedCalls == 0) _selectedDrained.TrySetResult();
+        }
         List<Exception> errors = [];
+        try { await _cancel.CancelAsync().ConfigureAwait(false); }
+        catch (Exception error) { errors.Add(error); }
+        // Selected providers own bounded termination/output cleanup. Never dispose those resources while
+        // their leased callback is still running; the registry has already stopped publishing the module.
+        await _selectedDrained.Task.ConfigureAwait(false);
         var drained = true;
         // 在途调用超时不阻止撤回：清理栈照常执行，超时作为错误一并上报。
         try { await _drained.Task.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); }

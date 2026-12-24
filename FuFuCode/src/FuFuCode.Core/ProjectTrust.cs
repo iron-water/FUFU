@@ -31,7 +31,7 @@ public static class ProjectTrustState
         ArgumentNullException.ThrowIfNull(metadata);
         ArgumentException.ThrowIfNullOrWhiteSpace(dataRoot);
         ArgumentException.ThrowIfNullOrWhiteSpace(projectPath);
-        var identity = new WorkspaceService(dataRoot).Lookup(projectPath)?.Identity.ProjectPath ?? projectPath;
+        var identity = new WorkspaceService(dataRoot).ReadOwningIdentity(projectPath)?.ProjectPath ?? projectPath;
         return metadata.GetOrCreateProject(identity);
     }
 

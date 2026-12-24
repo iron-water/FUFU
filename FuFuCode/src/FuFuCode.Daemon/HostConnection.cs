@@ -82,6 +82,7 @@ internal sealed partial class HostConnection(HostRuntime runtime, WebSocket sock
             {
                 foreach (var session in _subscriptions.Values) session.Unsubscribe(this);
                 _subscriptions.Clear();
+                _workspaceProviderSubscriptions.Clear();
                 await StopTeamWatchAsync().ConfigureAwait(false);
                 await StopSurfaceWatchAsync().ConfigureAwait(false);
                 if (_window is { } window)
@@ -266,6 +267,11 @@ internal sealed partial class HostConnection(HostRuntime runtime, WebSocket sock
                     lock (_externalOrigins) _externalOrigins.Add(created.Id);
                 return created;
             }
+            case HostProtocol.Ops.WorkspaceProviderRead:
+            case HostProtocol.Ops.WorkspaceProviderApply:
+                return await DispatchWorkspaceProviderAsync(request, token).ConfigureAwait(false);
+            case HostProtocol.Ops.WorkspaceProviderDiscard:
+                return DiscardWorkspaceProviderObservation(request);
             case HostProtocol.Ops.Subscribe: return await SubscribeAsync(request, token).ConfigureAwait(false);
             case HostProtocol.Ops.Unsubscribe:
                 return await UnsubscribeAsync(Args<HostSessionArgs>(request).SessionId, token).ConfigureAwait(false);
@@ -465,6 +471,7 @@ internal sealed partial class HostConnection(HostRuntime runtime, WebSocket sock
                 return TryDeliverChunks(chunks);
             }, cancellationToken).ConfigureAwait(false);
             _subscriptions[args.SessionId] = session;
+            _workspaceProviderSubscriptions[args.SessionId] = new(session);
             // The snapshot has already been sent. A lifetime error cannot be a second response.
             try
             {
@@ -483,6 +490,7 @@ internal sealed partial class HostConnection(HostRuntime runtime, WebSocket sock
         await _subscriptionGate.WaitAsync(token).ConfigureAwait(false);
         try
         {
+            _workspaceProviderSubscriptions.TryRemove(sessionId, out _);
             if (_subscriptions.TryRemove(sessionId, out var session))
             {
                 session.Unsubscribe(this);

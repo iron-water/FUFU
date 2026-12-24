@@ -28,12 +28,14 @@ public sealed record PermissionLockResolution(
     public bool IsLocked => State == PermissionLockState.Locked;
     public bool IsBounded => State == PermissionLockState.Bounded;
     public bool IsFree => State == PermissionLockState.Free;
+    internal ExtensionPermissionKey? ExtensionPermission { get; init; }
 
     public bool Allows(JsonElement value) => State switch
     {
-        PermissionLockState.Free => true,
+        PermissionLockState.Free => ExtensionPermission is not { } free || ExtensionPermissionRules.ValidValue(free, value),
         PermissionLockState.Locked => false,
-        PermissionLockState.Bounded => Bound is { } bound && PermissionLockBound.Allows(bound, value),
+        PermissionLockState.Bounded => Bound is { } bound && (ExtensionPermission is { } typed
+            ? ExtensionPermissionRules.Allows(typed, bound, value) : PermissionLockBound.Allows(bound, value)),
         _ => false
     };
 }
@@ -389,6 +391,47 @@ public static class PermissionLockBound
         return false;
     }
 
+    /// <summary>Parses operator input using the same typed rules as the persistent and session layers.</summary>
+    public static bool TryParseHumanSpecForEntry(string raw, RegistryEntry entry,
+        out PermissionLockState state, out JsonElement? bound, out string error)
+    {
+        if (entry.ExtensionPermission is not { } key)
+            return TryParseHumanSpec(raw, entry.Schema, out state, out bound, out error);
+        state = PermissionLockState.Free;
+        bound = null;
+        error = "";
+        var trimmed = raw.Trim();
+        try
+        {
+            if (trimmed.StartsWith('{'))
+            {
+                using var doc = JsonDocument.Parse(trimmed);
+                bound = ExtensionPermissionRules.ValidateBound(key, doc.RootElement);
+                state = PermissionLockState.Bounded;
+                return true;
+            }
+            if (trimmed.StartsWith("enum:", StringComparison.OrdinalIgnoreCase))
+            {
+                var items = trimmed[5..].Split([',', ';', '，', '；'], StringSplitOptions.TrimEntries);
+                if (items.Any(string.IsNullOrEmpty)) throw new ArgumentException("The enum cannot contain empty items.");
+                bound = ExtensionPermissionRules.ValidateBound(key, JsonSerializer.SerializeToElement(new { @enum = items }));
+                state = PermissionLockState.Bounded;
+                return true;
+            }
+            if (!TryParseHumanSpec(trimmed, entry.Schema, out state, out bound, out error)) return false;
+            // Structured/bool enums use an explicit JSON object; enum shorthand above is ordinal and string-only.
+            if (bound is { } b && b.TryGetProperty("enum", out _))
+                throw new ArgumentException("Use an explicit JSON bound for typed enum choices.");
+            if (bound is { } range) bound = ExtensionPermissionRules.ValidateBound(key, range);
+            return true;
+        }
+        catch (Exception ex) when (ex is JsonException or ArgumentException or OverflowException)
+        {
+            error = ex.Message;
+            return false;
+        }
+    }
+
     private static string[]? ParseEnumItems(string rawList, JsonElement? schema, out string error)
     {
         error = "";
@@ -479,6 +522,8 @@ public sealed class PermissionLockStore : IPermissionLocks
         public string Layer { get; } = layer;
         public bool AllowUnlockInFile { get; } = allowUnlockInFile;
         public FileStamp Stamp;
+        public long MetadataGeneration;
+        public string? Digest;
         public Dictionary<string, PermissionLockRecord> Records = new(StringComparer.OrdinalIgnoreCase);
         public List<LockHistoryEntry> History = [];
         public bool Corrupt;
@@ -489,11 +534,14 @@ public sealed class PermissionLockStore : IPermissionLocks
     private readonly Lock _gate = new();
     private readonly LayerCache _global;
     private readonly LayerCache? _project;
+    private readonly IReadOnlyList<IEntrySource> _entrySources;
 
     public PermissionLockStore(string dataRoot, string? projectRoot = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(dataRoot);
         var fullDataRoot = Path.GetFullPath(dataRoot);
+        ExtensionKeys = new ExtensionPermissionKeys(fullDataRoot);
+        _entrySources = [ExtensionKeys];
         _global = new LayerCache(System.IO.Path.Combine(fullDataRoot, "locks.json"), "global", allowUnlockInFile: true);
         if (!string.IsNullOrWhiteSpace(projectRoot))
         {
@@ -504,6 +552,22 @@ public sealed class PermissionLockStore : IPermissionLocks
 
     public string GlobalFilePath => _global.Path;
     public string? ProjectFilePath => _project?.Path;
+    public ExtensionPermissionKeys ExtensionKeys { get; }
+
+    public RegistryEntry RequireLockable(string key, Func<string, bool>? isKnownExtension = null) =>
+        CapabilityRegistry.RequireLockable(key, isKnownExtension, _entrySources);
+
+    internal string ReadPolicyGeneration()
+    {
+        lock (_gate)
+        {
+            RefreshLocked(_global, force: true);
+            if (_project is not null) RefreshLocked(_project, force: true);
+            if (_global.Corrupt || _project?.Corrupt == true)
+                throw new InvalidDataException("Permission lock layer is invalid; mutation denied.");
+            return $"{ExtensionKeys.Generation}:{_global.Digest}:{_project?.Digest}";
+        }
+    }
 
     /// <summary>最近一次读取的错误信息（非 null 表示锁文件损坏，此时读取一律 fail-closed 视为全部锁定）。</summary>
     public string? LoadError
@@ -526,7 +590,9 @@ public sealed class PermissionLockStore : IPermissionLocks
 
     public PermissionLockResolution Resolve(string key, PermissionLockRecord? sessionLock = null)
     {
-        var canonical = PermissionKeyRegistry.TryCanonicalize(key) ?? key.Trim().ToLowerInvariant();
+        if (!CapabilityRegistry.TryResolve(key, out var def, dynamicSources: _entrySources))
+            return new(key.Trim(), PermissionLockState.Locked, null, "registry", "unknown-lock-key");
+        var canonical = def.Key;
         PermissionLockRecord? globalRecord;
         PermissionLockRecord? projectRecord = null;
         string? corruptLayer = null;
@@ -557,7 +623,7 @@ public sealed class PermissionLockStore : IPermissionLocks
         if (corruptLayer is not null)
             return new(canonical, PermissionLockState.Locked, null, corruptLayer, "corrupt-locks-file:" + corruptReason);
 
-        return Merge(canonical, globalRecord, projectRecord, sessionLock);
+        return Merge(canonical, globalRecord, projectRecord, sessionLock, def.ExtensionPermission);
     }
 
     public IReadOnlyList<LockEntry> All(IReadOnlyDictionary<string, PermissionLockRecord>? sessionLocks = null)
@@ -602,7 +668,12 @@ public sealed class PermissionLockStore : IPermissionLocks
             projectSnap?.TryGetValue(key, out p);
             PermissionLockRecord? s = null;
             sessionLocks?.TryGetValue(key, out s);
-            var merged = Merge(key, g, p, s);
+            if (!CapabilityRegistry.TryResolve(key, out var def, dynamicSources: _entrySources))
+            {
+                result.Add(new(key, new(PermissionLockState.Locked, null, "registry", "unknown-lock-key")));
+                continue;
+            }
+            var merged = Merge(def.Key, g, p, s, def.ExtensionPermission);
             if (!merged.IsFree)
                 result.Add(new(key, new(merged.State, merged.Bound, merged.Layer ?? "global", merged.SetBy ?? "human", merged.At)));
         }
@@ -668,7 +739,10 @@ public sealed class PermissionLockStore : IPermissionLocks
         string canonicalKey,
         PermissionLockRecord? globalRecord,
         PermissionLockRecord? projectRecord,
-        PermissionLockRecord? sessionRecord)
+        PermissionLockRecord? sessionRecord) => Merge(canonicalKey, globalRecord, projectRecord, sessionRecord, null);
+
+    private static PermissionLockResolution Merge(string canonicalKey, PermissionLockRecord? globalRecord,
+        PermissionLockRecord? projectRecord, PermissionLockRecord? sessionRecord, ExtensionPermissionKey? key)
     {
         ReadOnlySpan<PermissionLockRecord?> ordered = [globalRecord, projectRecord, sessionRecord];
 
@@ -676,6 +750,8 @@ public sealed class PermissionLockStore : IPermissionLocks
         {
             if (rec is { State: PermissionLockState.Locked })
                 return new(canonicalKey, PermissionLockState.Locked, null, rec.Layer, rec.SetBy, rec.At);
+            if (rec is not null && (!Enum.IsDefined(rec.State) || (key is not null && rec.State == PermissionLockState.Free)))
+                return new(canonicalKey, PermissionLockState.Locked, null, rec.Layer, "invalid-lock-state", rec.At);
         }
 
         JsonElement? bound = null;
@@ -688,7 +764,7 @@ public sealed class PermissionLockStore : IPermissionLocks
             primaryBounded ??= rec;
             try
             {
-                bound = PermissionLockBound.Intersect(bound, incoming);
+                bound = key is null ? PermissionLockBound.Intersect(bound, incoming) : ExtensionPermissionRules.Intersect(key, bound, incoming);
             }
             catch (ArgumentException)
             {
@@ -699,21 +775,43 @@ public sealed class PermissionLockStore : IPermissionLocks
         }
 
         if (primaryBounded is not null && bound is not null)
-            return new(canonicalKey, PermissionLockState.Bounded, bound, primaryBounded.Layer, primaryBounded.SetBy, primaryBounded.At);
+            return new(canonicalKey, PermissionLockState.Bounded, bound, primaryBounded.Layer, primaryBounded.SetBy, primaryBounded.At)
+            { ExtensionPermission = key };
 
-        return new(canonicalKey, PermissionLockState.Free, null, null, null, null);
+        return new(canonicalKey, PermissionLockState.Free, null, null, null, null) { ExtensionPermission = key };
     }
 
-    private PermissionLockResult MutateLayer(LayerCache cache, string rawKey, LockSpec spec, Func<string, bool>? isKnownExtension)
+    /// <summary>Applies a host-confirmed decision only to the selected layer and only at the
+    /// generation shown to the operator. The generation check and update share the layer mutex.</summary>
+    internal PermissionLockResult ApplyExtensionLayerDecision(string key, ElevationDecisionScope scope, JsonElement? bound,
+        string expectedGeneration)
     {
-        var def = PermissionKeyRegistry.RequireLockable(rawKey, isKnownExtension);
+        var def = RequireLockable(key);
+        if (def.ExtensionPermission is null) throw new ArgumentException("Not an extension permission key.");
+        var layer = scope switch
+        {
+            ElevationDecisionScope.Global => _global,
+            ElevationDecisionScope.Project when _project is { } project => project,
+            _ => throw new ArgumentException("No persistent permission layer for this scope."),
+        };
+        return bound is { } b
+            ? MutateLayer(layer, def.Key, new(PermissionLockState.Bounded, b), null, expectedGeneration)
+            : ClearLayer(layer, def.Key, null, expectedGeneration);
+    }
+
+    private PermissionLockResult MutateLayer(LayerCache cache, string rawKey, LockSpec spec, Func<string, bool>? isKnownExtension,
+        string? expectedGeneration = null)
+    {
+        var def = RequireLockable(rawKey, isKnownExtension);
         JsonElement? normalizedBound = null;
         if (spec.State == PermissionLockState.Bounded)
         {
             if (spec.Bound is not { } rawBound)
                 throw new ArgumentException("Bounded 锁必须提供 bound 对象。");
-            normalizedBound = PermissionLockBound.Validate(rawBound);
-            if (spec.CurrentValue is { } current && !PermissionLockBound.Allows(normalizedBound.Value, current))
+            var extensionKey = def.ExtensionPermission;
+            normalizedBound = extensionKey is null ? PermissionLockBound.Validate(rawBound) : ExtensionPermissionRules.ValidateBound(extensionKey, rawBound);
+            if (spec.CurrentValue is { } current && !(extensionKey is null ? PermissionLockBound.Allows(normalizedBound.Value, current)
+                : ExtensionPermissionRules.Allows(extensionKey, normalizedBound, current)))
                 return new(false, $"范围锁边界必须包含当前值（{def.Key}）。", Resolve(def.Key));
         }
         else if (spec.State != PermissionLockState.Locked)
@@ -732,6 +830,8 @@ public sealed class PermissionLockStore : IPermissionLocks
                 RefreshLocked(cache, force: true);
                 if (cache.Corrupt)
                     throw new InvalidDataException($"锁文件已损坏，拒绝覆写：{cache.Path}（{cache.Error}）");
+                if (expectedGeneration is not null && expectedGeneration != ReadPolicyGeneration())
+                    throw new UnauthorizedAccessException("The permission policy changed since the operator's approval.");
                 cache.Records.TryGetValue(def.Key, out var previous);
                 var beforeEntry = previous is null ? null : ToFileEntry(previous);
                 var afterEntry = ToFileEntry(nextRecord);
@@ -745,9 +845,10 @@ public sealed class PermissionLockStore : IPermissionLocks
         return new(true, spec.State == PermissionLockState.Locked ? $"已锁定 {def.Key}。" : $"已为 {def.Key} 设置范围锁。", resolved);
     }
 
-    private PermissionLockResult ClearLayer(LayerCache cache, string rawKey, Func<string, bool>? isKnownExtension)
+    private PermissionLockResult ClearLayer(LayerCache cache, string rawKey, Func<string, bool>? isKnownExtension,
+        string? expectedGeneration = null)
     {
-        var def = PermissionKeyRegistry.RequireLockable(rawKey, isKnownExtension);
+        var def = RequireLockable(rawKey, isKnownExtension);
         var now = DateTimeOffset.UtcNow;
 
         WithFileMutex(cache.Path, () =>
@@ -757,6 +858,8 @@ public sealed class PermissionLockStore : IPermissionLocks
                 RefreshLocked(cache, force: true);
                 if (cache.Corrupt)
                     throw new InvalidDataException($"锁文件已损坏，拒绝覆写：{cache.Path}（{cache.Error}）");
+                if (expectedGeneration is not null && expectedGeneration != ReadPolicyGeneration())
+                    throw new UnauthorizedAccessException("The permission policy changed since the operator's approval.");
                 if (!cache.Records.Remove(def.Key, out var previous))
                     return;
                 AppendHistory(cache.History, new LockHistoryEntry(now, def.Key, ToFileEntry(previous), null, "human"));
@@ -781,10 +884,13 @@ public sealed class PermissionLockStore : IPermissionLocks
     private void RefreshLocked(LayerCache cache, bool force = false)
     {
         var stamp = ReadStamp(cache.Path);
-        if (!force && stamp == cache.Stamp && (cache.DiskReads > 0 || !stamp.Exists))
+        var metadataGeneration = ExtensionKeys.Generation;
+        if (!force && stamp == cache.Stamp && metadataGeneration == cache.MetadataGeneration && (cache.DiskReads > 0 || !stamp.Exists))
             return;
 
         cache.Stamp = stamp;
+        cache.MetadataGeneration = metadataGeneration;
+        cache.Digest = null;
         if (!stamp.Exists)
         {
             cache.Records = new(StringComparer.OrdinalIgnoreCase);
@@ -807,7 +913,13 @@ public sealed class PermissionLockStore : IPermissionLocks
             if (bytes.Length == 0)
                 throw new InvalidDataException("锁文件为空。");
 
-            var payload = JsonSerializer.Deserialize<LockFilePayload>(bytes, JsonOptions)
+            using var json = JsonDocument.Parse(bytes);
+            CheckUniqueFields(json.RootElement);
+            if (!json.RootElement.TryGetProperty("locks", out var lockMap) || lockMap.ValueKind != JsonValueKind.Object)
+                throw new InvalidDataException("Missing lock map.");
+            CheckUniqueFields(lockMap);
+            foreach (var p in lockMap.EnumerateObject()) CheckUniqueFields(p.Value);
+            var payload = json.RootElement.Deserialize<LockFilePayload>(JsonOptions)
                 ?? throw new InvalidDataException("锁文件解析结果为空。");
             if (payload.Version != CurrentVersion)
                 throw new InvalidDataException($"不支持的锁文件版本：{payload.Version}（期望 {CurrentVersion}）。");
@@ -819,10 +931,13 @@ public sealed class PermissionLockStore : IPermissionLocks
                 {
                     if (entry is null)
                         throw new InvalidDataException($"锁条目 '{rawKey}' 为空。");
-                    var def = PermissionKeyRegistry.RequireLockable(rawKey);
+                    var def = RequireLockable(rawKey);
                     if (!Enum.TryParse<PermissionLockState>(entry.State, ignoreCase: true, out var state) ||
                         !Enum.IsDefined(state))
                         throw new InvalidDataException($"锁条目 '{def.Key}' 的状态 '{entry.State}' 无效。");
+                    if (def.ExtensionPermission is not null && (rawKey != def.Key ||
+                        entry.State is not ("locked" or "bounded") || (state != PermissionLockState.Bounded && entry.Bound is not null)))
+                        throw new InvalidDataException($"Malformed persisted extension lock '{def.Key}'.");
                     if (state == PermissionLockState.Free)
                     {
                         if (!cache.AllowUnlockInFile)
@@ -834,13 +949,15 @@ public sealed class PermissionLockStore : IPermissionLocks
                     {
                         if (entry.Bound is not { } b)
                             throw new InvalidDataException($"范围锁 '{def.Key}' 缺少 bound。");
-                        bound = PermissionLockBound.Validate(b);
+                        bound = def.ExtensionPermission is { } typed ? ExtensionPermissionRules.ValidateBound(typed, b) : PermissionLockBound.Validate(b);
                     }
                     var setBy = string.IsNullOrWhiteSpace(entry.SetBy) ? "human" : entry.SetBy.Trim();
-                    parsed[def.Key] = new PermissionLockRecord(state, bound, cache.Layer, setBy, entry.At);
+                    if (!parsed.TryAdd(def.Key, new PermissionLockRecord(state, bound, cache.Layer, setBy, entry.At)))
+                        throw new InvalidDataException($"Duplicate canonical lock key '{def.Key}'.");
                 }
             }
 
+            cache.Digest = Convert.ToHexString(SHA256.HashData(bytes));
             cache.Records = parsed;
             cache.History = payload.History is null ? [] : [.. payload.History];
             cache.Corrupt = false;
@@ -853,6 +970,14 @@ public sealed class PermissionLockStore : IPermissionLocks
             cache.Corrupt = true;
             cache.Error = ex.Message;
         }
+    }
+
+    private static void CheckUniqueFields(JsonElement obj)
+    {
+        if (obj.ValueKind != JsonValueKind.Object) throw new InvalidDataException("Expected an object in the lock file.");
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var property in obj.EnumerateObject())
+            if (!seen.Add(property.Name)) throw new InvalidDataException("Duplicate fields in the lock file.");
     }
 
     private static void WriteLocked(LayerCache cache)
@@ -878,6 +1003,7 @@ public sealed class PermissionLockStore : IPermissionLocks
             }
         }
         cache.Stamp = ReadStamp(cache.Path);
+        cache.Digest = Convert.ToHexString(SHA256.HashData(bytes));
         cache.Corrupt = false;
         cache.Error = null;
     }
@@ -886,18 +1012,19 @@ public sealed class PermissionLockStore : IPermissionLocks
     {
         try
         {
+            _ = File.GetAttributes(path); // FileInfo.Exists suppresses access errors and looks like no lock file.
             var info = new FileInfo(path);
-            return info.Exists
-                ? new FileStamp(true, info.Length, info.LastWriteTimeUtc.Ticks)
-                : new FileStamp(false, 0, 0);
+            return new FileStamp(true, info.Length, info.LastWriteTimeUtc.Ticks);
         }
+        catch (FileNotFoundException) { return new FileStamp(false, 0, 0); }
+        catch (DirectoryNotFoundException) { return new FileStamp(false, 0, 0); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return new FileStamp(true, -1, -1);
         }
     }
 
-    private static void WithFileMutex(string path, Action action)
+    internal static void WithFileMutex(string path, Action action)
     {
         var normalized = OperatingSystem.IsWindows()
             ? Path.GetFullPath(path).ToLowerInvariant()
@@ -941,6 +1068,10 @@ public sealed class SessionLockTracker
     private readonly KernelEventLog _log;
     private readonly Dictionary<string, (PermissionLockRecord Record, long Sequence)> _locks = new(StringComparer.OrdinalIgnoreCase);
     private long _replayedSequence;
+    private long _lockSequence;
+    private long _invalidEvent;
+    private long _metadataGeneration = -1;
+    private ExtensionPermissionKeys? _extensionKeys;
 
     public SessionLockTracker(KernelEventLog log)
     {
@@ -948,14 +1079,33 @@ public sealed class SessionLockTracker
         Replay();
     }
 
+    internal void UseExtensionKeys(ExtensionPermissionKeys extensionKeys)
+    {
+        lock (_gate)
+        {
+            if (ReferenceEquals(_extensionKeys, extensionKeys)) return;
+            _extensionKeys = extensionKeys;
+            _metadataGeneration = -1;
+            ReplayLocked();
+        }
+    }
+
+    internal long PolicySequence
+    {
+        get { lock (_gate) { ReplayLocked(); return _lockSequence; } }
+    }
+
     public PermissionLockRecord? Get(string key) => GetWithSequence(key)?.Record;
 
     public (PermissionLockRecord Record, long Sequence)? GetWithSequence(string key)
     {
-        var canonical = PermissionKeyRegistry.TryCanonicalize(key) ?? key.Trim().ToLowerInvariant();
         lock (_gate)
         {
             ReplayLocked();
+            var ext = _extensionKeys?.TryResolve(key.Trim());
+            var canonical = ext?.Key ?? PermissionKeyRegistry.TryCanonicalize(key) ?? key.Trim().ToLowerInvariant();
+            if (ext is not null && _invalidEvent > 0)
+                return (new(PermissionLockState.Locked, null, "session", "invalid-lock-event"), _invalidEvent);
             return _locks.TryGetValue(canonical, out var rec) ? rec : null;
         }
     }
@@ -974,25 +1124,44 @@ public sealed class SessionLockTracker
         lock (_gate) ReplayLocked();
     }
 
-    public PermissionLockRecord AppendModelLock(string canonicalKey, PermissionLockState state, JsonElement? bound)
+    public PermissionLockRecord AppendModelLock(string canonicalKey, PermissionLockState state, JsonElement? bound) =>
+        AppendModelLock(canonicalKey, state, bound, null);
+
+    internal PermissionLockRecord AppendModelLock(string canonicalKey, PermissionLockState state, JsonElement? bound,
+        JsonElement? observedValue)
     {
-        if (state == PermissionLockState.Free)
+        if (state is not (PermissionLockState.Locked or PermissionLockState.Bounded))
             throw new InvalidOperationException("模型不能解除锁。");
         if (state == PermissionLockState.Bounded && bound is null)
             throw new ArgumentException("Bounded 锁必须提供 bound。");
 
-        var payload = new LockEventPayload(canonicalKey, state.ToString().ToLowerInvariant(), bound?.Clone());
-        var detail = JsonSerializer.Serialize(payload, new JsonSerializerOptions
-        {
-            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-            DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
-        });
-
         lock (_gate)
         {
             ReplayLocked();
+            if (_extensionKeys?.TryResolve(canonicalKey) is { ExtensionPermission: { } key } def)
+            {
+                canonicalKey = def.Key;
+                var prior = GetWithSequence(canonicalKey)?.Record;
+                if (prior?.State == PermissionLockState.Locked)
+                    throw new InvalidOperationException("The extension key is already locked.");
+                if (state == PermissionLockState.Bounded)
+                {
+                    if (prior?.Bound is { } previous) ExtensionPermissionRules.EnsureNotWidening(key, previous, bound!.Value);
+                    bound = ExtensionPermissionRules.Intersect(key, prior?.Bound, bound!.Value);
+                    if (bound is null || observedValue is not { } observed || !ExtensionPermissionRules.Allows(key, bound, observed))
+                        throw new ArgumentException("A model bound must keep a current, observed extension value.");
+                }
+            }
+
+            var payload = new LockEventPayload(canonicalKey, state.ToString().ToLowerInvariant(), bound?.Clone());
+            var detail = JsonSerializer.Serialize(payload, new JsonSerializerOptions
+            {
+                PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+                DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+            });
             var entry = _log.Append(new KernelEvent(EventKind, Detail: detail));
             _replayedSequence = Math.Max(_replayedSequence, entry.Sequence);
+            _lockSequence = Math.Max(_lockSequence, entry.Sequence);
             var record = new PermissionLockRecord(state, bound?.Clone(), "session", "model", entry.Timestamp);
             _locks[canonicalKey] = (record, entry.Sequence);
             return record;
@@ -1001,11 +1170,19 @@ public sealed class SessionLockTracker
 
     private void ReplayLocked()
     {
+        var metadataGeneration = _extensionKeys?.Generation ?? -1;
+        if (_metadataGeneration != metadataGeneration)
+        {
+            _metadataGeneration = metadataGeneration;
+            _replayedSequence = _lockSequence = _invalidEvent = 0;
+            _locks.Clear();
+        }
         foreach (var entry in _log.ReadFull(_replayedSequence))
         {
             _replayedSequence = entry.Sequence;
             if (!string.Equals(entry.Kind, EventKind, StringComparison.Ordinal)) continue;
-            if (string.IsNullOrWhiteSpace(entry.Detail)) continue;
+            _lockSequence = entry.Sequence;
+            if (string.IsNullOrWhiteSpace(entry.Detail)) { _invalidEvent = entry.Sequence; continue; }
             LockEventPayload? payload;
             try
             {
@@ -1016,12 +1193,19 @@ public sealed class SessionLockTracker
             }
             catch (JsonException)
             {
+                _invalidEvent = entry.Sequence;
                 continue;
             }
-            if (payload is null || string.IsNullOrWhiteSpace(payload.Key)) continue;
-            var canonical = PermissionKeyRegistry.TryCanonicalize(payload.Key) ?? payload.Key.Trim().ToLowerInvariant();
-            if (!Enum.TryParse<PermissionLockState>(payload.State, ignoreCase: true, out var state) || !Enum.IsDefined(state))
+            if (payload is null || string.IsNullOrWhiteSpace(payload.Key)) { _invalidEvent = entry.Sequence; continue; }
+            var ext = _extensionKeys?.TryResolve(payload.Key.Trim());
+            var canonical = ext?.Key ?? PermissionKeyRegistry.TryCanonicalize(payload.Key) ?? payload.Key.Trim().ToLowerInvariant();
+            if (!Enum.TryParse<PermissionLockState>(payload.State, ignoreCase: true, out var state) || !Enum.IsDefined(state) ||
+                (ext is not null && (state == PermissionLockState.Free || (state == PermissionLockState.Bounded && payload.Bound is null))))
+            {
+                if (ext is not null)
+                    _locks[canonical] = (new(PermissionLockState.Locked, null, "session", "invalid-lock-event", entry.Timestamp), entry.Sequence);
                 continue;
+            }
             if (state == PermissionLockState.Free)
                 throw new InvalidDataException($"会话事件日志包含非法的模型解锁记录（{canonical}）。");
 
@@ -1037,8 +1221,17 @@ public sealed class SessionLockTracker
             else if (state == PermissionLockState.Bounded && payload.Bound is { } b)
             {
                 JsonElement? narrowed;
-                try { narrowed = PermissionLockBound.Intersect(prior?.Bound, b); }
-                catch (ArgumentException) { continue; }
+                try
+                {
+                    narrowed = ext?.ExtensionPermission is { } typed ? ExtensionPermissionRules.Intersect(typed, prior?.Bound, b)
+                        : PermissionLockBound.Intersect(prior?.Bound, b);
+                }
+                catch (ArgumentException)
+                {
+                    if (ext is not null)
+                        _locks[canonical] = (new(PermissionLockState.Locked, null, "session", "invalid-lock-event", entry.Timestamp), entry.Sequence);
+                    continue;
+                }
                 _locks[canonical] = narrowed is null
                     ? (new PermissionLockRecord(PermissionLockState.Locked, null, "session", "empty-intersection", entry.Timestamp), entry.Sequence)
                     : (new PermissionLockRecord(PermissionLockState.Bounded, narrowed, "session", "model", entry.Timestamp), entry.Sequence);

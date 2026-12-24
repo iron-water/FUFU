@@ -31,7 +31,7 @@ public static class CliSettingsCommands
         "security.enabled, security.high-risk-command, security.injection-protection, " +
         "security.sensitive-data, security.audit, security.remote-http, security.local-http, " +
         "ui.sidebar.control, ui.sidebar.scripts, ui.sidebar.protected-tabs, ui.island.control, ui.island.chip, ui.surface.native-compile, " +
-        "<lockableKey>.locked, <lockableKey>.bound (session.approval, security.*, fumo.*, team.*, browser.*, ui.*, ext.<id>); " +
+        "<lockableKey>.locked, <lockableKey>.bound (session.approval, security.*, fumo.*, team.*, browser.*, ui.*, ext.<id>, registered extension keys); " +
         "endpointCredentialConfigured is read-only";
 
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
@@ -90,12 +90,12 @@ public static class CliSettingsCommands
                 await output.WriteLineAsync(json ? JsonSerializer.Serialize(new { key, updated = true }) : $"{key}=true");
                 return;
             }
-            if (TryParseBoundKey(key, out var boundBaseKey))
+            var locks = new PermissionLockStore(settings.DataRoot, effectiveProjectRoot);
+            if (TryParseBoundKey(key, locks, out var boundBaseKey))
             {
-                var def = CapabilityRegistry.RequireLockable(boundBaseKey);
-                if (!PermissionLockBound.TryParseHumanSpec(value, def.Schema, out var state, out var parsedBound, out var parseErr))
+                var def = locks.RequireLockable(boundBaseKey);
+                if (!PermissionLockBound.TryParseHumanSpecForEntry(value, def, out var state, out var parsedBound, out var parseErr))
                     throw new ArgumentException(parseErr);
-                var locks = new PermissionLockStore(settings.DataRoot, effectiveProjectRoot);
                 PermissionLockResult result;
                 if (state == PermissionLockState.Free)
                 {
@@ -133,10 +133,9 @@ public static class CliSettingsCommands
                 }
                 return;
             }
-            if (TryParseLockKey(key, out var lockBaseKey))
+            if (TryParseLockKey(key, locks, out var lockBaseKey))
             {
                 var locked = SecurityPolicyKeys.ParseBool(value, key);
-                var locks = new PermissionLockStore(settings.DataRoot, effectiveProjectRoot);
                 var result = effectiveProjectRoot is not null
                     ? locks.SetProjectLocked(lockBaseKey, locked)
                     : locks.SetHumanLocked(lockBaseKey, locked);
@@ -283,9 +282,9 @@ public static class CliSettingsCommands
         ICredentialResolver credentials, CancellationToken cancellationToken, string? projectRoot = null)
     {
         var settings = store.Current;
-        if (key is not null && TryParseBoundKey(key, out var boundBaseKey))
+        var locks = new PermissionLockStore(store.DataRoot, projectRoot);
+        if (key is not null && TryParseBoundKey(key, locks, out var boundBaseKey))
         {
-            var locks = new PermissionLockStore(store.DataRoot, projectRoot);
             var res = locks.Resolve(boundBaseKey);
             return new Dictionary<string, object?>
             {
@@ -295,9 +294,8 @@ public static class CliSettingsCommands
                 ["setBy"] = res.SetBy,
             };
         }
-        if (key is not null && TryParseLockKey(key, out var lockBaseKey))
+        if (key is not null && TryParseLockKey(key, locks, out var lockBaseKey))
         {
-            var locks = new PermissionLockStore(store.DataRoot, projectRoot);
             return new Dictionary<string, object?> { [lockBaseKey + ".locked"] = locks.IsLocked(lockBaseKey) };
         }
         if (key is not null && CapabilityRegistry.TryResolve(key, out var surfaceEntry) && surfaceEntry.Kind == EntryKind.SurfaceControl)
@@ -399,12 +397,12 @@ public static class CliSettingsCommands
         };
     }
 
-    private static bool TryParseLockKey(string key, out string baseKey)
+    private static bool TryParseLockKey(string key, PermissionLockStore locks, out string baseKey)
     {
         if (key.EndsWith(".locked", StringComparison.OrdinalIgnoreCase) && key.Length > ".locked".Length)
         {
             var rawBase = key[..^".locked".Length];
-            var def = PermissionKeyRegistry.RequireLockable(rawBase);
+            var def = locks.RequireLockable(rawBase);
             baseKey = def.Key;
             return true;
         }
@@ -412,12 +410,12 @@ public static class CliSettingsCommands
         return false;
     }
 
-    private static bool TryParseBoundKey(string key, out string baseKey)
+    private static bool TryParseBoundKey(string key, PermissionLockStore locks, out string baseKey)
     {
         if (key.EndsWith(".bound", StringComparison.OrdinalIgnoreCase) && key.Length > ".bound".Length)
         {
             var rawBase = key[..^".bound".Length];
-            var def = PermissionKeyRegistry.RequireLockable(rawBase);
+            var def = locks.RequireLockable(rawBase);
             baseKey = def.Key;
             return true;
         }

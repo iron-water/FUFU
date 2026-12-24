@@ -1,7 +1,7 @@
 import { render } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { App } from "../../../../src/web/src/App";
-import type { WebHost, WebPlatform } from "../../../../src/web/src/platform";
+import { App } from "../../../../src/Web/src/App";
+import type { WebHost, WebPlatform } from "../../../../src/Web/src/platform";
 import { DevToolsView, SettingsModal, TeachModal } from "./Panels";
 import { createRpcProxy } from "../shared/rpc";
 import type { BackgroundRpc } from "../background/main";

@@ -27,4 +27,4 @@ export interface RemoteHostProfile {
   lastError?: string;
 }
 
-export type * from "../../../../src/web/src/protocol";
+export type * from "../../../../src/Web/src/protocol";

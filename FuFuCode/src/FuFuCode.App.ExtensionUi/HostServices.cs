@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Controls;
 using Avalonia.Input;
 using FuFuCode.Core;
+using FuFuCode.Core.Backend;
 using FuFuCode.Core.Extensions;
 using FuFuCode.Core.Hosting;
 
@@ -77,6 +79,27 @@ public interface IWorkspaceSessionBridge
 
     event Action? ContextChanged;
     event Action? TurnSettled;
+
+    /// <summary>Capture inside this window's native workspace page factory, not at extension activation.
+    /// A process-wide resolver returns null when no owning window is scoped.</summary>
+    IWorkspaceSessionBridge? ForOwningWindow() => this;
+
+    /// <summary>Read the current live session's verified provider and observed lock settings.
+    /// Null means unbound/unavailable; discard on ContextChanged. This is not an authorization.</summary>
+    Task<HostWorkspaceProviderState?> ReadWorkspaceProviderAsync(string extensionId, CancellationToken ct = default) =>
+        Task.FromResult<HostWorkspaceProviderState?>(null);
+
+    /// <summary>Read an explicitly attested settings scope of this same owned session. No fallback
+    /// to another scope if unavailable. The optional provider WritableKeys are not permission grants.</summary>
+    Task<HostWorkspaceProviderState?> ReadWorkspaceProviderAsync(string extensionId, string? scope, CancellationToken ct) =>
+        scope is null ? ReadWorkspaceProviderAsync(extensionId, ct) : Task.FromResult<HostWorkspaceProviderState?>(null);
+
+    /// <summary>Propose settings using this window's latest returned observation, once. The host
+    /// evaluates and dispatches through its typed handler, or refuses; the caller never obtains a
+    /// standalone guard. A lost or stale response requires a read, not a retry of the proposal.</summary>
+    Task<PolicyMutationResult> ApplyWorkspaceProviderSettingsAsync(HostWorkspaceProviderState expected,
+        IReadOnlyDictionary<string, JsonElement> requested, CancellationToken ct = default) =>
+        Task.FromResult(new PolicyMutationResult(false, "No verified workspace settings host."));
 
     Task<ChangeRangeReport> QueryWorkspaceChangesAsync(CancellationToken ct = default);
     Task<ChangeRangeReport> QuerySessionWritesAsync(CancellationToken ct = default);

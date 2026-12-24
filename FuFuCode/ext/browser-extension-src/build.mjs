@@ -1,5 +1,5 @@
 import esbuild from "esbuild";
-import { buildWeb } from "../../src/web/build.mjs";
+import { buildWeb } from "../../src/Web/build.mjs";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, rmSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";

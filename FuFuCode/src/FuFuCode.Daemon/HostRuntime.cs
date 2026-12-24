@@ -77,6 +77,7 @@ internal sealed class HostRuntime : IAsyncDisposable
         _surfaces = surfaces;
         Welcome = new(HostProtocol.Version, Epoch, Environment.ProcessId, options.Layout.Root, _isElevated)
         {
+            WorkspaceProviderSettings = true,
             Overview = true,
         };
     }

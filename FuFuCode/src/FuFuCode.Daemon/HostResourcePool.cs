@@ -136,7 +136,9 @@ internal sealed class HostResourcePool : IAsyncDisposable
     public async Task ReleaseWorkspaceAsync(HostWorkspaceReleaseArgs args)
     {
         if (!_activeLeases.TryRemove(args.LeaseId, out var lease)) return;
-        var keep = args.Reusable && !_disposed && Directory.Exists(lease.View.Root);
+        // Bound views carry instance ownership and permission state, not just reusable Git files.
+        var keep = args.Reusable && !_disposed && lease.View.Record.ExecutionProviderId is null &&
+            !lease.View.Record.RequiresSessionExecution && Directory.Exists(lease.View.Root);
         if (keep)
         {
             await _workspaceGate.WaitAsync().ConfigureAwait(false);

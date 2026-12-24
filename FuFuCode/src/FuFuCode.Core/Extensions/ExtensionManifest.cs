@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Text.Json;
+using FuFuCode.Core.Backend;
 
 namespace FuFuCode.Core.Extensions;
 
@@ -29,6 +30,8 @@ public sealed record ExtensionManifest
     public string Author { get; init; } = "";
     public IReadOnlyList<string> Permissions { get; init; } = [];
     public bool EnabledByDefault { get; init; }
+    /// <summary>Declarative keys for the existing permission-lock store; handlers publish separately.</summary>
+    public IReadOnlyList<ExtensionPermissionKey> PermissionKeys { get; init; } = [];
     /// <summary>无头部件程序集（全端加载）。</summary>
     public string? Fumo { get; init; }
     /// <summary>端部件：端标识 → 程序集文件名。</summary>
@@ -95,6 +98,7 @@ public sealed record ExtensionManifest
                 Category = Optional(root, "category") ?? ExtensionCategories.Tool,
                 Author = Optional(root, "author") ?? "",
                 Permissions = Strings(root, "permissions"),
+                PermissionKeys = ExtensionPermissionKeys.ParseManifest(id, root),
                 EnabledByDefault = root.TryGetProperty("enabledByDefault", out var enabled) && enabled.ValueKind == JsonValueKind.True,
                 Fumo = fumo,
                 Faces = new ReadOnlyDictionary<string, string>(faces),

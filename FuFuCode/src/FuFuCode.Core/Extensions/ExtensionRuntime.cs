@@ -326,6 +326,8 @@ public sealed class ExtensionRuntime : IAsyncDisposable
         ExtensionLoadContext? loadContext = null;
         try
         {
+            // Validate + persist dormant lock metadata before a handler can publish any capability.
+            _locks.ExtensionKeys.Register(package.Manifest);
             IReadOnlyList<IExtension> parts;
             if (_options.Factories is { } factories && factories.TryGetValue(package.Id, out var factory))
             {
@@ -344,7 +346,7 @@ public sealed class ExtensionRuntime : IAsyncDisposable
 
             var interaction = _options.Interaction?.Invoke();
             var module = new ServiceModule(ModuleId(package.Id),
-                parts.SelectMany(p => p.Provides).Distinct().Select(type => new ServiceSlot(type)).ToArray(),
+                ComputeSlots(parts),
                 parts.SelectMany(p => p.Requires).Distinct().ToArray(),
                 parts.SelectMany(p => p.Optional).Distinct().ToArray(),
                 async (life, token) =>
@@ -368,6 +370,20 @@ public sealed class ExtensionRuntime : IAsyncDisposable
             lock (_errors) _errors[package.Id] = error is AggregateException { InnerExceptions.Count: 1 } single ? single.InnerExceptions[0].Message : error.Message;
         }
     }
+
+    private static ServiceSlot[] ComputeSlots(IReadOnlyList<IExtension> parts) => parts
+        .SelectMany(part => part.ProvidedSlots)
+        .GroupBy(slot => slot.Contract)
+        .Select(group =>
+        {
+            var slots = group.Distinct().ToArray();
+            if (slots.Length != 1) throw new ArgumentException("Conflicting service cardinalities: " + group.Key.Name);
+            var slot = slots[0];
+            if ((slot.Contract == typeof(IWorkspaceForkProvider) || slot.Contract == typeof(ISessionSandboxExecutionService) ||
+                 slot.Contract == typeof(IExtensionPermissionHandler)) && slot.Cardinality != ServiceCardinality.Collection)
+                throw new ArgumentException("A workspace provider or permission handler must use a collection slot.");
+            return slot;
+        }).ToArray();
 
     private async Task StopLockedAsync(string id)
     {

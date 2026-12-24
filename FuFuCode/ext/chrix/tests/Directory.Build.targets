@@ -1,0 +1,4 @@
+<Project>
+  <!-- Test outputs are never extension payloads. -->
+  <Import Project="../../../Directory.Build.targets" />
+</Project>

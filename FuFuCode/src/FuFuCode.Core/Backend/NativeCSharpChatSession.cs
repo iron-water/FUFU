@@ -121,6 +121,8 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
     private readonly KernelPermissions _localPermissions = new();
     private KernelPermissions Permissions => Host?.Permissions ?? _localPermissions;
     public IPermissionGovernance? Governance { get; internal set; }
+    internal Func<WorkspaceBuild, WorkspacePermissionBinding, JsonElement, IReadOnlyDictionary<string, JsonElement>, Action>? WorkspaceExecutionPolicy { get; init; }
+    internal Func<Action>? WorkspaceExecutionPolicySnapshot { get; init; }
     private IApprover? _approver;
 
     internal void SyncApprovalFromGovernance(ApprovalLevel level)
@@ -264,13 +266,19 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
 
     private async Task<UserQuestionResponse> DispatchAskUserAsync(UserQuestionRequest questionRequest, CancellationToken cancellationToken)
     {
-        var preparedElevations = questionRequest.Elevations is { Count: > 0 } rawElevations
-            ? rawElevations.Select(e => Governance is not null
-                ? Governance.PrepareElevation(e.Id, e.Key, e.Action, e.Value, e.Bound, e.Reason, e.Scope)
-                : new PreparedElevation(e.Id, e.Key, e.Key, e.Action, e.Value, e.Bound, null, "Free", null, null, null,
-                    PolicyAdvisory.AskHuman.ToString(), e.Reason, "session", ["deny"], Supported: false,
-                    UnsupportedReason: "当前会话未挂载权限治理服务。")).ToArray()
-            : null;
+        var governance = Governance;
+        PreparedElevation[]? preparedElevations = null;
+        if (questionRequest.Elevations is { Count: > 0 } rawElevations)
+        {
+            var prepared = new List<PreparedElevation>(rawElevations.Count);
+            foreach (var e in rawElevations)
+                prepared.Add(governance is not null
+                    ? await governance.PrepareElevationAsync(e.Id, e.Key, e.Action, e.Value, e.Bound, e.Reason, e.Scope, cancellationToken).ConfigureAwait(false)
+                    : new PreparedElevation(e.Id, e.Key, e.Key, e.Action, e.Value, e.Bound, null, "Free", null, null, null,
+                        PolicyAdvisory.AskHuman.ToString(), e.Reason, "session", ["deny"], Supported: false,
+                        UnsupportedReason: "当前会话未挂载权限治理服务。"));
+            preparedElevations = prepared.ToArray();
+        }
 
         var payload = JsonSerializer.SerializeToElement(new
         {
@@ -370,12 +378,12 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
                             "未收到人类对该提权项的显式决定，按拒绝处理。"));
                         continue;
                     }
-                    if (Governance is null)
+                    if (governance is null || !ReferenceEquals(Governance, governance))
                     {
-                        results.Add(new(prep.Id, prep.Key, scope, Applied: false, "当前会话未挂载权限治理服务。"));
+                        results.Add(new(prep.Id, prep.Key, scope, Applied: false, "当前会话的权限治理服务已失效。"));
                         continue;
                     }
-                    results.Add(Governance.ApplyHumanElevation(prep, scope));
+                    results.Add(await governance.ApplyHumanElevationAsync(prep, scope, cancellationToken).ConfigureAwait(false));
                 }
                 elevResults = results;
             }
@@ -419,6 +427,8 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
                 var reqBound = item.TryGetProperty("requestedBound", out var rbP) && rbP.ValueKind == JsonValueKind.String ? rbP.GetString() : null;
                 var reason = item.TryGetProperty("reason", out var reP) && reP.ValueKind == JsonValueKind.String ? reP.GetString() : null;
                 var sugScope = item.TryGetProperty("suggestedScope", out var ssP) && ssP.ValueKind == JsonValueKind.String ? ssP.GetString() : "session";
+                // Only stock permissions can be prepared from the serialized suspended request.
+                // Extension approvals require the original verified target and revision; never mint them on resume.
                 var prep = Governance.PrepareElevation(id, key, action, reqVal, reqBound, reason, sugScope);
                 var scope = decisions.TryGetValue(id, out var d) ? d : ElevationDecisionScope.Deny;
                 results.Add(Governance.ApplyHumanElevation(prep, scope));

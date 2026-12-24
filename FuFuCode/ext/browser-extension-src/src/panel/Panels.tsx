@@ -5,7 +5,7 @@ import { computeNextRunMs, formatScheduleSummary } from "../shared/schedules";
 import { redactHeaders, redactText, redactUrl } from "../shared/redaction";
 import type { BackgroundRpc } from "../background/main";
 import type { DiagnosticNetworkFailure, RecordedStep, ScheduleConfig, ShortcutWorkflow } from "../shared/protocol";
-import type { WebHost } from "../../../../src/web/src/platform";
+import type { WebHost } from "../../../../src/Web/src/platform";
 
 const rpc = createRpcProxy<BackgroundRpc>();
 

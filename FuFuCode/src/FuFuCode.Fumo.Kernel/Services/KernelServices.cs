@@ -1,5 +1,11 @@
 namespace FuFuCode.Core.Services;
 
+public sealed class ServiceSelectionException(Type contract, bool ambiguous) : InvalidOperationException(
+    (ambiguous ? "More than one active service matches: " : "No current active service matches: ") + contract.Name)
+{
+    public bool Ambiguous { get; } = ambiguous;
+}
+
 /// <summary>注册和撤回按事务串行，调用走已发布快照；作用域实例决定隔离范围。</summary>
 public sealed class KernelServices : IAsyncDisposable
 {
@@ -13,6 +19,7 @@ public sealed class KernelServices : IAsyncDisposable
         internal ModuleState State;
     }
     private readonly SemaphoreSlim _change = new(1);
+    private readonly Lock _publication = new();
     private readonly Dictionary<string, Node> _nodes = new(StringComparer.Ordinal);
     private volatile Dictionary<Type, (object Value, ServiceLifetime Lifetime)[]> _snapshot = [];
     private volatile ModuleStatus[] _status = [];
@@ -30,6 +37,61 @@ public sealed class KernelServices : IAsyncDisposable
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(life.Token, ct);
         return await invoke((T)value, linked.Token).ConfigureAwait(false);
     }
+    /// <summary>Probe only; no lifetime or permission is granted by this result.</summary>
+    public bool HasSingle<T>(Predicate<T> select) where T : class
+    {
+        try { _ = Select(_snapshot, select); return true; }
+        catch (ServiceSelectionException) { return false; }
+    }
+
+    /// <summary>Recheck the same exact-id selection at a later dispatch boundary.</summary>
+    public void RequireSelected<T>(Predicate<T> select, T expected) where T : class
+    {
+        if (!ReferenceEquals(Select(_snapshot, select).Value, expected))
+            throw new ServiceSelectionException(typeof(T), ambiguous: false);
+    }
+
+    /// <summary>Use one published snapshot. Do not fall back to the last registration or another id.
+    /// The invocation and any output/termination cleanup it awaits hold the selected lifetime lease.</summary>
+    public async ValueTask<TResult> CallSelectedAsync<T, TResult>(Predicate<T> select,
+        Func<T, CancellationToken, ValueTask<TResult>> invoke, CancellationToken ct = default) where T : class
+    {
+        ct.ThrowIfCancellationRequested();
+        var snapshot = _snapshot;
+        var (value, life) = Select(snapshot, select);
+        IDisposable lease;
+        lock (_publication)
+        {
+            if (!ReferenceEquals(snapshot, _snapshot))
+                throw new ServiceSelectionException(typeof(T), ambiguous: false);
+            lease = life.Lease(selected: true);
+        }
+        using (lease)
+        using (var linked = CancellationTokenSource.CreateLinkedTokenSource(life.Token, ct))
+        {
+            linked.Token.ThrowIfCancellationRequested();
+            return await invoke(value, linked.Token).ConfigureAwait(false);
+        }
+    }
+
+    private static (T Value, ServiceLifetime Lifetime) Select<T>(
+        Dictionary<Type, (object Value, ServiceLifetime Lifetime)[]> snapshot, Predicate<T> select) where T : class
+    {
+        ArgumentNullException.ThrowIfNull(select);
+        (T Value, ServiceLifetime Lifetime)? selected = null;
+        if (snapshot.TryGetValue(typeof(T), out var entries))
+        {
+            foreach (var entry in entries)
+            {
+                var value = (T)entry.Value;
+                if (!select(value)) continue;
+                if (selected.HasValue) throw new ServiceSelectionException(typeof(T), ambiguous: true);
+                selected = (value, entry.Lifetime);
+            }
+        }
+        return selected ?? throw new ServiceSelectionException(typeof(T), ambiguous: false);
+    }
+
     /// <summary>提供一项宿主服务；调用方持有返回的句柄，撤回它即撤回服务。</summary>
     public ValueTask<IAsyncDisposable> ProvideAsync<T>(T value, CancellationToken ct = default) where T : class => RegisterAsync(new("host:" + typeof(T).Name + ":" + Guid.NewGuid().ToString("N"),
         [new(typeof(T))], [], [], (s, _) => { s.Provide(value); return ValueTask.CompletedTask; }), ct);
@@ -107,8 +169,9 @@ public sealed class KernelServices : IAsyncDisposable
     }
     private void Publish()
     {
-        _snapshot = _nodes.Values.SelectMany(n => n.Module.Provides).Select(s => s.Contract).Distinct().ToDictionary(t => t,
-            t => Resolve(t).Select(n => (n.Life!.Instance(t), n.Life)).ToArray());
+        var next = _nodes.Values.SelectMany(n => n.Module.Provides).Select(s => s.Contract).Distinct().ToDictionary(t => t,
+            t => Resolve(t).Select(n => (n.Life!.Instance(t), n.Life!)).ToArray());
+        lock (_publication) _snapshot = next;
         _status = _nodes.Values.Select(n => new ModuleStatus(n.Module.Id, n.State, n.Error)).ToArray();
     }
     private async ValueTask Remove(string id)

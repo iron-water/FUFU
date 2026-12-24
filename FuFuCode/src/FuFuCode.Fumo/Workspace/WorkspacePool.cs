@@ -13,7 +13,8 @@ public sealed partial class WorkspacePool
     public DevDriveSupport Support { get; }
     private readonly Lazy<string?> symbolicLinkIssue;
     public string? SymbolicLinkIssue => symbolicLinkIssue.Value;
-    public string Status => Support.Supported ? "Dev Drive 已启用" : "退回 git worktree：" + Support.Reason;
+    public string Status => IsProjection ? "NTFS 投影工作区池" :
+        Support.Supported ? "Dev Drive 已启用" : "退回 git worktree：" + Support.Reason;
     public long BudgetBytes => Options.BudgetBytes ?? Math.Min(ResolveMountTotalSize(Root) / 2, 25L << 30);
 
     private static long ResolveMountTotalSize(string path)
@@ -61,9 +62,12 @@ public sealed partial class WorkspacePool
     {
         data = WorkspaceFiles.Full(data);
         ValidateOptions(options);
+        using var settingsLease = WorkspaceFiles.LockAsync(Path.Combine(data, ProjectionConfigLock), default).GetAwaiter().GetResult();
         if (options.Root is { } root)
         {
             root = WorkspaceFiles.Full(root); ValidateRoot(root, data, DevDriveSupport.Probe(root));
+            if (GetProjection(data) is { } projected && Overlaps(root, projected.Root))
+                throw new ArgumentException("The ordinary workspace pool overlaps the configured projection pool.");
             if (Directory.Exists(root) && Directory.EnumerateFileSystemEntries(root).Any() && (!File.Exists(Path.Combine(root, "store.json")) || !WorkspaceFiles.Comparer.Equals(WorkspaceFiles.Read<string>(Path.Combine(root, "store.json")), data))) throw new IOException("工作区根必须为空或已归本数据根所有。");
             options = options with { Root = root };
         }
@@ -94,8 +98,9 @@ public sealed partial class WorkspacePool
         if (WorkspaceFiles.Comparer.Equals(root, Path.GetPathRoot(root)) || new[] { data, Path.GetTempPath(), Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) }.Any(p => WorkspaceFiles.Within(root, p)) || WorkspaceFiles.Within(data, root)) throw new ArgumentException("工作区根不能是盘根、用户目录、TEMP 或与数据根重叠。");
         WorkspaceFiles.NoLinks(root);
     }
-    internal async Task<FileStream> Enter(CancellationToken ct)
+    internal async Task<IDisposable> Enter(CancellationToken ct)
     {
+        if (IsProjection) return await EnterProjectionAsync(ct).ConfigureAwait(false);
         WorkspaceFiles.NoLinks(Root); PlatformFs.EnsurePrivateDirectory(Root);
         var lease = await WorkspaceFiles.LockAsync(Path.Combine(Root, "workspace.lock"), ct);
         try

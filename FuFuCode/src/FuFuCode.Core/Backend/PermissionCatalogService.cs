@@ -14,7 +14,7 @@ namespace FuFuCode.Core.Backend;
 /// 汇聚会话审批档位、FUMO 内核参数、安全中心规则、模型授权、团队协作策略、团队回报与已挂载扩展，
 /// 统一通过 <see cref="IPermissionLocks"/>（<c>locks.json</c> + 项目层 + 会话自锁）裁决并向 <c>kernel</c> 元工具与系统提示词暴露。
 /// </summary>
-public sealed class PermissionCatalogService : IPermissionGovernance
+public sealed partial class PermissionCatalogService : IPermissionGovernance
 {
     private readonly AppSettingsStore _settings;
     private readonly SecurityPolicyStore _security;
@@ -41,7 +41,9 @@ public sealed class PermissionCatalogService : IPermissionGovernance
         SessionLockTracker? sessionLocks = null,
         Func<bool>? isPlanMode = null,
         IReadOnlyList<IEntrySource>? dynamicSources = null,
-        SessionElevationTracker? sessionElevations = null)
+        SessionElevationTracker? sessionElevations = null,
+        Func<ExtensionPermissionTarget?>? extensionTarget = null,
+        IExtensionPermissionDispatcher? extensionDispatcher = null)
     {
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _security = security ?? throw new ArgumentNullException(nameof(security));
@@ -54,7 +56,11 @@ public sealed class PermissionCatalogService : IPermissionGovernance
         _sessionLocks = sessionLocks;
         _sessionElevations = sessionElevations;
         _isPlanMode = isPlanMode;
-        _dynamicSources = dynamicSources;
+        _extensionKeys = (_locks as PermissionLockStore)?.ExtensionKeys ?? new ExtensionPermissionKeys(settings.DataRoot);
+        _extensionTarget = extensionTarget;
+        _extensionDispatcher = extensionDispatcher;
+        _sessionLocks?.UseExtensionKeys(_extensionKeys);
+        _dynamicSources = dynamicSources is null ? [_extensionKeys] : [_extensionKeys, .. dynamicSources];
     }
 
     public IPermissionLocks Locks => _locks;
@@ -76,7 +82,9 @@ public sealed class PermissionCatalogService : IPermissionGovernance
     {
         var modelLockEntry = _sessionLocks?.GetWithSequence(canonicalKey);
         var baseRes = _locks.Resolve(canonicalKey, modelLockEntry?.Record);
-        if (_sessionElevations?.GetWithSequence(canonicalKey) is not { } elevEntry)
+        // Generic session elevation events are not target/revision-bound. Never replay them for extension values.
+        if (_extensionKeys.TryResolve(canonicalKey) is not null ||
+            _sessionElevations?.GetWithSequence(canonicalKey) is not { } elevEntry)
             return baseRes;
 
         // If the model explicitly self-locked *after* the human's session elevation, honor the newer self-lock.
@@ -169,12 +177,17 @@ public sealed class PermissionCatalogService : IPermissionGovernance
             {
                 foreach (var dyn in source.List())
                 {
-                    if (dyn.Kind is EntryKind.Extension or EntryKind.Page or EntryKind.Tool or EntryKind.Skill or EntryKind.Panel or EntryKind.Action)
+                    if (dyn.ExtensionPermission is not null ||
+                        dyn.Kind is EntryKind.Extension or EntryKind.Page or EntryKind.Tool or EntryKind.Skill or EntryKind.Panel or EntryKind.Action)
                         continue;
                     entries.Add(ProjectFromDef(dyn, ResolveDynamicValue(dyn), CapabilityRegistry.UnwrapJsonDefault(dyn.Default), subordinate));
                 }
             }
         }
+
+        var target = CurrentExtensionTarget();
+        foreach (var def in _extensionKeys.List())
+            entries.Add(ProjectExtensionEntry(def, target, null, subordinate));
 
         return entries;
     }
@@ -449,6 +462,9 @@ public sealed class PermissionCatalogService : IPermissionGovernance
         if (!CapabilityRegistry.TryResolve(key, out var keyDef, IsKnownExtension, _dynamicSources))
             return new(false, $"未知或未对模型开放的权限键：'{key}'。");
 
+        if (keyDef.ExtensionPermission is not null)
+            return new(false, "Extension values require the asynchronous, target-bound permission setter.");
+
         if (human && string.Equals(keyDef.Key, SecurityPolicyKeys.ModelGrants, StringComparison.OrdinalIgnoreCase))
         {
             try { return SetSecurityKey(keyDef.Key, value, human: true); }
@@ -526,6 +542,8 @@ public sealed class PermissionCatalogService : IPermissionGovernance
             return new(false, $"未知或未对模型开放的权限键：'{key}'。");
         if (!def.Lockable)
             return new(false, $"权限 '{def.Key}' 为只读项，不支持上锁。");
+        if (def.ExtensionPermission is not null)
+            return new(false, "Extension model locking requires a verified target and an asynchronous current-value read.");
 
         var agent = CurrentAgent();
         if (IsSubordinate(agent) && !string.Equals(def.Key, PermissionKeyRegistry.SessionApproval, StringComparison.OrdinalIgnoreCase))
@@ -594,6 +612,10 @@ public sealed class PermissionCatalogService : IPermissionGovernance
                 PolicyAdvisory.AskHuman.ToString(), reason, normScope, ["deny"], Supported: false,
                 UnsupportedReason: $"未在 CapabilityRegistry 登记的权限键：'{key}'。");
         }
+        if (def.ExtensionPermission is not null)
+            return new(id, def.Key, def.Title, normAction, requestedValue, requestedBound, null, "Unknown", null, null, null,
+                def.Advisory.ToString(), reason, normScope, ["deny"], Supported: false,
+                UnsupportedReason: "An extension elevation must be prepared against a live, verified target before asking the operator.");
         if (string.Equals(def.Key, SecurityPolicyKeys.ModelGrants, StringComparison.OrdinalIgnoreCase))
         {
             return new(id, def.Key, def.Title, normAction, requestedValue, requestedBound, null, "Free", null, null, null,
@@ -662,6 +684,9 @@ public sealed class PermissionCatalogService : IPermissionGovernance
 
         if (!CapabilityRegistry.TryResolve(request.Key, out var def, IsKnownExtension, _dynamicSources) || !def.Lockable)
             return new(request.Id, request.Key, decision, Applied: false, $"无法解析可提权键：'{request.Key}'。");
+
+        if (def.ExtensionPermission is not null)
+            return new(request.Id, def.Key, decision, Applied: false, "No live, target-bound extension approval is available on the synchronous path.");
 
         var agent = CurrentAgent();
         if (IsSubordinate(agent) && decision != ElevationDecisionScope.Session)

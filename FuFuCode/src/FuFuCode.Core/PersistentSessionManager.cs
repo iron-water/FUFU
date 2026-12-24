@@ -128,7 +128,14 @@ public sealed partial class PersistentSessionManager
             {
                 var source = SourceProject(session.Project.Path);
                 var request = new WorkspaceRequest(session.Project.Path, source.Path, source.Id, GitDirectory: shadow?.Repository,
-                    Trusted: () => GetProjectTrustStatus(source.Path).Decision == ProjectTrustDecision.Trust);
+                    Trusted: () => GetProjectTrustStatus(source.Path).Decision == ProjectTrustDecision.Trust)
+                {
+                    ExecutionPolicy = chat.WorkspaceExecutionPolicy,
+                    CaptureExecutionPolicy = chat.WorkspaceExecutionPolicySnapshot,
+                };
+                var selected = WorkspaceConfiguration.Load(source.Path).Provider;
+                if (shadow is null && selected is not null && !WorkspaceService.IsBuiltinProviderName(selected))
+                    throw new SessionExecutionException("capabilityUnavailable", "The requested materializer needs a host-owned Git source checkpoint; a local snapshot fork is not a fallback.");
                 view = shadow != null ? await shadow.Workspaces.ForkAsync(request, checkpoint, ct).ConfigureAwait(false)
                     : await snapshots!.ForkAsync(request, checkpoint, ct).ConfigureAwait(false);
                 destination = _metadata.GetOrCreateProject(view.Root);
@@ -136,7 +143,7 @@ public sealed partial class PersistentSessionManager
             }
             else if (shadow!.Workspaces.Lookup(destination.Path)?.Identity.ProjectId is { } originId)
                 _metadata.BindChatView(destination.Id, destination.Path, originId);
-            if (shadow != null)
+            if (shadow != null && view is not WorkspaceView { Record.ExecutionProviderId: not null })
             {
                 var childHistory = new ShadowGitHistory(destination.Path, _layout.Root);
                 await childHistory.SeedForkAsync(shadow, checkpoint, ct).ConfigureAwait(false);

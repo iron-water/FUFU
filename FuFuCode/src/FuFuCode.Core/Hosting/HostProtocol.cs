@@ -106,6 +106,9 @@ public static class HostProtocol
         public const string RunSummary = "session.runSummary";
         public const string KernelTimeline = "session.kernelTimeline";
         public const string RestoreCheckpoint = "session.restoreCheckpoint";
+        public const string WorkspaceProviderRead = "session.workspaceProvider.read";
+        public const string WorkspaceProviderApply = "session.workspaceProvider.apply";
+        public const string WorkspaceProviderDiscard = "session.workspaceProvider.discard";
         public const string SurfaceSubscribe = "surface.subscribe";
         public const string SurfaceUnsubscribe = "surface.unsubscribe";
         public const string SurfaceInspect = "surface.inspect";
@@ -520,6 +523,8 @@ public sealed record HostHello(int Protocol, string Client);
 
 public sealed record HostWelcome(int Protocol, string HostEpoch, int Pid, string DataRoot, bool IsElevated = false)
 {
+    // Older same-version peers omit this optional capability. It says nothing about a session's permissions.
+    public bool WorkspaceProviderSettings { get; init; }
     // Older same-version peers omit this capability; CLI top falls back to legacy status/team/approvals RPCs.
     public bool Overview { get; init; }
 }

@@ -69,6 +69,9 @@ public sealed record RegistryEntry(
     AgentPolicyLocks DelegatedFields = default,
     string? Ref = null)
 {
+    /// <summary>Persisted declarative metadata for extension-owned settings; never a runtime value source.</summary>
+    public ExtensionPermissionKey? ExtensionPermission { get; init; }
+
     public bool IsValueEntry => Store is not null && !string.Equals(Store, CapabilityRegistry.StoreReadOnly, StringComparison.OrdinalIgnoreCase) &&
                                 Kind is EntryKind.Setting or EntryKind.Policy or EntryKind.Grant or EntryKind.SurfaceControl or EntryKind.Extension;
 }
@@ -169,6 +172,7 @@ public static partial class CapabilityRegistry
     public const string StoreFuiSettings = "fui/settings.json";
     public const string StoreNotifications = "notifications.json";
     public const string StoreExtensions = "extensions.json";
+    public const string StoreExtensionPermission = "extension-runtime";
     public const string StoreBrowser = "browser-settings.json";
     public const string StoreSurface = "surfaces.json";
     public const string StoreReadOnly = "readonly";

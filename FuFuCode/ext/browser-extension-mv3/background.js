@@ -1,5 +1,5 @@
 const FUFUCODE_EXT_VERSION = "2.2.0";
-const FUFUCODE_EXT_BUILD = "a3f93047533a2211";
+const FUFUCODE_EXT_BUILD = "28f9e39f6e6585ee";
 "use strict";
 (() => {
   // src/shared/constants.ts

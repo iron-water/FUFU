@@ -75,7 +75,7 @@ public sealed partial record RemoteSessionOptions(AppDataLayout Layout, string C
 /// 断线后自动重连（必要时拉起宿主）并带 epoch / seq 重订阅，接不上就给整份快照（<see cref="RemoteUpdate.Resynced"/>）。
 /// 会话只由宿主持有；客户端不打开 <see cref="PersistentSession"/>。
 /// </summary>
-public sealed class RemoteSession : IAsyncDisposable
+public sealed partial class RemoteSession : IAsyncDisposable
 {
     /// <summary>释放快照中大负载后共享的空历史占位，避免重连释放时重复解析。</summary>
     private static readonly JsonElement EmptyHistoryEntries = HostHistoryHelper.EmptyEntries;

@@ -48,9 +48,10 @@ public static class NativeSessionFactory
         }
 
         host ??= new("chat", Path.GetFullPath(workspaceRoot ?? Environment.CurrentDirectory));
-        workspaceRoot = Path.GetFullPath(host.Workspace);
+        workspaceRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(host.Workspace));
         var workspaces = new WorkspaceService(settings.DataRoot, host.ApplicationServices);
-        var identity = host.WorkspaceIdentity ?? workspaces.Lookup(workspaceRoot)?.Identity ?? new(workspaceRoot,null,null,null,workspaceRoot);
+        var executionRoute = workspaces.PinExecution(workspaceRoot, host.WorkspaceIdentity);
+        var identity = executionRoute.Identity ?? new(workspaceRoot, null, null, null, workspaceRoot);
         var projectRoot = identity.ProjectPath;
         var agent = host.Agent ?? new AgentIdentity(string.IsNullOrWhiteSpace(sessionId) ? host.Identity : sessionId);
         var permissions = agent.Permissions;
@@ -66,6 +67,7 @@ public static class NativeSessionFactory
         host = host with
         {
             WorkspaceIdentity = identity,
+            ManagedWorkspace = host.ManagedWorkspace || executionRoute.RequiresProvider,
             Agent = agent with { Permissions = permissions with { Approval = effectiveApproval, Dispatch = effectiveDispatch } },
             Allowed = effects,
             ResolveAllowed = existingResolveAllowed is not null
@@ -91,10 +93,11 @@ public static class NativeSessionFactory
         log.Bind(persistFilePath);
         // 新会话默认优先 FuFuReFS.Store，不可用时回退影子 Git；已有会话保留原检查点格式。
         // FUFUCODE_CHECKPOINT_BACKEND 或项目 .fumo/workspace.json 的 history 可显式指定 shadow-git / refs / dual。
-        var checkpoints = CheckpointBackends.Create(
-            workspaceRoot, projectRoot, settings.DataRoot,
-            current.Fumo?.Checkpoints, host.CheckpointsMode, workspaces,
-            report: detail => log.Append(new("history-compare", Detail: detail)), currentCheckpoint: log.CurrentCheckpoint);
+        var checkpoints = executionRoute.RequiresProvider
+            ? new CheckpointBackends.HistorySetup(null, null, "provider", "此工作区不能用宿主检查点后端替代其执行提供者。", null)
+            : CheckpointBackends.Create(workspaceRoot, projectRoot, settings.DataRoot,
+                current.Fumo?.Checkpoints, host.CheckpointsMode, workspaces,
+                report: detail => log.Append(new("history-compare", Detail: detail)), currentCheckpoint: log.CurrentCheckpoint);
         if (checkpoints.Backend != CheckpointBackends.ShadowGit)
             log.Append(new("history-backend", Detail: checkpoints.Backend));
         if (checkpoints.Notice is { } historyNotice)
@@ -146,6 +149,21 @@ public static class NativeSessionFactory
             projectTrusted,
             () => authority.Effective,
             sidebarPanels is null ? null : () => sidebarPanels.All);
+        var permissionDispatcher = host.ApplicationServices is { } applicationServices
+            ? new ScopedExtensionPermissionDispatcher(applicationServices, executionRoute) : null;
+        var buildPermissionDispatcher = host.ApplicationServices is { } buildServices
+            ? new ScopedExtensionPermissionDispatcher(buildServices) : null;
+        (string ProviderId, ExtensionPermissionTarget Target)? DescribeWorkspaceProvider(string? settingsScope = null)
+        {
+            if (!executionRoute.RequiresProvider) return null;
+            WorkspacePermissionBinding? owner;
+            var record = settingsScope is null ? executionRoute.VerifyOwnedTarget(out owner) :
+                executionRoute.VerifyOwnedSettingsTarget(settingsScope, out owner);
+            return owner is not null && record.ExecutionProviderId is { } id && record.ExecutionBinding is { } binding
+                ? (id, new(owner.ExtensionId, effectiveSessionId, record.Identity, owner.TargetId, owner.Scope, binding.Clone()))
+                : null;
+        }
+        ExtensionPermissionTarget? ExtensionTarget() => DescribeWorkspaceProvider()?.Target;
         var governance = new PermissionCatalogService(
             settings,
             evaluator.Store,
@@ -162,7 +180,35 @@ public static class NativeSessionFactory
             sessionLocks: sessionLocks,
             isPlanMode: () => activeEngine?.Mode == PermissionMode.Plan,
             dynamicSources: dynamicSources,
-            sessionElevations: sessionElevations);
+            sessionElevations: sessionElevations,
+            extensionTarget: ExtensionTarget,
+            extensionDispatcher: permissionDispatcher);
+        Action IssueWorkspaceMutation(WorkspaceBuild build, WorkspacePermissionBinding owner, JsonElement binding,
+            IReadOnlyDictionary<string, JsonElement> candidate)
+        {
+            var canonicalSource = Path.GetFullPath(build.Request.ProjectPath);
+            if (!PlatformFs.PathComparer.Equals(canonicalSource, projectRoot) || !PlatformFs.PathComparer.Equals(build.Pool.DataRoot, settings.DataRoot) ||
+                projectTrusted?.Invoke() != true || buildPermissionDispatcher is null || binding.ValueKind != JsonValueKind.Object ||
+                string.IsNullOrWhiteSpace(owner.ExtensionId) || string.IsNullOrWhiteSpace(owner.Scope) || string.IsNullOrWhiteSpace(owner.TargetId))
+                throw new UnauthorizedAccessException("No verified provider mutation scope for this workspace build.");
+            if (executionRoute.RequiresProvider) _ = ExtensionTarget() ?? throw new UnauthorizedAccessException("The source workspace route changed.");
+            else executionRoute.VerifyLocal();
+            var target = new ExtensionPermissionTarget(owner.ExtensionId, effectiveSessionId,
+                new(canonicalSource, build.Request.ProjectId, build.Commit, build.Request.TaskId, build.ViewRoot),
+                owner.TargetId, owner.Scope, binding);
+            ExtensionPermissionTarget? CurrentPlan()
+            {
+                build.VerifyCurrent();
+                if (executionRoute.RequiresProvider) _ = ExtensionTarget() ?? throw new UnauthorizedAccessException("The source workspace route changed.");
+                else executionRoute.VerifyLocal();
+                return target;
+            }
+            var scoped = new PermissionCatalogService(settings, evaluator.Store, host, projectRoot, extensions, projectTrusted,
+                locks: lockStore, sessionLocks: sessionLocks, isPlanMode: () => activeEngine?.Mode == PermissionMode.Plan,
+                dynamicSources: dynamicSources, sessionElevations: sessionElevations, extensionTarget: CurrentPlan,
+                extensionDispatcher: buildPermissionDispatcher);
+            return scoped.AuthorizeExtensionMutation(target, candidate);
+        }
         var surfaceTool = SurfaceCapability.For(effectiveSurfaces, () =>
         {
             var controls = effectiveSurfaceStore.LoadControls();
@@ -225,21 +271,61 @@ public static class NativeSessionFactory
                     MemberAllowedModels: memberPolicy.AllowedModels);
             },
             governance: governance);
+        Security.SecuritySettings? RequiredIsolation(PureToolCall call)
+        {
+            var policy = evaluator.Store.Current;
+            if (!policy.WriteIsolation || policy.DisableIsolationInFullMode && host.Permissions.Level == ApprovalLevel.Full) return null;
+            using var args = JsonDocument.Parse(call.ArgumentsJson);
+            if (Security.CommandPrefixGrants.IsEscalateRequested(args.RootElement))
+            {
+                var cmd = args.RootElement.TryGetProperty("command", out var cmdElem) && cmdElem.ValueKind == JsonValueKind.String
+                    ? cmdElem.GetString() ?? string.Empty
+                    : string.Empty;
+                if (prefixGrants.Permits(call, cmd)) return null;
+            }
+            return policy;
+        }
+        Action CaptureExecutionPolicy(PureToolCall? call)
+        {
+            (string Locks, long SessionLocks, string Security, string Authority, ApprovalLevel Approval) SnapshotPolicy()
+            {
+                try
+                {
+                    var security = evaluator.Store.Current;
+                    var currentAgent = CurrentIdentity();
+                    var allowed = call is null ? host.EffectiveAllowed.HasFlag(ToolEffect.Write) :
+                        host.Allows(ProductionToolDispatcher.Describe(call.Name)) && evaluator.Evaluate(call).Action != Security.SecurityAction.Deny;
+                    if (projectTrusted?.Invoke() != true || activeEngine?.Mode == PermissionMode.Plan ||
+                        !allowed || host.EffectiveDispatch?.AllowExtensions == false ||
+                        !currentAgent.Permissions.Dispatch.AllowExtensions || !security.Dispatch.AllowExtensions)
+                        throw new SessionExecutionException("lockDenied", "Current session or project policy denies provider execution.");
+                    return (lockStore.ReadPolicyGeneration(), sessionLocks.PolicySequence, evaluator.Store.Revision,
+                        JsonSerializer.Serialize(new { Agent = currentAgent, host.EffectiveAllowed, host.EffectiveDispatch }), host.Permissions.Level);
+                }
+                catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or Security.SecurityPolicyException)
+                {
+                    throw new SessionExecutionException("lockDenied", "Current provider execution policy could not be verified.");
+                }
+            }
+            var captured = SnapshotPolicy();
+            return () =>
+            {
+                if (captured != SnapshotPolicy())
+                    throw new SessionExecutionException("lockDenied", "Execution policy changed; no automatic retry is safe.");
+            };
+        }
         var builtin = new ProductionToolDispatcher(workspaceRoot) { SecurityEvaluator = evaluator, CommandServices = host.ApplicationServices,
             ProcessEnvironment = host.ProcessEnvironment,
             LogicalLeaseFactory = logicalLeaseFactory,
+            CommandExecutionRoute = executionRoute,
+            CommandExecutionSessionId = effectiveSessionId,
+            RequiresWriteIsolation = call => RequiredIsolation(call) is not null,
+            CaptureExecutionPolicy = CaptureExecutionPolicy,
+            SessionExecutionAudit = (call, entry) => log.Append(new(entry.State, Call: call,
+                Detail: JsonSerializer.Serialize(new { entry.ProviderId, entry.TargetId, entry.ExecutionId }), ExternalEffects: true)),
             WriteIsolation = call =>
             {
-                var policy = evaluator.Store.Current;
-                if (!policy.WriteIsolation || policy.DisableIsolationInFullMode && host.Permissions.Level == ApprovalLevel.Full) return null;
-                using var args = JsonDocument.Parse(call.ArgumentsJson);
-                if (Security.CommandPrefixGrants.IsEscalateRequested(args.RootElement))
-                {
-                    var cmd = args.RootElement.TryGetProperty("command", out var cmdElem) && cmdElem.ValueKind == JsonValueKind.String
-                        ? cmdElem.GetString() ?? string.Empty
-                        : string.Empty;
-                    if (prefixGrants.Permits(call, cmd)) return null;
-                }
+                if (RequiredIsolation(call) is not { } policy) return null;
                 if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Linux 3.0 暂不支持写入隔离（fumo.write-isolation 仅支持 Windows）。");
                 return new WindowsWriteSandbox(workspaceRoot, settings.DataRoot, policy.WritableRoots);
             } };
@@ -391,7 +477,10 @@ public static class NativeSessionFactory
             rulesMaxChars: parameters.RulesMaxChars
                 ?? current.Fumo?.RulesMaxChars ?? FumoSettings.DefaultRulesMaxChars)
         {
-            Governance = governance
+            Governance = governance,
+            WorkspaceExecutionPolicy = IssueWorkspaceMutation,
+            WorkspaceExecutionPolicySnapshot = () => CaptureExecutionPolicy(null),
+            WorkspaceProviderTarget = DescribeWorkspaceProvider
         };
 
         chat.RefreshSources = async token =>

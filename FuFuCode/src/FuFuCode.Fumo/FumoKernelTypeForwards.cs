@@ -171,6 +171,7 @@ using System.Runtime.CompilerServices;
 [assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Services.ServiceCardinality))]
 [assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Services.ServiceLifetime))]
 [assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Services.ServiceModule))]
+[assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Services.ServiceSelectionException))]
 [assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Services.ServiceSlot))]
 [assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Services.ServiceTransition))]
 [assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Backend.AgentEdges))]

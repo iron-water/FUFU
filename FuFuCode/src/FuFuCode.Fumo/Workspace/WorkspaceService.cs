@@ -1,16 +1,59 @@
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using FuFuCode.Core.Services;
 
 namespace FuFuCode.Core.Backend;
 
 public sealed record WorkspaceRequest(string Repository, string ProjectPath, string? ProjectId = null, string? TaskId = null,
-    string Host = "chat", string? GitDirectory = null, Func<bool>? Trusted = null, int Concurrency = 1);
+    string Host = "chat", string? GitDirectory = null, Func<bool>? Trusted = null, int Concurrency = 1)
+{
+    public string? Materializer { get; init; }
+    public bool RequireMaterializer { get; init; }
+    public Func<Action>? CaptureExecutionPolicy { get; init; }
+    public Func<WorkspaceBuild, WorkspacePermissionBinding, JsonElement, IReadOnlyDictionary<string, JsonElement>, Action>? ExecutionPolicy { get; init; }
+}
 public sealed record WorkspaceBuild(WorkspacePool Pool, WorkspaceRequest Request, string GitDirectory, string Commit, string ViewRoot,
-    WorkspaceConfiguration Configuration, WorkspaceDependencyKey[] Dependencies);
-public sealed record WorkspaceMaterialization(string GitDirectory, string? BaseKey = null);
+    WorkspaceConfiguration Configuration, WorkspaceDependencyKey[] Dependencies)
+{
+    internal Action? Check { get; init; }
+    public void VerifyCurrent() => (Check ?? throw new SessionExecutionException("bindingInvalid", "No active host workspace build."))();
+
+    public Action AuthorizeMutation(WorkspacePermissionBinding target, JsonElement binding, IReadOnlyDictionary<string, JsonElement> candidate)
+    {
+        VerifyCurrent();
+        var issue = Request.ExecutionPolicy ?? throw new UnauthorizedAccessException("No host authorization for provider mutations.");
+        var demand = issue(this, target, binding.Clone(), candidate);
+        return () => { VerifyCurrent(); demand(); };
+    }
+}
+public sealed record WorkspaceMaterialization(string GitDirectory, string? BaseKey = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WorkspaceExecutionBinding? ExecutionBinding = null);
 public interface IWorkspaceForkProvider
 {
     string Name { get; }
+    bool RequiresSessionExecution => false;
+    /// <summary>Use the explicitly registered NTFS pool for bound projections.</summary>
+    bool RequiresProjectionPool => false;
+    string? ExpectedExecutionProviderId => RequiresSessionExecution ? Name : null;
+    SessionExecutionAvailability Availability => new(true);
+    bool AllowUnboundFallback => false;
+    void VerifyExecutionWorkspace(WorkspaceRecord record)
+    {
+        var root = record.Identity.ViewRoot;
+        WorkspaceFiles.NoLinks(root);
+        if (!Directory.Exists(root)) throw new IOException("Execution view is unavailable.");
+    }
+    // Override only for a verified projected filesystem. The host still checks canonical ownership
+    // and rejects links; this permits the provider to attest its non-link filesystem tags.
+    void VerifyExecutionDirectory(WorkspaceRecord record, string canonicalHostCwd) =>
+        WorkspaceFiles.NoLinksBelow(record.Identity.ViewRoot, canonicalHostCwd);
+    WorkspacePermissionBinding? GetExecutionPermissionBinding(WorkspaceRecord record) => null;
+    /// <summary>Opt in to a settings-only scope of the same owned instance after verifying the
+    /// provider's durable workspace attachment. This does not attest a connected guest projection
+    /// or grant execution. Return null for an unsupported scope; the value handler must also
+    /// verify the daemon state and an atomic mutation precondition.</summary>
+    WorkspacePermissionBinding? VerifySettingsPermissionBinding(WorkspaceRecord record, string scope) => null;
     Task<WorkspaceMaterialization> CreateAsync(WorkspaceBuild build, CancellationToken ct);
     Task RemoveAsync(WorkspacePool pool, WorkspaceRecord record, CancellationToken ct);
 }
@@ -18,6 +61,16 @@ public sealed record WorkspaceRecord(WorkspaceIdentity Identity, string Host, st
     WorkspaceMaterialization Materialization, WorkspaceDependencyKey[] Dependencies, bool Ready)
 {
     public string? HistoryStoreKey { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExecutionProviderId { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? ExecutionBinding { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExecutionIntentProviderId { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool RequiresSessionExecution { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Retired { get; init; }
 }
 
 public interface ICheckpointForkHistory
@@ -38,21 +91,25 @@ public sealed partial class WorkspaceService
     public WorkspacePool Pool { get; }
     private readonly KernelServices? services;
     public WorkspaceService(string dataRoot, KernelServices? services = null) { Pool = WorkspacePool.For(dataRoot); this.services = services; }
-    private IWorkspaceForkProvider Driver(string name) => (services?.All<IWorkspaceForkProvider>() ?? []).Concat(Builtins.All<IWorkspaceForkProvider>()).FirstOrDefault(p => p.Name == name) ?? throw new NotSupportedException("工作区 provider 未安装：" + name);
+    public static bool IsBuiltinProviderName(string? name) => name is "git" or "refs";
+    private KernelServices DriverRegistry(string name) => IsBuiltinProviderName(name) ? Builtins : services ??
+        throw new SessionExecutionException("providerUnavailable", "Workspace materializer is not registered.");
+    private ValueTask<T> WithDriver<T>(string name, Func<IWorkspaceForkProvider, CancellationToken, ValueTask<T>> action, CancellationToken ct) =>
+        DriverRegistry(name).CallSelectedAsync(p => string.Equals(p.Name, name, StringComparison.Ordinal), action, ct);
     internal static string Metadata(string path) => path + ".json";
     public static string OwnerFile(string path) => path + ".fumo-owner.json";
     public WorkspaceRecord? Lookup(string path)
     {
         path = WorkspaceFiles.Full(path);
-        if (!WorkspaceFiles.Comparer.Equals(Path.GetDirectoryName(path), Pool.Views) || !WorkspaceFiles.ShortId(Path.GetFileName(path))) return null;
-        WorkspaceFiles.Direct(path, Pool.Views);
-        if (!File.Exists(Metadata(path))) throw new IOException("工作区缺少身份记录：" + path);
-        var r = WorkspaceFiles.Read<WorkspaceRecord>(Metadata(path));
+        if (DirectViewPool(path) is not { } pool) return null;
+        var r = ReadRouteRecord(path, pool);
+        if (!HasExecutionIntent(r)) WorkspaceFiles.Direct(path, pool.Views);
 #if FUFUREFS_DEFERRED
         if (!r.Ready && r.HistoryStoreKey != null)
             r = DeferredRefsFork.CanOpen(path) ? r with { Ready = true } : WorkspaceFiles.Read<WorkspaceRecord>(Metadata(path));
 #endif
-        if (!WorkspaceFiles.Comparer.Equals(path, r.Identity.ViewRoot) || !r.Ready) throw new IOException("视图尚未就绪或身份不匹配：" + path); return r;
+        if (r.Retired || !r.Ready) throw new IOException("视图尚未就绪或已退休：" + path);
+        return r;
     }
     public WorkspaceView Open(string path) => new(this, Lookup(path) ?? throw new IOException("不是托管视图：" + path));
     public async Task PrepareValidationAsync(WorkspaceView source, string integrationTree, Func<bool> trusted, CancellationToken ct)
@@ -93,62 +150,184 @@ public sealed partial class WorkspaceService
     }
     public async Task<WorkspaceView> ForkAsync(WorkspaceRequest request, string from, CancellationToken ct = default)
     {
-        var source = Lookup(request.Repository)?.Identity;
-        if (source is not null) request = request with { ProjectPath = source.ProjectPath, ProjectId = source.ProjectId };
+        var sourceRecord = FindOwningRecord(request.Repository);
+        if (sourceRecord is { } sr)
+        {
+            if (sr.Retired || !sr.Ready && (HasExecutionIntent(sr) || Lookup(sr.Identity.ViewRoot) is null))
+                throw new SessionExecutionException("bindingInvalid", "Source workspace is not ready.");
+            request = request with { ProjectPath = sr.Identity.ProjectPath, ProjectId = sr.Identity.ProjectId };
+            if (HasExecutionIntent(sr))
+            {
+                if (request.Materializer is { } chosen && chosen != sr.Provider || request.GitDirectory is null)
+                    throw new SessionExecutionException("bindingInvalid", "A bound source needs its materializer and host-owned Git metadata.");
+                request = request with { Materializer = sr.Provider, RequireMaterializer = true };
+            }
+        }
         var git = request.GitDirectory ?? await WorkspaceGit.Text(null, request.Repository, ["rev-parse", "--absolute-git-dir"], ct);
         git = WorkspaceFiles.Full(git);
         var commit = WorkspaceGit.Oid(await WorkspaceGit.Text(git, request.Repository, ["rev-parse", "--verify", (from == "HEAD" ? from : WorkspaceGit.Oid(from)) + "^{commit}"], ct));
         var cfg = WorkspaceConfiguration.Load(request.ProjectPath);
-        var p = Driver(cfg.Provider ?? (Pool.Support.Supported ? "refs" : "git"));
+        var selectedName = request.Materializer ?? cfg.Provider ?? (Pool.Support.Supported ? "refs" : "git");
+        if (!SessionExecutionProviderIds.IsValid(selectedName)) throw new SessionExecutionException("bindingInvalid", "Invalid materializer name.");
+        if (!IsBuiltinProviderName(selectedName) && request.Trusted?.Invoke() != true)
+            throw new UnauthorizedAccessException("External materializers require a trusted source project.");
+        bool projectionRequired = false;
+        if (!IsBuiltinProviderName(selectedName))
+        {
+            var probe = await WithDriver(selectedName, static (p, _) =>
+                ValueTask.FromResult((p.Availability, p.AllowUnboundFallback, p.RequiresProjectionPool)), ct);
+            if (!probe.Availability.Available)
+            {
+                if (!request.RequireMaterializer && probe.AllowUnboundFallback && !HasExecutionIntent(sourceRecord))
+                    selectedName = Pool.Support.Supported ? "refs" : "git";
+                else throw new SessionExecutionException("providerUnavailable", "The requested workspace materializer is unavailable.");
+            }
+            else projectionRequired = probe.RequiresProjectionPool;
+        }
+        var pool = projectionRequired ? WorkspacePool.GetProjection(Pool.DataRoot) ??
+            throw new SessionExecutionException("capabilityUnavailable", "An explicitly configured NTFS projection pool is required.") : Pool;
         var deps = await WorkspaceDependencies.Resolve(cfg, request, git, commit, ct);
-        using var lease = await Pool.Enter(ct);
-        var view = Path.Combine(Pool.Views, WorkspaceFiles.Id());
-        if (File.Exists(Metadata(view)) || Directory.Exists(view) || Directory.Exists(ShadowGitHistory.RepositoryPath(view, Pool.DataRoot)) ||
-            Directory.Exists(CheckpointBackends.StorePathFor(view, Pool.DataRoot))) throw new IOException("视图 ID 冲突。");
+        using var lease = await pool.Enter(ct);
+        var view = Path.Combine(pool.Views, WorkspaceFiles.Id());
+        if (File.Exists(Metadata(view)) || Directory.Exists(view) || Directory.Exists(ShadowGitHistory.RepositoryPath(view, pool.DataRoot)) ||
+            Directory.Exists(CheckpointBackends.StorePathFor(view, pool.DataRoot))) throw new IOException("视图 ID 冲突。");
         var identity = new WorkspaceIdentity(WorkspaceFiles.Full(request.ProjectPath), request.ProjectId, commit, request.TaskId, view);
-        var record = new WorkspaceRecord(identity, request.Host, p.Name, WorkspaceFiles.Full(request.Repository), git, new(Path.Combine(view, ".git")), deps, false);
-        WorkspaceFiles.Save(Metadata(view), record);
-        if (request.TaskId is not null) WorkspaceFiles.Save(OwnerFile(view), new WorkspaceOwner(request.TaskId, DateTimeOffset.UtcNow, Environment.ProcessId));
-        bool created = false;
-        try
+        return await WithDriver<WorkspaceView>(selectedName, async (p, token) =>
         {
-            var m = await p.CreateAsync(new(Pool, request, git, commit, view, cfg, deps), ct);
-            created = true;
-            record = record with { Materialization = m, Ready = true };
+            if (!p.Availability.Available) throw new SessionExecutionException("providerUnavailable", "Materializer changed before the build.");
+            if (p.RequiresProjectionPool != pool.IsProjection || (pool.IsProjection && !p.RequiresSessionExecution))
+                throw new SessionExecutionException("bindingInvalid", "The materializer does not match the selected workspace pool.");
+            if (p.RequiresSessionExecution && (request.ExecutionPolicy is null || request.CaptureExecutionPolicy is null))
+                throw new UnauthorizedAccessException("This workspace build needs a host-issued provider policy scope.");
+            var policy = IsBuiltinProviderName(selectedName) ? null : request.CaptureExecutionPolicy?.Invoke();
+            var expectedProvider = p.ExpectedExecutionProviderId;
+            if (p.RequiresSessionExecution && !SessionExecutionProviderIds.IsValid(expectedProvider))
+                throw new SessionExecutionException("bindingInvalid", "A session materializer must declare a valid execution intent.");
+            var record = new WorkspaceRecord(identity, request.Host, selectedName, WorkspaceFiles.Full(request.Repository), git, new(Path.Combine(view, ".git")), deps, false)
+                { RequiresSessionExecution = p.RequiresSessionExecution, ExecutionIntentProviderId = expectedProvider };
             WorkspaceFiles.Save(Metadata(view), record);
-            await WorkspaceCache.Trim(Pool, ct);
-            return new(this, record);
-        }
-        catch
-        {
-            if (!created && p.Name == "git" && !File.Exists(Path.Combine(view, ".git")) && Directory.Exists(view)) Pool.Retire(view, Pool.Views);
-            await RemoveLocked(record); throw;
-        }
+            if (request.TaskId is not null) WorkspaceFiles.Save(OwnerFile(view), new WorkspaceOwner(request.TaskId, DateTimeOffset.UtcNow, Environment.ProcessId));
+            var recorded = Snapshot(record);
+            var sourceStamp = sourceRecord is null ? null : Snapshot(sourceRecord);
+            var configurationStamp = policy is null ? null : JsonSerializer.Serialize(cfg, WorkspaceFiles.Json);
+            var building = true;
+            void Verify()
+            {
+                token.ThrowIfCancellationRequested();
+                DriverRegistry(selectedName).RequireSelected<IWorkspaceForkProvider>(candidate => candidate.Name == selectedName, p);
+                if (!building || recorded != Snapshot(ReadRouteRecord(view)) ||
+                    (sourceStamp is not null && sourceStamp != Snapshot(FindOwningRecord(request.Repository))) ||
+                    (!IsBuiltinProviderName(selectedName) && request.Trusted?.Invoke() != true) ||
+                    (configurationStamp is not null && configurationStamp != JsonSerializer.Serialize(WorkspaceConfiguration.Load(request.ProjectPath), WorkspaceFiles.Json)))
+                    throw new SessionExecutionException("bindingInvalid", "The reserved view, source or workspace configuration changed.");
+                policy?.Invoke();
+            }
+            bool created = false;
+            try
+            {
+                Verify();
+                var m = await p.CreateAsync(new(pool, request, git, commit, view, cfg, deps) { Check = Verify }, token);
+                created = true;
+                var b = m.ExecutionBinding;
+                if (b is not null && (!record.RequiresSessionExecution || b.ProviderId != record.ExecutionIntentProviderId))
+                    throw new SessionExecutionException("bindingInvalid", "The materializer returned an unapproved execution provider.");
+                record = record with { Materialization = m with { ExecutionBinding = null },
+                    ExecutionProviderId = b?.ProviderId, ExecutionBinding = b?.Binding.Clone() };
+                Verify();
+                if (HasExecutionIntent(record))
+                {
+                    var id = RequireBinding(record);
+                    if (!HasExecutionProvider(id)) throw new SessionExecutionException("providerUnavailable", "Execution provider is absent or ambiguous.");
+                    p.VerifyExecutionWorkspace(record);
+                    _ = WorkspaceDirectoryStamp.Capture(view);
+                    using (File.Open(ExecutionLeaseFile(view), FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
+                }
+                else WorkspaceFiles.Direct(view, pool.Views);
+                if (!pool.IsProjection) await WorkspaceCache.Trim(pool, token);
+                Verify();
+                if (HasExecutionIntent(record))
+                {
+                    p.VerifyExecutionWorkspace(record);
+                    if (!HasExecutionProvider(RequireBinding(record)))
+                        throw new SessionExecutionException("providerUnavailable", "Execution provider changed before the workspace was ready.");
+                }
+                record = record with { Ready = true };
+                WorkspaceFiles.Save(Metadata(view), record);
+                return new(this, record);
+            }
+            catch
+            {
+                // The provider must journal an uncertain create. Do not remove a remote instance by guesswork.
+                if (created && HasExecutionIntent(record) && record.ExecutionBinding is null) throw;
+                if (!created && record.RequiresSessionExecution) throw;
+                try { if (recorded != Snapshot(ReadRouteRecord(view))) throw new IOException("Reserved record changed; preserve it and the ownership journal."); }
+                catch (Exception error) when (IsBoundaryError(error))
+                { throw RouteError(error); }
+                if (!created && p.Name == "git" && !File.Exists(Path.Combine(view, ".git")) && Directory.Exists(view)) pool.Retire(view, pool.Views);
+                await RemoveLocked(record, pool, p); throw;
+            }
+            finally { building = false; }
+        }, ct);
     }
     internal Task<GitCandidate> Publish(WorkspaceRecord r, CancellationToken ct)
     {
         if (r.HistoryStoreKey != null) throw new NotSupportedException("分代会话没有 Git 候选补丁。请通过分代分支发布。");
+        if (HasExecutionIntent(r)) throw new NotSupportedException("A bound worktree must publish through its verified provider; local Git is not a fallback.");
         _ = Lookup(r.Identity.ViewRoot); WorkspaceFiles.NoLinks(r.Materialization.GitDirectory);
         return WorkspaceGit.Candidate(r.Materialization.GitDirectory, r.Identity.ViewRoot, r.Identity.BaseCommit!, r.Dependencies.SelectMany(d => d.Share).ToArray(), Path.Combine(Pool.Root, WorkspaceFiles.Id() + ".index"), ct, userConfig: r.Provider == "git");
     }
     internal async Task Remove(WorkspaceRecord r)
-    { using var lease = await Pool.Enter(default); if (!File.Exists(Metadata(r.Identity.ViewRoot))) return; await RemoveLocked(r); }
-    private async Task RemoveLocked(WorkspaceRecord r)
     {
-        var view = r.Identity.ViewRoot; WorkspaceFiles.Direct(view, Pool.Views);
+        var view = r.Identity.ViewRoot;
+        var pool = DirectViewPool(view) ?? throw new SessionExecutionException("bindingInvalid", "Not a managed workspace root.");
+        using var lease = await pool.Enter(default);
+        if (!File.Exists(Metadata(view))) return;
+        var current = ReadRouteRecord(view, pool);
+        if (Snapshot(current with { Retired = r.Retired, Ready = r.Ready }) != Snapshot(r))
+            throw new SessionExecutionException("bindingInvalid", "Cannot retire a changed workspace binding.");
+        await RemoveLocked(current, pool);
+    }
+    private async Task RemoveLocked(WorkspaceRecord r, WorkspacePool pool, IWorkspaceForkProvider? held = null)
+    {
+        var view = r.Identity.ViewRoot;
+        var bound = HasExecutionIntent(r);
+        if (!bound) WorkspaceFiles.Direct(view, pool.Views);
         if (Directory.Exists(view) && r.Host == "chat")
         {
             // Only explicit Chat disposal reaches this path. A session/window closing never disposes a persistent fork.
-            var dependents = Directory.GetFiles(Pool.Views, "*.json").Where(f => WorkspaceFiles.ShortId(Path.GetFileNameWithoutExtension(f)) && f != Metadata(view)).Select(WorkspaceFiles.Read<WorkspaceRecord>);
-            if (dependents.Any(child => WorkspaceFiles.Within(child.SourceGit, view) || WorkspaceFiles.Comparer.Equals(child.SourceGit, ShadowGitHistory.RepositoryPath(view, Pool.DataRoot)))) throw new IOException("其他视图仍引用此 Chat 分叉。");
+            var dependents = Directory.GetFiles(pool.Views, "*.json").Where(f => WorkspaceFiles.ShortId(Path.GetFileNameWithoutExtension(f)) && f != Metadata(view)).Select(WorkspaceFiles.Read<WorkspaceRecord>);
+            if (dependents.Any(child => WorkspaceFiles.Within(child.SourceGit, view) || WorkspaceFiles.Comparer.Equals(child.SourceGit, ShadowGitHistory.RepositoryPath(view, pool.DataRoot)))) throw new IOException("其他视图仍引用此 Chat 分叉。");
         }
 #if FUFUREFS_STORE
         if (r.HistoryStoreKey != null) await RefsCheckpointHistory.RemoveForkAsync(Pool, r);
         else
 #endif
-        if (Directory.Exists(view)) await Driver(r.Provider).RemoveAsync(Pool, r, default);
-        var shadow = ShadowGitHistory.RepositoryPath(view, Pool.DataRoot);
-        if (Directory.Exists(shadow)) Pool.RetireShadow(shadow);
+        if (bound)
+        {
+            _ = RequireBinding(r);
+            r = r with { Ready = false, Retired = true };
+            WorkspaceFiles.Save(Metadata(view), r);
+            await StopWorkspaceCallsAsync(view).ConfigureAwait(false);
+            using var exclusive = await WorkspaceFiles.LockAsync(ExecutionLeaseFile(view), default).ConfigureAwait(false);
+            if (held is not null) await held.RemoveAsync(pool, r, default).ConfigureAwait(false);
+            else await WithDriver(r.Provider, async (p, token) =>
+            {
+                await p.RemoveAsync(pool, r, token).ConfigureAwait(false);
+                return true;
+            }, default).ConfigureAwait(false);
+        }
+        else if (Directory.Exists(view))
+        {
+            if (held is not null) await held.RemoveAsync(pool, r, default).ConfigureAwait(false);
+            else await WithDriver(r.Provider, async (p, token) =>
+            {
+                await p.RemoveAsync(pool, r, token).ConfigureAwait(false);
+                return true;
+            }, default).ConfigureAwait(false);
+        }
+        if (bound) File.Delete(ExecutionLeaseFile(view));
+        var shadow = ShadowGitHistory.RepositoryPath(view, pool.DataRoot);
+        if (Directory.Exists(shadow)) pool.RetireShadow(shadow);
         // Retain versioned data for recovery. Cleanup of closed histories is a separate, explicit retention operation.
         File.Delete(OwnerFile(view)); File.Delete(Metadata(view));
     }

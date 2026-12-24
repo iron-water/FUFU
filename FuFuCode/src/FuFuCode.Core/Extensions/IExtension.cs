@@ -1,3 +1,4 @@
+using FuFuCode.Core.Backend;
 using FuFuCode.Core.Services;
 
 namespace FuFuCode.Core.Extensions;
@@ -18,6 +19,9 @@ public interface IExtension
     /// <summary>扩展向服务表发布的契约（激活时经 <see cref="IExtensionScope.Provide{T}"/> 提供）。</summary>
     IReadOnlyList<Type> Provides => [];
 
+    /// <summary>Explicit cardinality, with legacy declarations still projecting to exclusive slots.</summary>
+    IReadOnlyList<ServiceSlot> ProvidedSlots => Provides.Select(type => new ServiceSlot(type)).ToArray();
+
     Task ActivateAsync(IExtensionScope scope, CancellationToken cancellationToken);
 }
 
@@ -32,7 +36,7 @@ public interface IExtensionScope
     /// <summary>宿主服务或运行时登记表；没有时返回 null。</summary>
     T? Get<T>() where T : class;
 
-    /// <summary>发布 <see cref="IExtension.Provides"/> 声明过的服务；停用时撤回。</summary>
+    /// <summary>发布 <see cref="IExtension.ProvidedSlots"/> 声明过的服务；停用时撤回。</summary>
     void Provide<T>(T value) where T : class;
 
     /// <summary>撤回时按后进先出执行。</summary>
@@ -119,7 +123,22 @@ internal sealed class ExtensionScope(ExtensionContext context, ServiceLifetime l
 
     public T? Get<T>() where T : class => lifetime.Get<T>() ?? fallback(typeof(T)) as T;
 
-    public void Provide<T>(T value) where T : class => lifetime.Provide(value ?? throw new ArgumentNullException(nameof(value)));
+    public void Provide<T>(T value) where T : class
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        if (typeof(T) == typeof(ISandboxExecutionService) && value is ISessionSandboxExecutionService)
+            throw new ArgumentException("A session execution provider cannot replace the legacy host launcher.");
+        if (typeof(T) == typeof(ISessionSandboxExecutionService) && value is ISessionSandboxExecutionService exec &&
+            !SessionExecutionProviderIds.IsValid(exec.ProviderId))
+            throw new ArgumentException("Invalid session execution provider id.");
+        if (typeof(T) == typeof(IWorkspaceForkProvider) && value is IWorkspaceForkProvider fork &&
+            (!SessionExecutionProviderIds.IsValid(fork.Name) || WorkspaceService.IsBuiltinProviderName(fork.Name) || fork.Name == "snapshot"))
+            throw new ArgumentException("Invalid or reserved workspace materializer name.");
+        if (typeof(T) == typeof(IExtensionPermissionHandler) && value is IExtensionPermissionHandler handler &&
+            !string.Equals(handler.ExtensionId, Context.Id, StringComparison.Ordinal))
+            throw new ArgumentException("The permission handler must belong to its publishing extension.");
+        lifetime.Provide(value);
+    }
 
     public void OnDispose(Func<ValueTask> cleanup)
     {

@@ -1,4 +1,4 @@
-// Opt-in integration test. See src/web/README.md for the two Release builds.
+// Opt-in integration test. See src/Web/README.md for the two Release builds.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";

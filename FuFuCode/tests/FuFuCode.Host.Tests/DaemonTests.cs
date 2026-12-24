@@ -50,6 +50,7 @@ internal static class DaemonTests
             return Task.CompletedTask;
         }
 
+        await Case("workspace-provider: session binding and guarded settings", WorkspaceProviderBridgeTests.RunAsync);
         await Case("labmen: deterministic simulation", LabmenSimTests.RunAsync);
 
 

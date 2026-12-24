@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>$(FuFuCodeTargetFramework)</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <ChrixRoot Condition="'$(ChrixRoot)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../../../../Chrix'))</ChrixRoot>
+    <ChrixUiRoot Condition="'$(ChrixUiRoot)' == ''">$(ChrixRoot)</ChrixUiRoot>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../../src/FuFuCode.App.ExtensionUi/FuFuCode.App.ExtensionUi.csproj" Private="false" ExcludeAssets="runtime" />
+    <ProjectReference Include="../FuFuCode.Extensions.Chrix.csproj" />
+    <ProjectReference Include="$(ChrixUiRoot)/ui/Chrix.Ui/Chrix.Ui.csproj" AdditionalProperties="ChrixRoot=$(ChrixRoot)" />
+    <ProjectReference Include="$(ChrixUiRoot)/ui/Chrix.Wayland/Avalonia/Chrix.Wayland.Avalonia.csproj" AdditionalProperties="ChrixRoot=$(ChrixRoot)" />
+    <Compile Remove="tests/**" />
+    <InternalsVisibleTo Include="FuFuCode.Extensions.Chrix.App.Tests" />
+  </ItemGroup>
+  <Target Name="RequireChrixUi" BeforeTargets="PrepareForBuild" Condition="!Exists('$(ChrixUiRoot)/ui/Chrix.Ui/Chrix.Ui.csproj')">
+    <Error Text="Chrix UI not found. Set -p:ChrixUiRoot=&lt;root with ui/Chrix.Ui&gt; and -p:ChrixRoot=&lt;same-version SDK checkout&gt;." />
+  </Target>
+  <Target Name="RequireChrixWayland" BeforeTargets="PrepareForBuild" Condition="!Exists('$(ChrixUiRoot)/ui/Chrix.Wayland/Avalonia/Chrix.Wayland.Avalonia.csproj')">
+    <Error Text="Chrix Wayland host not found. Set ChrixUiRoot to a root containing ui/Chrix.Ui and ui/Chrix.Wayland, and ChrixRoot to the same-version SDK checkout." />
+  </Target>
+</Project>

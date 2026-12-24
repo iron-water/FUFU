@@ -65,7 +65,13 @@ public sealed record PolicyEntry(
     string? LockSetBy = null,
     ApplyMode Apply = ApplyMode.Live,
     JsonElement? Schema = null,
-    string? Kind = null);
+    string? Kind = null)
+{
+    /// <summary>Extension projection: observed (including JSON null), unknown, or unavailable.</summary>
+    public string? ValueStatus { get; init; }
+    public string? Feature { get; init; }
+    public IReadOnlyList<string>? ValueScopes { get; init; }
+}
 
 /// <summary>模型或宿主经统一权限治理口修改某项权限后的结果回执。</summary>
 public sealed record PolicyMutationResult(
@@ -137,6 +143,13 @@ public interface IPermissionGovernance
     PolicyMutationResult LockByModel(string key, JsonElement? bound = null) =>
         new(false, "当前会话未启用模型自锁通道。");
 
+    ValueTask<IReadOnlyList<PolicyEntry>> ListEntriesAsync(CancellationToken ct = default) => ValueTask.FromResult(ListEntries());
+    ValueTask<PolicyEntry?> FindEntryAsync(string key, CancellationToken ct = default) => ValueTask.FromResult(FindEntry(key));
+    ValueTask<PolicyMutationResult> SetValueAsync(string key, JsonElement value, CancellationToken ct = default) =>
+        ValueTask.FromResult(SetValue(key, value));
+    ValueTask<PolicyMutationResult> LockByModelAsync(string key, JsonElement? bound = null, CancellationToken ct = default) =>
+        ValueTask.FromResult(LockByModel(key, bound));
+
     /// <summary>供预设系统提示词（闸门 2）生成紧凑的一手权限与自省引导摘要。</summary>
     string? BuildPromptSummary() => null;
 
@@ -156,4 +169,11 @@ public interface IPermissionGovernance
     /// <summary>仅由受信宿主在收到人类明确 UI 答复后调用，按选定范围直接执行提权/解锁/放宽。</summary>
     ElevationApplyResult ApplyHumanElevation(PreparedElevation request, ElevationDecisionScope decision) =>
         new(request.Id, request.Key, decision, Applied: false, "当前会话未启用结构化提权服务。");
+
+    ValueTask<PreparedElevation> PrepareElevationAsync(string id, string key, string action, string? requestedValue,
+        string? requestedBound, string? reason, string? suggestedScope, CancellationToken ct = default) =>
+        ValueTask.FromResult(PrepareElevation(id, key, action, requestedValue, requestedBound, reason, suggestedScope));
+
+    ValueTask<ElevationApplyResult> ApplyHumanElevationAsync(PreparedElevation request, ElevationDecisionScope decision,
+        CancellationToken ct = default) => ValueTask.FromResult(ApplyHumanElevation(request, decision));
 }

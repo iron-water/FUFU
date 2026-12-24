@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Controls;
@@ -15,6 +16,7 @@ using FuFuCode.App.Infrastructure;
 using FuFuCode.App.Integration;
 using FuFuCode.App.ViewModels;
 using FuFuCode.Core;
+using FuFuCode.Core.Backend;
 using FuFuCode.Core.Extensions;
 using FuFuCode.Core.Hosting;
 
@@ -57,6 +59,7 @@ internal sealed class AppWindowExtensionBridges : IDisposable
         _sessionHost.RaiseChanged();
         _attachments.Add(host.AttachSidebarStateProvider(_sidebarState));
         _attachments.Add(host.AttachWorkspaceDockService(Bindings.Dock));
+        _sessionBridge.SetProviderAttachment(true);
         _attachments.Add(host.AttachWorkspaceSessionBridge(_sessionBridge));
         _attachments.Add(host.AttachAppActionHostService(new WindowAppActionHostService(_shell, Bindings)));
         _attachments.Add(host.AttachSideChatHostService(Bindings.SideChat));
@@ -115,6 +118,7 @@ internal sealed class AppWindowExtensionBridges : IDisposable
 
     public void Detach()
     {
+        _sessionBridge.SetProviderAttachment(false);
         for (var i = _attachments.Count - 1; i >= 0; i--)
         {
             try { _attachments[i].Dispose(); }
@@ -186,7 +190,33 @@ internal sealed class AppWindowExtensionBridges : IDisposable
         public event Action? ContextChanged;
         public event Action? TurnSettled;
 
-        public void RaiseContextChanged() => ContextChanged?.Invoke();
+        private sealed class ProviderView(RemoteSession session)
+        {
+            public RemoteSession Session { get; } = session;
+            public HostWorkspaceProviderState? Observation { get; set; }
+        }
+
+        private int _providerAttached;
+        private ProviderView? _providerView;
+
+        internal void SetProviderAttachment(bool attached)
+        {
+            Volatile.Write(ref _providerAttached, attached ? 1 : 0);
+            DropProviderView();
+        }
+
+        public void RaiseContextChanged()
+        {
+            DropProviderView();
+            ContextChanged?.Invoke();
+        }
+
+        private void DropProviderView()
+        {
+            var previous = Interlocked.Exchange(ref _providerView, null);
+            if (previous is not null)
+                _ = previous.Session.DiscardWorkspaceProviderObservationAsync();
+        }
         public void RaiseTurnSettled() => TurnSettled?.Invoke();
 
         public string? ProjectPath => shell.Host?.ProjectPath ?? shell.Options.ProjectPath ?? Environment.CurrentDirectory;
@@ -197,6 +227,57 @@ internal sealed class AppWindowExtensionBridges : IDisposable
         public bool IsMock => shell.Host is null && shell.Options.Mode == AppSessionMode.Mock;
         public bool IsChatPage => shell.ViewModel?.IsChatPage == true;
         public bool IsSettingsPage => shell.ViewModel?.IsSettingsPage == true;
+
+        private RemoteSession? CurrentProviderSession() => Volatile.Read(ref _providerAttached) != 0 &&
+            !shell.IsClosed && shell.Host is { HasLiveSession: true } host ? host.Current.Remote : null;
+
+        private bool StillCurrent(ProviderView view) =>
+            ReferenceEquals(view, Volatile.Read(ref _providerView)) && ReferenceEquals(view.Session, CurrentProviderSession());
+
+        public Task<HostWorkspaceProviderState?> ReadWorkspaceProviderAsync(string extensionId, CancellationToken ct = default) =>
+            ReadWorkspaceProviderAsync(extensionId, scope: null, ct);
+
+        public async Task<HostWorkspaceProviderState?> ReadWorkspaceProviderAsync(string extensionId, string? scope, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            var (view, pending) = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                ct.ThrowIfCancellationRequested();
+                if (CurrentProviderSession() is not { } current)
+                    return ((ProviderView?)null, (Task<HostWorkspaceProviderState?>?)null);
+                var next = new ProviderView(current);
+                var previous = Interlocked.Exchange(ref _providerView, next);
+                if (previous is not null && !ReferenceEquals(previous.Session, current))
+                    _ = previous.Session.DiscardWorkspaceProviderObservationAsync();
+                return (next, current.ReadWorkspaceProviderAsync(extensionId, scope, ct));
+            });
+            if (view is null || pending is null) return null;
+            var state = await pending.ConfigureAwait(false);
+            return await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (!StillCurrent(view)) return null;
+                return view.Observation = state;
+            });
+        }
+
+        public async Task<PolicyMutationResult> ApplyWorkspaceProviderSettingsAsync(HostWorkspaceProviderState expected,
+            IReadOnlyDictionary<string, JsonElement> requested, CancellationToken ct = default)
+        {
+            ct.ThrowIfCancellationRequested();
+            var (view, pending) = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                ct.ThrowIfCancellationRequested();
+                var observed = Volatile.Read(ref _providerView);
+                if (observed is null || !StillCurrent(observed) || expected is null || !ReferenceEquals(observed.Observation, expected))
+                    return ((ProviderView?)null, (Task<PolicyMutationResult>?)null);
+                observed.Observation = null;
+                return (observed, observed.Session.ApplyWorkspaceProviderSettingsAsync(expected, requested, ct));
+            });
+            if (view is null || pending is null) return new(false, "The window no longer owns the observed workspace session.");
+            var result = await pending.ConfigureAwait(false);
+            return await Dispatcher.UIThread.InvokeAsync(() => StillCurrent(view)) ? result :
+                new(false, "The workspace changed while waiting. Refresh actual state; do not retry automatically.");
+        }
 
         public Task<ChangeRangeReport> QueryWorkspaceChangesAsync(CancellationToken ct = default)
         {

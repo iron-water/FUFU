@@ -59,7 +59,11 @@ public static class PermissionKeyRegistry
         TryResolve(rawKey, out def, isKnownExtension, null);
 
     public static string? TryCanonicalize(string? rawKey, Func<string, bool>? isKnownExtension = null) =>
-        TryResolve(rawKey, out var def, isKnownExtension) ? def.Key : null;
+        TryCanonicalize(rawKey, isKnownExtension, null);
+
+    public static string? TryCanonicalize(string? rawKey, Func<string, bool>? isKnownExtension,
+        IReadOnlyList<IEntrySource>? dynamicSources) =>
+        TryResolve(rawKey, out var def, isKnownExtension, dynamicSources) ? def.Key : null;
 
     public static LockKeyDef RequireLockable(string rawKey, Func<string, bool>? isKnownExtension = null,
         IReadOnlyList<IEntrySource>? dynamicSources = null) =>

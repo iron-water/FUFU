@@ -1,12 +1,14 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Controls;
 using Avalonia.Input;
 using FuFuCode.App.Features.Extensions;
 using FuFuCode.Core;
+using FuFuCode.Core.Backend;
 using FuFuCode.Core.Extensions;
 using FuFuCode.Core.Hosting;
 
@@ -199,6 +201,24 @@ public sealed partial class AppExtensionHost
         public bool IsMock => Active()?.IsMock ?? true;
         public bool IsChatPage => Active()?.IsChatPage ?? false;
         public bool IsSettingsPage => Active()?.IsSettingsPage ?? false;
+
+        public IWorkspaceSessionBridge? ForOwningWindow()
+        {
+            // Unlike legacy presentation-only helpers, this surface never selects the last window.
+            lock (_gate)
+                return WindowBindings.Current?.Session is { } owner && _stack.Contains(owner) ? owner : null;
+        }
+
+        public Task<HostWorkspaceProviderState?> ReadWorkspaceProviderAsync(string extensionId, CancellationToken ct = default) =>
+            ForOwningWindow()?.ReadWorkspaceProviderAsync(extensionId, ct) ?? Task.FromResult<HostWorkspaceProviderState?>(null);
+
+        public Task<HostWorkspaceProviderState?> ReadWorkspaceProviderAsync(string extensionId, string? scope, CancellationToken ct) =>
+            ForOwningWindow()?.ReadWorkspaceProviderAsync(extensionId, scope, ct) ?? Task.FromResult<HostWorkspaceProviderState?>(null);
+
+        public Task<PolicyMutationResult> ApplyWorkspaceProviderSettingsAsync(HostWorkspaceProviderState expected,
+            IReadOnlyDictionary<string, JsonElement> requested, CancellationToken ct = default) =>
+            ForOwningWindow()?.ApplyWorkspaceProviderSettingsAsync(expected, requested, ct) ??
+            Task.FromResult(new PolicyMutationResult(false, "The owning workspace window is unavailable."));
 
         public Task<ChangeRangeReport> QueryWorkspaceChangesAsync(CancellationToken ct = default) =>
             Active()?.QueryWorkspaceChangesAsync(ct) ?? Task.FromResult(new ChangeRangeReport("workspace", "", false, [], "context-unavailable"));

@@ -208,7 +208,9 @@ public static class KernelCapability
                     case "permissions":
                     case "search":
                     {
-                        var entries = governance?.ListEntries() ?? BuildFallbackEntries(permissions, authority, models?.Invoke(), TryHost(engine));
+                        var entries = governance is null
+                            ? BuildFallbackEntries(permissions, authority, models?.Invoke(), TryHost(engine))
+                            : await governance.ListEntriesAsync(ct).ConfigureAwait(false);
                         var keyFilter = args.TryGetProperty("key", out var kElem) && kElem.ValueKind == JsonValueKind.String
                             ? kElem.GetString()?.Trim() : null;
                         var catFilter = args.TryGetProperty("category", out var cElem) && cElem.ValueKind == JsonValueKind.String
@@ -236,7 +238,7 @@ public static class KernelCapability
                             return new PureToolResult(call.Id, false, "get 需要非空字符串参数 'key'。");
                         var rawKey = keyElem.GetString()!.Trim();
                         var found = governance is not null
-                            ? governance.FindEntry(rawKey)
+                            ? await governance.FindEntryAsync(rawKey, ct).ConfigureAwait(false)
                             : BuildFallbackEntries(permissions, authority, models?.Invoke(), TryHost(engine))
                                 .FirstOrDefault(e => string.Equals(e.Key, rawKey, StringComparison.OrdinalIgnoreCase));
                         if (found is null || !found.ModelExposed)
@@ -261,7 +263,7 @@ public static class KernelCapability
                             ApprovalRestriction(TryHost(engine)) is { } lockReason)
                             return new PureToolResult(call.Id, false, lockReason);
                         var result = governance is not null
-                            ? governance.SetValue(targetKey, valElem, human: false)
+                            ? await governance.SetValueAsync(targetKey, valElem, ct).ConfigureAwait(false)
                             : SetFallbackPermission(targetKey, valElem, permissions);
                         var responseJson = JsonSerializer.Serialize(new
                         {
@@ -285,7 +287,7 @@ public static class KernelCapability
                         }
                         var targetKey = keyElem.GetString()!.Trim();
                         var result = governance is not null
-                            ? governance.LockByModel(targetKey, boundElem)
+                            ? await governance.LockByModelAsync(targetKey, boundElem, ct).ConfigureAwait(false)
                             : LockFallbackPermission(targetKey, boundElem, permissions);
                         var responseJson = JsonSerializer.Serialize(new
                         {
@@ -336,6 +338,9 @@ public static class KernelCapability
         kind = e.Kind,
         label = e.Label,
         value = e.Value,
+        valueStatus = e.ValueStatus,
+        feature = e.Feature,
+        valueScopes = e.ValueScopes,
         prefill = e.Prefill,
         locked = e.Locked,
         bound = e.Bound,

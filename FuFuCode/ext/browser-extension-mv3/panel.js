@@ -370,7 +370,7 @@ function D2(n2, t3) {
   return typeof t3 == "function" ? t3(n2) : t3;
 }
 
-// ../../src/web/src/markdown.ts
+// ../../src/Web/src/markdown.ts
 var SYMBOLS = {
   alpha: "\u03B1",
   beta: "\u03B2",
@@ -561,7 +561,7 @@ function renderSafeMarkdown(markdown) {
   return sanitizeHtml(assembled);
 }
 
-// ../../src/web/src/session-drafts.ts
+// ../../src/Web/src/session-drafts.ts
 var emptyDraft = {
   text: "",
   attachments: [],
@@ -608,7 +608,7 @@ var emptyDraft = {
   setMultiTabIds = this.field("multiTabIds");
 };
 
-// ../../src/web/src/session-protocol.ts
+// ../../src/Web/src/session-protocol.ts
 var fields = (value) => value && typeof value == "object" && !Array.isArray(value) ? value : {}, text = (value) => typeof value == "string" ? value : void 0, strings = (value) => Array.isArray(value) ? value.filter((item) => typeof item == "string") : void 0, jsonText = (value) => value == null ? void 0 : text(value) ?? JSON.stringify(value);
 function checkResult(value) {
   let r3 = fields(value);
@@ -720,7 +720,7 @@ function initialSessionId(tree, saved) {
   return [saved, tree.activeSessionId].find((id) => id && sessions.some((s3) => s3.id === id)) ?? sessions.find((s3) => s3.isActiveHostSession)?.id ?? tree.projects.find((p3) => p3.path === tree.activeProjectPath)?.sessions[0]?.id ?? sessions[0]?.id;
 }
 
-// ../../src/web/src/session-events.ts
+// ../../src/Web/src/session-events.ts
 var aliases = {
   text_delta: "textDelta",
   thinking_delta: "thinkingDelta",
@@ -816,7 +816,7 @@ function applyFrame(hostId, snapshot, message) {
   return result;
 }
 
-// ../../src/web/src/session-client.ts
+// ../../src/Web/src/session-client.ts
 var emptyPanel = {
   hostId: null,
   tree: null,
@@ -992,7 +992,7 @@ function u3(e3, t3, n2, o3, i3, u4) {
   return l.vnode && l.vnode(l3), l3;
 }
 
-// ../../src/web/src/Composer.tsx
+// ../../src/Web/src/Composer.tsx
 function Composer(p3) {
   let [showTabs, setShowTabs] = d2(!1), [showSlash, setShowSlash] = d2(!1), activeTab = p3.targetTab, readFiles = (files) => {
     if (files)
@@ -1126,7 +1126,7 @@ function Composer(p3) {
   ] });
 }
 
-// ../../src/web/src/Panels.tsx
+// ../../src/Web/src/Panels.tsx
 function GitDiffPane({ projectPath, rpc: rpc3 }) {
   let [files, setFiles] = d2([]), [selected, setSelected] = d2(null), [hunks, setHunks] = d2([]), [err, setErr] = d2(null), filesSeq = A2(0), diffSeq = A2(0), load = q2(async () => {
     let seq = ++filesSeq.current;
@@ -1285,7 +1285,7 @@ function InspectPane({ inspect, onInject, onCopy }) {
   ] }) : /* @__PURE__ */ u3("div", { style: { padding: 14, color: "var(--muted)" }, children: "\u70B9\u51FB\u201C\u62FE\u53D6\u201D\u6216\u6309 Ctrl+Shift+X \u67E5\u770B\u76D2\u6A21\u578B\u3001ARIA \u4E0E React/Vue \u6E90\u7801\u7EBF\u7D22\u3002" });
 }
 
-// ../../src/web/src/App.tsx
+// ../../src/Web/src/App.tsx
 function App({ rpc: rpc3, initPanel, subscribe, SettingsModal: SettingsModal2, TeachModal: TeachModal2 }) {
   let isFullTab = T2(() => new URLSearchParams(location.search).get("mode") === "fulltab", []), [drawerTab, setDrawerTab] = d2("chat"), [rightTab, setRightTab] = d2("diff"), [hosts, setHosts] = d2([]), [nativeConnected, setNativeConnected] = d2(!1), [nativeError, setNativeError] = d2(null), [tabs, setTabs] = d2([]), [debugTabs, setDebugTabs] = d2([]), [inputs, setInputs] = d2(emptyDraft), drafts = T2(() => new SessionDrafts(setInputs), []), { text: draft, attachments, inspect: inspectResult, tabMode, pinnedTabId, multiTabIds } = inputs, { setDraft, setAttachments, setInspectResult, setTabMode, setPinnedTabId, setMultiTabIds } = drafts, [reverseConfirms, setReverseConfirms] = d2([]), [uiTexts, setUiTexts] = d2({}), [teachOpen, setTeachOpen] = d2(!1), [teachState, setTeachState] = d2({ recording: !1, steps: [] }), [shortcuts, setShortcuts] = d2([]), [settingsOpen, setSettingsOpen] = d2(!1), [sensitiveDomains, setSensitiveDomains] = d2([]), [toast, setToast] = d2(null), bottomRef = A2(null), flash = q2((m3) => {
     setToast(m3), setTimeout(() => setToast((p3) => p3 === m3 ? null : p3), 3e3);

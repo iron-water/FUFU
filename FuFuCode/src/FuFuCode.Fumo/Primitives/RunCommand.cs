@@ -126,12 +126,20 @@ public sealed partial class ProductionToolDispatcher
         var workingDirectory = _workspaceRoot;
         if (!ToolJsonArgs.TryGetOptionalString(doc.RootElement, "cwd", out var relativeCwd, out var cwdParseErr, trim: true))
             return new PureToolResult(call.Id, false, cwdParseErr!);
+        var route = CommandExecutionRoute;
+        if (route?.RequiresProvider == true && relativeCwd is not null && OperatingSystem.IsWindows() &&
+            ((Path.IsPathRooted(relativeCwd) && !Path.IsPathFullyQualified(relativeCwd)) ||
+             relativeCwd.StartsWith('/') || relativeCwd.StartsWith("\\\\?\\", StringComparison.Ordinal) ||
+             relativeCwd.StartsWith("\\\\.\\", StringComparison.Ordinal)))
+            return ProviderFailure(call, "cwdOutsideMapping", "The working directory must be a canonical host path in the bound view.");
         if (relativeCwd is not null)
         {
             // 工作区外的起始目录须已授权到本会话或由审批绑定到这次调用；此处是启动前的最后复核。
             var resolved = Security.CommandDirectoryGrants.AuthorizeStart(SecurityEvaluator?.CommandDirectories, call,
                 _workspaceRoot, relativeCwd, out var cwdError);
-            if (resolved is null) return new PureToolResult(call.Id, false, cwdError);
+            if (resolved is null) return route?.RequiresProvider == true
+                ? ProviderFailure(call, "cwdOutsideMapping", cwdError)
+                : new PureToolResult(call.Id, false, cwdError);
             workingDirectory = resolved;
         }
 
@@ -143,6 +151,12 @@ public sealed partial class ProductionToolDispatcher
         // 模型可按次指定 shell；否则用设置中的默认解释器（未设置时 pwsh 7 → Windows PowerShell → cmd）。
         if (!ToolJsonArgs.TryGetOptionalString(doc.RootElement, "shell", out var requestedShell, out var shellParseErr, trim: true))
             return new PureToolResult(call.Id, false, shellParseErr!);
+        if (route?.RequiresProvider == true)
+            return await RunSessionCommandAsync(route, call, cmd, requestedShell, relativeCwd, workingDirectory,
+                timeoutSeconds, ct).ConfigureAwait(false);
+        try { route?.VerifyLocal(); }
+        catch (SessionExecutionException error) { return ProviderFailure(call, error.Reason, error.Message); }
+
         var shell = CommandShells.Resolve(requestedShell ?? fumo.Shell, out var shellError);
         if (shell is null) return new PureToolResult(call.Id, false, $"无法启动命令解释器：{shellError}");
 
@@ -174,6 +188,11 @@ public sealed partial class ProductionToolDispatcher
 
     public Services.KernelServices? CommandServices { get; init; }
     public Func<PureToolCall, ISandboxExecutionService?>? WriteIsolation { get; init; }
+    public WorkspaceService.WorkspaceExecutionRoute? CommandExecutionRoute { get; init; }
+    public string? CommandExecutionSessionId { get; init; }
+    public Func<PureToolCall, bool>? RequiresWriteIsolation { get; init; }
+    public Func<PureToolCall, Action>? CaptureExecutionPolicy { get; init; }
+    public Action<PureToolCall, SessionExecutionAudit>? SessionExecutionAudit { get; init; }
 
     private Task<PureToolResult> RunShellProcessAsync(PureToolCall call, ProcessStartInfo psi, string cmd,
         ResolvedCommandShell shell, string workingDirectory, int timeoutSeconds,
@@ -182,7 +201,12 @@ public sealed partial class ProductionToolDispatcher
         ISandboxExecutionService? isolated;
         try
         {
+            CommandExecutionRoute?.VerifyLocal();
             isolated = WriteIsolation?.Invoke(call);
+        }
+        catch (SessionExecutionException error)
+        {
+            return Task.FromResult(ProviderFailure(call, error.Reason, error.Message));
         }
         catch (PlatformNotSupportedException) when (!OperatingSystem.IsWindows())
         {
