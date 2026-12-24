@@ -5,7 +5,7 @@ namespace FuFuCode.Core.Reading;
 
 /// <summary>
 /// 图片格式识别的唯一事实源（纯托管、无解码依赖）：扩展名表、文件头嗅探、原生模型格式判定与文件头尺寸解析。
-/// 解码、转码与缩放需要原生库，由宿主注入（见 <c>ProductionToolDispatcher.ImageNormalizer</c>）。
+/// 解码、转码与缩放需要原生库，由宿主注入（见 <c>CodingToolSet.ImageNormalizer</c>）。
 /// </summary>
 public static class ImageFormats
 {

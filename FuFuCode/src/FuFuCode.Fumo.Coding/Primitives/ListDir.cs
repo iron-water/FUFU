@@ -10,12 +10,11 @@ using System.Threading;
 using System.Threading.Tasks;
 
 using FuFuCode.Core.Diagnostics;
-using FuFuCode.Core.Shell;
 namespace FuFuCode.Core.Backend;
 
-public sealed partial class ProductionToolDispatcher
+public abstract partial class CodingToolSet
 {
-    private static readonly Primitive ListDir = new(new(new("list_dir",
+    private static readonly CodingPrimitive ListDir = new(new(new("list_dir",
             "列出目录直接子项（[DIR]/[FILE]，不递归），支持单目录 path 或批量并行 paths[]。找文件用 glob_files，搜内容用 grep_search。",
             """
             {
@@ -37,12 +36,12 @@ public sealed partial class ProductionToolDispatcher
     },
         static (d, c, t) => d.ExecuteListDirAsync(c, t));
 
-    private sealed record ListDirSpec(string RelPath, int Offset, int Limit);
+    internal sealed record ListDirSpec(string RelPath, int Offset, int Limit);
 
     private static IReadOnlyList<ResourceClaim> BuildListDirClaims(PureToolCall call, string root) =>
         BuildMultiOrSingleReadClaims(call, root, stripLineSelector: false);
 
-    private static PureToolResult? TryParseListDirSpecs(string callId, string argumentsJson, List<ListDirSpec> specs)
+    internal static PureToolResult? TryParseListDirSpecs(string callId, string argumentsJson, List<ListDirSpec> specs)
     {
         try
         {
@@ -139,7 +138,7 @@ public sealed partial class ProductionToolDispatcher
         }
     }
 
-    private static PureToolResult FormatBatchListDirResult(
+    internal static PureToolResult FormatBatchListDirResult(
         string callId, IReadOnlyList<ListDirSpec> specs, IReadOnlyList<PureToolResult> results)
     {
         if (specs.Count == 1) return results[0];

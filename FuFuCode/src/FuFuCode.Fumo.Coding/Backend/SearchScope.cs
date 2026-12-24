@@ -50,17 +50,18 @@ internal sealed class SearchScope
     /// <param name="targetDirectory">本次检索的起点目录（绝对路径）。</param>
     /// <param name="includeIgnored">为真时不加载 .gitignore。</param>
     /// <param name="loadRules">按路径读取一份 .gitignore / exclude 规则（由调度器缓存）。</param>
+    /// <param name="allowProbe">Optional host guard for repository and ignore-file discovery.</param>
     public static SearchScope Create(string workspaceRoot, string targetDirectory, bool includeIgnored,
-        Func<string, GitIgnoreRules> loadRules)
+        Func<string, GitIgnoreRules> loadRules, Func<string, bool>? allowProbe = null)
     {
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(targetDirectory));
         var rootPath = DirectoryPath(root);
         var normalizedWorkspace = Path.TrimEndingDirectorySeparator(Path.GetFullPath(workspaceRoot));
-        var repository = FindRepositoryRoot(root);
+        var repository = FindRepositoryRoot(root, allowProbe);
         var withinWorkspace = IsWithin(normalizedWorkspace, root);
         var displayBase = withinWorkspace ? normalizedWorkspace : repository ?? root;
         var ignoreStop = repository ?? (withinWorkspace ? normalizedWorkspace : null);
-        var ignore = includeIgnored ? IgnoreStack.None : LoadIgnore(root, repository, ignoreStop, loadRules);
+        var ignore = includeIgnored ? IgnoreStack.None : LoadIgnore(root, repository, ignoreStop, loadRules, allowProbe);
         return new SearchScope(root, rootPath, displayBase, DirectoryPath(displayBase), ignore);
     }
 
@@ -92,12 +93,13 @@ internal sealed class SearchScope
     }
 
     /// <summary>沿检索根向上找最近的仓库根（含 <c>.git</c> 目录或文件的目录）。</summary>
-    private static string? FindRepositoryRoot(string directory)
+    private static string? FindRepositoryRoot(string directory, Func<string, bool>? allowProbe)
     {
         var current = directory;
         for (var depth = 0; depth < MaxAncestorDepth; depth++)
         {
             var dotGit = Path.Combine(current, ".git");
+            if (allowProbe?.Invoke(dotGit) == false) return null;
             if (Directory.Exists(dotGit) || File.Exists(dotGit)) return current;
             var parent = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(current));
             if (parent is null || string.Equals(parent, current, PathComparison)) return null;
@@ -111,7 +113,7 @@ internal sealed class SearchScope
     /// 工作区外且没有仓库根时只读检索根自己的 .gitignore：git 语义下不存在"无仓库却继承外部祖先规则"这回事，
     /// 但起点自己的规则以及同一工作区根的 .gitignore 无论如何都必须生效。
     /// </summary>
-    private static IgnoreStack LoadIgnore(string root, string? repository, string? stopRoot, Func<string, GitIgnoreRules> loadRules)
+    private static IgnoreStack LoadIgnore(string root, string? repository, string? stopRoot, Func<string, GitIgnoreRules> loadRules, Func<string, bool>? allowProbe = null)
     {
         var chain = new List<string>();
         var current = root;
@@ -132,7 +134,7 @@ internal sealed class SearchScope
             if (repository is not null && string.Equals(directory, repository, PathComparison))
                 stack = stack.With(DirectoryPath(directory), loadRules(Path.Combine(directory, ".git", "info", "exclude")));
             var gitignore = Path.Combine(directory, ".gitignore");
-            if (File.Exists(gitignore)) stack = stack.With(DirectoryPath(directory), loadRules(gitignore));
+            if (allowProbe?.Invoke(gitignore) != false && File.Exists(gitignore)) stack = stack.With(DirectoryPath(directory), loadRules(gitignore));
         }
         return stack;
     }

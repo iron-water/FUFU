@@ -14,118 +14,20 @@ namespace FuFuCode.Core.Backend;
 
 public sealed partial class ProductionToolDispatcher
 {
-    private const int RunCommandMaxResultChars = 48 * 1024;
     private const int CommandOutputTotalChars = 40 * 1024;
     private const int CommandStdoutBaseChars = 30 * 1024;
     private const int CommandStderrBaseChars = 10 * 1024;
     private const int CommandHeadMaxLines = 40;
     private const int CommandTailMaxLines = 120;
 
-    private static readonly PureToolDefinition RunCommandDefinitionWithTimeout = BuildRunCommandDefinition(allowTimeoutOverride: true);
-    private static readonly PureToolDefinition RunCommandDefinitionWithoutTimeout = BuildRunCommandDefinition(allowTimeoutOverride: false);
+    internal override FumoSettings CommandSettings => FumoSettingsProvider?.Invoke() ?? FumoRuntimeSettings.Current;
 
-    private static PureToolDefinition BuildRunCommandDefinition(bool allowTimeoutOverride)
+    internal static TimeSpan? ResolveDefaultCommandTimeout(PureToolCall call, FumoSettings? settings) =>
+        CommandTimeout(call, settings ?? FumoRuntimeSettings.Current);
+
+    internal override PureToolResult? ResolveCommandDirectory(PureToolCall call, string? relativeCwd, out string workingDirectory)
     {
-        var timeoutProperty = allowTimeoutOverride
-            ? ",\n                    \"timeout_seconds\": { \"type\": \"integer\", \"description\": \"单次超时秒数（1–3600）；普通命令请直接省略，非必要不改\" }"
-            : "";
-        return new PureToolDefinition("run_command",
-            "在工作区根执行命令并返回退出码与输出头尾，无需前缀 cd；读写检索优先用文件工具。建议提供简短 description。",
-            $$"""
-            {
-                "type": "object",
-                "properties": {
-                    "command": { "type": "string", "description": "要执行的命令" },
-                    "description": { "type": "string", "description": "简短意图说明" },
-                    "cwd": { "type": "string", "description": "起始目录（工作区外须授权）" },
-                    "shell": { "type": "string", "enum": ["pwsh", "powershell", "cmd", "git-bash", "sh", "bash"], "description": "解释器；省略用默认" },
-                    "escalate": { "type": "boolean", "description": "写入隔离阻断时请求放开" },
-                    "justification": { "type": "string", "description": "[escalate] 原因" },
-                    "prefix_rule": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "[escalate] 会话复用命令前缀（如 [\"git\",\"pull\"]）"
-                    }{{timeoutProperty}}
-                },
-                "required": ["command"]
-            }
-            """);
-    }
-
-    private static readonly Primitive RunCommand = new(new(RunCommandDefinitionWithTimeout, ToolEffect.Execute)
-        {
-            SuspendOnSteer = new("后台命令", Blocking: false),
-            MaxResultChars = RunCommandMaxResultChars,
-            DefaultTimeout = static call => ResolveDefaultCommandTimeout(call, null),
-        },
-        static (d, c, t) => d.ExecuteRunCommandAsync(c, t));
-
-    internal static TimeSpan? ResolveDefaultCommandTimeout(PureToolCall call, FumoSettings? settings)
-    {
-        var effective = settings ?? FumoRuntimeSettings.Current;
-        try
-        {
-            using var doc = JsonDocument.Parse(call.ArgumentsJson);
-            if (doc.RootElement.ValueKind != JsonValueKind.Object) return null;
-            return TryResolveTimeoutSeconds(doc.RootElement, effective, out var seconds, out _)
-                ? TimeSpan.FromSeconds(seconds)
-                : null;
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
-    }
-
-    private static bool TryResolveTimeoutSeconds(JsonElement root, FumoSettings fumo, out int timeoutSeconds, out string? error)
-    {
-        // 构建/测试命令经常超过 2 分钟；默认值来自 设置 → 高级（默认 300 秒）。
-        timeoutSeconds = Math.Clamp(fumo.CommandTimeoutSeconds, 1, FumoSettings.MaxCommandTimeoutSeconds);
-        error = null;
-        if (root.TryGetProperty("timeout_seconds", out var timeoutElem) && timeoutElem.ValueKind != JsonValueKind.Null)
-        {
-            if (!fumo.AllowCommandTimeoutOverride)
-            {
-                error = "当前 FUMO 设置未开放 run_command.timeout_seconds 参数，请省略以使用设置默认值。";
-                return false;
-            }
-            if (timeoutElem.ValueKind != JsonValueKind.Number ||
-                !timeoutElem.TryGetInt32(out var requestedTimeout) ||
-                requestedTimeout < 1 ||
-                requestedTimeout > FumoSettings.MaxCommandTimeoutSeconds)
-            {
-                error = $"参数 'timeout_seconds' 必须是 1–{FumoSettings.MaxCommandTimeoutSeconds} 的整数。";
-                return false;
-            }
-            timeoutSeconds = requestedTimeout;
-        }
-        return true;
-    }
-
-    private async Task<PureToolResult> ExecuteRunCommandAsync(PureToolCall call, CancellationToken ct)
-    {
-        using var doc = JsonDocument.Parse(call.ArgumentsJson);
-        if (doc.RootElement.ValueKind != JsonValueKind.Object)
-            return new PureToolResult(call.Id, false, "工具参数必须是 JSON 对象。");
-        if (!TryFindFirstNonNullProperty(doc.RootElement, ["command", "Command", "cmd"], out var cmdElem) ||
-            cmdElem.ValueKind != JsonValueKind.String ||
-            cmdElem.GetString() is not { } cmd ||
-            string.IsNullOrWhiteSpace(cmd))
-            return new PureToolResult(call.Id, false, "缺少必需参数 'command'。");
-
-        // 面向人类的意图描述：审批弹窗与审计展示它，而不是原始命令。缺席不影响执行。
-        string? description = null;
-        if (doc.RootElement.TryGetProperty("description", out var descElem) && descElem.ValueKind == JsonValueKind.String)
-            description = descElem.GetString();
-
-        var escalate = Security.CommandPrefixGrants.IsEscalateRequested(doc.RootElement);
-        string? justification = null;
-        if (doc.RootElement.TryGetProperty("justification", out var justElem) && justElem.ValueKind == JsonValueKind.String)
-            justification = justElem.GetString();
-
-        var workingDirectory = _workspaceRoot;
-        if (!ToolJsonArgs.TryGetOptionalString(doc.RootElement, "cwd", out var relativeCwd, out var cwdParseErr, trim: true))
-            return new PureToolResult(call.Id, false, cwdParseErr!);
+        workingDirectory = _workspaceRoot;
         var route = CommandExecutionRoute;
         if (route?.RequiresProvider == true && relativeCwd is not null && OperatingSystem.IsWindows() &&
             ((Path.IsPathRooted(relativeCwd) && !Path.IsPathFullyQualified(relativeCwd)) ||
@@ -142,15 +44,24 @@ public sealed partial class ProductionToolDispatcher
                 : new PureToolResult(call.Id, false, cwdError);
             workingDirectory = resolved;
         }
+        return null;
+    }
 
-        var fumo = FumoSettingsProvider?.Invoke() ?? FumoRuntimeSettings.Current;
-        if (!TryResolveTimeoutSeconds(doc.RootElement, fumo, out var timeoutSeconds, out var timeoutError))
-            return new PureToolResult(call.Id, false, timeoutError!);
-        InvocationDeadline.Active?.SetDefault(TimeSpan.FromSeconds(timeoutSeconds));
+    internal override async Task<PureToolResult> RunValidatedCommandAsync(PureToolCall call, CodingCommand request,
+        string? relativeCwd, FumoSettings fumo, JsonElement arguments, CancellationToken ct)
+    {
+        var (_, cmd, workingDirectory, timeoutSeconds, requestedShell) = request;
+        var route = CommandExecutionRoute;
+        // 面向人类的意图描述：审批弹窗与审计展示它，而不是原始命令。缺席不影响执行。
+        string? description = null;
+        if (arguments.TryGetProperty("description", out var descElem) && descElem.ValueKind == JsonValueKind.String)
+            description = descElem.GetString();
 
-        // 模型可按次指定 shell；否则用设置中的默认解释器（未设置时 pwsh 7 → Windows PowerShell → cmd）。
-        if (!ToolJsonArgs.TryGetOptionalString(doc.RootElement, "shell", out var requestedShell, out var shellParseErr, trim: true))
-            return new PureToolResult(call.Id, false, shellParseErr!);
+        var escalate = Security.CommandPrefixGrants.IsEscalateRequested(arguments);
+        string? justification = null;
+        if (arguments.TryGetProperty("justification", out var justElem) && justElem.ValueKind == JsonValueKind.String)
+            justification = justElem.GetString();
+
         if (route?.RequiresProvider == true)
             return await RunSessionCommandAsync(route, call, cmd, requestedShell, relativeCwd, workingDirectory,
                 timeoutSeconds, ct).ConfigureAwait(false);
@@ -637,14 +548,6 @@ public sealed partial class ProductionToolDispatcher
                 ? new string(_buffer, _start, _count)
                 : string.Concat(_buffer.AsSpan(_start, first), _buffer.AsSpan(0, _count - first));
         }
-    }
-
-    private static int SafeSliceLength(string text, int length)
-    {
-        if (length <= 0) return 0;
-        if (length >= text.Length) return text.Length;
-        // 不要劈开代理对。
-        return char.IsHighSurrogate(text[length - 1]) ? length - 1 : length;
     }
 
     private static int SafeTailSliceStart(string text, int start)

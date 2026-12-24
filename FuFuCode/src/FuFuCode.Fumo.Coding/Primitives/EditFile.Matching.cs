@@ -7,11 +7,11 @@ using System.Threading;
 
 namespace FuFuCode.Core.Backend;
 
-public sealed partial class ProductionToolDispatcher
+public abstract partial class CodingToolSet
 {
-    private readonly record struct LineSpan(int ContentStart, int ContentEnd, int EndWithEol, string Eol);
+    internal readonly record struct LineSpan(int ContentStart, int ContentEnd, int EndWithEol, string Eol);
 
-    private readonly record struct EditLineScope(int? StartLine, int? EndLine)
+    internal readonly record struct EditLineScope(int? StartLine, int? EndLine)
     {
         public bool HasBounds => StartLine.HasValue || EndLine.HasValue;
 
@@ -953,7 +953,7 @@ public sealed partial class ProductionToolDispatcher
     /// <summary>
     /// 供 write_file 覆盖时生成简洁的逐行 diff；超过安全复杂度上限或超时时跳过预览（不影响已写盘内容）。
     /// </summary>
-    private static string BuildTextDiffPreview(string oldText, string newText, int maxChars, CancellationToken ct)
+    internal static string BuildTextDiffPreview(string oldText, string newText, int maxChars, CancellationToken ct)
     {
         if (string.Equals(oldText, newText, StringComparison.Ordinal))
             return string.Empty;

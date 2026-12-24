@@ -7,12 +7,11 @@ using System.Threading;
 using System.Threading.Tasks;
 
 using FuFuCode.Core.Diagnostics;
-using FuFuCode.Core.Shell;
 namespace FuFuCode.Core.Backend;
 
-public sealed partial class ProductionToolDispatcher
+public abstract partial class CodingToolSet
 {
-    private static readonly Primitive GrepSearch = new(new(new("grep_search",
+    private static readonly CodingPrimitive GrepSearch = new(new(new("grep_search",
             "按 ripgrep 语义检索内容（默认区分大小写并遵守 .gitignore；显式路径照常搜）。output_mode 可选 files_with_matches/count 省 token；分页用 cursor=next_cursor。",
             """
             {
@@ -55,10 +54,10 @@ public sealed partial class ProductionToolDispatcher
         _ => null,
     };
 
-    private sealed record GrepRequest(string Path, string Target, bool IncludeIgnored, GrepMatcher Matcher,
+    internal sealed record GrepRequest(string Path, string Target, bool IncludeIgnored, GrepMatcher Matcher,
         GrepSearchPage Page, CandidateFilter Filter);
 
-    private PureToolResult? ParseGrepRequest(PureToolCall call, bool physical, out GrepRequest request)
+    internal PureToolResult? ParseGrepRequest(PureToolCall call, bool physical, out GrepRequest request)
     {
         request = null!;
         using var doc = JsonDocument.Parse(call.ArgumentsJson);
@@ -242,7 +241,7 @@ public sealed partial class ProductionToolDispatcher
         return FormatGrepPage(call, page, notes);
     }
 
-    private static PureToolResult FormatGrepPage(PureToolCall call, GrepSearchPage page, TraversalNotes notes)
+    internal static PureToolResult FormatGrepPage(PureToolCall call, GrepSearchPage page, TraversalNotes notes)
     {
         page.NoteTraversal(notes);
         if (page.CursorNotReached)

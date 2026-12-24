@@ -10,7 +10,7 @@ using System.Threading.Tasks;
 
 namespace FuFuCode.Core.Backend;
 
-public sealed partial class ProductionToolDispatcher
+public abstract partial class CodingToolSet
 {
     private const int EditFileMaxResultChars = 100 * 1024;
     private const int MaxDiffPreviewChars = 48 * 1024;
@@ -25,7 +25,7 @@ public sealed partial class ProductionToolDispatcher
     private static readonly string[] EditReplaceAllKeys = ["replace_all", "replaceAll"];
     private static readonly Regex ReadLinePrefixRegex = new(@"^[ ]*\d+\t", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
-    private static readonly Primitive EditFile = new(new(new("edit_file",
+    private static readonly CodingPrimitive EditFile = new(new(new("edit_file",
             "精准或批量修改文件（返回 diff）。支持 old_string/new_string、同文件按序原子 edits[]、可选 start_line/end_line 行范围（可省 old_string）、regex 正则（$1/$2）与多文件 files[] 原子批改；自动兼容空白/缩进/换行/编码差异。勿复制 read_file 的 '行号\\t' 前缀。",
             """
             {
@@ -99,7 +99,7 @@ public sealed partial class ProductionToolDispatcher
     private static IReadOnlyList<ResourceClaim> BuildEditFileClaims(PureToolCall call, string root)
         => BuildMultiOrSingleWriteClaims(call, root, allowFilesArray: true);
 
-    private sealed record EditOpSpec(
+    internal sealed record EditOpSpec(
         int Index,
         string? OldString,
         string NewString,
@@ -109,7 +109,7 @@ public sealed partial class ProductionToolDispatcher
         string Prefix,
         bool IsFromBatch);
 
-    private sealed record FileEditRequest(
+    internal sealed record FileEditRequest(
         string RelPath,
         string Target,
         string WriteTarget,
@@ -117,7 +117,7 @@ public sealed partial class ProductionToolDispatcher
         bool IsBatchArray,
         string Prefix);
 
-    private sealed class StagedEditableBuffer(string relPath, string target, string writeTarget, string rawContent, Encoding encoding)
+    internal sealed class StagedEditableBuffer(string relPath, string target, string writeTarget, string rawContent, Encoding encoding)
     {
         public string RelPath { get; } = relPath;
         public string Target { get; } = target;
@@ -144,7 +144,7 @@ public sealed partial class ProductionToolDispatcher
         return await ExecuteEditRequestsAsync(call.Id, requests, ct).ConfigureAwait(false);
     }
 
-    private PureToolResult? ParseEditRequests(PureToolCall call, List<FileEditRequest> requests)
+    internal PureToolResult? ParseEditRequests(PureToolCall call, List<FileEditRequest> requests)
     {
         using var doc = JsonDocument.Parse(call.ArgumentsJson);
         var root = doc.RootElement;
@@ -357,7 +357,7 @@ public sealed partial class ProductionToolDispatcher
         return true;
     }
 
-    private static bool TryFindFirstNonNullProperty(JsonElement obj, ReadOnlySpan<string> names, out JsonElement elem)
+    internal static bool TryFindFirstNonNullProperty(JsonElement obj, ReadOnlySpan<string> names, out JsonElement elem)
     {
         foreach (var name in names)
         {
@@ -438,9 +438,7 @@ public sealed partial class ProductionToolDispatcher
                 return new PureToolResult(callId, false, $"{req.Prefix}{kindErr}");
             if (!File.Exists(req.WriteTarget))
                 return new PureToolResult(callId, false, $"{req.Prefix}文件不存在：'{req.RelPath}'。");
-            if (SecurityEvaluator?.FileAction(req.Target, "write") == Security.SecurityAction.Deny ||
-                (!string.Equals(req.WriteTarget, req.Target, PathComparison) &&
-                 SecurityEvaluator?.FileAction(req.WriteTarget, "write") == Security.SecurityAction.Deny))
+            if (DeniesWrite(req.Target, req.WriteTarget))
                 return new PureToolResult(callId, false, $"{req.Prefix}访问被拒绝：安全策略禁止编辑 '{req.RelPath}'。");
 
             if (seenTargets.Add(req.WriteTarget))
@@ -510,7 +508,7 @@ public sealed partial class ProductionToolDispatcher
 
     // Both physical and logical workspaces use the very same matching, sequential atomic edits,
     // smart scope resolution, preview and reporting rules. Only opening and committing depend on storage.
-    private async Task<PureToolResult> ApplyEditsAsync(string callId, IReadOnlyList<FileEditRequest> requests,
+    internal async Task<PureToolResult> ApplyEditsAsync(string callId, IReadOnlyList<FileEditRequest> requests,
         Dictionary<string, StagedEditableBuffer> buffers, CancellationToken ct,
         Func<List<string>, PureToolResult?>? commitSnapshot = null)
     {

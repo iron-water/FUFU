@@ -44,7 +44,7 @@ internal static class GrepPipeline
     }
 
     /// <summary>并行目录树检索：若带游标则先只比对路径推进到游标文件，再从该处并发接管剩余 DFS 树。</summary>
-    public static void Run(ProductionToolDispatcher dispatcher, SearchScope scope, CandidateFilter filter,
+    public static void Run(CodingToolSet dispatcher, SearchScope scope, CandidateFilter filter,
         bool includeIgnored, GrepSearchPage page, GrepMatcher matcher, TraversalNotes notes, CancellationToken ct)
     {
         if (!page.CursorNotReached)
@@ -108,7 +108,7 @@ internal static class GrepPipeline
     }
 
     private static void RunParallelFromRoots(IReadOnlyList<DirNode> rootNodes, CandidateFile[] immediateFiles,
-        ProductionToolDispatcher dispatcher, SearchScope scope, CandidateFilter filter, bool includeIgnored,
+        CodingToolSet dispatcher, SearchScope scope, CandidateFilter filter, bool includeIgnored,
         GrepSearchPage page, GrepMatcher matcher, TraversalNotes notes, CancellationToken ct)
     {
         if (rootNodes.Count == 0 && immediateFiles.Length == 0) return;
@@ -157,7 +157,7 @@ internal static class GrepPipeline
 
     private sealed class ParallelCoordinator : IDisposable
     {
-        private readonly ProductionToolDispatcher _dispatcher;
+        private readonly CodingToolSet _dispatcher;
         private readonly SearchScope _scope;
         private readonly CandidateFilter _filter;
         private readonly bool _includeIgnored;
@@ -185,7 +185,7 @@ internal static class GrepPipeline
         private ExceptionDispatchInfo? _workerError;
 
         public ParallelCoordinator(IReadOnlyList<DirNode> rootNodes, CandidateFile[] immediateFiles,
-            ProductionToolDispatcher dispatcher, SearchScope scope, CandidateFilter filter, bool includeIgnored,
+            CodingToolSet dispatcher, SearchScope scope, CandidateFilter filter, bool includeIgnored,
             GrepSearchPage page, GrepMatcher matcher, TraversalNotes notes, CancellationToken ct)
         {
             _topNodes = rootNodes;

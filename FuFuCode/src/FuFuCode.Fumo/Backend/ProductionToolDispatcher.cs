@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -18,34 +17,11 @@ namespace FuFuCode.Core.Backend;
 /// 纯 C# 生产级工具调度器：执行文件读写/编辑、代码正则检索、通配发现、目录浏览与受控命令，
 /// 具有工作区路径边界守卫与进程树超时清理，零 Python/Node.js 运行时依赖。
 /// </summary>
-public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICapabilityProvider, IPrimitivesDispatcher
+public sealed partial class ProductionToolDispatcher : CodingToolSet, IPureToolDispatcher, ICapabilityProvider, IPrimitivesDispatcher
 {
-    private readonly string _workspaceRoot;
-    private readonly string _workspacePrefix;
-    private static readonly StringComparison PathComparison =
-        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-
-    // 默认检索与遍历时忽略的噪音文件夹（FrozenSet 支持 ReadOnlySpan<char> 零分配查找）
-    private static readonly FrozenSet<string> ExcludedDirectories = FrozenSet.ToFrozenSet(
-        [
-            ".git", ".claude", "bin", "obj", "node_modules", "out", "artifacts", ".vs", ".idea", ".workbuddy",
-            "dist", "target", "coverage", "venv", ".venv", ".next", ".gradle", "__pycache__", ".dart_tool",
-            ".pytest_cache", ".mypy_cache", ".terraform", "Pods", "DerivedData", ".next-cache"
-        ],
-        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-
     public ProductionToolDispatcher(string? workspaceRoot = null)
-    {
-        _workspaceRoot = Path.TrimEndingDirectorySeparator(
-            Path.GetFullPath(workspaceRoot ?? Environment.CurrentDirectory));
-        // 驱动器根（"C:\"）本身已带分隔符，不能再补一个；其余路径统一补一个，
-        // 避免根目录带尾分隔符时所有子路径被误判为越界。
-        _workspacePrefix = Path.EndsInDirectorySeparator(_workspaceRoot)
-            ? _workspaceRoot
-            : _workspaceRoot + Path.DirectorySeparatorChar;
-    }
+        : base(workspaceRoot ?? Environment.CurrentDirectory) { }
 
-    public string WorkspaceRoot => _workspaceRoot;
     /// <summary>Only a managed host can supply the short lease for an unmaterialized team member.</summary>
     public Func<WorkspaceBranch.Lease>? LogicalLeaseFactory { get; init; }
     private readonly SemaphoreSlim _logicalGate = new(1, 1);
@@ -57,30 +33,17 @@ public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICap
     public Func<FumoSettings?>? FumoSettingsProvider { get; set; }
     /// <summary>命令进程使用的环境；null 继承当前进程。见 <see cref="KernelHost.ProcessEnvironment"/>。</summary>
     public IReadOnlyDictionary<string, string>? ProcessEnvironment { get; init; }
-    private bool SecurityReadable(string path) => SecurityEvaluator is null ||
+    internal override bool SecurityReadable(string path) => SecurityEvaluator is null ||
         SecurityEvaluator.FileAction(path) == Security.SecurityAction.Allow;
 
-    // 会话级工作区文件索引已移除：单把全局锁 + 30 秒浅 mtime 陈旧期让深层改动最长 30 秒不可见，
-    // 索引为空时还要把同一棵树遍历第二遍，而且它只覆盖"检索起点恰好是工作区根"这一种情况。
-    // 现在每次检索都直接遍历磁盘（惰性、可剪枝、按遍历序），只有一条事实源，不存在陈旧窗口。
-
-    private string Relative(string fullPath) =>
-        Path.GetRelativePath(_workspaceRoot, fullPath).Replace('\\', '/');
-
-    /// <summary>
-    /// 为一次检索建立独立上下文：检索根、展示基准与从仓库根到检索根的 .gitignore 分层。
-    /// 工作区根只用来决定展示路径，不参与检索坐标。
-    /// </summary>
-    private SearchScope CreateSearchScope(string targetDirectory, bool includeIgnored) =>
-        SearchScope.Create(_workspaceRoot, targetDirectory, includeIgnored, NestedIgnoreRules);
-
-    private volatile PermissionMode _mode = PermissionMode.Default;
-
-    /// <summary>当前会话的权限模式（默认 Default）。Plan 模式下禁止修改文件与执行系统命令。</summary>
-    public PermissionMode Mode
+    internal override bool DeniesWrite(string target, string writeTarget, bool committing = false)
     {
-        get => _mode;
-        set => _mode = value;
+        var literal = SecurityEvaluator?.FileAction(target, "write");
+        var resolved = !string.Equals(writeTarget, target, PathComparison)
+            ? SecurityEvaluator?.FileAction(writeTarget, "write")
+            : literal;
+        return literal == Security.SecurityAction.Deny || resolved == Security.SecurityAction.Deny ||
+            (committing && literal == Security.SecurityAction.Allow && resolved == Security.SecurityAction.Ask);
     }
 
     public sealed record PlanStep(string Title, string Status);
@@ -140,7 +103,10 @@ public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICap
     // 描述符和执行函数由每个原语一起声明；管线没有第二张工具名白名单。
     private static readonly Lazy<IReadOnlyDictionary<string, Primitive>> Registry = new(BuildRegistry);
     private static IReadOnlyDictionary<string, Primitive> BuildRegistry() =>
-        new[] { ReadFile, WriteFile, EditFile, ListDir, GrepSearch, GlobFiles, RunCommand, UpdatePlan, AskUser }
+        CodingPrimitives.Values.Select(item => new Primitive(item.Descriptor.Name == "run_command"
+                ? item.Descriptor with { DefaultTimeout = static call => ResolveDefaultCommandTimeout(call, null) }
+                : item.Descriptor, item.Execute))
+            .Append(UpdatePlan).Append(AskUser)
             .Select(item => item with { Descriptor = item.Descriptor with { Source = ToolSource.Primitive, Origin = "kernel" } })
             .ToDictionary(item => item.Descriptor.Name, StringComparer.Ordinal);
     public static CapabilityDescriptor Describe(string name) => Registry.Value.TryGetValue(name, out var item)
@@ -296,7 +262,7 @@ public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICap
     /// 可写工具路径解析：极客模式下普通会话允许写入/编辑工作区外的显式路径（与 <see cref="RunCommand"/> 对齐），
     /// 但仍受安全策略（受管工作树边界、内核私有数据目录底线、文件规则与写入隔离）约束。
     /// </summary>
-    private string? ResolveWritablePath(string relativeOrAbsolute, out string error)
+    internal override string? ResolveWritablePath(string relativeOrAbsolute, out string error)
     {
         var resolved = ResolveReadablePath(relativeOrAbsolute, _workspaceRoot, out error);
         if (resolved is null) return null;
@@ -325,22 +291,9 @@ public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICap
     /// 硬拒只会白烧一轮并把模型教成"被拒就换工具绕"（Codex 同样允许读工作区外，
     /// 锁的是写；Claude Code 明确不把自己当安全边界）；敏感路径与受管边界由安全策略统一裁决。
     /// </summary>
-    private static string? ResolveReadablePath(string relativeOrAbsolute, string workspaceRoot, out string error) =>
-        ResolveReadablePath(relativeOrAbsolute, workspaceRoot, out _, out error);
-
-    private static string? ResolveReadablePath(string relativeOrAbsolute, string workspaceRoot,
+    internal override string? ResolveReadablePath(string relativeOrAbsolute, string workspaceRoot,
         out bool wasTransformed, out string error) =>
         KernelPathResolver.TryResolvePath(relativeOrAbsolute, workspaceRoot, out var resolved, out wasTransformed, out error)
             ? resolved
             : null;
-
-    private bool IsWithinWorkspace(string path) =>
-        path.Equals(_workspaceRoot, PathComparison) ||
-        path.StartsWith(_workspacePrefix, PathComparison);
-
-    /// <summary>
-    /// 逐级解析符号链接/目录联接。只解析叶子或最近的已存在祖先前不够：
-    /// 工作区内若存在 link -&gt; C:\outside，已存在的 link\victim.txt 会绕过检查。
-    /// </summary>
-    internal static string ResolveRealPath(string path) => KernelPathResolver.ResolveRealPath(path);
 }

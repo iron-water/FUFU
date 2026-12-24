@@ -11,7 +11,7 @@ namespace FuFuCode.Fumo.Tests;
 /// </summary>
 internal static class Case09DispatcherLockTests
 {
-    private static readonly Type DispatcherType = typeof(ProductionToolDispatcher);
+    private static readonly Type DispatcherType = typeof(CodingToolSet);
     private static readonly MethodInfo AcquirePathAsync = DispatcherType.GetMethod(
         "AcquirePathAsync", BindingFlags.NonPublic | BindingFlags.Static)
         ?? throw new InvalidOperationException("未找到 AcquirePathAsync：补丁未应用？");

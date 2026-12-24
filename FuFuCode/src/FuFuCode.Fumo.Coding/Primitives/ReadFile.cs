@@ -10,16 +10,15 @@ using System.Threading;
 using System.Threading.Tasks;
 
 using FuFuCode.Core.Diagnostics;
-using FuFuCode.Core.Shell;
 namespace FuFuCode.Core.Backend;
 
-public sealed partial class ProductionToolDispatcher
+public abstract partial class CodingToolSet
 {
     private const int ReadFileMaxResultChars = 100 * 1024;
     private const int BatchReadTotalCharLimit = 88 * 1024;
     private const int BatchReadMaxConcurrency = 8;
 
-    private static readonly Primitive ReadFile = new(new(new("read_file",
+    private static readonly CodingPrimitive ReadFile = new(new(new("read_file",
             "读取文件或目录，支持单文件 path 或批量并行 files[]。文本支持 path:A-B / -N 行选区或 start_line/end_line、offset/limit 分页（带行号）；自动兼容 UTF-8/UTF-16/GBK，支持图片、PDF pages 与目录树。",
             """
             {
@@ -56,7 +55,7 @@ public sealed partial class ProductionToolDispatcher
     },
         static (d, c, t) => d.ExecuteReadFileAsync(c, t));
 
-    private sealed record ReadFileSpec(
+    internal sealed record ReadFileSpec(
         string RawPath,
         string? Pages,
         int? StartLine,
@@ -116,7 +115,7 @@ public sealed partial class ProductionToolDispatcher
         }
     }
 
-    private static PureToolResult? TryParseReadFileSpecs(string callId, JsonElement root, List<ReadFileSpec> specs)
+    internal static PureToolResult? TryParseReadFileSpecs(string callId, JsonElement root, List<ReadFileSpec> specs)
     {
         if (root.ValueKind != JsonValueKind.Object)
             return new PureToolResult(callId, false, "工具参数必须是 JSON 对象。");
@@ -233,10 +232,10 @@ public sealed partial class ProductionToolDispatcher
         return null;
     }
 
-    private static int BatchPerItemReadCharLimit(int count) =>
+    internal static int BatchPerItemReadCharLimit(int count) =>
         count <= 1 ? FullReadCharLimit : Math.Min(FullReadCharLimit, Math.Max(BatchReadTotalCharLimit / count, 32 * 1024));
 
-    private static PureToolResult FormatBatchReadResult(
+    internal static PureToolResult FormatBatchReadResult(
         string callId, IReadOnlyList<ReadFileSpec> specs, IReadOnlyList<PureToolResult> results)
     {
         if (specs.Count == 1) return results[0];
@@ -521,10 +520,10 @@ public sealed partial class ProductionToolDispatcher
             ? result with { Content = result.Content + note }
             : result;
 
-    private static string AppendEncodingNote(string content, string? encodingNote) =>
+    internal static string AppendEncodingNote(string content, string? encodingNote) =>
         string.IsNullOrEmpty(encodingNote) ? content : content.TrimEnd('\n') + "\n" + encodingNote;
 
-    private async Task<PureToolResult> ReadWholeBoundedFromStreamAsync(
+    internal async Task<PureToolResult> ReadWholeBoundedFromStreamAsync(
         PureToolCall call, string target, StreamReader reader, string? encodingNote, int charLimit, CancellationToken ct)
     {
         using (reader)
@@ -558,7 +557,7 @@ public sealed partial class ProductionToolDispatcher
         }
     }
 
-    private static async Task<PureToolResult> ReadPagedFromReaderAsync(
+    internal static async Task<PureToolResult> ReadPagedFromReaderAsync(
         PureToolCall call, StreamReader reader, int offset, int limit, string? encodingNote, int charLimit, CancellationToken ct)
     {
         var sb = new StringBuilder();
@@ -655,7 +654,7 @@ public sealed partial class ProductionToolDispatcher
     // 越界 offset 时回退返回的末尾行数。
     private const int TailLines = 200;
 
-    private static string CapLine(string line) => line.Length > MaxPagedLineChars
+    internal static string CapLine(string line) => line.Length > MaxPagedLineChars
         ? line[..MaxPagedLineChars] + $" …[本行共 {line.Length} 字符，已截断]"
         : line;
 
@@ -676,12 +675,12 @@ public sealed partial class ProductionToolDispatcher
     // 单次整文件读取的字符上限：按行边界截断，避免把超长文件整篇塞进上下文后
     // 再被循环层从中间切断。必须明显小于 NativeAgentLoop 的 64KiB 工具结果预算，
     // 否则工具层刚排好的行边界又会被循环层二次截断，续读提示也会被切掉。
-    private const int FullReadCharLimit = 48 * 1024;
+    internal const int FullReadCharLimit = 48 * 1024;
 
     internal static (string Path, string? Selector) SplitReadSelector(string raw) =>
         KernelPathResolver.SplitReadSelector(raw);
 
-    private readonly record struct ReadSelectionSpec(bool IsTail, int StartOrTail, int End);
+    internal readonly record struct ReadSelectionSpec(bool IsTail, int StartOrTail, int End);
 
     private async Task<PureToolResult> ExecuteReadSelectionAsync(PureToolCall call, string target, string relPath,
         string selector, bool hasBom, int charLimit, CancellationToken ct)
@@ -804,7 +803,7 @@ public sealed partial class ProductionToolDispatcher
         return new PureToolResult(call.Id, true, AppendEncodingNote(sb.ToString(), encodingNote));
     }
 
-    private static bool MatchesExactSelection(List<ReadSelectionSpec> specs, int lineNo)
+    internal static bool MatchesExactSelection(List<ReadSelectionSpec> specs, int lineNo)
     {
         foreach (var s in specs)
             if (!s.IsTail && lineNo >= s.StartOrTail && lineNo <= s.End)
@@ -812,7 +811,7 @@ public sealed partial class ProductionToolDispatcher
         return false;
     }
 
-    private static bool TryParseSelectionSpecs(string selector,
+    internal static bool TryParseSelectionSpecs(string selector,
         out List<ReadSelectionSpec> specs, out int maxTail, out string error)
     {
         specs = new List<ReadSelectionSpec>();

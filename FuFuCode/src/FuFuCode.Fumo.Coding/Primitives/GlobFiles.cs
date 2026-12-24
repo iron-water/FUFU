@@ -10,12 +10,11 @@ using System.Threading;
 using System.Threading.Tasks;
 
 using FuFuCode.Core.Diagnostics;
-using FuFuCode.Core.Shell;
 namespace FuFuCode.Core.Backend;
 
-public sealed partial class ProductionToolDispatcher
+public abstract partial class CodingToolSet
 {
-    private static readonly Primitive GlobFiles = new(new(new("glob_files",
+    private static readonly CodingPrimitive GlobFiles = new(new(new("glob_files",
             "按通配符递归查找文件，遵守 .gitignore，返回相对路径。",
             """
             {
@@ -150,7 +149,7 @@ public sealed partial class ProductionToolDispatcher
     }
 
     /// <summary>物理与逻辑工作区共用的 glob_files 过滤器构建：仅对含路径分隔符的模式启用目录前缀剪枝。</summary>
-    private static bool TryBuildGlobCandidateFilter(IReadOnlyList<string> patterns, out CandidateFilter filter, out string? error)
+    internal static bool TryBuildGlobCandidateFilter(IReadOnlyList<string> patterns, out CandidateFilter filter, out string? error)
     {
         error = null;
         if (patterns.Count == 1)
@@ -188,7 +187,7 @@ public sealed partial class ProductionToolDispatcher
     }
 
     /// <summary>默认排除目录与目录符号链接不再静默跳过：跳过数量写进结果，避免"未找到"被误读成"不存在"。</summary>
-    private static void AppendTraversalNotes(StringBuilder output, TraversalNotes notes)
+    internal static void AppendTraversalNotes(StringBuilder output, TraversalNotes notes)
     {
         if (notes.ExcludedDirectories > 0)
             output.Append($"\n[已跳过 {notes.ExcludedDirectories} 个默认排除目录（bin、obj、node_modules、target 等）；" +

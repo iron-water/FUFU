@@ -1,7 +1,7 @@
 using System.Runtime.CompilerServices;
 
 // FUMO 微内核拆分类型转发（自动校核）：
-// 将 FuFuCode.Fumo.Kernel / FuFuCode.Fumo.Protocols / FuFuCode.Fumo.Scripting 的公开顶层类型
+// 将 FuFuCode.Fumo.Kernel / Coding / Protocols / Scripting 的公开顶层类型
 // 统一从 FuFuCode.Fumo 聚合门面转发导出，保障既有宿主、FuFuCode.Core 二级转发与已安装 ext/ 扩展零破坏兼容。
 
 [assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Backend.AnthropicMessagesModelClient))]
@@ -13,6 +13,13 @@ using System.Runtime.CompilerServices;
 [assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Backend.CapabilityNames))]
 [assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Backend.CapacityClaim))]
 [assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Backend.ChatCompletionSseParser))]
+[assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Backend.CodingCommand))]
+[assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Backend.CodingToolDispatcher))]
+[assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Backend.CodingToolSet))]
+[assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Reading.DocumentExtractors))]
+[assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Reading.ExtractedDocumentResult))]
+[assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Reading.FileAttachmentKind))]
+[assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Reading.ImageFormats))]
 [assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Backend.CompiledTool))]
 [assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Backend.CompactionOutcome))]
 [assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Backend.ContextRenderer))]

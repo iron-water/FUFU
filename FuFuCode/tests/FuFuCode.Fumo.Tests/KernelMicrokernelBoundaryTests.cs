@@ -9,7 +9,7 @@ namespace FuFuCode.Fumo.Tests;
 /// MIT 公理设计（独立性公理 + 信息量最小公理）微内核边界与 SDK 独立可用性守卫：
 /// 1. FuFuCode.Fumo.Kernel 零第三方依赖、零反向工程依赖（仅依赖 .NET BCL）；
 /// 2. FuFuCode.Fumo.Protocols 与 FuFuCode.Fumo.Scripting 彼此对角正交，均只单向依赖 FuFuCode.Fumo.Kernel；
-/// 3. FuFuCode.Fumo 完整导出三者全部公开顶层类型（TypeForwardedTo 100% 覆盖），FuFuCode.Core 二级转发保持连通；
+/// 3. FuFuCode.Fumo 完整导出 Kernel、Protocols、Scripting 和 Coding 全部公开顶层类型（TypeForwardedTo 100% 覆盖），FuFuCode.Core 二级转发保持连通；
 /// 4. 纯 FuFuCode.Fumo.Kernel 单包可作为独立通用 Agent SDK 完成多轮自定义工具调用、状态巡检与审批收紧。
 /// </summary>
 internal static class KernelMicrokernelBoundaryTests
@@ -19,6 +19,7 @@ internal static class KernelMicrokernelBoundaryTests
         var kernelAsm = typeof(PureCSharpAgentEngine).Assembly;
         var protocolsAsm = typeof(OpenAiCompatibleModelClient).Assembly;
         var scriptingAsm = typeof(ScriptCatalog).Assembly;
+        var codingAsm = typeof(CodingToolDispatcher).Assembly;
         var harnessAsm = typeof(ProductionToolDispatcher).Assembly;
         var coreAsm = typeof(AppSettingsStore).Assembly;
 
@@ -37,6 +38,13 @@ internal static class KernelMicrokernelBoundaryTests
         checks.Check(protocolRefs.All(n => n == "FuFuCode.Fumo.Kernel" || IsBclAssembly(n)),
             $"FuFuCode.Fumo.Protocols 仅依赖 FuFuCode.Fumo.Kernel + BCL（实际：{string.Join(", ", protocolRefs)}）");
 
+        checks.Equal("FuFuCode.Fumo.Coding", codingAsm.GetName().Name, "七项编码工具可独立加载");
+        var codingRefs = codingAsm.GetReferencedAssemblies().Select(a => a.Name ?? "").ToArray();
+        checks.Check(codingRefs.Contains("FuFuCode.Fumo.Kernel") &&
+                     !codingRefs.Contains("System.Diagnostics.Process") &&
+                     codingRefs.All(n => n == "FuFuCode.Fumo.Kernel" || IsBclAssembly(n)),
+            $"Coding 只依赖 Kernel 和 BCL（实际：{string.Join(", ", codingRefs)}）");
+
         // 3. 独立性公理：Scripting 与 Protocols / Fumo / FuFuReFS 正交解耦
         var scriptingRefs = scriptingAsm.GetReferencedAssemblies().Select(a => a.Name ?? "").ToHashSet(StringComparer.OrdinalIgnoreCase);
         checks.Check(scriptingRefs.Contains("FuFuCode.Fumo.Kernel") &&
@@ -45,9 +53,9 @@ internal static class KernelMicrokernelBoundaryTests
                      !scriptingRefs.Contains("FuFuReFS"),
             $"FuFuCode.Fumo.Scripting 与 Protocols / Fumo / FuFuReFS 完全正交（实际：{string.Join(", ", scriptingRefs)}）");
 
-        // 4. 二进制兼容门面守卫：Kernel / Protocols / Scripting 全部非嵌套公开类型均可从 FuFuCode.Fumo 精确转发解析
+        // 4. 二进制兼容门面守卫：Kernel / Protocols / Scripting / Coding 全部非嵌套公开类型均可从 FuFuCode.Fumo 精确转发解析
         var missingForwards = new List<string>();
-        foreach (var asm in new[] { kernelAsm, protocolsAsm, scriptingAsm })
+        foreach (var asm in new[] { kernelAsm, protocolsAsm, scriptingAsm, codingAsm })
         {
             foreach (var exported in asm.GetExportedTypes())
             {

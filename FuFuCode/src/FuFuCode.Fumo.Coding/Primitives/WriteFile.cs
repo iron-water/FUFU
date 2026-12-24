@@ -10,17 +10,17 @@ using System.Threading.Tasks;
 
 namespace FuFuCode.Core.Backend;
 
-public sealed partial class ProductionToolDispatcher
+public abstract partial class CodingToolSet
 {
     private const int WriteFileMaxResultChars = 100 * 1024;
-    private const int WriteFileFullInspectBytes = 16 * 1024 * 1024;
+    internal const int WriteFileFullInspectBytes = 16 * 1024 * 1024;
     private const int WriteFileSampleBytes = 256 * 1024;
-    private const int MaxWriteDiffPreviewChars = 24 * 1024;
+    internal const int MaxWriteDiffPreviewChars = 24 * 1024;
     private const int MaxEditableFileBytes = int.MaxValue;
 
-    private static readonly UTF8Encoding Utf8NoBom = TextFileEncoding.Utf8NoBom;
+    internal static readonly UTF8Encoding Utf8NoBom = TextFileEncoding.Utf8NoBom;
 
-    private static readonly Primitive WriteFile = new(new(new("write_file",
+    private static readonly CodingPrimitive WriteFile = new(new(new("write_file",
             "新建、覆盖或追加写入文件（自动建父目录，返回 diff；已有文件局部修改优先 edit_file）。支持单文件 path/content 或批量 files[]。",
             """
             {
@@ -61,7 +61,7 @@ public sealed partial class ProductionToolDispatcher
         "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
     };
 
-    private static IReadOnlyList<ResourceClaim> BuildMultiOrSingleWriteClaims(PureToolCall call, string root, bool allowFilesArray)
+    internal static IReadOnlyList<ResourceClaim> BuildMultiOrSingleWriteClaims(PureToolCall call, string root, bool allowFilesArray)
     {
         try
         {
@@ -115,10 +115,10 @@ public sealed partial class ProductionToolDispatcher
         }
     }
 
-    private static StringComparer PathComparer =>
+    internal static StringComparer PathComparer =>
         OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
-    private static bool IsWindowsReservedDeviceName(string fullPath)
+    internal static bool IsWindowsReservedDeviceName(string fullPath)
     {
         if (!OperatingSystem.IsWindows()) return false;
         if (fullPath.StartsWith(@"\\.\", StringComparison.Ordinal)) return true;
@@ -126,7 +126,7 @@ public sealed partial class ProductionToolDispatcher
         return !string.IsNullOrEmpty(stem) && WindowsReservedDeviceNames.Contains(stem);
     }
 
-    private static string? CheckTargetWritableKind(string writeTarget, string displayPath, string verb)
+    internal static string? CheckTargetWritableKind(string writeTarget, string displayPath, string verb)
     {
         if (IsWindowsReservedDeviceName(writeTarget))
             return $"'{displayPath}' 指向系统保留设备名，不能{verb}。";
@@ -197,7 +197,7 @@ public sealed partial class ProductionToolDispatcher
     private static Task<IDisposable> AcquirePathAsync(string target, CancellationToken ct) =>
         AcquirePathsAsync([target], ct);
 
-    private static async Task<IDisposable> AcquirePathsAsync(IEnumerable<string> targets, CancellationToken ct)
+    internal static async Task<IDisposable> AcquirePathsAsync(IEnumerable<string> targets, CancellationToken ct)
     {
         var keys = targets
             .Select(ResolveRealPath)
@@ -266,13 +266,7 @@ public sealed partial class ProductionToolDispatcher
     private async Task WriteBytesAtomicAsync(string target, byte[] bytes, bool existedHint, CancellationToken ct)
     {
         var writeTarget = ResolveWriteTarget(target);
-        var literalAction = SecurityEvaluator?.FileAction(target, "write");
-        var resolvedAction = !string.Equals(writeTarget, target, PathComparison)
-            ? SecurityEvaluator?.FileAction(writeTarget, "write")
-            : literalAction;
-        if (literalAction == Security.SecurityAction.Deny ||
-            resolvedAction == Security.SecurityAction.Deny ||
-            (literalAction == Security.SecurityAction.Allow && resolvedAction == Security.SecurityAction.Ask))
+        if (DeniesWrite(target, writeTarget, committing: true))
             throw new UnauthorizedAccessException("安全策略禁止未经审批写入目标路径。");
 
         var writeDir = Path.GetDirectoryName(writeTarget);
@@ -283,6 +277,7 @@ public sealed partial class ProductionToolDispatcher
         // 先读取目标文件权限（屏蔽 SUID/SGID），在创建临时文件时直接以该权限落盘，消除 0644 暴露窗口。
         var preservedMode = !OperatingSystem.IsWindows() ? PlatformFs.ReadPreservableMode(writeTarget) : null;
         var temp = writeTarget + ".tmp-" + Guid.NewGuid().ToString("N")[..8];
+        var ownsTemp = false;
         try
         {
             if (!OperatingSystem.IsWindows() && preservedMode is { } mode)
@@ -296,14 +291,20 @@ public sealed partial class ProductionToolDispatcher
                 };
                 await using (var stream = new FileStream(temp, options))
                 {
+                    ownsTemp = true;
                     await stream.WriteAsync(bytes, ct).ConfigureAwait(false);
                 }
                 PlatformFs.ApplyPreservedMode(temp, mode);
             }
             else
             {
-                await File.WriteAllBytesAsync(temp, bytes, ct).ConfigureAwait(false);
+                await using var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                    bufferSize: 64 * 1024, useAsync: true);
+                ownsTemp = true;
+                await stream.WriteAsync(bytes, ct).ConfigureAwait(false);
             }
+            if (WorkspaceGuard is { } allowed && (!allowed(writeTarget) || !allowed(temp)))
+                throw new UnauthorizedAccessException("写入目标已超出允许范围。");
             if (existedHint && File.Exists(writeTarget))
             {
                 try
@@ -323,13 +324,13 @@ public sealed partial class ProductionToolDispatcher
         }
         finally
         {
-            try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+            try { if (ownsTemp && WorkspaceGuard?.Invoke(temp) != false && File.Exists(temp)) File.Delete(temp); } catch { }
         }
     }
 
     private sealed record WriteCommitOutcome(int BytesWritten, Encoding ActualEncoding, bool UpgradedToUtf8);
 
-    private sealed record ExistingFileInspect(
+    internal sealed record ExistingFileInspect(
         bool Existed,
         long LengthBytes,
         Encoding Encoding,
@@ -338,7 +339,7 @@ public sealed partial class ProductionToolDispatcher
         int? PreviousLines,
         bool BinaryOrLargeSkippedDiff);
 
-    private static int CountTextLines(string text)
+    internal static int CountTextLines(string text)
     {
         if (text.Length == 0) return 0;
         var lines = 1;
@@ -349,7 +350,7 @@ public sealed partial class ProductionToolDispatcher
         return lines;
     }
 
-    private static string? DetectMajorityLineEnding(string text)
+    internal static string? DetectMajorityLineEnding(string text)
     {
         var crlf = 0;
         var lf = 0;
@@ -363,7 +364,7 @@ public sealed partial class ProductionToolDispatcher
         return crlf >= lf ? "\r\n" : "\n";
     }
 
-    private static async Task<ExistingFileInspect> InspectExistingForWriteAsync(string writeTarget, CancellationToken ct)
+    internal static async Task<ExistingFileInspect> InspectExistingForWriteAsync(string writeTarget, CancellationToken ct)
     {
         if (!File.Exists(writeTarget))
             return new(false, 0, Utf8NoBom, null, null, null, false);
@@ -427,7 +428,7 @@ public sealed partial class ProductionToolDispatcher
         return new(true, info.Length, encoding ?? Utf8NoBom, eol, null, null, true);
     }
 
-    private static string ApplyLineEndingConvention(string text, string? targetEol)
+    internal static string ApplyLineEndingConvention(string text, string? targetEol)
     {
         if (targetEol is null || !text.Contains('\n')) return text;
         if (targetEol == "\r\n")
@@ -435,9 +436,9 @@ public sealed partial class ProductionToolDispatcher
         return text.Replace("\r\n", "\n");
     }
 
-    private static string DescribeEncodingName(Encoding encoding) => TextFileEncoding.DescribeEncodingName(encoding);
+    internal static string DescribeEncodingName(Encoding encoding) => TextFileEncoding.DescribeEncodingName(encoding);
 
-    private static string FormatConventionsNote(ExistingFileInspect inspect, Encoding actualEncoding, bool upgradedToUtf8, string? appliedEol)
+    internal static string FormatConventionsNote(ExistingFileInspect inspect, Encoding actualEncoding, bool upgradedToUtf8, string? appliedEol)
     {
         var notes = new List<string>(3);
         if (upgradedToUtf8)
@@ -477,9 +478,9 @@ public sealed partial class ProductionToolDispatcher
         return (ms.ToArray(), false);
     }
 
-    private sealed record WriteSpec(string RelPath, string Content, bool Append, string Target, string WriteTarget);
+    internal sealed record WriteSpec(string RelPath, string Content, bool Append, string Target, string WriteTarget);
 
-    private PureToolResult? ParseWriteRequests(PureToolCall call, List<WriteSpec> specs)
+    internal PureToolResult? ParseWriteRequests(PureToolCall call, List<WriteSpec> specs)
     {
         using var doc = JsonDocument.Parse(call.ArgumentsJson);
         if (doc.RootElement.ValueKind != JsonValueKind.Object)
@@ -582,9 +583,7 @@ public sealed partial class ProductionToolDispatcher
                 return new PureToolResult(call.Id, false, kindError);
             if (CheckParentDirectoryConflict(spec.WriteTarget, spec.RelPath) is { } parentErr)
                 return new PureToolResult(call.Id, false, parentErr);
-            if (SecurityEvaluator?.FileAction(spec.Target, "write") == Security.SecurityAction.Deny ||
-                (!string.Equals(spec.WriteTarget, spec.Target, PathComparison) &&
-                 SecurityEvaluator?.FileAction(spec.WriteTarget, "write") == Security.SecurityAction.Deny))
+            if (DeniesWrite(spec.Target, spec.WriteTarget))
                 return new PureToolResult(call.Id, false, $"访问被拒绝：安全策略禁止写入 '{spec.RelPath}'。");
         }
 
@@ -722,6 +721,8 @@ public sealed partial class ProductionToolDispatcher
         var appliedEol = plan.AppliedEol;
         var preparedContent = plan.PreparedContent;
 
+        if (WorkspaceGuard?.Invoke(spec.WriteTarget) == false)
+            throw new UnauthorizedAccessException("写入目标已超出允许范围。");
         var writeDir = Path.GetDirectoryName(spec.WriteTarget);
         if (!string.IsNullOrEmpty(writeDir) && !Directory.Exists(writeDir))
             Directory.CreateDirectory(writeDir);
@@ -767,9 +768,7 @@ public sealed partial class ProductionToolDispatcher
 
     private async Task AppendBytesAsync(string target, string writeTarget, byte[] bytes, CancellationToken ct)
     {
-        if (SecurityEvaluator?.FileAction(target, "write") == Security.SecurityAction.Deny ||
-            (!string.Equals(writeTarget, target, PathComparison) &&
-             SecurityEvaluator?.FileAction(writeTarget, "write") == Security.SecurityAction.Deny))
+        if (DeniesWrite(target, writeTarget))
             throw new UnauthorizedAccessException("安全策略禁止写入。");
 
         await using var stream = new FileStream(writeTarget, FileMode.Append, FileAccess.Write,

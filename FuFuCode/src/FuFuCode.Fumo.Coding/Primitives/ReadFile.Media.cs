@@ -9,7 +9,7 @@ namespace FuFuCode.Core.Backend;
 /// 二进制（元信息卡）。与输入框附件共用 <see cref="ImageFormats"/> / <see cref="DocumentExtractors"/>，
 /// 用户 @ 附加与模型自己读取同一文件得到同一种内容。能否把图片发给模型由发送层按模型判断，不在这里拒绝。
 /// </summary>
-public sealed partial class ProductionToolDispatcher
+public abstract partial class CodingToolSet
 {
     public const int MaxReadImageBytes = 20 * 1024 * 1024;
     internal const int MaxReadImageDimension = 16_384;
@@ -22,7 +22,7 @@ public sealed partial class ProductionToolDispatcher
     /// </summary>
     public Func<byte[], string, (byte[] Bytes, string MimeType, int Width, int Height, int? OriginalWidth, int? OriginalHeight)>? ImageNormalizer { get; set; }
 
-    private enum ReadKind { Text, Image, Document, Binary }
+    internal enum ReadKind { Text, Image, Document, Binary }
 
     private static async Task<byte[]> ReadHeadAsync(string path, CancellationToken ct)
     {
@@ -37,7 +37,7 @@ public sealed partial class ProductionToolDispatcher
     /// 图片以扩展名为准（文件头只用于识别无扩展名文件与拒绝伪装）；SVG 是 XML 源码，按文本读。
     /// BMP/ICO 的文件头太弱，只认扩展名，避免把以 "BM" 开头的文本当成图片。
     /// </summary>
-    private static ReadKind ClassifyRead(string path, ReadOnlySpan<byte> head)
+    internal static ReadKind ClassifyRead(string path, ReadOnlySpan<byte> head)
     {
         var declared = ImageFormats.MimeForPath(path);
         if (declared is not null && declared != "image/svg+xml") return ReadKind.Image;

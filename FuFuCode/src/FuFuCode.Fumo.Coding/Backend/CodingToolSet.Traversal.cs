@@ -39,7 +39,7 @@ internal readonly record struct DirectorySnapshot(
 internal readonly record struct DirectoryChild(string Full, string NormWithSlash, IgnoreStack Ignore);
 
 /// <summary>grep_search 与 glob_files 共用的单遍目录遍历与通配符匹配。</summary>
-public sealed partial class ProductionToolDispatcher
+public abstract partial class CodingToolSet
 {
     private static readonly Comparison<RawDirEntry> RawNameOrdinal =
         static (a, b) => string.CompareOrdinal(a.Name, b.Name);
@@ -84,6 +84,7 @@ public sealed partial class ProductionToolDispatcher
     internal DirectorySnapshot EnumerateDirectorySinglePass(string currentDir, string normWithSlash, IgnoreStack ignore,
         SearchScope scope, CandidateFilter filter, bool includeIgnored, CancellationToken ct)
     {
+        if (WorkspaceGuard?.Invoke(currentDir) == false) return new DirectorySnapshot([], [], 0, 0);
         var rawFiles = new List<RawDirEntry>(16);
         var rawDirs = new List<RawDirEntry>(8);
         var sawGitignore = false;
@@ -230,7 +231,7 @@ public sealed partial class ProductionToolDispatcher
     private static bool IsTraversalFailure(Exception error) =>
         error is IOException or UnauthorizedAccessException or System.Security.SecurityException;
 
-    private static bool PathEquals(string left, string right) => string.Equals(
+    internal static bool PathEquals(string left, string right) => string.Equals(
         Path.TrimEndingDirectorySeparator(left), Path.TrimEndingDirectorySeparator(right), PathComparison);
 
     internal const int MaxNestedIgnoreCacheEntries = 512;
@@ -245,6 +246,7 @@ public sealed partial class ProductionToolDispatcher
     /// </summary>
     private GitIgnoreRules NestedIgnoreRules(string path)
     {
+        if (WorkspaceGuard?.Invoke(path) == false) return GitIgnoreRules.Empty;
         var stamp = StampOf(path);
         lock (_ignoreGate)
         {

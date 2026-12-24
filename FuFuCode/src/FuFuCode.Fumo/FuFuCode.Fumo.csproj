@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!--
     FUMO 标准编码底座与完整 SDK 聚合门面：
-    包含工作区原语（Primitives/Reading/Shell）、影子 Git 与 ReFS 分叉工作区（Workspace）、
+    包含共享编码原语的桌面适配（Primitives/Shell）、影子 Git 与 ReFS 分叉工作区（Workspace）、
     安全策略与写隔离沙箱（Security）、MCP/Skill 接入及成员模板（Agents），
     并通过 TypeForwardedTo 聚合导出 Kernel / Protocols / Scripting 公开类型，保持既有宿主与扩展二进制兼容。
   -->
@@ -17,6 +17,7 @@
     <DefineConstants Condition="'$(HasSnapshotStore)' == 'true' and Exists('$(FuFuReFSCheckout)/src/FuFuReFS.Store/BranchMerge.cs')">$(DefineConstants);FUFUREFS_LOGICAL</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../FuFuCode.Fumo.Coding/FuFuCode.Fumo.Coding.csproj" />
     <ProjectReference Include="../FuFuCode.Fumo.Kernel/FuFuCode.Fumo.Kernel.csproj" />
     <ProjectReference Include="../FuFuCode.Fumo.Protocols/FuFuCode.Fumo.Protocols.csproj" />
     <ProjectReference Include="../FuFuCode.Fumo.Scripting/FuFuCode.Fumo.Scripting.csproj" />

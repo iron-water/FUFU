@@ -996,7 +996,7 @@ internal static class GrepFileScanner
     }
 
     /// <summary>
-    /// 单文件扫描的共用核心：物理文件与逻辑快照流（FuFuReFS）共用同一套超限/二进制判定、解码与输出块语义。
+    /// 单文件扫描的共用核心：物理文件与逻辑快照流共用同一套超限/二进制判定、解码与输出块语义。
     /// 只读取可定位的流并把位置归零；严格 UTF-8 的解码异常上抛，由调用方决定兼容代码页回退策略。
     /// </summary>
     internal static GrepFileResult ScanStream(Stream stream, GrepMatcher matcher, in GrepScanOptions options,
