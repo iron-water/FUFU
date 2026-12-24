@@ -25,6 +25,7 @@ internal sealed class HostBrowserRelayService : IAsyncDisposable
     private readonly BrowserRelayDeviceStore _devices;
     private readonly BrowserRelaySessionService _sessions;
     private readonly BrowserRelayServer _server;
+    private readonly MobileRelayHooks _mobileHooks;
     private readonly string _hostToken;
     private readonly IPAddress _bindAddress;
     private readonly bool _autoApprove;
@@ -52,7 +53,8 @@ internal sealed class HostBrowserRelayService : IAsyncDisposable
         _hostToken = !string.IsNullOrWhiteSpace(legacy.Token)
             ? legacy.Token!
             : Convert.ToHexString(RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();
-        _devices.ConfigureLegacyCredentials(legacy.Pin, _hostToken);
+        if (IPAddress.IsLoopback(bindAddress)) _devices.ConfigureLegacyCredentials(legacy.Pin, _hostToken);
+        _mobileHooks = new MobileRelayHooks(hub.Teams.Hooks, TimeProvider.System);
 
         _sessions = new BrowserRelaySessionService(
             layout,
@@ -72,6 +74,12 @@ internal sealed class HostBrowserRelayService : IAsyncDisposable
 
         _server = new BrowserRelayServer(layout, _devices, _sessions)
         {
+            MobileTeamOverview = () => hub.Teams.SnapshotOverview(hub.FindLive).Teams
+                .Select(team => (object)new { id = team.Id, name = team.Goal, state = team.StateLabel,
+                    memberCount = team.TotalMembers, active = team.ActiveSlots, pending = team.PendingActions }).ToArray(),
+            MobileSubscriptionChanged = async (deviceId, connectionId, sessionId, disconnected) =>
+                await _mobileHooks.ChangeAsync(deviceId, connectionId, sessionId, disconnected).ConfigureAwait(false),
+            MobileDeviceRevoked = async deviceId => await _mobileHooks.RevokeAsync(deviceId).ConfigureAwait(false),
             IsExternalBrowserEnabled = () => ReadLegacySettings(layout).Enabled ?? true,
             AllowEvaluate = () => ReadLegacySettings(layout).AllowEvaluate ?? true,
             ScreenshotPolicy = () => ReadLegacySettings(layout).ScreenshotMode ?? "allow",
@@ -109,15 +117,9 @@ internal sealed class HostBrowserRelayService : IAsyncDisposable
         HostRuntimeOptions options,
         CancellationToken cancellationToken)
     {
-        var bind = IPAddress.Loopback;
-        if (!string.IsNullOrWhiteSpace(options.BrowserRelayBind) &&
-            IPAddress.TryParse(options.BrowserRelayBind.Trim(), out var parsedBind))
-        {
-            bind = parsedBind;
-        }
-
-        var service = new HostBrowserRelayService(layout, hub, extensions, log, bind, options.BrowserRelayAutoApprove);
         var legacy = ReadLegacySettings(layout);
+        var bind = ResolveBind(options.BrowserRelayBind, legacy.Bind);
+        var service = new HostBrowserRelayService(layout, hub, extensions, log, bind, options.BrowserRelayAutoApprove);
         var port = options.BrowserRelayPort ?? legacy.Port ?? DefaultPort;
         var fallbackRandom = options.BrowserRelayPort is null || port == DefaultPort;
 
@@ -132,7 +134,7 @@ internal sealed class HostBrowserRelayService : IAsyncDisposable
             var projectName = Path.GetFileName(projectPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
             service._endpointPath = BrowserRelayEndpointRegistry.Register(layout, new BrowserRelayEndpoint(
                 Environment.ProcessId,
-                $"host-{Environment.ProcessId}-{service._server.Port}",
+                service._server.HostId,
                 "host",
                 projectPath,
                 string.IsNullOrWhiteSpace(projectName) ? projectPath : projectName,
@@ -140,7 +142,7 @@ internal sealed class HostBrowserRelayService : IAsyncDisposable
                 null,
                 service._server.Port,
                 service._hostToken,
-                ["remote", "reverse-browser", "collect", "git-diff", "multi-browser"],
+                ["remote", "reverse-browser", "collect", "git-diff", "multi-browser", "fufucode.mobile.v1"],
                 DateTimeOffset.UtcNow));
             log.Write($"browser-relay listening on {bind}:{service._server.Port}");
         }
@@ -172,7 +174,8 @@ internal sealed class HostBrowserRelayService : IAsyncDisposable
     {
         if (!_server.Running)
             throw new InvalidOperationException(_lastStartError ?? "浏览器网关未启动。");
-        var (code, expires) = _devices.GeneratePairingCode();
+        var configured = ReadLegacySettings(_layout).MobileScopes;
+        var (code, expires) = configured is null ? _devices.GeneratePairingCode() : _devices.GenerateHostPairingCode(configured);
         return new HostBrowserRelayPairResult(code, expires, _server.Port);
     }
 
@@ -284,7 +287,18 @@ internal sealed class HostBrowserRelayService : IAsyncDisposable
         string? Pin,
         string? Token,
         bool? AllowEvaluate,
-        string? ScreenshotMode);
+        string? ScreenshotMode,
+        string? Bind,
+        string[]? MobileScopes);
+
+    internal static IPAddress ResolveBind(string? commandLine, string? persisted)
+    {
+        // Only an explicit CLI flag may select a wildcard listener. Never widen on parse errors.
+        var fromCli = !string.IsNullOrWhiteSpace(commandLine);
+        if (!IPAddress.TryParse((fromCli ? commandLine : persisted)?.Trim(), out var address)) return IPAddress.Loopback;
+        if (!fromCli && (address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any))) return IPAddress.Loopback;
+        return address;
+    }
 
     private static LegacyBrowserSettings ReadLegacySettings(AppDataLayout layout)
     {
@@ -313,7 +327,12 @@ internal sealed class HostBrowserRelayService : IAsyncDisposable
                 ReadStr(root, "externalBrowserPin"),
                 ReadStr(root, "externalBrowserToken"),
                 ReadBool(root, "enableFullCdpAccess"),
-                ReadStr(root, "screenshotMode"));
+                ReadStr(root, "screenshotMode"),
+                ReadStr(root, "browserRelayBind"),
+                TryGetProp(root, "mobileScopes", out var scopes)
+                    ? scopes.ValueKind == JsonValueKind.Array && scopes.EnumerateArray().All(s => s.ValueKind == JsonValueKind.String)
+                        ? scopes.EnumerateArray().Select(s => s.GetString()!).ToArray() : ["read"]
+                    : null);
         }
         catch
         {
@@ -339,6 +358,7 @@ internal sealed class HostBrowserRelayService : IAsyncDisposable
             _bridgeRegistration = null;
         }
         await _server.DisposeAsync().ConfigureAwait(false);
+        await _mobileHooks.DisposeAsync().ConfigureAwait(false);
         await _sessions.DisposeAsync().ConfigureAwait(false);
     }
 }

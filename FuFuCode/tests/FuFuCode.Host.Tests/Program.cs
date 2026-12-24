@@ -58,6 +58,11 @@ internal static class Program
             new("external-agent", Heavy: false, ParallelSafe: true, () => ExternalAgentFoundationTests.RunAsync(root)),
             new("settings", Heavy: true, ParallelSafe: true, () => SettingsAndDiagnosticsTests.RunAsync(root)),
             new("browser-relay", Heavy: true, ParallelSafe: true, BrowserRelayTests.RunAsync),
+            new("mobile-settings", Heavy: false, ParallelSafe: false, MobileHostSettingsTests.RunAsync),
+            new("mobile-devices", Heavy: false, ParallelSafe: true, MobileDeviceTests.RunAsync),
+            new("mobile-relay", Heavy: false, ParallelSafe: true, MobileRelayTests.RunAsync),
+            new("mobile-approvals", Heavy: false, ParallelSafe: true, MobileApprovalTests.RunAsync),
+            new("mobile-export", Heavy: false, ParallelSafe: true, MobileExportTests.RunAsync),
             new("cli", Heavy: true, ParallelSafe: false, () => CliTests.RunAsync(root, dotnet)), // EnvMut
             new("cli-update", Heavy: false, ParallelSafe: false, CliUpdateTests.RunAsync),
             new("updates", Heavy: true, ParallelSafe: false, RunUpdateAndRuntimeAsync), // EnvMut

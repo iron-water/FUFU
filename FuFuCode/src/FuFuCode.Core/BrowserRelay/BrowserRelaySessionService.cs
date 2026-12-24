@@ -14,7 +14,7 @@ namespace FuFuCode.Core.BrowserRelay;
 /// 把 FuFuCode.Core 的真实能力（PersistentSessionManager / DesktopMetadataStore / SharedApprovalGate /
 /// ChangeRangeQuery / DiffQuery）投影为 HTTP JSON 与真增量 seq 事件流，供 App、FUI 与 Chrome 扩展平级复用。
 /// </summary>
-public sealed class BrowserRelaySessionService : IAsyncDisposable
+public sealed partial class BrowserRelaySessionService : IAsyncDisposable
 {
     private const int RingCapacity = 512;
 
@@ -240,6 +240,29 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
         return BuildSnapshotJson(tracked);
     }
 
+    /// <summary>由移动 RPC 根据本连接的审批权限选择投影，保留原快照的 epoch 与 seq。</summary>
+    public async Task<string> GetMobileSnapshotJsonAsync(string sessionId, bool includeUi, CancellationToken ct)
+    {
+        using var lease = await AcquireAsync(sessionId, ct).ConfigureAwait(false);
+        return BuildSnapshotJson(lease.Tracked, includeUi ? SnapshotAudience.MobileApprover : SnapshotAudience.MobileReader);
+    }
+
+    public async Task SendMobilePromptAsync(string sessionId, string deviceId, string text, CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(deviceId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(text);
+        using var lease = await AcquireAsync(sessionId, ct).ConfigureAwait(false);
+        if (lease.Commands is { } commands)
+            await commands.SendAsync(MobileClient(deviceId), new HostSendArgs(sessionId, text), ct).ConfigureAwait(false);
+        else
+            await lease.Tracked.Session.Chat.SendAsync(text, ct).ConfigureAwait(false);
+    }
+
+    private static string MobileClient(string deviceId) => IBrowserSessionCommands.MobileClientPrefix + deviceId;
+
+    private bool CanDeliverUiToExtension(TrackedSession tracked) => tracked.Commands?.IsMobileTurn != true &&
+        ShouldDeliverUiToExtension?.Invoke(tracked.Session.Session.Id) != false;
+
     public async Task SendPromptAsync(string sessionId, string text, IReadOnlyList<ChatImage>? images,
         bool steer, bool followUp, CancellationToken cancellationToken)
     {
@@ -398,22 +421,106 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
         throw new InvalidOperationException("当前会话后端不支持远程压缩。");
     }
 
+    /// <summary>deviceId 由已通过 approve 鉴权的连接提供。移动端只接受当前代的完整请求标识。</summary>
+    public async Task<string> RespondMobileUiJsonAsync(string sessionId, string deviceId, string requestId,
+        string? decision, string? value, bool cancelled, CancellationToken ct)
+    {
+        static string Reject() => JsonSerializer.Serialize(new { ok = false, accepted = false, message = "交互请求已关闭、不存在或答复无效。" });
+        ct.ThrowIfCancellationRequested();
+        if (string.IsNullOrWhiteSpace(deviceId) || string.IsNullOrWhiteSpace(requestId) ||
+            decision is not ("approve" or "deny" or "value" or "cancel") ||
+            (cancelled && decision != "cancel") || (decision == "value") != (value is not null)) return Reject();
+
+        using var lease = await AcquireAsync(sessionId, ct).ConfigureAwait(false);
+        var tracked = lease.Tracked;
+        var request = PendingMobileUi(tracked).FirstOrDefault(r => UiRequestId(r) == requestId);
+        if (request is null) return Reject();
+        var source = MobileClient(deviceId);
+        try
+        {
+            if (request.Method == "confirm")
+            {
+                // 任何 value 都不能送入 confirm，包括代表会话授权的特殊值。
+                if (decision == "value") return Reject();
+                var approve = decision == "approve";
+                if (lease.Commands is { } host)
+                {
+                    var result = await host.ApproveAsync(source, requestId, approve ? "approve" : "deny", ct).ConfigureAwait(false);
+                    return JsonSerializer.Serialize(new { ok = result.Accepted, accepted = result.Accepted, approved = result.Approved, message = result.Message });
+                }
+                var resolution = await tracked.Approvals.DecideAsync(requestId, approve, source, ct).ConfigureAwait(false);
+                return JsonSerializer.Serialize(new { ok = resolution.Accepted, accepted = resolution.Accepted, approved = resolution.Approved, message = resolution.Message });
+            }
+
+            if (decision is not ("value" or "cancel") ||
+                (request.Method == "ask_user" && value is not null && !IsMobileAnswer(value))) return Reject();
+            var kind = decision == "cancel" ? PiExtensionUiResponseKind.Cancelled : PiExtensionUiResponseKind.Value;
+            var args = new HostDialogArgs(sessionId, requestId, kind, value);
+            if (lease.Commands is { } commands)
+                await commands.RespondDialogAsync(args, ct).ConfigureAwait(false);
+            else
+                await ((IExtensionUiSession)tracked.Session.Chat).RespondToExtensionUiAsync(request, args.ToResponse(), ct).ConfigureAwait(false);
+            return JsonSerializer.Serialize(new { ok = true, accepted = true });
+        }
+        catch (InvalidOperationException)
+        {
+            // 快照与提交之间，另一端可能已消费请求，或宿主已将它转交给新的代次。
+            return Reject();
+        }
+    }
+
+    // ask_user 的 value 会由宿主再次解析并应用提权决定，移动答复不允许借此授予更长的权限。
+    private static bool IsMobileAnswer(string value)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(value);
+            var root = doc.RootElement;
+            return root.ValueKind == JsonValueKind.Object &&
+                (!root.TryGetProperty("elevationDecisions", out var decisions) ||
+                 (decisions.ValueKind == JsonValueKind.Array && decisions.GetArrayLength() == 0));
+        }
+        catch (JsonException) { return true; } // 普通文本沿用宿主的自由输入处理。
+    }
+
+    private static string UiRequestId(ExtensionUiRequest request) => $"{request.Generation:N}:{request.Id}";
+
+    private static IEnumerable<ExtensionUiRequest> PendingMobileUi(TrackedSession tracked) =>
+        (tracked.Commands?.ReadPendingMobileUi() ?? ((IExtensionUiSession)tracked.Session.Chat).PendingExtensionUiRequests)
+            .Where(r => r.Method is "confirm" or "ask_user" or "input" or "editor" or "select");
+
+    private static object MobileUiDto(ExtensionUiRequest request)
+    {
+        var payload = request.Payload;
+        if (SharedApprovalGate.AllowsSession(request))
+        {
+            var fields = payload.Deserialize<Dictionary<string, JsonElement>>()!;
+            fields["allowSession"] = JsonSerializer.SerializeToElement(false);
+            payload = JsonSerializer.SerializeToElement(fields);
+        }
+        return new { id = UiRequestId(request), rawId = request.Id, method = request.Method,
+            allowSession = false, receivedAtUtc = request.ReceivedAt, payload };
+    }
+
     public async Task<string> RespondUiJsonAsync(string sessionId, string requestId, string? decision,
         string? value, bool cancelled, CancellationToken cancellationToken)
     {
         using var lease = await AcquireAsync(sessionId, cancellationToken).ConfigureAwait(false);
         var tracked = lease.Tracked;
-        if (ShouldDeliverUiToExtension?.Invoke(sessionId) == false)
+        if (!CanDeliverUiToExtension(tracked))
             return JsonSerializer.Serialize(new { ok = false, accepted = false, message = "该交互由其他在线客户端处理。" });
         if (tracked.Session.Chat is not IExtensionUiSession ui)
             throw new InvalidOperationException("当前会话不支持扩展交互审批。");
 
-        // Try SharedApprovalGate first (cross-surface first-wins synchronization!)
+        // 旧扩展允许原始 id。所有 confirm（包括取消）仍由共享 gate 仲裁。
         var gatePending = tracked.Approvals.Pending.FirstOrDefault(p =>
             string.Equals(p.ApprovalId, requestId, StringComparison.Ordinal) ||
             string.Equals(p.ToolCallId, requestId, StringComparison.Ordinal));
-        if (gatePending is not null && decision is "approve" or "approve-session" or "deny")
+        if (gatePending is not null)
         {
+            if (cancelled || decision == "cancel") decision = "deny";
+            if (decision is not ("approve" or "approve-session" or "deny"))
+                return JsonSerializer.Serialize(new { ok = false, accepted = false, message = "审批决定无效。" });
             var resolution = decision == "approve-session"
                 ? await tracked.Approvals.DecideForSessionAsync(gatePending.ApprovalId, "browser-extension", cancellationToken).ConfigureAwait(false)
                 : await tracked.Approvals.DecideAsync(gatePending.ApprovalId, decision == "approve", "browser-extension", cancellationToken).ConfigureAwait(false);
@@ -429,19 +536,30 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
         var match = ui.PendingExtensionUiRequests.FirstOrDefault(r =>
             string.Equals(r.Id, requestId, StringComparison.Ordinal) ||
             string.Equals($"{r.Generation:N}:{r.Id}", requestId, StringComparison.Ordinal));
-        if (match is null)
+        if (match is null || match.Method == "confirm")
             return JsonSerializer.Serialize(new { ok = false, accepted = false, message = "交互请求已关闭或不存在。" });
 
         PiExtensionUiResponse response = cancelled || decision == "deny"
-            ? (match.Method == "confirm" ? PiExtensionUiResponse.Confirm(false) : PiExtensionUiResponse.Cancel())
+            ? PiExtensionUiResponse.Cancel()
             : decision == "approve"
                 ? PiExtensionUiResponse.Confirm(true)
                 : value is not null
                     ? PiExtensionUiResponse.WithValue(value)
                     : PiExtensionUiResponse.Cancel();
 
-        await ui.RespondToExtensionUiAsync(match, response, cancellationToken).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { ok = true, accepted = true });
+        try
+        {
+            if (lease.Commands is { } host)
+                await host.RespondDialogAsync(new HostDialogArgs(sessionId, UiRequestId(match), response.Kind,
+                    response.Value, response.Confirmed), cancellationToken).ConfigureAwait(false);
+            else
+                await ui.RespondToExtensionUiAsync(match, response, cancellationToken).ConfigureAwait(false);
+            return JsonSerializer.Serialize(new { ok = true, accepted = true });
+        }
+        catch (InvalidOperationException)
+        {
+            return JsonSerializer.Serialize(new { ok = false, accepted = false, message = "交互请求已关闭或不存在。" });
+        }
     }
 
     public async Task<string> GetGitChangesJsonAsync(string projectIdOrPath, CancellationToken cancellationToken)
@@ -505,7 +623,17 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
     {
         using var lease = await AcquireAsync(sessionId, cancellationToken).ConfigureAwait(false);
         var tracked = lease.Tracked;
-        return tracked.Subscribe(epoch is null || epoch == tracked.Epoch ? lastSeq : null);
+        var stream = tracked.Subscribe(epoch is null || epoch == tracked.Epoch ? lastSeq : null, mobileCanApprove: null);
+        return (stream.Catchup, stream.NeedSnapshot, stream.Live, stream.Subscription);
+    }
+
+    public async Task<(string Epoch, long Seq, IReadOnlyList<BrowserRelayStreamFrame> Catchup, bool NeedSnapshot,
+        ChannelReader<BrowserRelayStreamFrame> Live, IDisposable Subscription)>
+        SubscribeMobileAsync(string sessionId, string? epoch, long? after, CancellationToken ct, bool mobileCanApprove)
+    {
+        using var lease = await AcquireAsync(sessionId, ct).ConfigureAwait(false);
+        var tracked = lease.Tracked;
+        return tracked.Subscribe(epoch == tracked.Epoch ? after : null, mobileCanApprove);
     }
 
     public (ChannelReader<BrowserRelayStreamFrame> Reader, IDisposable Subscription) SubscribeGlobal()
@@ -587,12 +715,19 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
         return _sessions[session.Session.Id];
     }
 
-    private string BuildSnapshotJson(TrackedSession tracked)
+    private enum SnapshotAudience { Extension, MobileReader, MobileApprover }
+
+    private string BuildSnapshotJson(TrackedSession tracked, SnapshotAudience audience = SnapshotAudience.Extension)
     {
         var s = tracked.Session;
         var (messages, seq, state) = tracked.ReadView();
         var page = messages.Skip(Math.Max(0, messages.Count - 30)).ToArray();
-        var pending = BuildPendingUiDtos(tracked);
+        var pending = audience switch
+        {
+            SnapshotAudience.Extension => BuildPendingUiDtos(tracked),
+            SnapshotAudience.MobileApprover => PendingMobileUi(tracked).Select(MobileUiDto).ToArray(),
+            _ => Array.Empty<object>()
+        };
         var queued = state?.Queue.Select(item => item.Text).ToArray() ?? (s.Chat as IQueuedChatSession)?.PendingQueue.QueuedTexts ?? [];
         var thinking = state?.ThinkingLevel ?? (s.Chat as NativeCSharpChatSession)?.ThinkingLevel ?? _manager.Settings.Current.ThinkingLevel ?? "off";
         var execMode = state?.ExecutionMode ?? (s.Chat as IExecutionModeSession)?.ExecutionMode ?? "manual";
@@ -627,7 +762,7 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
             },
             hasEarlier = messages.Count > 30,
             totalMessages = messages.Count,
-            messages = page.Select(MapChatMessageDto).ToArray(),
+            messages = page.Select(message => MapChatMessageDto(message, audience != SnapshotAudience.MobileReader)).ToArray(),
             pendingUi = pending
         });
     }
@@ -658,7 +793,9 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
         });
     }
 
-    private static object MapChatMessageDto(ChatMessage msg) => new
+    private static object MapChatMessageDto(ChatMessage msg) => MapChatMessageDto(msg, includeToolDetails: true);
+
+    private static object MapChatMessageDto(ChatMessage msg, bool includeToolDetails) => new
     {
         id = msg.Id,
         role = msg.Role == MessageRole.User ? "user" : "assistant",
@@ -673,10 +810,11 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
                 kind = "toolCall",
                 toolCallId = tc.ToolCallId,
                 toolName = tc.ToolName,
-                inputJson = tc.InputJson,
+                // 工具原参（尤其 ask_user）和输出可能重复交互正文与答复。
+                inputJson = includeToolDetails ? tc.InputJson : null,
                 status = tc.Status.ToString(),
-                statusText = tc.StatusText,
-                output = tc.Output,
+                statusText = includeToolDetails ? tc.StatusText : null,
+                output = includeToolDetails ? tc.Output : null,
                 isError = tc.IsErrorOutput,
                 durationMs = tc.DurationMs
             },
@@ -686,7 +824,7 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
 
     private object[] BuildPendingUiDtos(TrackedSession tracked)
     {
-        if (ShouldDeliverUiToExtension?.Invoke(tracked.Session.Session.Id) == false) return [];
+        if (!CanDeliverUiToExtension(tracked)) return [];
         var ui = tracked.Session.Chat as IExtensionUiSession;
         if (ui is null) return [];
         var list = new List<object>();
@@ -773,6 +911,7 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
             {
                 commands.TimelineChanged += OnTimelineChanged;
                 commands.BrowserStateChanged += OnBrowserStateChanged;
+                commands.MobileUiChanged += OnMobileUiChanged;
             }
             _session.Chat.Event += OnChatEvent;
             _approvals.Requested += OnApprovalRequested;
@@ -805,29 +944,40 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
             Commands?.ReadBrowserView(ReadSequence) ??
             new(MessageBlockMapper.MapTranscript(Session.History.CurrentBranchMessages, Session.Chat.CurrentModel), ReadSequence());
 
-        public (IReadOnlyList<BrowserRelayStreamFrame> Catchup, bool NeedSnapshot, ChannelReader<BrowserRelayStreamFrame> Live, IDisposable Sub)
-            Subscribe(long? lastSeq)
+        public (string Epoch, long Seq, IReadOnlyList<BrowserRelayStreamFrame> Catchup, bool NeedSnapshot,
+            ChannelReader<BrowserRelayStreamFrame> Live, IDisposable Subscription) Subscribe(long? lastSeq, bool? mobileCanApprove)
         {
             var id = Guid.NewGuid();
-            var ch = Channel.CreateUnbounded<BrowserRelayStreamFrame>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
+            // 手机仅排队游标信号。满时 TryWrite 返回 false，不能静默丢弃中间序号或阻塞宿主。
+            var ch = mobileCanApprove.HasValue
+                ? Channel.CreateBounded<BrowserRelayStreamFrame>(new BoundedChannelOptions(RingCapacity)
+                {
+                    FullMode = BoundedChannelFullMode.Wait,
+                    AllowSynchronousContinuations = false,
+                    SingleReader = false // 溢出或会话关闭时生产端也会清空已失效的游标。
+                })
+                : Channel.CreateUnbounded<BrowserRelayStreamFrame>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
             List<BrowserRelayStreamFrame> catchup = [];
             var needSnapshot = false;
-            var sub = new Sub(this, id, ch.Writer, Commands?.SubscribeBrowser());
+            var lifetime = mobileCanApprove is bool canApprove ? Commands?.SubscribeMobile(canApprove) : Commands?.SubscribeBrowser();
+            var sub = new Sub(this, id, ch, lifetime, mobileCanApprove.HasValue);
             int count;
+            long cursor;
             try
             {
                 lock (_gate)
                 {
                     ObjectDisposedException.ThrowIf(_disposed, this);
                     _subscribers[id] = sub;
-                    count = _subscribers.Count;
+                    count = sub.Mobile ? 0 : _subscribers.Values.Count(s => !s.Mobile);
+                    cursor = _seq;
                     var minSeq = _ring.First?.Value.Seq ?? (_seq + 1);
-                    if (lastSeq is { } seq && seq > 0 && seq <= _seq && seq >= minSeq - 1)
-                        catchup = _ring.Where(f => f.Seq > seq).ToList();
+                    if (lastSeq is { } seq && (sub.Mobile || seq > 0) && seq <= _seq && seq >= minSeq - 1)
+                        catchup = _ring.Where(f => f.Seq > seq).Select(sub.Project).ToList();
                     else needSnapshot = true;
                 }
-                _owner.SubscriberCountChangedObserver?.Invoke(_session.Session.Id, count);
-                return (catchup, needSnapshot, ch.Reader, sub);
+                if (!sub.Mobile) _owner.SubscriberCountChangedObserver?.Invoke(_session.Session.Id, count);
+                return (Epoch, cursor, catchup, needSnapshot, ch.Reader, sub);
             }
             catch
             {
@@ -884,9 +1034,12 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
 
         private void OnExecutionModeChanged(string _) => PublishStatus();
 
+        private void OnMobileUiChanged() => Emit("uiChanged", new { });
+
         private void OnApprovalRequested(SharedApprovalRequest req)
         {
-            if (_owner.ShouldDeliverUiToExtension?.Invoke(_session.Session.Id) == false) return;
+            if (Commands is null) OnMobileUiChanged();
+            if (!_owner.CanDeliverUiToExtension(this)) return;
             Emit("uiRequest", new
             {
                 id = req.ApprovalId,
@@ -910,14 +1063,17 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
 
         private void OnApprovalDecided(SharedApprovalResolution res)
         {
-            Emit("uiRequestClosed", new { id = res.ApprovalId, accepted = res.Accepted, approved = res.Approved, source = res.Source, message = res.Message });
+            if (Commands?.IsMobileTurn == true) return;
+            var source = res.Source.StartsWith(IBrowserSessionCommands.MobileClientPrefix, StringComparison.Ordinal) ? "mobile" : res.Source;
+            Emit("uiRequestClosed", new { id = res.ApprovalId, accepted = res.Accepted, approved = res.Approved, source, message = res.Message });
             _owner.BroadcastGlobal("uiRequestClosed", new { sessionId = _session.Session.Id, approvalId = res.ApprovalId });
         }
 
         private void OnUiRequestReceived(ExtensionUiRequest req)
         {
             if (req.Method == "confirm") return; // Handled by SharedApprovalGate
-            if (_owner.ShouldDeliverUiToExtension?.Invoke(_session.Session.Id) == false) return;
+            if (Commands is null) OnMobileUiChanged();
+            if (!_owner.CanDeliverUiToExtension(this)) return;
             Emit("uiRequest", new
             {
                 id = $"{req.Generation:N}:{req.Id}",
@@ -930,8 +1086,9 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
 
         private void OnUiRequestClosed(ExtensionUiRequest req)
         {
-            if (req.Method == "confirm") return;
-            Emit("uiRequestClosed", new { id = $"{req.Generation:N}:{req.Id}" });
+            if (Commands is null) OnMobileUiChanged();
+            if (req.Method == "confirm" || Commands?.IsMobileTurn == true) return;
+            Emit("uiRequestClosed", new { id = UiRequestId(req) });
         }
 
         // 此回调和 ReadView 中的游标读取都在宿主时间线锁内，只映射事件本身。
@@ -1013,7 +1170,7 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
                 var frame = new BrowserRelayStreamFrame(++_seq, type, JsonSerializer.SerializeToElement(payload), DateTimeOffset.UtcNow);
                 _ring.AddLast(frame);
                 while (_ring.Count > RingCapacity) _ring.RemoveFirst();
-                foreach (var sub in _subscribers.Values) sub.Writer.TryWrite(frame);
+                foreach (var sub in _subscribers.Values) sub.PublishLocked(frame);
             }
         }
 
@@ -1031,6 +1188,7 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
             {
                 Commands.TimelineChanged -= OnTimelineChanged;
                 Commands.BrowserStateChanged -= OnBrowserStateChanged;
+                Commands.MobileUiChanged -= OnMobileUiChanged;
             }
             _session.Chat.Event -= OnChatEvent;
             _approvals.Requested -= OnApprovalRequested;
@@ -1052,9 +1210,35 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
             if (Detach() && _ownedByRelay) await _session.DisposeAsync().ConfigureAwait(false);
         }
 
-        private sealed class Sub(TrackedSession owner, Guid id, ChannelWriter<BrowserRelayStreamFrame> writer, IDisposable? browser) : IDisposable
+        private sealed class Sub(TrackedSession owner, Guid id, Channel<BrowserRelayStreamFrame> channel,
+            IDisposable? lifetime, bool mobile) : IDisposable
         {
-            public ChannelWriter<BrowserRelayStreamFrame> Writer { get; } = writer;
+            private static readonly JsonElement Empty = JsonSerializer.SerializeToElement(new { });
+            private bool _lagged;
+            public bool Mobile { get; } = mobile;
+
+            public void PublishLocked(BrowserRelayStreamFrame frame)
+            {
+                if (_lagged || channel.Writer.TryWrite(Project(frame))) return;
+                // 锁内只关闭流。传输层看到完成后断线并释放订阅，避免在网关锁内回调宿主。
+                _lagged = true;
+                Complete();
+            }
+
+            private void Complete()
+            {
+                channel.Writer.TryComplete();
+                if (Mobile)
+                    while (channel.Reader.TryRead(out _)) { }
+            }
+
+            // 旧扩展帧可能含审批原文。回放和实时流保留同一个序号，让手机按自己的权限重读。
+            public BrowserRelayStreamFrame Project(BrowserRelayStreamFrame frame) => !Mobile ? frame : frame with
+            {
+                Type = frame.Type is "uiRequest" or "uiRequestClosed" or "snapshot" ? "uiChanged" : frame.Type,
+                Payload = Empty
+            };
+
             private int _done;
 
             public void Dispose()
@@ -1064,11 +1248,11 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
                 lock (owner._gate)
                 {
                     owner._subscribers.Remove(id);
-                    count = owner._subscribers.Count;
+                    count = Mobile ? 0 : owner._subscribers.Values.Count(s => !s.Mobile);
                 }
-                Writer.TryComplete();
-                browser?.Dispose();
-                owner._owner.SubscriberCountChangedObserver?.Invoke(owner._session.Session.Id, count);
+                Complete();
+                lifetime?.Dispose();
+                if (!Mobile) owner._owner.SubscriberCountChangedObserver?.Invoke(owner._session.Session.Id, count);
             }
         }
     }

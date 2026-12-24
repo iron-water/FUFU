@@ -2,13 +2,14 @@ using System.Text.Json;
 using FuFuCode.App.Abstractions;
 using FuFuCode.Core;
 using FuFuCode.Core.Approvals;
+using FuFuCode.Core.BrowserRelay;
 using FuFuCode.Core.Hosting;
 
 namespace FuFuCode.Daemon;
 
 /// <summary>
-/// 审批与交互路由（§8 第 7 条）：待批项与待答交互指向发起当前回合的客户端；它不在线时改为发给全部订阅者，
-/// 先答者生效；没有窗口时，原生工具等待交给 K1，其他非工具交互保留至应答或显式取消。
+/// 宿主窗口沿用原有回合归属。授权手机通过快照同步待答交互，与本机共享首次应答。
+/// 没有可答窗口时，原生工具等待交给 K1，其他非工具交互保留至应答或显式取消。
 /// </summary>
 internal sealed partial class HubSession
 {
@@ -26,6 +27,52 @@ internal sealed partial class HubSession
     private IExtensionUiSession? _ui;
     private string? _turnOwner;
     private int _externalSubscribers;
+    private int _mobileSubscribers;
+    private int _mobileApprovers;
+
+    public event Action? MobileUiChanged;
+
+    // 手机发起的回合仍让宿主窗口协作。旧扩展不因没有匹配的宿主窗口而接管手机审批。
+    private bool MobileTurnLocked => _turnOwner?.StartsWith(IBrowserSessionCommands.MobileClientPrefix, StringComparison.Ordinal) == true;
+    bool IBrowserSessionCommands.IsMobileTurn { get { lock (_gate) return MobileTurnLocked; } }
+
+    // 手机保活、可参与审批和浏览器扩展在线是三个独立条件。
+    IDisposable IBrowserSessionCommands.SubscribeMobile(bool canApprove)
+    {
+        lock (_gate)
+        {
+            if (_closed) throw new InvalidOperationException("会话已卸载。");
+            _mobileSubscribers++;
+            if (canApprove) _mobileApprovers++;
+        }
+        return new Release(() =>
+        {
+            lock (_gate)
+            {
+                _mobileSubscribers--;
+                if (canApprove)
+                {
+                    _mobileApprovers--;
+                    if (_mobileApprovers == 0 && !_closed) RetargetLocked();
+                }
+            }
+            _maybeIdle(this);
+        });
+    }
+
+    IReadOnlyList<ExtensionUiRequest> IBrowserSessionCommands.ReadPendingMobileUi()
+    {
+        // 先在宿主锁外读聊天会话。仅投影宿主仍接受的交互，排除正在转交的旧代次和仅指向操作者的等待。
+        var live = _ui?.PendingExtensionUiRequests ?? [];
+        lock (_gate)
+        {
+            if (_closed) return [];
+            var requests = live.Where(r => r.Method == "confirm" && _approvals.ContainsKey(DialogId(r))).ToList();
+            requests.AddRange(_humanWaits.Values.Where(w => w.Approval && _approvals.ContainsKey(w.Id)).Select(w => w.Ticket.Request));
+            requests.AddRange(_dialogs.Values.Select(d => d.Request));
+            return requests.OrderBy(r => r.ReceivedAt).ToArray();
+        }
+    }
 
     private void AttachInteraction()
     {

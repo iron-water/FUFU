@@ -41,7 +41,7 @@ internal sealed partial class HubSession
     {
         if (Session.Chat is not NativeCSharpChatSession native) return false;
         // A window must not bypass a changed operator binding or a revoked escalation grant.
-        if (_subscribers.Count != 0 || _externalSubscribers != 0)
+        if (_subscribers.Count != 0 || _mobileApprovers != 0 || (_externalSubscribers != 0 && !MobileTurnLocked))
         {
             if (!question || native.Host is not { } host) return false;
             var agent = host.ResolveAgent is null ? host.Agent : host.ResolveAgent();

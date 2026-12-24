@@ -35,7 +35,7 @@ internal sealed record HostRuntimeOptions(AppDataLayout Layout)
     /// <summary>H7：浏览器网关端口；null 取 browser-settings.json 或默认 54321，0 取随机端口。</summary>
     public int? BrowserRelayPort { get; init; }
 
-    /// <summary>H7：浏览器网关监听地址；null 默认 127.0.0.1。</summary>
+    /// <summary>H7：浏览器网关监听地址，未指定时读取 browser-settings.json 的 browserRelayBind，默认 127.0.0.1。</summary>
     public string? BrowserRelayBind { get; init; }
 
     /// <summary>H7：测试或无头模式下自动批准非阻止的外部浏览器动作。</summary>

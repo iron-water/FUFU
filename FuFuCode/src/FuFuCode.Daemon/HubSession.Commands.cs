@@ -80,8 +80,15 @@ internal sealed partial class HubSession
         }
     }
 
-    public async Task SendAsync(string client, HostSendArgs args)
+    public Task SendAsync(string client, HostSendArgs args) => SendAsync(client, args, default);
+
+    // A phone disconnect cancels admission only. Once submitted, a turn belongs to this host.
+    public async Task SendAsync(string client, HostSendArgs args, CancellationToken admissionToken)
     {
+        using var admission = admissionToken.CanBeCanceled
+            ? CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token, admissionToken) : null;
+        var waiting = admission?.Token ?? _lifetime.Token;
+        waiting.ThrowIfCancellationRequested();
         var images = args.Images ?? [];
         if (string.IsNullOrWhiteSpace(args.Text) && images.Count == 0) throw new ArgumentException("消息不能为空。");
         if (images.Any(image => !ImageFormats.IsNativeModelMime(image.MimeType)))
@@ -156,15 +163,16 @@ internal sealed partial class HubSession
                 {
                     acquiredSlot?.Dispose();
                     acquiredSlot = null;
-                    await waitSettling.WaitAsync(_lifetime.Token).ConfigureAwait(false);
+                    await waitSettling.WaitAsync(waiting).ConfigureAwait(false);
                     continue;
                 }
                 if (needSlot)
                 {
-                    acquiredSlot = await _services.Resources.AcquireTurnSlotAsync(_lifetime.Token).ConfigureAwait(false);
+                    acquiredSlot = await _services.Resources.AcquireTurnSlotAsync(waiting).ConfigureAwait(false);
                     continue;
                 }
 
+                waiting.ThrowIfCancellationRequested();
                 if (effectiveDelivery == HostDelivery.Immediate)
                 {
                     if (_services.Teams?.ReconcileOrphanSuspensions(this) == true) RefreshState();
@@ -219,6 +227,7 @@ internal sealed partial class HubSession
 
                     if (!retry)
                     {
+                        waiting.ThrowIfCancellationRequested();
                         if (effectiveDelivery != HostDelivery.Immediate && acquiredSlot is not null)
                         {
                             acquiredSlot.Dispose();

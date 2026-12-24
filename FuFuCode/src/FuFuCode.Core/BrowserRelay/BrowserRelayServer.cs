@@ -18,7 +18,7 @@ namespace FuFuCode.Core.BrowserRelay;
 /// 2) 提供跨端远程会话树、真增量 seq 流、全 4 类扩展 UI、只读 Git Diff 与反向 Browser-Use WebSocket；
 /// 3) 可被 App、FUI 与无头 CLI 平级挂载。
 /// </summary>
-public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
+public sealed partial class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
 {
     private static readonly TimeSpan ConnectedWindow = TimeSpan.FromSeconds(25);
     private const int MaxBodyBytes = 10 * 1024 * 1024;
@@ -85,6 +85,7 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
         _layout = layout ?? throw new ArgumentNullException(nameof(layout));
         _devices = devices ?? throw new ArgumentNullException(nameof(devices));
         _sessions = sessions;
+        _devices.DeviceRevoked += RevokeMobileDevice;
     }
 
     public event Action? StatusChanged;
@@ -362,6 +363,7 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
         _capabilities = [];
         try { cts?.Cancel(); } catch (ObjectDisposedException) { }
         try { listener?.Stop(); } catch (SocketException) { }
+        await Task.WhenAll(_phones.Values.Select(phone => phone.Completion)).ConfigureAwait(false);
         foreach (var pending in _pending.Values) pending.TrySetResult(Error("外部浏览器桥已停止。"));
         _pending.Clear();
         foreach (var (ws, _, _) in _reverseSockets.Values)
@@ -715,6 +717,11 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
                 var req = await ReadHttpRequestAsync(stream, cancellationToken).ConfigureAwait(false);
                 if (req is null) { await WriteJsonAsync(stream, 400, Error("请求格式无效。"), null, cancellationToken); return; }
 
+                if (req.Path is "/api/mobile" or "/api/mobile/pair")
+                {
+                    await HandleMobileAsync(stream, req, cancellationToken).ConfigureAwait(false);
+                    return;
+                }
                 var origin = req.Headers.GetValueOrDefault("origin");
                 if (!IsOriginAllowed(origin, req.Headers.GetValueOrDefault("host")))
                 {
@@ -782,7 +789,7 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
             var code = ReadString(req.Body, "code") ?? ReadString(req.Body, "pin");
             var label = ReadString(req.Body, "label");
             var ua = req.Headers.GetValueOrDefault("user-agent");
-            var outcome = _devices.TryPair(code, label, ua);
+            var outcome = _devices.TryPair(code, label, ua, allowLegacy: IPAddress.IsLoopback(_bindAddress));
             switch (outcome.Kind)
             {
                 case BrowserRelayDeviceStore.PairOutcomeKind.LockedOut:
@@ -814,7 +821,7 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
             {
                 case "/api/pair/code" when req.Method == "POST":
                 {
-                    var (code, expires) = _devices.GeneratePairingCode();
+                    var (code, expires) = _devices.GenerateBrowserPairingCode();
                     await WriteJsonAsync(stream, 200, JsonSerializer.Serialize(new { code, expiresUtc = expires }), origin, ct);
                     return;
                 }
@@ -1034,6 +1041,13 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
                 selectedProtocol = "fufucode";
         }
 
+        await AcceptWebSocketUpgradeAsync(stream, wsKey, selectedProtocol, ct).ConfigureAwait(false);
+        using var ws = WebSocket.CreateFromStream(stream, isServer: true, selectedProtocol, TimeSpan.FromSeconds(25));
+        await DispatchBrowserSocketAsync(ws, req, ct).ConfigureAwait(false);
+    }
+
+    private static async Task AcceptWebSocketUpgradeAsync(NetworkStream stream, string wsKey, string? selectedProtocol, CancellationToken ct)
+    {
         var acceptKey = Convert.ToBase64String(SHA1.HashData(
             Encoding.ASCII.GetBytes(wsKey.Trim() + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")));
         var headerBuilder = new StringBuilder();
@@ -1044,8 +1058,10 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
             headerBuilder.Append($"Sec-WebSocket-Protocol: {selectedProtocol}\r\n");
         headerBuilder.Append("\r\n");
         await stream.WriteAsync(Encoding.ASCII.GetBytes(headerBuilder.ToString()), ct).ConfigureAwait(false);
+    }
 
-        using var ws = WebSocket.CreateFromStream(stream, isServer: true, selectedProtocol, TimeSpan.FromSeconds(25));
+    private async Task DispatchBrowserSocketAsync(WebSocket ws, HttpReq req, CancellationToken ct)
+    {
         if (req.Path == "/api/reverse-browser")
         {
             await RunReverseBrowserWebSocketAsync(ws, ct).ConfigureAwait(false);
@@ -1442,14 +1458,14 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
     {
         if (req.Headers.TryGetValue("authorization", out var auth) &&
             auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
-            return _devices.AuthorizeToken(auth[7..].Trim(), out _);
+            return _devices.AuthorizeToken(auth[7..].Trim(), out _, allowLegacy: IPAddress.IsLoopback(_bindAddress));
         if (req.Query.TryGetValue("token", out var qToken))
-            return _devices.AuthorizeToken(qToken, out _);
+            return _devices.AuthorizeToken(qToken, out _, allowLegacy: IPAddress.IsLoopback(_bindAddress));
         if (req.Headers.TryGetValue("sec-websocket-protocol", out var protHeader))
         {
             foreach (var p in protHeader.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             {
-                if (!p.Equals("fufucode", StringComparison.OrdinalIgnoreCase) && _devices.AuthorizeToken(p, out _))
+                if (!p.Equals("fufucode", StringComparison.OrdinalIgnoreCase) && _devices.AuthorizeToken(p, out _, allowLegacy: IPAddress.IsLoopback(_bindAddress)))
                     return true;
             }
         }
@@ -1739,12 +1755,16 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
         {
             var colon = line.IndexOf(':');
             if (colon <= 0) continue;
-            headers[line[..colon].Trim()] = line[(colon + 1)..].Trim();
+            var name = line[..colon].Trim();
+            if (path is "/api/mobile" or "/api/mobile/pair" && headers.ContainsKey(name)) return null;
+            headers[name] = line[(colon + 1)..].Trim();
         }
         var contentLength = headers.TryGetValue("content-length", out var lenStr) &&
                             int.TryParse(lenStr, out var parsed) && parsed >= 0
             ? Math.Min(parsed, MaxBodyBytes)
             : 0;
+        if (path is "/api/mobile" or "/api/mobile/pair" && (contentLength > 4096 || headers.ContainsKey("transfer-encoding") || qIdx >= 0))
+            return null;
         var body = string.Empty;
         if (contentLength > 0)
         {
@@ -1775,7 +1795,7 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
             409 => "Conflict", 429 => "Too Many Requests", _ => "Internal Server Error"
         };
         var corsOrigin = string.IsNullOrWhiteSpace(origin) ? "*" : origin;
-        var head = $"HTTP/1.1 {status} {reason}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {body.Length}\r\nConnection: close\r\nAccess-Control-Allow-Origin: {corsOrigin}\r\nAccess-Control-Allow-Headers: Authorization, Content-Type\r\nAccess-Control-Allow-Methods: GET, POST, PATCH, DELETE, OPTIONS\r\n\r\n";
+        var head = $"HTTP/1.1 {status} {reason}\r\nContent-Type: application/json; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {body.Length}\r\nConnection: close\r\nAccess-Control-Allow-Origin: {corsOrigin}\r\nAccess-Control-Allow-Headers: Authorization, Content-Type\r\nAccess-Control-Allow-Methods: GET, POST, PATCH, DELETE, OPTIONS\r\n\r\n";
         await stream.WriteAsync(Encoding.ASCII.GetBytes(head), ct).ConfigureAwait(false);
         await stream.WriteAsync(body, ct).ConfigureAwait(false);
     }
@@ -1791,6 +1811,7 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         await StopAsync().ConfigureAwait(false);
+        _devices.DeviceRevoked -= RevokeMobileDevice;
         _executeGate.Dispose();
     }
 

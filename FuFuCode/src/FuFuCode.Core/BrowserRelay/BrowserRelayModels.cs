@@ -23,7 +23,18 @@ public sealed record BrowserRelayDeviceRecord(
     string? UserAgent,
     string TokenSha256,
     DateTimeOffset CreatedUtc,
-    DateTimeOffset LastSeenUtc);
+    DateTimeOffset LastSeenUtc)
+{
+    // Version 1 only issued browser credentials. Retain its constructor and deconstruction shape.
+    public string DeviceType { get; init; } = "browser";
+    public string[]? Scopes { get; init; }
+
+    internal BrowserRelayDeviceRecord Redacted() => this with
+    {
+        TokenSha256 = string.Empty,
+        Scopes = Scopes?.ToArray(),
+    };
+}
 
 /// <summary>网页采集附带的图片数据。</summary>
 public sealed record BrowserRelayCollectImage(string Data, string MimeType, string? Caption = null);

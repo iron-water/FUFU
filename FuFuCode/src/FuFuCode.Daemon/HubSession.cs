@@ -121,7 +121,7 @@ internal sealed partial class HubSession : IAsyncDisposable, IBrowserSessionComm
     public string Epoch { get; } = Guid.NewGuid().ToString("N");
 
     public int SubscriberCount { get { lock (_gate) return _subscribers.Count; } }
-    internal bool HasBrowserSubscribers { get { lock (_gate) return _externalSubscribers > 0; } }
+    internal bool HasBrowserSubscribers { get { lock (_gate) return _externalSubscribers > 0 || _mobileSubscribers > 0; } }
     CancellationToken IBrowserSessionCommands.Lifetime => _lifetime.Token;
     Task IBrowserSessionCommands.SendBrowserAsync(HostSendArgs args) => SendAsync(BrowserExtensionClient, args);
 
@@ -477,6 +477,9 @@ internal sealed partial class HubSession : IAsyncDisposable, IBrowserSessionComm
         _ring.Enqueue(new(frame.Seq, message));
         _ringBytes += message.Length;
         TrimRingLocked();
+        // 同时覆盖实时交互和 K1 恢复、撤回。只通知手机重读，不跨端转发宿主帧正文。
+        if (type is HostProtocol.Frames.Approval or HostProtocol.Frames.ApprovalClosed or
+            HostProtocol.Frames.Dialog or HostProtocol.Frames.DialogClosed) MobileUiChanged?.Invoke();
         var dropped = false;
         for (var i = _subscribers.Count - 1; i >= 0; i--)
         {

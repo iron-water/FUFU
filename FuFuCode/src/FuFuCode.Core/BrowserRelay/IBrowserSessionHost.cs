@@ -24,9 +24,18 @@ public interface IBrowserSessionCommands
     // 与时间线更新同锁。监听器只投递增量，不得反查聊天会话或执行 I/O。
     event Action<SessionEvent>? TimelineChanged;
     event Action<HostSessionState>? BrowserStateChanged;
+    // 手机只接收失效信号。授权端另读宿主仍可应答的请求，不能直接使用浏览器的可见性判断。
+    const string MobileClientPrefix = "mobile:";
+    bool IsMobileTurn { get; }
+    event Action? MobileUiChanged;
+    IReadOnlyList<ExtensionUiRequest> ReadPendingMobileUi();
     BrowserSessionView ReadBrowserView(Func<long> readSequence);
     Task<IReadOnlyList<SessionForkPoint>> ForkPointsAsync(CancellationToken cancellationToken);
     IDisposable SubscribeBrowser();
+    IDisposable SubscribeMobile(bool canApprove);
+    Task SendAsync(string client, HostSendArgs args, CancellationToken admissionToken);
+    Task<HostApprovalClosed> ApproveAsync(string client, string approvalId, string decision, CancellationToken cancellationToken);
+    Task RespondDialogAsync(HostDialogArgs args, CancellationToken cancellationToken);
     Task SendBrowserAsync(HostSendArgs args);
     Task StopAsync();
     HostDequeued? DequeueLast();
