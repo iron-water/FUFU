@@ -33,8 +33,9 @@ internal static class CodingToolTests
             checks.Check(mobile.DescribeTool("update_plan") is null && desktop.DescribeTool("update_plan") is not null &&
                          !(await mobile.DispatchAsync(Call("ask_user", new { }))).Success, "桌面专有工具不向手机开放");
             var file = Path.Combine(root, "src", "a.txt");
-            checks.Check((await mobile.DispatchAsync(Call("write_file", new { path = "/workspace/src/a.txt", content = "one\ntwo\n" }))).Success,
-                "虚拟路径可创建目录和文件");
+            checks.Equal(PermissionMode.Default, mobile.Mode, "手机工具默认使用 Default，授权由宿主完成");
+            var created = await mobile.DispatchAsync(Call("write_file", new { path = "/workspace/src/a.txt", content = "one\ntwo\n" }));
+            checks.Check(created.Success && created.Suspension is null, "虚拟路径直接创建目录和文件，无二次审批挂起");
             checks.Check((await mobile.DispatchAsync(Call("edit_file", new { file_path = "src/a.txt", old_string = "two", new_string = "three" }))).Success,
                 "相对路径与虚拟路径指向同一文件");
             checks.Equal("one\nthree\n", await File.ReadAllTextAsync(file), "共享编辑保留原有换行");
@@ -75,16 +76,48 @@ internal static class CodingToolTests
             await File.WriteAllTextAsync(Path.Combine(scratch, ".gitignore"), "*.txt\n");
             var local = await mobile.DispatchAsync(Call("glob_files", new { pattern = "**/*.txt" }));
             checks.Check(local.Success && local.Content.Contains("src/a.txt"), "手机检索不加载工作区上层仓库规则");
-            var guarded = new CodingToolDispatcher(root) { AllowRegularFile = path => path != file };
-            var omitted = await guarded.DispatchAsync(Call("grep_search", new { pattern = "three", include_ignored = true }));
-            checks.Check(!(await guarded.DispatchAsync(Call("read_file", new { path = "src/a.txt" }))).Success &&
-                         !(await guarded.DispatchAsync(Call("write_file", new { path = "src/a.txt", content = "refused" }))).Success &&
-                         omitted.Success && !omitted.Content.Contains("three"), "宿主普通文件检查覆盖直读、写入和搜索候选");
+            await CheckRegularFilesAsync(checks, root, file);
             await CheckLinksAsync(checks, root, outside, mobile);
             checks.Equal("outside-sentinel", await File.ReadAllTextAsync(outside), "越界目标内容未变化");
             await CheckCommandsAsync(checks, root, mobile);
         }
         finally { TestTemp.Delete(scratch); }
+    }
+
+    private static async Task CheckRegularFilesAsync(Checks checks, string root, string file)
+    {
+        var guarded = new CodingToolDispatcher(root) { AllowRegularFile = path => path != file };
+        checks.Check(!(await guarded.DispatchAsync(Call("read_file", new { path = "/workspace/src/a.txt" }))).Success,
+            "宿主拒绝普通文件后无法直读");
+        checks.Check(!(await guarded.DispatchAsync(Call("write_file", new { path = "src/a.txt", content = "refused" }))).Success &&
+                     !(await guarded.DispatchAsync(Call("edit_file", new { path = "src/a.txt", old_string = "three", new_string = "bad" }))).Success &&
+                     await File.ReadAllTextAsync(file) == "one\nthree\n", "拒绝写入与编辑，原文件未变化");
+        var omitted = await guarded.DispatchAsync(Call("grep_search", new { pattern = "three", include_ignored = true }));
+        var hidden = await guarded.DispatchAsync(Call("glob_files", new { pattern = "**/*.txt", include_ignored = true }));
+        checks.Check(omitted.Success && !omitted.Content.Contains("three") && hidden.Success && !hidden.Content.Contains("a.txt"),
+            "include_ignored 不会覆盖宿主对搜索候选的拒绝");
+
+        // Exercise both the starting directory and traversal-time ignore loader, including a warm cache.
+        foreach (var directory in new[] { root, Path.Combine(root, "src") })
+        {
+            var ignore = Path.Combine(directory, ".gitignore");
+            await File.WriteAllTextAsync(ignore, "*.txt\n");
+            try
+            {
+                var allowRules = true;
+                var policy = new CodingToolDispatcher(root) { AllowRegularFile = path => path != ignore || allowRules };
+                var globCall = Call("glob_files", new { pattern = "**/*.txt" });
+                var grepCall = Call("grep_search", new { pattern = "three" });
+                var filtered = await policy.DispatchAsync(globCall);
+                checks.Check(filtered.Success && !filtered.Content.Contains("src/a.txt"), $"允许时读取规则 {ignore}");
+                allowRules = false;
+                var glob = await policy.DispatchAsync(globCall);
+                var grep = await policy.DispatchAsync(grepCall);
+                checks.Check(glob.Success && glob.Content.Contains("src/a.txt") && grep.Success && grep.Content.Contains("three"),
+                    $"拒绝后 glob 和 grep 均不再使用缓存规则 {ignore}");
+            }
+            finally { File.Delete(ignore); }
+        }
     }
 
     private static async Task CheckLinksAsync(Checks checks, string root, string outside, CodingToolDispatcher mobile)
@@ -149,8 +182,8 @@ internal static class CodingToolTests
             "Plan 只允许只读工具，越界和提权均未触发沙箱");
         tools.Mode = PermissionMode.Default;
         var output = await tools.DispatchAsync(call);
-        checks.Check(output.Success && output.ExitCode == 7 && output.Content == "sandbox" && output.Id == call.Id,
-            "原样传递沙箱结果和进程退出码");
+        checks.Check(output.Success && output.Suspension is null && output.ExitCode == 7 && output.Content == "sandbox" && output.Id == call.Id,
+            "Default 直接传递沙箱结果和进程退出码，无二次审批挂起");
         checks.Equal(new CodingCommand("coding", "sandbox-only", "/workspace/src", 12, "sh"), calls.Single(), "回调只接收已验证的虚拟路径");
         await tools.DispatchAsync(Call("run_command", new { command = "default" }));
         checks.Equal(new CodingCommand("coding", "default", "/workspace", 300, null), calls.Last(), "命令默认根与超时");
