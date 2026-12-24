@@ -197,7 +197,7 @@ internal static class WindowsJumpListTests
         var wtPlan = WindowsJumpListService.BuildFuiLaunchPlan(
             @"C:\CustomPrograms\FuFuCode\fui\fui.exe",
             @"C:\Projects\semi;dir",
-            @"C:\Users\mio\AppData\Local\Microsoft\WindowsApps\wt.exe",
+            @"C:\Fixtures\WindowsApps\wt.exe",
             dataRootOverride: @"C:\tmp\alt-data");
         checks.Check(!wtPlan.UseShellExecute &&
                      wtPlan.FileName.EndsWith("wt.exe", StringComparison.OrdinalIgnoreCase) &&

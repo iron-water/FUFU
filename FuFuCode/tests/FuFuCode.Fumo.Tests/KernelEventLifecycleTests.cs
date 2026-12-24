@@ -13,6 +13,7 @@ internal static class KernelEventLifecycleTests
         var dir = TestTemp.Create("kernel-lifecycle");
         try
         {
+            RecoverEventLogTail(checks, dir);
             await InterruptedBatch(checks, dir);
             await ProviderCallIds(checks, dir);
             await LegacyCallIds(checks, dir);
@@ -23,6 +24,65 @@ internal static class KernelEventLifecycleTests
             ObservedFailureVsUnownedUnknown(checks);
         }
         finally { TestTemp.Delete(dir); }
+    }
+
+    private static void RecoverEventLogTail(Checks checks, string dir)
+    {
+        var path = Path.Combine(dir, "tail.jsonl");
+        var log = new KernelEventLog();
+        log.Bind(path);
+        log.Append(new("message", new(PureAgentRole.User, "保留原始数据")));
+        var good = File.ReadAllBytes(path);
+        File.AppendAllText(path, "{\"Kind\":\"message\",\"Detail\":\"" + new string('x', 8193));
+        var broken = File.ReadAllBytes(path);
+        var restored = new KernelEventLog();
+        restored.Bind(path);
+        var backup = Directory.GetFiles(dir, "tail.jsonl.*.bak").Single();
+        checks.Check(File.ReadAllBytes(backup).SequenceEqual(broken) && File.ReadAllBytes(path).SequenceEqual(good)
+            && restored.Count == 1 && restored.RecoveryNotice?.Contains(Path.GetFileName(backup)) == true,
+            "截断的末行跨越缓冲区时，先完整备份再修复并提供用户提示");
+        checks.Check(!restored.Refresh() && restored.Append(new("next")).Sequence == 2,
+            "恢复幂等，下一条事件序号正确");
+        var bytes = File.ReadAllBytes(path);
+        File.WriteAllBytes(path, bytes[..^1]);
+        checks.Check(log.Refresh() && log.Count == 2 && File.ReadAllBytes(path).SequenceEqual(bytes)
+            && Directory.GetFiles(dir, "tail.jsonl.*.bak").Length == 2,
+            "增量刷新保留完整 JSON，仅补上缺失的换行，备份不覆盖");
+        log.Append(new("after"));
+        checks.Throws<IOException>(() => restored.Append(new("stale")), "恢复后仍拒绝过期写入者");
+
+        var partial = Path.Combine(dir, "partial-utf8.jsonl");
+        byte[] partialBytes = [.. good, .. "{\"Kind\":\"message\",\"Detail\":\""u8, 0xe4, 0xb8];
+        File.WriteAllBytes(partial, partialBytes);
+        var reopened = new KernelEventLog();
+        reopened.Bind(partial);
+        checks.Check(reopened.Count == 1 && reopened.RecoveryNotice is not null && File.ReadAllBytes(partial).SequenceEqual(good)
+            && File.ReadAllBytes(Directory.GetFiles(dir, "partial-utf8.jsonl.*.bak").Single()).SequenceEqual(partialBytes),
+            "末行在多字节字符间截断时只解码完整前缀并逐字节备份");
+
+        var bad = Path.Combine(dir, "damaged.jsonl");
+        void Unchanged(string suffix, bool sequenceError)
+        {
+            File.WriteAllBytes(bad, [.. good, .. System.Text.Encoding.UTF8.GetBytes(suffix)]);
+            var original = File.ReadAllBytes(bad);
+            var reader = new KernelEventLog();
+            if (sequenceError)
+                checks.Throws<InvalidDataException>(() => reader.Bind(bad), "序号非法时拒绝修复");
+            else
+                checks.Throws<System.Text.Json.JsonException>(() => reader.Bind(bad), "语法损坏时拒绝修复");
+            checks.Check(reader.Count == 0 && reader.RecoveryNotice is null && File.ReadAllBytes(bad).SequenceEqual(original)
+                && !Directory.EnumerateFiles(dir, "damaged.jsonl.*.bak").Any(), "损坏数据保留原件且不部分发布");
+        }
+        Unchanged("{bad}\n{\"Kind\":", false);
+        Unchanged("{\"Kind\":!]", false);
+        Unchanged("{\"Kind\":\"x\",\"Generation\":1,\"Sequence\":3}", true);
+        Unchanged("{\"Kind\":\"x\",\"Generation\":1,\"Sequence\":3}\n{\"Kind\":", true);
+        Unchanged("{\"Kind\":\"x\",\"Sequence\":9,\"Detail\":\"unfinished", true);
+        byte[] invalid = [.. good, .. "{\"Kind\":\"message\",\"Detail\":\""u8, 0xff, (byte)'a'];
+        File.WriteAllBytes(bad, invalid);
+        checks.Throws<InvalidDataException>(() => new KernelEventLog().Bind(bad), "末行含不可能由截断引起的无效 UTF-8 时拒绝修复");
+        checks.Check(File.ReadAllBytes(bad).SequenceEqual(invalid) && !Directory.EnumerateFiles(dir, "damaged.jsonl.*.bak").Any(),
+            "无法确认残缺时不备份、不改写原件");
     }
 
     private static async Task InterruptedBatch(Checks checks, string dir)

@@ -21,6 +21,9 @@ public sealed partial class KernelEventLog
     private static readonly JsonSerializerOptions Json = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
     private string? _file;
     private long _length;
+    private string? _recoveryNotice;
+    /// <summary>本实例最近一次自动修复的操作和备份文件名，供宿主在恢复会话时提示用户。</summary>
+    public string? RecoveryNotice { get { lock (_gate) return _recoveryNotice; } }
     private int _latestGenerationIndex = -1;
     private bool _hasPrunedEntries;
     public Func<string>? RulesStamp { get; set; }
@@ -40,7 +43,7 @@ public sealed partial class KernelEventLog
         if (path is null) return;
         lock (_gate)
         {
-            if (_file == Path.GetFullPath(path)) return;
+            if (_file == Path.GetFullPath(path)) { Refresh(); return; }
             if (_file is not null || _events.Count != 0) throw new InvalidOperationException("非空日志不能重绑到其他文件。");
             _file = Path.GetFullPath(path);
             Refresh();
@@ -51,21 +54,112 @@ public sealed partial class KernelEventLog
         lock (_gate)
         {
             if (_file is null || !File.Exists(_file)) return false;
-            using var stream = new FileStream(_file, FileMode.Open, FileAccess.Read, FileShare.Read);
-            if (stream.Length == _length) return false;
-            if (stream.Length < _length) throw new InvalidDataException("只追加事件日志被缩短。");
-            stream.Position = stream.Length - 1;
-            if (stream.ReadByte() != '\n') throw new InvalidDataException("日志末行不完整；保留原件，不追加到残行。");
-            stream.Position = _length;
-            var additions = Parse(stream, _events.Count);
+            long length;
+            List<KernelEvent>? additions = null;
+            using (var stream = new FileStream(_file, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                length = stream.Length;
+                if (length == _length) return false;
+                if (length < _length) throw new InvalidDataException("只追加事件日志被缩短。");
+                stream.Position = length - 1;
+                if (stream.ReadByte() == '\n')
+                {
+                    stream.Position = _length;
+                    additions = Parse(stream, _events.Count);
+                }
+            }
+            additions ??= RecoverTailLocked(_file, ref length);
             foreach (var entry in additions)
             {
                 AddToMemoryLocked(entry);
                 foreach (var listener in _listeners) listener.TryWrite(entry);
             }
-            _length = stream.Position;
+            _length = length;
             return true;
         }
+    }
+
+    // Only enter this path for an unterminated last line. Hold the writer lock across
+    // validation, durable backup and repair. Ordinary reads require no write access.
+    private List<KernelEvent> RecoverTailLocked(string path, ref long length)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        if (stream.Length != length) throw new IOException("会话日志已变化，请重新读取。");
+        var start = FindLastLine(stream);
+        if (start < _length || start == length) throw new IOException("会话日志边界已变化，请重新读取。");
+        stream.Position = start;
+        var bytes = new byte[checked((int)(length - start))];
+        stream.ReadExactly(bytes);
+        ReadOnlySpan<byte> tail = bytes;
+        if (start == 0 && tail.StartsWith(System.Text.Encoding.UTF8.Preamble)) tail = tail[3..];
+        var json = new Utf8JsonReader(tail, isFinalBlock: false, state: default);
+        if (!json.Read() || json.TokenType != JsonTokenType.StartObject || tail.Contains((byte)'\r'))
+            throw new InvalidDataException("无法确认日志末行是未写完的事件，原件未改动。");
+        var complete = false;
+        long? sequence = null;
+        while (json.Read())
+        {
+            if (json.TokenType == JsonTokenType.EndObject && json.CurrentDepth == 0) complete = true;
+            if (json.CurrentDepth != 1 || json.TokenType != JsonTokenType.PropertyName) continue;
+            var isSequence = json.ValueTextEquals("Sequence"u8);
+            if (!isSequence && !json.ValueTextEquals("Generation"u8)) continue;
+            if (!json.Read()) break;
+            if (json.TokenType != JsonTokenType.Number || !json.TryGetInt64(out var value) || value < 1)
+                throw new InvalidDataException("日志末行序号或代无效，原件未改动。");
+            if (isSequence) sequence = value;
+        }
+        // A prefix of a UTF-8 character is possible at EOF. Invalid bytes earlier in the row are corruption.
+        try { _ = new System.Text.UTF8Encoding(false, true).GetDecoder().GetCharCount(tail, flush: complete); }
+        catch (System.Text.DecoderFallbackException ex)
+        {
+            throw new InvalidDataException("日志末行 UTF-8 无效，原件未改动。", ex);
+        }
+
+        // Validate every earlier event even on incremental Refresh. A closed JSON
+        // object must also pass the full event schema, sequence and asset checks.
+        stream.Position = 0;
+        using var prefix = new LogPrefixStream(stream, complete ? length : start);
+        var parsed = ParseLines(prefix, 0, path);
+        if (!complete && sequence is { } written && written != parsed.Count + 1L)
+            throw new InvalidDataException("日志末行序号不连续，原件未改动。");
+        if (parsed.Count < _events.Count) throw new InvalidDataException("日志前缀与已加载事件不符。");
+        var backup = path + $".{Guid.NewGuid():N}.bak";
+        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
+        if (!OperatingSystem.IsWindows()) options.UnixCreateMode = PlatformFs.PrivateFileMode;
+        using (var original = new FileStream(backup, options))
+        {
+            stream.Position = 0;
+            stream.CopyTo(original);
+            original.Flush(flushToDisk: true);
+            if (original.Length != length) throw new IOException("日志备份不完整，原件未改动。");
+        }
+        if (complete)
+        {
+            stream.Position = length;
+            stream.WriteByte((byte)'\n');
+        }
+        else stream.SetLength(start);
+        stream.Flush(flushToDisk: true);
+        length = stream.Length;
+        var action = complete ? "已保留完整末条事件并补写换行" : "已移除未写完的末条事件";
+        _recoveryNotice = $"会话日志已恢复。{action}，原件备份为 {Path.GetFileName(backup)}。";
+        parsed.RemoveRange(0, _events.Count);
+        return parsed;
+    }
+
+    private static long FindLastLine(FileStream stream)
+    {
+        Span<byte> buffer = stackalloc byte[4096];
+        for (var end = stream.Length; end > 0;)
+        {
+            var count = (int)Math.Min(buffer.Length, end);
+            end -= count;
+            stream.Position = end;
+            stream.ReadExactly(buffer[..count]);
+            var index = buffer[..count].LastIndexOf((byte)'\n');
+            if (index >= 0) return end + index + 1;
+        }
+        return 0;
     }
 
     /// <summary>
@@ -126,21 +220,40 @@ public sealed partial class KernelEventLog
         _hasPrunedEntries = true;
         return entry with { Call = slimCall, Result = slimResult };
     }
-    public static List<KernelEvent> Parse(Stream stream, long after = 0)
+    // StreamReader reads ahead. Bound its input before decoding, even when the last character was torn.
+    private sealed class LogPrefixStream(FileStream file, long limit) : Stream
     {
-        using var reader = new StreamReader(stream, leaveOpen: true);
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => limit;
+        public override long Position { get => file.Position; set => throw new NotSupportedException(); }
+        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+        public override int Read(Span<byte> buffer) => file.Position >= limit ? 0
+            : file.Read(buffer[..(int)Math.Min(limit - file.Position, buffer.Length)]);
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    public static List<KernelEvent> Parse(Stream stream, long after = 0) => ParseLines(stream, after, (stream as FileStream)?.Name);
+
+    private static List<KernelEvent> ParseLines(Stream stream, long after, string? logPath)
+    {
+        using var reader = new StreamReader(stream, new System.Text.UTF8Encoding(false, true), leaveOpen: true);
         List<KernelEvent> result = [];
         while (reader.ReadLine() is { } line)
         {
             var e = JsonSerializer.Deserialize(line, KernelEventJsonContext.Default.KernelEvent);
             if (e is null || string.IsNullOrEmpty(e.Kind) || e.Sequence != ++after || e.Generation < 1)
                 throw new InvalidDataException("事件日志格式或序号无效；原文件未改动。");
-            result.Add(stream is FileStream file ? MapImages(e, image =>
+            result.Add(logPath is not null ? MapImages(e, image =>
             {
                 if (image.FilePath is not { } leaf) return image;
                 if (leaf != Path.GetFileName(leaf) || leaf is "." or ".." || leaf.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
                     throw new InvalidDataException("会话图片引用必须是资产目录内的文件名。");
-                return image with { FilePath = Path.Combine(file.Name + ".assets", leaf) };
+                return image with { FilePath = Path.Combine(logPath + ".assets", leaf) };
             }) : e);
         }
         return result;
