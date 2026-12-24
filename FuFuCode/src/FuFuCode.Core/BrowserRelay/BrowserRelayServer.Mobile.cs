@@ -5,6 +5,8 @@ using System.Text.Json;
 
 namespace FuFuCode.Core.BrowserRelay;
 
+public sealed record MobilePeerInfo(string DeviceId, string PhoneHostId, string[] Capabilities);
+
 public sealed partial class BrowserRelayServer
 {
     private const string MobileProtocol = "fufucode.mobile.v1";
@@ -13,6 +15,21 @@ public sealed partial class BrowserRelayServer
     public Func<object[]>? MobileTeamOverview { get; init; }
     public Func<string, Guid, string?, bool, Task>? MobileSubscriptionChanged { get; init; }
     public Func<string, Task>? MobileDeviceRevoked { get; init; }
+
+    public MobilePeerInfo[] GetMobilePeers() => _phones.Values.Select(peer => peer.SnapshotPeer())
+        .OfType<MobilePeerInfo>().OrderBy(peer => peer.DeviceId, StringComparer.Ordinal).ToArray();
+
+    public async Task<JsonElement> CallMobilePeerAsync(string deviceId, string phoneHostId, string method,
+        object parameters, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (!_phones.TryGetValue(deviceId, out var connection)) throw new IOException("unavailable");
+        // Capture this connection once. A replacement must never inherit an outstanding command.
+        return await connection.CallPeerAsync(phoneHostId, method, parameters, ct).ConfigureAwait(false);
+    }
+
+    internal bool IsCurrentMobile(string deviceId, MobileRelayConnection connection) =>
+        _phones.TryGetValue(deviceId, out var current) && ReferenceEquals(current, connection);
 
     private void RevokeMobileDevice(string id)
     {

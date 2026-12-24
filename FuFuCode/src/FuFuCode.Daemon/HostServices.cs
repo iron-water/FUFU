@@ -36,6 +36,10 @@ internal sealed record SessionLaunch(
     int? MaxIterations = null,
     HostExecutionSpec? Execution = null)
 {
+    // 客户端名来自 hello，连接标识由宿主分配。均不接受工具参数或执行规格自报。
+    public string? DelegationClient { get; init; }
+    public Guid? CreatorConnection { get; init; }
+
     public static SessionLaunch? Of(IReadOnlyDictionary<string, string>? environment, string? checkpointsMode,
         int? maxIterations = null, HostExecutionSpec? execution = null) =>
         environment is null && checkpointsMode is null && maxIterations is null && execution is null
@@ -69,16 +73,28 @@ internal sealed class SessionLaunches
         return new Restore(this, previous);
     }
 
-    /// <summary>绑定内核时调用：正在装载它的客户端给的优先，否则沿用已记下的；都没有则按宿主默认。</summary>
+    /// <summary>重装时可替换进程环境和检查点设置，不能通过普通订阅覆盖受管工具与执行限制。</summary>
     public SessionLaunch? Bind(string sessionId)
     {
-        if (_loading.Value is { } loading) return _sessions[sessionId] = loading;
-        return Of(sessionId);
+        var known = Of(sessionId);
+        if (_loading.Value is not { } loading) return known;
+        if (loading.Execution is null && known?.Execution?.DelegatedTools is { Count: > 0 })
+            loading = known with { Environment = loading.Environment, CheckpointsMode = loading.CheckpointsMode ?? known.CheckpointsMode };
+        return _sessions[sessionId] = loading;
     }
 
     public SessionLaunch? Of(string sessionId) => _sessions.TryGetValue(sessionId, out var known) ? known : null;
 
-    /// <summary>会话卸载后忘掉；下次由打开它的客户端重新给。</summary>
+    /// <summary>空闲卸载不保留进程环境。委派工具与约束在本宿主进程内随会话保留，删除时统一清理。</summary>
+    public void Unload(string sessionId)
+    {
+        if (Of(sessionId) is not { } current) return;
+        if (current.Execution?.DelegatedTools is { Count: > 0 })
+            _sessions.TryUpdate(sessionId, current with { Environment = null }, current);
+        else
+            _sessions.TryRemove(new KeyValuePair<string, SessionLaunch>(sessionId, current));
+    }
+
     public void Forget(string sessionId) => _sessions.TryRemove(sessionId, out _);
 
     private sealed class Restore(SessionLaunches owner, SessionLaunch? previous) : IDisposable

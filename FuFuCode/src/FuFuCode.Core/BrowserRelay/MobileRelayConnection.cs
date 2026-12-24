@@ -6,7 +6,7 @@ using System.Threading.Channels;
 namespace FuFuCode.Core.BrowserRelay;
 
 /// <summary>One authenticated device, one reader, serialized writes and one resumable session stream.</summary>
-internal sealed class MobileRelayConnection(BrowserRelayServer server, WebSocket socket, string deviceId,
+internal sealed partial class MobileRelayConnection(BrowserRelayServer server, WebSocket socket, string deviceId,
     string[] scopes, CancellationToken shutdown)
 {
     private const int MaxFrameBytes = 8 * 1024 * 1024;
@@ -41,6 +41,7 @@ internal sealed class MobileRelayConnection(BrowserRelayServer server, WebSocket
 
     internal void Close()
     {
+        EndDuplex();
         try { _lifetime.Cancel(); }
         catch (ObjectDisposedException) { }
         try { socket.Abort(); }
@@ -72,8 +73,11 @@ internal sealed class MobileRelayConnection(BrowserRelayServer server, WebSocket
                     if (_pending.TryGetValue(id, out var request)) request.Cancel();
                     continue;
                 }
-                // Result/error frames are reserved for future host-initiated calls. No phone control in v1.
-                if (type is "result" or "error") continue;
+                if (type is "result" or "error")
+                {
+                    CompletePeerCall(id, type, message);
+                    continue;
+                }
                 if (type != "request") { await ErrorAsync(id, "invalid_request"); continue; }
                 if (_pending.Count >= MaxInFlight) { await ErrorAsync(id, "busy"); continue; }
                 var pending = new Pending(Lifetime);
@@ -89,6 +93,7 @@ internal sealed class MobileRelayConnection(BrowserRelayServer server, WebSocket
             or RpcError or ObjectDisposedException or ChannelClosedException) { }
         finally
         {
+            EndDuplex();
             // A slow in-flight command must not extend a phone's five-minute disconnect grace.
             var cancellation = _lifetime.CancelAsync();
             await _switch.WaitAsync().ConfigureAwait(false);
@@ -107,6 +112,7 @@ internal sealed class MobileRelayConnection(BrowserRelayServer server, WebSocket
             finally { _switch.Release(); }
             await cancellation.ConfigureAwait(false);
             await Task.WhenAll(_pending.Values.Select(request => request.Finished.Task)).ConfigureAwait(false);
+            await DrainPeerWritesAsync().ConfigureAwait(false);
             if (socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
@@ -138,7 +144,15 @@ internal sealed class MobileRelayConnection(BrowserRelayServer server, WebSocket
                 if (RequiredScope.TryGetValue(method, out var scope) && scopes.Contains(scope, StringComparer.Ordinal))
                     _negotiated.Add(method);
             }
-            await ResultAsync(id, new { major = 1, minor = 0, hostId = server.HostId, deviceId, scopes, capabilities = _negotiated });
+            var offer = ReadPeerOffer(args);
+            if (offer is null)
+                await ResultAsync(id, new { major = 1, minor = 0, hostId = server.HostId, deviceId, scopes, capabilities = _negotiated });
+            else
+            {
+                await ResultAsync(id, new { major = 1, minor = 0, hostId = server.HostId, deviceId, scopes,
+                    capabilities = _negotiated, phoneHostId = offer.PhoneHostId, reverseCapabilities = offer.Capabilities });
+                PublishPeer(offer);
+            }
             return true;
         }
         catch (RpcError ex) { await ErrorAsync(id, ex.Message); return false; }
@@ -292,21 +306,30 @@ internal sealed class MobileRelayConnection(BrowserRelayServer server, WebSocket
             data.Write(chunk, 0, frame.Count);
             if (frame.EndOfMessage) break;
         }
-        using var doc = JsonDocument.Parse(data.GetBuffer().AsMemory(0, checked((int)data.Length)));
+        using var doc = JsonDocument.Parse(data.GetBuffer().AsMemory(0, checked((int)data.Length)),
+            new JsonDocumentOptions { AllowDuplicateProperties = false });
         if (doc.RootElement.ValueKind != JsonValueKind.Object) throw new RpcError("invalid_request");
         return doc.RootElement.Clone();
     }
 
     private Task ResultAsync(string id, object result) => WriteAsync(new { type = "result", id, result });
     private Task ErrorAsync(string id, string error) => WriteAsync(new { type = "error", id, error });
-    private async Task WriteAsync(object frame)
+    private async Task WriteAsync(object frame, CancellationToken admission = default)
     {
         var bytes = JsonSerializer.SerializeToUtf8Bytes(frame);
         if (bytes.Length > MaxFrameBytes) throw new RpcError("too_large");
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Lifetime);
         timeout.CancelAfter(TimeSpan.FromSeconds(20));
-        await _write.WaitAsync(timeout.Token).ConfigureAwait(false);
-        try { await socket.SendAsync(bytes.AsMemory(), WebSocketMessageType.Text, true, timeout.Token).ConfigureAwait(false); }
+        using var waiting = admission.CanBeCanceled
+            ? CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, admission) : null;
+        await _write.WaitAsync(waiting?.Token ?? timeout.Token).ConfigureAwait(false);
+        try
+        {
+            // A caller may cancel while queued. Cancelling a live socket write would abort unrelated RPCs.
+            admission.ThrowIfCancellationRequested();
+            if (!server.IsCurrentMobile(deviceId, this)) throw new IOException("disconnected");
+            await socket.SendAsync(bytes.AsMemory(), WebSocketMessageType.Text, true, timeout.Token).ConfigureAwait(false);
+        }
         finally { _write.Release(); }
     }
 

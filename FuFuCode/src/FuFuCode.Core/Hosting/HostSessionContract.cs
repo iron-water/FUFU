@@ -350,9 +350,14 @@ public sealed record HostExecutionSpec(
     bool PlanSafeOnly = false,
     IReadOnlyList<HostToolSpec>? DelegatedTools = null);
 
-public sealed record HostToolCallRequest(string CallId, string ToolName, string ArgumentsJson);
+/// <summary>CallId 为本次派发的唯一回执号。旧版宿主不会填写 Target。</summary>
+public sealed record HostToolCallRequest(string CallId, string ToolName, string ArgumentsJson, string? Target = null);
 
-public sealed record HostToolCallResultArgs(string SessionId, string CallId, bool Success, string Output);
+/// <summary>图片仅允许内联 Base64，宿主拒绝外部路径及已有附件的引用。</summary>
+public sealed record HostToolCallResultArgs(string SessionId, string CallId, bool Success, string Output,
+    IReadOnlyList<PureImageAttachment>? Images = null, int? ExitCode = null, bool Cancelled = false);
+
+public sealed record HostToolCallReceipt(bool Accepted);
 
 public sealed record HostCheckpointNotice(string WorkingDirectory, string CheckpointId);
 

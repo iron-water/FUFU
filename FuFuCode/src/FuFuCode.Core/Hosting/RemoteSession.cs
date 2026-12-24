@@ -88,6 +88,7 @@ public sealed partial class RemoteSession : IAsyncDisposable
     private readonly Lock _gate = new();
     private readonly Dictionary<string, HostApproval> _approvals = new(StringComparer.Ordinal);
     private readonly Dictionary<string, HostDialog> _dialogs = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, HostToolCallRequest> _toolCalls = new(StringComparer.Ordinal);
     private readonly List<(FumoHostClient Client, long Target, TaskCompletionSource Ready)> _frameWaiters = [];
     private volatile FumoHostClient _client;
     private FumoHostClient? _driveClient;
@@ -179,6 +180,8 @@ public sealed partial class RemoteSession : IAsyncDisposable
     public IReadOnlyList<HostApproval> Approvals { get { lock (_gate) return _approvals.Values.ToArray(); } }
 
     public IReadOnlyList<HostDialog> Dialogs { get { lock (_gate) return _dialogs.Values.ToArray(); } }
+
+    public IReadOnlyList<HostToolCallRequest> PendingToolCalls { get { lock (_gate) return _toolCalls.Values.ToArray(); } }
 
     /// <summary>hello 里报给宿主的本端名字；待批项的 <see cref="HostApproval.Target"/> 与它比较。</summary>
     public string ClientName => _options.ClientName;
@@ -293,7 +296,11 @@ public sealed partial class RemoteSession : IAsyncDisposable
 
             if (token.IsCancellationRequested) return;
             var disconnected = client.Completion.IsCompleted;
-            if (disconnected) _updates.Writer.TryWrite(new RemoteUpdate.Connection(false, "与宿主的连接已断开"));
+            if (disconnected)
+            {
+                lock (_gate) _toolCalls.Clear();
+                _updates.Writer.TryWrite(new RemoteUpdate.Connection(false, "与宿主的连接已断开"));
+            }
             await ResubscribeAsync(disconnected, token).ConfigureAwait(false);
         }
     }
@@ -338,6 +345,7 @@ public sealed partial class RemoteSession : IAsyncDisposable
                     update = new RemoteUpdate.Event(HostProtocol.Read<SessionEvent>(frame.Payload));
                     break;
                 case HostProtocol.Frames.State:
+                    if (frame.ClosedToolCall is { } completed) _toolCalls.Remove(completed);
                     _state = HostProtocol.Read<HostSessionState>(frame.Payload);
                     update = new RemoteUpdate.State(_state);
                     break;
@@ -368,12 +376,16 @@ public sealed partial class RemoteSession : IAsyncDisposable
                     update = new RemoteUpdate.Notice(HostProtocol.Read<HostNotice>(frame.Payload));
                     break;
                 case HostProtocol.Frames.ToolCall:
-                    update = new RemoteUpdate.ToolCall(HostProtocol.Read<HostToolCallRequest>(frame.Payload));
+                    var call = HostProtocol.Read<HostToolCallRequest>(frame.Payload);
+                    if (call.Target is not null && call.Target != ClientName.Trim()) return true;
+                    if (call.Target is not null && !_toolCalls.TryAdd(call.CallId, call)) return true;
+                    update = new RemoteUpdate.ToolCall(call);
                     break;
                 case HostProtocol.Frames.Checkpoint:
                     update = new RemoteUpdate.Checkpoint(HostProtocol.Read<HostCheckpointNotice>(frame.Payload));
                     break;
                 case HostProtocol.Frames.Closed:
+                    _toolCalls.Clear();
                     return false;
                 default:
                     throw new InvalidDataException($"未知帧类型：{frame.Type}");
@@ -438,6 +450,9 @@ public sealed partial class RemoteSession : IAsyncDisposable
         foreach (var approval in snapshot.Approvals) _approvals[approval.ApprovalId] = approval;
         _dialogs.Clear();
         foreach (var dialog in snapshot.Dialogs) _dialogs[dialog.DialogId] = dialog;
+        _toolCalls.Clear();
+        foreach (var call in snapshot.PendingToolCalls)
+            if (call.Target == ClientName.Trim()) _toolCalls[call.CallId] = call;
     }
 
     // ── 命令 ──────────────────────────────────────────────────────
@@ -509,6 +524,13 @@ public sealed partial class RemoteSession : IAsyncDisposable
 
     public Task RespondToolCallAsync(string callId, bool success, string output, CancellationToken cancellationToken = default) =>
         Request(HostProtocol.Ops.ToolResult, new HostToolCallResultArgs(Id, callId, success, output), cancellationToken);
+
+    public async Task<bool> RespondToolCallAsync(HostToolCallResultArgs result, CancellationToken cancellationToken = default)
+    {
+        if (result.SessionId != Id) return false;
+        var receipt = await Request<HostToolCallReceipt>(HostProtocol.Ops.ToolResult, result, cancellationToken).ConfigureAwait(false);
+        return receipt.Accepted;
+    }
 
     public Task<HostRunSummary> RunSummaryAsync(CancellationToken cancellationToken = default) =>
         Request<HostRunSummary>(HostProtocol.Ops.RunSummary, new HostSessionArgs(Id), cancellationToken);
@@ -591,6 +613,7 @@ public sealed partial class RemoteSession : IAsyncDisposable
         try { await _driver.ConfigureAwait(false); }
         catch (OperationCanceledException) { }
         await _client.DisposeAsync().ConfigureAwait(false);
+        lock (_gate) _toolCalls.Clear();
         _updates.Writer.TryComplete();
         _lifetime.Dispose();
     }

@@ -124,7 +124,14 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
     }
 
     /// <summary>新建会话；模式 / 模型 / 思考级别在交给任何客户端之前设好并落盘，任一步失败就不留下这条会话的活实例。</summary>
-    public async Task<HostSessionInfo> CreateAsync(HostCreateArgs args, CancellationToken cancellationToken, bool focus = true)
+    public Task<HostSessionInfo> CreateAsync(HostCreateArgs args, CancellationToken cancellationToken, bool focus = true) =>
+        CreateCoreAsync(args, cancellationToken, focus, null);
+
+    internal Task<HostSessionInfo> CreateForClientAsync(HostCreateArgs args, IFrameSink creator, CancellationToken cancellationToken) =>
+        CreateCoreAsync(args, cancellationToken, true, creator);
+
+    private async Task<HostSessionInfo> CreateCoreAsync(HostCreateArgs args, CancellationToken cancellationToken, bool focus,
+        IFrameSink? creator)
     {
         var manager = services.Manager;
         manager.Settings.ReloadIfChanged();
@@ -142,7 +149,10 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             PersistentSession created;
-            using (services.Launches.Use(SessionLaunch.Of(args.Environment, args.CheckpointsMode, args.MaxIterations, args.Execution)))
+            var launch = SessionLaunch.Of(args.Environment, args.CheckpointsMode, args.MaxIterations, args.Execution);
+            if (launch?.Execution?.DelegatedTools is { Count: > 0 } && creator is not null)
+                launch = launch with { DelegationClient = creator.Client, CreatorConnection = creator.ConnectionId };
+            using (services.Launches.Use(launch))
                 created = await manager.CreateAsync(path, args.Name, cancellationToken).ConfigureAwait(false);
             session = Track(created);
         }
@@ -424,7 +434,7 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
     }
 
     private Task UnloadIfIdleAsync(HubSession session) =>
-        RemoveAsync(session, () => session.SubscriberCount == 0 && !session.HasBrowserSubscribers && !session.Busy);
+        RemoveAsync(session, () => session.SubscriberCount == 0 && !session.HasBrowserSubscribers && !session.Busy, idle: true);
 
     async Task IBrowserSessionHost.DeleteAsync(string sessionId)
     {
@@ -441,8 +451,12 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
                 lock (_live) _live.Remove(sessionId);
                 await live.DisposeAsync().ConfigureAwait(false);
             }
-            services.Launches.Forget(sessionId);
-            SessionDeletion.Delete(Manager.Layout, metadata, project.Path, sessionId);
+            try { SessionDeletion.Delete(Manager.Layout, metadata, project.Path, sessionId); }
+            finally
+            {
+                // 元数据删除成功后，隔离文件的最终清理仍可能报错。按实际提交结果清除委派。
+                if (metadata.TryGetSession(sessionId) is null) services.Launches.Forget(sessionId);
+            }
         }
         finally { _gate.Release(); }
     }
@@ -452,7 +466,7 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
     internal Task RetireSessionAsync(string sessionId) =>
         FindLive(sessionId) is { } live ? RetireAsync(live) : Task.CompletedTask;
 
-    private async Task RemoveAsync(HubSession session, Func<bool> when)
+    private async Task RemoveAsync(HubSession session, Func<bool> when, bool idle = false)
     {
         var removed = false;
         await _gate.WaitAsync().ConfigureAwait(false);
@@ -465,7 +479,8 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
                 _live.Remove(session.Info.Id);
                 removed = true;
             }
-            services.Launches.Forget(session.Info.Id);
+            if (idle) services.Launches.Unload(session.Info.Id);
+            else services.Launches.Forget(session.Info.Id);
             // 在门内释放：同一会话的下一次装载必须等旧持有者完全放手。
             await session.DisposeAsync().ConfigureAwait(false);
         }

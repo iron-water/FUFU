@@ -24,6 +24,8 @@ internal static class CliBrowserRelayCommands
 
         switch (args[0].ToLowerInvariant())
         {
+            case "mobile":
+                return await CliMobilePeerCommands.RunAsync(layout, options, output, cancellationToken);
             case "native-host":
             {
                 ValidateNativeHostArgs(args);

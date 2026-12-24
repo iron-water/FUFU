@@ -517,7 +517,11 @@ public sealed record HostMessage(string T)
 }
 
 /// <summary>会话帧按装载编号；团队帧的 Session 为空，按订阅编号。每个 Epoch 内 Seq 从 1 起递增。</summary>
-public sealed record HostFrame(string Session, string Epoch, long Seq, string Type, JsonElement Payload);
+public sealed record HostFrame(string Session, string Epoch, long Seq, string Type, JsonElement Payload)
+{
+    /// <summary>仅随目标连接的 state 帧发送。旧版 v3 客户端仍按普通状态帧处理。</summary>
+    public string? ClosedToolCall { get; init; }
+}
 
 public sealed record HostHello(int Protocol, string Client);
 
@@ -546,7 +550,11 @@ public sealed record HostSnapshot(
     IReadOnlyList<TimelineEntry> Timeline,
     HostHistory History,
     IReadOnlyList<HostApproval> Approvals,
-    IReadOnlyList<HostDialog> Dialogs);
+    IReadOnlyList<HostDialog> Dialogs)
+{
+    /// <summary>仅含分配给当前连接且尚未结束的委派。快照用于核对状态，不能自动重做有副作用的调用。</summary>
+    public IReadOnlyList<HostToolCallRequest> PendingToolCalls { get; init; } = [];
+}
 
 /// <summary>
 /// 订阅结果，应答先于任何帧到达。<see cref="Snapshot"/> 为 null：紧随应答补发

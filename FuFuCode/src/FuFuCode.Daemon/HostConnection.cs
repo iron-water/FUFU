@@ -33,7 +33,7 @@ internal sealed partial class HostConnection(HostRuntime runtime, WebSocket sock
         HostProtocol.Ops.Kernel, HostProtocol.Ops.Inspect, HostProtocol.Ops.GenerateTitle,
         HostProtocol.Ops.Runtime, HostProtocol.Ops.ManageDynamic,
         HostProtocol.Ops.SetProjectTrust, HostProtocol.Ops.SetMaxIterations,
-        HostProtocol.Ops.ToolResult, HostProtocol.Ops.RunSummary, HostProtocol.Ops.KernelTimeline,
+        HostProtocol.Ops.RunSummary, HostProtocol.Ops.KernelTimeline,
         HostProtocol.Ops.RestoreCheckpoint,
     ];
 
@@ -51,6 +51,7 @@ internal sealed partial class HostConnection(HostRuntime runtime, WebSocket sock
     private volatile bool _serverClosing;
 
     public string Client => _client ?? "unknown";
+    public Guid ConnectionId { get; } = Guid.NewGuid();
 
     public IReadOnlyList<string> SubscribedSessionIds =>
         _subscriptions.Keys.Order(StringComparer.Ordinal).ToArray();
@@ -262,7 +263,7 @@ internal sealed partial class HostConnection(HostRuntime runtime, WebSocket sock
                     if (_role == ConnectionRole.External) throw new UnauthorizedAccessException("外部操作者不能覆盖会话创建选项。");
                     _role = ConnectionRole.Control;
                 }
-                var created = await hub.CreateAsync(create, token).ConfigureAwait(false);
+                var created = await hub.CreateForClientAsync(create, this, token).ConfigureAwait(false);
                 if (_role != ConnectionRole.Control)
                     lock (_externalOrigins) _externalOrigins.Add(created.Id);
                 return created;
@@ -328,6 +329,8 @@ internal sealed partial class HostConnection(HostRuntime runtime, WebSocket sock
             case HostProtocol.Ops.WorkspaceRelease:
                 await runtime.Resources.ReleaseWorkspaceAsync(Args<HostWorkspaceReleaseArgs>(request)).ConfigureAwait(false);
                 return new { released = true };
+            case MobilePeerProtocol.Operation:
+                return await HostMobilePeers.DispatchAsync(runtime, Args<MobilePeerRequest>(request), token).ConfigureAwait(false);
             case HostProtocol.Ops.BrowserRelayStatus:
                 return runtime.BrowserRelayStatus();
             case HostProtocol.Ops.BrowserRelayPair:
@@ -374,6 +377,13 @@ internal sealed partial class HostConnection(HostRuntime runtime, WebSocket sock
                 return runtime.ExtensionService.ConfigureSpeech(Args<HostSpeechConfigureArgs>(request));
             case HostProtocol.Ops.ApprovalsList:
                 return hub.ListPendingApprovals(Args<HostApprovalsListArgs>(request).SessionId);
+            case HostProtocol.Ops.ToolResult:
+            {
+                // 迟回包不能触发已卸载会话重装。同名连接也必须经过本次派发保存的连接引用校验。
+                var result = Args<HostToolCallResultArgs>(request);
+                return new HostToolCallReceipt(!_closed && !string.IsNullOrWhiteSpace(result.SessionId) &&
+                    hub.FindLive(result.SessionId)?.CompleteDelegatedTool(this, result) == true);
+            }
         }
 
         // 其余操作都落在一个活会话上：钉住它，执行期间不被闲置卸载。
@@ -442,8 +452,6 @@ internal sealed partial class HostConnection(HostRuntime runtime, WebSocket sock
                 case HostProtocol.Ops.SetMaxIterations:
                     session.SetMaxIterations(Args<HostMaxIterationsArgs>(request).MaxIterations);
                     return new { accepted = true };
-                case HostProtocol.Ops.ToolResult:
-                    return new { accepted = session.CompleteDelegatedTool(Args<HostToolCallResultArgs>(request)) };
                 case HostProtocol.Ops.RunSummary:
                     return session.RunSummary();
                 case HostProtocol.Ops.KernelTimeline:

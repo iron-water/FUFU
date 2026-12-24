@@ -13,6 +13,7 @@ internal interface IFrameSink
 {
     /// <summary>hello 里报的客户端名；审批与交互按它路由。</summary>
     string Client { get; }
+    Guid ConnectionId { get; }
 
     bool TryDeliver(byte[] message);
 
@@ -170,7 +171,8 @@ internal sealed partial class HubSession : IAsyncDisposable, IBrowserSessionComm
         get
         {
             lock (_gate)
-                return _pins > 0 || _state.Busy || _state.BackgroundCommands.Count > 0 || _approvals.Count > 0 || _dialogs.Count > 0;
+                return _pins > 0 || _state.Busy || _state.BackgroundCommands.Count > 0 || _approvals.Count > 0 ||
+                    _dialogs.Count > 0 || _pendingDelegatedTools.Count > 0;
         }
     }
 
@@ -195,6 +197,7 @@ internal sealed partial class HubSession : IAsyncDisposable, IBrowserSessionComm
             {
                 if (_closed) throw new InvalidOperationException("会话已卸载。");
                 var resumable = epoch == Epoch && since >= 0 && since <= _seq &&
+                                !NeedsDelegationSnapshotLocked(sink, since) &&
                                 (since == _seq || _ring.TryPeek(out var oldest) && oldest.Seq <= since + 1);
                 if (resumable || history is not null && historySeq == _seq)
                 {
@@ -221,22 +224,23 @@ internal sealed partial class HubSession : IAsyncDisposable, IBrowserSessionComm
         else
         {
             result = new(Epoch, _seq, new HostSnapshot(Info, Epoch, _seq, _state, _timeline.Timeline.ToArray(), history!,
-                _approvals.Values.ToArray(), _dialogs.Values.Select(d => d.Dialog).ToArray()), 0);
+                _approvals.Values.ToArray(), _dialogs.Values.Select(d => d.Dialog).ToArray())
+            {
+                PendingToolCalls = _pendingDelegatedTools.Values.Where(p => ReferenceEquals(p.Owner, sink))
+                    .Select(p => p.Request).ToArray()
+            }, 0);
         }
 
-        _subscribers.Remove(sink);
-        if (!respond(result))
+        // 同一连接重复订阅不改变归属。快照与补发入队失败才视为离线。
+        if (!respond(result) || replay.Any(message => !sink.TryDeliver(message)))
         {
+            _subscribers.Remove(sink);
+            DisconnectDelegationsLocked(sink);
             sink.Lagged();
+            RetargetLocked();
             return;
         }
-        foreach (var message in replay)
-        {
-            if (sink.TryDeliver(message)) continue;
-            sink.Lagged();
-            return;
-        }
-        _subscribers.Add(sink);
+        if (!_subscribers.Contains(sink)) _subscribers.Add(sink);
     }
 
     public void Unsubscribe(IFrameSink sink)
@@ -245,6 +249,7 @@ internal sealed partial class HubSession : IAsyncDisposable, IBrowserSessionComm
         lock (_gate)
         {
             if (!_subscribers.Remove(sink)) return;
+            DisconnectDelegationsLocked(sink);
             last = _subscribers.Count == 0;
             RetargetLocked();
         }
@@ -468,12 +473,20 @@ internal sealed partial class HubSession : IAsyncDisposable, IBrowserSessionComm
     }
 
     /// <summary>持锁调用：编号、入缓冲、按序投给每个订阅者；投不进去的订阅者被断开。</summary>
-    private void Emit(string type, JsonElement payload)
+    private void Emit(string type, JsonElement payload, IFrameSink? target = null, string? closedToolCall = null)
     {
-        var frame = new HostFrame(Info.Id, Epoch, ++_seq, type, payload);
+        var frame = new HostFrame(Info.Id, Epoch, ++_seq, type, payload) { ClosedToolCall = closedToolCall };
         if (!_ringBytesOverridden && (_seq & 63) == 0)
             _maxRingBytes = AdaptiveResourceProfile.HostRingBufferMaxBytes(_liveSessionCount());
         var message = HostProtocol.Serialize(new HostMessage(HostMessage.FrameKind) { Frame = frame });
+        var directed = message;
+        if (target is not null)
+        {
+            // 所有订阅者都要收到同一序号。环和旁观者只拿 v3 已知的状态帧，绝不回放工具执行请求。
+            _lastDelegationSeq = frame.Seq;
+            var state = new HostFrame(Info.Id, Epoch, frame.Seq, HostProtocol.Frames.State, HostProtocol.ToElement(_state));
+            message = HostProtocol.Serialize(new HostMessage(HostMessage.FrameKind) { Frame = state });
+        }
         _ring.Enqueue(new(frame.Seq, message));
         _ringBytes += message.Length;
         TrimRingLocked();
@@ -483,9 +496,10 @@ internal sealed partial class HubSession : IAsyncDisposable, IBrowserSessionComm
         var dropped = false;
         for (var i = _subscribers.Count - 1; i >= 0; i--)
         {
-            if (_subscribers[i].TryDeliver(message)) continue;
+            if (_subscribers[i].TryDeliver(ReferenceEquals(_subscribers[i], target) ? directed : message)) continue;
             var lagging = _subscribers[i];
             _subscribers.RemoveAt(i);
+            DisconnectDelegationsLocked(lagging);
             lagging.Lagged();
             dropped = true;
         }
@@ -519,39 +533,8 @@ internal sealed partial class HubSession : IAsyncDisposable, IBrowserSessionComm
             : queue.QueuedTexts.Select((text, i) => new HostQueueItem(text, queue.Steering is { } s && i < s.Count && s[i]))
                 .ToArray();
 
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, TaskCompletionSource<PureToolResult>> _pendingDelegatedTools = new(StringComparer.Ordinal);
-
     internal void EmitCheckpoint(string workingDirectory, string checkpointId) =>
         Publish(HostProtocol.Frames.Checkpoint, HostProtocol.ToElement(new HostCheckpointNotice(workingDirectory, checkpointId)));
-
-    internal async Task<PureToolResult> InvokeDelegatedToolAsync(PureToolCall call, CancellationToken cancellationToken)
-    {
-        var callId = string.IsNullOrWhiteSpace(call.Id) ? Guid.NewGuid().ToString("N") : call.Id;
-        var tcs = new TaskCompletionSource<PureToolResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _pendingDelegatedTools[callId] = tcs;
-        try
-        {
-            lock (_gate)
-            {
-                if (_closed) return new PureToolResult(callId, false, "会话已关闭。");
-                if (_subscribers.Count == 0) return new PureToolResult(callId, false, "委派工具所属的客户端未订阅该会话。");
-                Emit(HostProtocol.Frames.ToolCall, HostProtocol.ToElement(new HostToolCallRequest(callId, call.Name, call.ArgumentsJson)));
-            }
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
-            using var reg = linked.Token.Register(() => tcs.TrySetResult(new PureToolResult(callId, false, "委派工具调用已取消。")));
-            return await tcs.Task.ConfigureAwait(false);
-        }
-        finally
-        {
-            _pendingDelegatedTools.TryRemove(callId, out _);
-        }
-    }
-
-    public bool CompleteDelegatedTool(HostToolCallResultArgs args)
-    {
-        if (!_pendingDelegatedTools.TryRemove(args.CallId, out var tcs)) return false;
-        return tcs.TrySetResult(new PureToolResult(args.CallId, args.Success, args.Output));
-    }
 
     internal void MarkHostShutdown() => (Session.Chat as NativeCSharpChatSession)?.MarkHostShutdown();
 
@@ -559,14 +542,10 @@ internal sealed partial class HubSession : IAsyncDisposable, IBrowserSessionComm
     {
         _services.Bridges.Detach(Info.Id, this);
         _services.Surfaces?.OnSessionClosed(Info.Id);
-        foreach (var (callId, tcs) in _pendingDelegatedTools)
-        {
-            if (_pendingDelegatedTools.TryRemove(callId, out _))
-                tcs.TrySetResult(new PureToolResult(callId, false, "会话已关闭。"));
-        }
         lock (_gate)
         {
             if (_closed) return;
+            DisconnectDelegationsLocked(null);
             Emit(HostProtocol.Frames.Closed, HostProtocol.ToElement(new { }));
             _closed = true;
             _subscribers.Clear();

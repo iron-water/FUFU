@@ -457,6 +457,14 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
                     Events.Append(new("frame") { Frame = _requestedFrame, Agent = Host?.EffectiveAgent });
                 }
                 Events.Append(new("turn-started", Detail: Host?.Identity));
+                // Imported journals may contain a complete conversation with no generation frame or
+                // system prefix. Install the receiving host's prefix before the imported history.
+                if (first && _history.Count != 0 && _history[0].Role != PureAgentRole.System &&
+                    request.Messages.FirstOrDefault() is { Role: PureAgentRole.System } localPrefix)
+                {
+                    _history.Insert(0, localPrefix);
+                    NewGeneration("prefix", _history, _requestedFrame);
+                }
                 foreach (var msg in request.Messages)
                 {
                     if (msg.Role == PureAgentRole.System && _history.FirstOrDefault()?.Role == PureAgentRole.System)

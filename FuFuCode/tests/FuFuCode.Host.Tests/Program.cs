@@ -61,6 +61,9 @@ internal static class Program
             new("mobile-settings", Heavy: false, ParallelSafe: false, MobileHostSettingsTests.RunAsync),
             new("mobile-devices", Heavy: false, ParallelSafe: true, MobileDeviceTests.RunAsync),
             new("mobile-relay", Heavy: false, ParallelSafe: true, MobileRelayTests.RunAsync),
+            new("mobile-duplex", Heavy: false, ParallelSafe: true, MobileDuplexTests.RunAsync),
+            new("mobile-peer-host", Heavy: true, ParallelSafe: false, () => MobilePeerHostTests.RunAsync(root)),
+            new("mobile-delegation", Heavy: false, ParallelSafe: false, MobileDelegationTests.RunAsync),
             new("mobile-approvals", Heavy: false, ParallelSafe: true, MobileApprovalTests.RunAsync),
             new("mobile-export", Heavy: false, ParallelSafe: true, MobileExportTests.RunAsync),
             new("cli", Heavy: true, ParallelSafe: false, () => CliTests.RunAsync(root, dotnet)), // EnvMut

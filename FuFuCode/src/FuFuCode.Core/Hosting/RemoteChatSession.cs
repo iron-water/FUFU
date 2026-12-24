@@ -103,6 +103,9 @@ public sealed class RemoteChatSession : IChatSession, IQueuedChatSession, IChatA
     public event Action<HostApprovalClosed>? ApprovalResolved;
     public event Action<HostDialogClosed>? DialogResolved;
     public event Action<HostToolCallRequest>? ToolCallRequested;
+
+    /// <summary>只读核对快照与实时未决调用。重连时不自动触发工具执行。</summary>
+    public IReadOnlyList<HostToolCallRequest> PendingToolCalls => _remote.PendingToolCalls;
     public event Action<HostCheckpointNotice>? CheckpointObserved;
 
     public Task SendAsync(string text, CancellationToken cancellationToken = default) =>

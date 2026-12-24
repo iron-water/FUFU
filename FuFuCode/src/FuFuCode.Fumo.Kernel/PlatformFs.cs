@@ -38,8 +38,10 @@ public static class PlatformFs
 
     public static string TrimEndSeparators(string path)
     {
+        // C:\ is absolute, whereas C: resolves against the process's current directory on that drive.
         var trimmed = path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        return trimmed.Length == 0 ? path : trimmed;
+        var root = Path.GetPathRoot(path.AsSpan());
+        return trimmed.Length < root.Length ? root.ToString() : trimmed;
     }
 
 #pragma warning disable CA1416
