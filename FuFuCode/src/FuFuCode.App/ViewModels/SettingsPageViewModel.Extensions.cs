@@ -189,18 +189,64 @@ public sealed partial class SettingsPageViewModel
         return owner;
     }
 
-    /// <summary>扩展管理首页（一级）：状态与分类入口卡。</summary>
+    /// <summary>扩展管理首页（一级）：状态与二级入口卡。</summary>
     public bool ShowMarketplace => SelectedCategory?.Id == "marketplace" && CurrentPageId.Length == 0;
-    /// <summary>扩展管理二级页：单个分类的扩展列表。</summary>
-    public bool ShowMarketplaceGroup => SelectedCategory?.Id == "marketplace" && MarketplaceSegments().Length == 2;
+    /// <summary>扩展管理二级页：已安装扩展的平铺列表（按名称字母序）。</summary>
+    public bool ShowMarketplaceInstalled => SelectedCategory?.Id == "marketplace" && CurrentPageId == "marketplace.installed";
+    /// <summary>兼容旧分类深链（marketplace.{category}）。</summary>
+    public bool ShowMarketplaceGroup => SelectedCategory?.Id == "marketplace" &&
+        MarketplaceSegments() is ["marketplace", var group] && !IsReservedMarketplaceSubpage(group);
 
-    /// <summary>扩展管理三级页：单个扩展的信息、设置与面板（marketplace.{category}.{扩展 id，点号写作 ~}）。</summary>
+    /// <summary>扩展管理三级页：单个扩展的信息、设置与面板（marketplace.installed.{扩展 id，点号写作 ~}，兼容旧分类路由）。</summary>
     public bool ShowExtensionDetail => SelectedCategory?.Id == "marketplace" && ExtensionDetail is not null &&
-        MarketplaceSegments().Length == 3;
+        MarketplaceSegments() is ["marketplace", var seg, _] && seg is not ("mcp" or "skills" or "scripts" or "project");
 
-    /// <summary>当前二级页的分类 id（marketplace.{category} 的后缀）。</summary>
+    private static bool IsReservedMarketplaceSubpage(string segment) =>
+        segment is "installed" or "mcp" or "skills" or "scripts" or "project";
+
+    /// <summary>当前旧分类二级页的分类 id（marketplace.{category} 的后缀）。</summary>
     public string? MarketplaceGroupId =>
         ShowMarketplaceGroup ? MarketplaceSegments()[1] : null;
+
+    /// <summary>按名称字母序平铺的全部扩展。</summary>
+    public IReadOnlyList<PluginItemViewModel> MarketplaceInstalledPlugins =>
+        MarketplacePlugins
+            .OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(p => p.Id, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+    /// <summary>「已安装的扩展」入口卡摘要。</summary>
+    public string MarketplaceInstalledSummary
+    {
+        get
+        {
+            var total = MarketplacePlugins.Count;
+            var enabled = MarketplacePlugins.Count(p => p.IsOffered && p.IsEnabled);
+            var failed = MarketplacePlugins.Count(p => p.Phase == ExtensionPhase.Failed);
+            return failed > 0 ? $"{enabled} / {total} 已启用 · {failed} 失败" : $"{enabled} / {total} 已启用";
+        }
+    }
+
+    internal IReadOnlyList<string> GetExtensionToolNames(string extensionId)
+    {
+        var runtime = ResolveExtensionRuntime();
+        if (runtime is null) return [];
+        return runtime.Tools.ByExtension
+            .Where(e => string.Equals(e.ExtensionId, extensionId, StringComparison.OrdinalIgnoreCase))
+            .Select(e => e.Capability.Descriptor.Name)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
+
+    private static string? ParentMarketplacePage(string pageId)
+    {
+        var parts = pageId.Split('.');
+        if (parts.Length < 3 || parts[0] != "marketplace") return null;
+        if (parts[1] == "project")
+            return "marketplace.project";
+        return parts.Length == 3 ? $"marketplace.{parts[1]}" : null;
+    }
 
     private string[] MarketplaceSegments() =>
         CurrentPageId.StartsWith("marketplace.", StringComparison.Ordinal) ? CurrentPageId.Split('.') : [];
@@ -216,26 +262,30 @@ public sealed partial class SettingsPageViewModel
     public void OpenExtensionDetail(PluginItemViewModel? item)
     {
         if (item is null) return;
-        var group = MarketplaceGroups.FirstOrDefault(g => g.Title == item.CategoryName)?.Id ?? "tools";
-        OpenPage($"marketplace.{group}.{ExtensionPageSegment(item.Id)}");
+        OpenPage($"marketplace.installed.{ExtensionPageSegment(item.Id)}");
     }
 
-    /// <summary>三级页由路由决定：直接打开页 id 或点面包屑回到它时，按 id 找回扩展。</summary>
+    /// <summary>三级页由路由决定：直接打开页 id 或点面包屑回到它时，按 id 找回扩展或刷新静态能力快照。</summary>
     partial void OnCurrentPageIdChanged(string value)
     {
+        OnCapabilityRouteChanged(value);
         var parts = value.Split('.');
         if (parts.Length != 3 || parts[0] != "marketplace") return;
+        if (parts[1] is "mcp" or "skills" or "scripts" or "project") return;
         var item = MarketplacePlugins.FirstOrDefault(p => ExtensionPageSegment(p.Id) == parts[2]);
         if (item is null || ExtensionDetail?.Item == item) return;
         ExtensionDetail = new ExtensionDetailViewModel(item, () => new ExtensionDetailSource(
             ExtensionDetailSource.HostFor(ResolveExtensionHost()), ResolveExtensionRuntime()));
     }
 
-    /// <summary>三级页面包屑标题：扩展名。</summary>
+    /// <summary>扩展子页面包屑标题。</summary>
     private string? ExtensionPageTitle(string id)
     {
         var parts = id.Split('.');
-        if (parts.Length != 3 || parts[0] != "marketplace") return null;
+        if (parts.Length < 3 || parts[0] != "marketplace") return null;
+        if (parts[1] is "mcp" or "skills" or "project")
+            return CapabilityPageTitle(parts);
+        if (parts.Length != 3 || parts[1] == "scripts") return null;
         return MarketplacePlugins.FirstOrDefault(p => ExtensionPageSegment(p.Id) == parts[2])?.Name;
     }
 
@@ -368,6 +418,8 @@ public sealed partial class SettingsPageViewModel
         NotifyCapabilityState();
         OnPropertyChanged(nameof(MarketplaceGroups));
         OnPropertyChanged(nameof(MarketplaceGroupPlugins));
+        OnPropertyChanged(nameof(MarketplaceInstalledPlugins));
+        OnPropertyChanged(nameof(MarketplaceInstalledSummary));
         Memory.Refresh();
     }
 

@@ -119,6 +119,17 @@ internal sealed partial class TuiController
             "sess-delete" => "删除会话",
             "sess-fork" => "读取分叉点",
             "sess-fork-exec" => "分叉会话",
+            "extensions" => "已安装的扩展",
+            "extension-detail" => "扩展详情",
+            "extension-panel" => "扩展面板",
+            "ext-mcp" => "MCP 服务器",
+            "ext-mcp-detail" => "MCP 服务器详情",
+            "ext-skills" => "技能列表",
+            "ext-skill-detail" => "技能详情",
+            "ext-scripts" => "脚本与工具",
+            "ext-script-detail" => "脚本详情",
+            "ext-project" => "当前项目配置",
+            "ext-lock-detail" => "权限锁详情",
             _ => "读取上下文"
         };
 

@@ -54,9 +54,9 @@ internal static class ExtensionDetailTests
                 Check(settings.ShowMarketplaceGroup && !settings.ShowExtensionDetail, "分类二级页不显示扩展详情");
                 settings.OpenExtensionDetail(item);
                 Check(settings.ShowExtensionDetail && !settings.ShowMarketplaceGroup &&
-                      settings.CurrentPageId == "marketplace.tools.tool~detail-fixture",
+                      settings.CurrentPageId == "marketplace.installed.tool~detail-fixture",
                     "打开扩展进入三级页，点号不拆出假层级");
-                Check(settings.Breadcrumb == "扩展 › 工具扩展 › 详情夹具", "面包屑落在扩展名上");
+                Check(settings.Breadcrumb == "扩展 › 已安装的扩展 › 详情夹具", "面包屑落在扩展名上");
 
                 var detail = settings.ExtensionDetail!;
                 detail.RefreshAsync().GetAwaiter().GetResult();

@@ -45,7 +45,11 @@ internal static class FuiSettingsSections
     internal const string BlockRenderExtensions = "render-extensions";
     internal const string BlockSecurityActions = "security-actions";
     internal const string BlockConfigMeta = "config-meta";
-    internal const string BlockExtensionsLink = "extensions-link";
+    internal const string BlockExtensionsInstalled = "extensions-installed";
+    internal const string BlockExtensionsMcp = "extensions-mcp";
+    internal const string BlockExtensionsSkills = "extensions-skills";
+    internal const string BlockExtensionsScripts = "extensions-scripts";
+    internal const string BlockExtensionsProject = "extensions-project";
 
     internal static readonly IReadOnlyList<FuiSettingsSection> All = Build();
 
@@ -84,7 +88,12 @@ internal static class FuiSettingsSections
                     .Append(new FuiSectionItem(FuiSectionItemKind.Lock, FuFuCode.Core.Backend.PermissionKeyRegistry.SessionApproval))
                     .ToArray()),
             Section(SettingsSections.Extensions,
-                G("扩展"), B(BlockExtensionsLink)),
+                G("扩展"),
+                B(BlockExtensionsInstalled),
+                B(BlockExtensionsMcp),
+                B(BlockExtensionsSkills),
+                B(BlockExtensionsScripts),
+                B(BlockExtensionsProject)),
             Section(SettingsSections.Browser,
                 BrowserItems().ToArray()),
             Section(SettingsSections.Terminal,

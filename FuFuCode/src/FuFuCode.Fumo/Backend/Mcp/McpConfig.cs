@@ -425,6 +425,18 @@ public static class McpConfigLoader
         }
     }
 
+    /// <summary>人类侧专用：原子切换用户级 <c>mcp.json</c> 中的 <c>trustProjectConfig</c> 标志；保留既有服务器条目。</summary>
+    public static void SetTrustProjectConfigInFile(string anchorDir, string filePath, bool trusted)
+    {
+        lock (WriteGate)
+        {
+            EnsureSafeConfigPath(anchorDir, filePath);
+            var root = LoadMutableRoot(filePath);
+            root["trustProjectConfig"] = trusted;
+            WriteAtomic(filePath, root);
+        }
+    }
+
     private static JsonObject LoadMutableRoot(string filePath)
     {
         if (!File.Exists(filePath)) return new JsonObject();

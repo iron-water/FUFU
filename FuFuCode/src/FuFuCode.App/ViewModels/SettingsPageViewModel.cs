@@ -203,8 +203,17 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
                      nameof(CurrentPageId), nameof(Breadcrumb), nameof(BreadcrumbTrail), nameof(PageTitle),
                      nameof(ShowDraftBanner), nameof(BackToolTip), nameof(IsSubPage), nameof(CategorySubPages),
                      nameof(HasSubPages), nameof(ActivePageId), nameof(IsSearching), nameof(ShowMarketplace),
-                     nameof(ShowMarketplaceGroup), nameof(ShowExtensionDetail), nameof(MarketplaceGroupId),
-                     nameof(MarketplaceGroupPlugins), nameof(ShowPinSection),
+                     nameof(ShowMarketplaceInstalled), nameof(ShowMarketplaceGroup), nameof(ShowExtensionDetail),
+                     nameof(MarketplaceGroupId), nameof(MarketplaceGroupPlugins),
+                     nameof(MarketplaceInstalledPlugins), nameof(MarketplaceInstalledSummary),
+                     nameof(ShowMarketplaceMcp), nameof(ShowMarketplaceMcpDetail),
+                     nameof(ShowMarketplaceSkills), nameof(ShowMarketplaceSkillDetail),
+                     nameof(ShowMarketplaceScripts), nameof(ShowMarketplaceProject),
+                     nameof(ShowMarketplaceProjectMcpDetail), nameof(ShowMarketplaceProjectSkillDetail),
+                     nameof(HasActiveProject), nameof(ActiveProjectPath),
+                     nameof(MarketplaceMcpSummary), nameof(MarketplaceSkillsSummary),
+                     nameof(MarketplaceScriptsSummary), nameof(MarketplaceProjectSummary),
+                     nameof(ShowPinSection),
                  })
             OnPropertyChanged(name);
         NotifyCategoryVisibility();
@@ -324,8 +333,16 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
                      nameof(ShowAbout), nameof(ShowStorage), nameof(ShowPerformanceMemory),
                      nameof(ShowShortcuts), nameof(ShowOtherHub), nameof(OtherHubItems), nameof(ShowModelRow),
                      nameof(ShowThinkingRow), nameof(ShowProxyRow), nameof(ShowEndpointRow), nameof(ShowEndpointForm),
-                     nameof(ShowMarketplace), nameof(ShowMarketplaceGroup), nameof(ShowExtensionDetail),
-                     nameof(MarketplaceGroupId), nameof(MarketplaceGroupPlugins),
+                     nameof(ShowMarketplace), nameof(ShowMarketplaceInstalled), nameof(ShowMarketplaceGroup),
+                     nameof(ShowExtensionDetail), nameof(MarketplaceGroupId), nameof(MarketplaceGroupPlugins),
+                     nameof(MarketplaceInstalledPlugins), nameof(MarketplaceInstalledSummary),
+                     nameof(ShowMarketplaceMcp), nameof(ShowMarketplaceMcpDetail),
+                     nameof(ShowMarketplaceSkills), nameof(ShowMarketplaceSkillDetail),
+                     nameof(ShowMarketplaceScripts), nameof(ShowMarketplaceProject),
+                     nameof(ShowMarketplaceProjectMcpDetail), nameof(ShowMarketplaceProjectSkillDetail),
+                     nameof(HasActiveProject), nameof(ActiveProjectPath),
+                     nameof(MarketplaceMcpSummary), nameof(MarketplaceSkillsSummary),
+                     nameof(MarketplaceScriptsSummary), nameof(MarketplaceProjectSummary),
                  })
             OnPropertyChanged(name);
     }
@@ -335,7 +352,14 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
     [RelayCommand]
     private void BackOrReturn()
     {
-        if (IsSubPage) { GoBack(); return; }
+        if (IsSubPage)
+        {
+            if (SelectedCategory?.Id == "marketplace" && ParentMarketplacePage(CurrentPageId) is { } parent)
+                OpenPage(parent);
+            else
+                GoBack();
+            return;
+        }
         ReturnRequested?.Invoke(this, EventArgs.Empty);
     }
 
@@ -440,6 +464,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
         AttachNavPreference(context.DataRoot);
         Advanced.Attach(context.Store, Security);
         SyncPlugins(context.DataRoot);
+        RefreshStaticCapabilities();
         AttachMemory(context);
 
         _suppressDraftTracking = true;

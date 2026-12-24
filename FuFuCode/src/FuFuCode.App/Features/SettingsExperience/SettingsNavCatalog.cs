@@ -60,14 +60,35 @@ public static class SettingsNavCatalog
                 IconColor: ResolvePaletteColor(p.Ui?.PaletteKey)))
             .ToArray();
 
+    // CapabilityRegistry.cs 当前有并行改动，此处暂在目录投影层追加扩展二级菜单路由。
+    private static readonly SettingsSubPageDefinition[] ExtraExtensionSubPages =
+    [
+        new("marketplace.installed", "已安装的扩展", "扩展 插件 已安装 启用 停用 锁 extensions installed"),
+        new("marketplace.mcp", "MCP 服务器", "mcp 服务器 协议 信任 trustProjectConfig server json"),
+        new("marketplace.skills", "技能", "技能 断链 空目录 skill skills SKILL.md"),
+        new("marketplace.scripts", "脚本与工具", "脚本 工具 tools script json"),
+        new("marketplace.project", "当前项目配置", "项目 信任 mcp 技能 脚本 权限锁 project trust locks"),
+    ];
+
     /// <summary>二级/三级子页清单，从 <see cref="CapabilityRegistry"/> 单表投影（供面包屑与子页搜索复用）。</summary>
-    public static readonly IReadOnlyList<SettingsSubPageDefinition> SubPages =
-        CapabilityRegistry.GetNavSubPages()
+    public static readonly IReadOnlyList<SettingsSubPageDefinition> SubPages = BuildSubPages();
+
+    private static IReadOnlyList<SettingsSubPageDefinition> BuildSubPages()
+    {
+        var list = CapabilityRegistry.GetNavSubPages()
             .Select(p => new SettingsSubPageDefinition(
                 Id: p.Ref ?? p.Key["ui.subpage.".Length..],
                 Title: p.Title,
                 SearchTerms: p.Ui?.SearchTerms ?? ""))
-            .ToArray();
+            .ToList();
+        var existing = list.Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
+        foreach (var extra in ExtraExtensionSubPages)
+        {
+            if (existing.Add(extra.Id))
+                list.Add(extra);
+        }
+        return list.ToArray();
+    }
 
     private static SettingsNavTier ParseTier(string? tier) => tier?.ToLowerInvariant() switch
     {

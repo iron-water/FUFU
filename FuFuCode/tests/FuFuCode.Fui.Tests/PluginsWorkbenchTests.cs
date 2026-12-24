@@ -67,16 +67,16 @@ internal static class PluginsWorkbenchTests
                 var overlay = ui.View().Overlay!;
                 var items = overlay.Items;
 
-                Check(items.Any(c => FuiChoiceGroups.IsGroup(c) && c.Label.StartsWith("已启用 · ", StringComparison.Ordinal)),
-                    "missing '已启用' group header");
-                Check(items.Any(c => FuiChoiceGroups.IsGroup(c) && c.Label.StartsWith("仅桌面端 · ", StringComparison.Ordinal)),
-                    "missing '仅桌面端' group header");
-                Check(items.Any(c => FuiChoiceGroups.IsGroup(c) && c.Label.StartsWith("已停用 · ", StringComparison.Ordinal)),
-                    "missing '已停用' group header");
-                Check(items.Any(c => FuiChoiceGroups.IsGroup(c) && c.Label.StartsWith("加载异常 · ", StringComparison.Ordinal)),
-                    "missing '加载异常' group header");
+                Check(items.All(c => !FuiChoiceGroups.IsGroup(c) || c.Label.StartsWith("清单异常 · ", StringComparison.Ordinal)),
+                    "extensions list should be flat without status group headers");
                 Check(items.Any(c => FuiChoiceGroups.IsGroup(c) && c.Label.StartsWith("清单异常 · ", StringComparison.Ordinal)),
                     "missing '清单异常' group header");
+                var extIds = items.Where(c => c.Value.StartsWith("fixture.", StringComparison.Ordinal)).Select(c => c.Value).ToArray();
+                var sortedNames = items.Where(c => c.Value.StartsWith("fixture.", StringComparison.Ordinal))
+                    .Select(c => c.Label.Split(' ', 2)[1].Split(" · ", 2)[0]).ToArray();
+                Check(extIds.Length == 4 &&
+                      sortedNames.SequenceEqual(sortedNames.OrderBy(n => n, StringComparer.OrdinalIgnoreCase)),
+                    "extensions list must be sorted alphabetically by Name");
 
                 var activeItem = items.Single(c => c.Value == "fixture.active");
                 Check(activeItem.Label.Contains("已启用", StringComparison.Ordinal) && !activeItem.Label.Contains("仅桌面端", StringComparison.Ordinal),

@@ -331,11 +331,12 @@ internal static class CatalogWorkbenchTests
             contextEmpty.Items.All(choice => !choice.Label.Contains("tokens", StringComparison.Ordinal)),
             "context without an inspector fabricated facts instead of showing limited unknowns");
         ClosePanel(empty);
-        await Command(empty, "/capabilities mcp", view => view.Overlay is { Kind: FuiOverlayKind.Mcp });
+        await Command(empty, "/capabilities mcp", view => view.Overlay is { Kind: FuiOverlayKind.Mcp } or { Title: "设置 › 扩展 › MCP 服务器" });
         var mcpEmpty = empty.View().Overlay!;
-        Check(mcpEmpty.Items.Count == 0 &&
-            mcpEmpty.Message!.Contains("未提供 MCP 事实源", StringComparison.Ordinal),
-            "MCP without a source did not degrade explicitly");
+        Check(mcpEmpty.Title == "设置 › 扩展 › MCP 服务器" &&
+            mcpEmpty.Items.Any(choice => choice.Label.Contains("信任项目级 MCP 配置", StringComparison.Ordinal)) &&
+            mcpEmpty.Items.Any(choice => choice.Label.Contains("mcp.json", StringComparison.Ordinal)),
+            "MCP without a session source did not fall back to global static MCP settings");
         ClosePanel(empty);
         await Command(empty, "/capabilities", view => view.Overlay is { Kind: FuiOverlayKind.Capabilities });
         var capabilitiesEmpty = empty.View().Overlay!;

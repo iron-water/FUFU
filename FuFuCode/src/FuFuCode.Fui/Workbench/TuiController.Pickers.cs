@@ -36,7 +36,7 @@ internal sealed partial class TuiController
         Dirty = true;
     }
 
-    private void ClosePicker()
+    private void ClosePicker(bool preserveNavigation = false)
     {
         _picker = null; _pickerAction = null; _settingsCategory = null; _browseFilter = ""; _mentionStart = -1;
         _pickerDetailScroll = 0;
@@ -44,6 +44,7 @@ internal sealed partial class TuiController
         _helpScroll = 0;
         _outlineGeneration = -1;
         _pendingLargePasteToken = null;
+        if (!preserveNavigation) ResetExtensionNavigation();
         ClearModelEffortPreview();
         CloseCompletion();
     }
@@ -117,6 +118,89 @@ internal sealed partial class TuiController
                     OpenSettings(selectedValue: SettingsCategoryPrefix + prev);
                     return true;
                 }
+                if (_pickerAction == "extension-panel" && _active is IFuiExtensionSession extPanelSession &&
+                    !string.IsNullOrWhiteSpace(_selectedExtensionId))
+                {
+                    var panelBack = _selectedExtensionPanelId is { Length: > 0 } pid ? "panel:" + pid : null;
+                    OpenExtensionDetailById(extPanelSession, _selectedExtensionId, selectedValue: panelBack);
+                    return true;
+                }
+                if (_pickerAction == "extension-setting-choice" && _active is IFuiExtensionSession extChoiceSession &&
+                    !string.IsNullOrWhiteSpace(_selectedExtensionId))
+                {
+                    OpenExtensionDetailById(extChoiceSession, _selectedExtensionId, selectedValue: _pendingExtensionSettingKey);
+                    return true;
+                }
+                if (_pickerAction == "extension-detail" && _extensionDetailFromList &&
+                    _active is IFuiExtensionSession extDetailSession)
+                {
+                    OpenExtensionsPicker(extDetailSession, selectedValue: _selectedExtensionId, fromSettings: _extensionsFromSettings);
+                    return true;
+                }
+                if (_pickerAction == "extensions" && _extensionsFromSettings)
+                {
+                    OpenSettings(categoryId: FuFuCode.Core.SettingsSections.Extensions, selectedValue: SettingsMetaPrefix + "ext-installed");
+                    return true;
+                }
+                if (_pickerAction == "ext-mcp")
+                {
+                    if (_extMcpFromSettings)
+                    {
+                        OpenSettings(categoryId: FuFuCode.Core.SettingsSections.Extensions, selectedValue: SettingsMetaPrefix + "ext-mcp");
+                        return true;
+                    }
+                    if (_extMcpFromSessionMcp)
+                    {
+                        Capabilities("mcp");
+                        return true;
+                    }
+                    ClosePicker();
+                    return true;
+                }
+                if (_pickerAction == "ext-mcp-detail")
+                {
+                    var backKey = !string.IsNullOrWhiteSpace(_selectedMcpName)
+                        ? $"mcp:{_selectedMcpScope ?? "global"}:{_selectedMcpName}"
+                        : null;
+                    if (_extMcpDetailFromProject) OpenProjectCapabilitiesPicker(selectedValue: backKey);
+                    else OpenStaticMcpPicker(_extMcpFromSettings, _extMcpFromSessionMcp, selectedValue: backKey);
+                    return true;
+                }
+                if (_pickerAction == "ext-skills")
+                {
+                    OpenSettings(categoryId: FuFuCode.Core.SettingsSections.Extensions, selectedValue: SettingsMetaPrefix + "ext-skills");
+                    return true;
+                }
+                if (_pickerAction == "ext-skill-detail")
+                {
+                    var backKey = _selectedSkillEntry is { } sk ? FuiStaticCapabilitiesWorkbench.SkillChoiceKey(sk) : null;
+                    if (_extSkillDetailFromProject) OpenProjectCapabilitiesPicker(selectedValue: backKey);
+                    else OpenStaticSkillsPicker(selectedValue: backKey);
+                    return true;
+                }
+                if (_pickerAction == "ext-scripts")
+                {
+                    OpenSettings(categoryId: FuFuCode.Core.SettingsSections.Extensions, selectedValue: SettingsMetaPrefix + "ext-scripts");
+                    return true;
+                }
+                if (_pickerAction == "ext-script-detail")
+                {
+                    var backKey = _selectedScriptEntry is { } sc ? FuiStaticCapabilitiesWorkbench.ScriptChoiceKey(sc) : null;
+                    if (_extScriptDetailFromProject) OpenProjectCapabilitiesPicker(selectedValue: backKey);
+                    else OpenStaticScriptsPicker(selectedValue: backKey);
+                    return true;
+                }
+                if (_pickerAction == "ext-project")
+                {
+                    OpenSettings(categoryId: FuFuCode.Core.SettingsSections.Extensions, selectedValue: SettingsMetaPrefix + "ext-project");
+                    return true;
+                }
+                if (_pickerAction == "ext-lock-detail")
+                {
+                    var backKey = _selectedLockEntry is { } lk ? FuiStaticCapabilitiesWorkbench.LockChoiceKey(lk) : null;
+                    OpenProjectCapabilitiesPicker(selectedValue: backKey);
+                    return true;
+                }
                 ClosePicker();
                 return true;
             }
@@ -155,6 +239,14 @@ internal sealed partial class TuiController
             {
                 RefreshTranscript(force: true);
                 return true;
+            }
+            if (key.Key == ConsoleKey.F5 && key.Modifiers == 0)
+            {
+                if (_pickerAction == "extensions") { RescanExtensionsFromPicker(); return true; }
+                if (_pickerAction == "ext-mcp") { OpenStaticMcpPicker(_extMcpFromSettings, _extMcpFromSessionMcp, _picker.Current?.Value, _picker.View.Query); return true; }
+                if (_pickerAction == "ext-skills") { OpenStaticSkillsPicker(_picker.Current?.Value, _picker.View.Query); return true; }
+                if (_pickerAction == "ext-scripts") { OpenStaticScriptsPicker(_picker.Current?.Value, _picker.View.Query); return true; }
+                if (_pickerAction == "ext-project") { OpenProjectCapabilitiesPicker(_picker.Current?.Value, _picker.View.Query); return true; }
             }
             var pickerMods = FuiKeyChord.Normalize(key.Modifiers);
             if ((pickerMods == ConsoleModifiers.Alt || pickerMods == ConsoleModifiers.Shift) &&
@@ -203,6 +295,25 @@ internal sealed partial class TuiController
                      _picker.Current is { } lockTarget && ToggleSettingLockInline(lockTarget.Value))
             {
                 // Toggled human lock state for the selected policy setting.
+            }
+            else if (_pickerAction == "extensions" && ctrl && key.Key == ConsoleKey.L)
+            {
+                ToggleExtensionLockInline(_picker.Current);
+            }
+            else if (_pickerAction == "extensions" && key.Key == ConsoleKey.Spacebar &&
+                     key.Modifiers == 0 && _picker.View.Query.Length == 0)
+            {
+                ToggleExtensionEnabledInline(_picker.Current);
+            }
+            else if (_pickerAction == "ext-mcp" && key.Key == ConsoleKey.Spacebar &&
+                     key.Modifiers == 0 && _picker.View.Query.Length == 0)
+            {
+                ToggleStaticMcpInline(_picker.Current);
+            }
+            else if (_pickerAction == "ext-project" && key.Key == ConsoleKey.Spacebar &&
+                     key.Modifiers == 0 && _picker.View.Query.Length == 0)
+            {
+                ToggleProjectItemInline(_picker.Current);
             }
             else if (_pickerAction == "settings" && ctrl && key.Key == ConsoleKey.B &&
                      _picker.Current is { } boundTarget &&
@@ -497,8 +608,14 @@ internal sealed partial class TuiController
                 else
                     Info(choice.Detail ?? choice.Label);
                 return;
+            case "capabilities" when choice.Value == FuiStaticCapabilitiesWorkbench.JumpToSettingsExtensionsValue:
+                OpenSettings(categoryId: FuFuCode.Core.SettingsSections.Extensions);
+                return;
             case "capabilities" when choice.ProjectTrustDecision is { } decision:
                 OpenProjectTrustConfirmation(decision, query);
+                return;
+            case "mcp" when choice.Value == FuiStaticCapabilitiesWorkbench.JumpToGlobalMcpValue:
+                OpenStaticMcpPicker(fromSettings: false, returnToSessionMcp: true);
                 return;
             case "capabilities":
             case "mcp":
@@ -508,6 +625,14 @@ internal sealed partial class TuiController
             case "extension-detail": AcceptExtensionDetailChoice(choice); return;
             case "extension-setting-choice": AcceptExtensionSettingChoice(choice); return;
             case "extension-panel": AcceptExtensionPanelChoice(choice); return;
+            case "ext-mcp": AcceptStaticMcpChoice(choice); return;
+            case "ext-mcp-detail": AcceptStaticMcpDetailChoice(choice); return;
+            case "ext-skills": AcceptStaticSkillsChoice(choice); return;
+            case "ext-skill-detail": AcceptStaticSkillDetailChoice(choice); return;
+            case "ext-scripts": AcceptStaticScriptsChoice(choice); return;
+            case "ext-script-detail": AcceptStaticScriptDetailChoice(choice); return;
+            case "ext-project": AcceptProjectCapabilitiesChoice(choice); return;
+            case "ext-lock-detail": AcceptProjectLockDetailChoice(choice); return;
             case "jobs": ShowJobDetail(choice); return;
             case "connect": ConnectChoice(choice); return;
             case "model": BeginModelEffort(choice); return;
@@ -616,7 +741,11 @@ internal sealed partial class TuiController
             string.Equals(_previewedEffortModel, current.Value, StringComparison.Ordinal)
             ? _previewedEffortLevel
             : null;
-        ClosePicker();
+        var preserveNav = id is "settings" or "extensions" or "extension-detail" or "extension-setting-choice"
+            or "extension-panel" or "mcp" or "capabilities" or "ext-mcp" or "ext-mcp-detail"
+            or "ext-skills" or "ext-skill-detail" or "ext-scripts" or "ext-script-detail"
+            or "ext-project" or "ext-lock-detail";
+        ClosePicker(preserveNavigation: preserveNav);
         if (id == "attach") _mentionStart = mention;
         if (id == "large-paste") _pendingLargePasteToken = pasteToken;
         if (id == "model" && !string.IsNullOrWhiteSpace(previewedEffort))

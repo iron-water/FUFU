@@ -61,6 +61,11 @@ internal sealed partial class TuiController
         _capabilitySourceFilter = null;
         _capabilityKindFilter = null;
         var session = _active;
+        if (view == "mcp" && session is not IFuiRuntimeCatalogSource)
+        {
+            OpenStaticMcpPicker(fromSettings: false, returnToSessionMcp: false);
+            return;
+        }
         if (session is IFuiRuntimeCatalogSource source)
         {
             Begin(view, async ct => BuildCapabilityPanel(await source.ReadRuntimeCatalogAsync(ct), view, query,
@@ -85,14 +90,45 @@ internal sealed partial class TuiController
         {
             "skills" => (catalog.SkillChoices(), "选择本会话技能", "当前会话没有可用技能。",
                 "↑↓ 选择 · Enter 插入技能 · Esc 关闭", FuiOverlayKind.Capabilities),
-            "mcp" => (catalog.McpChoices(), "MCP", catalog.McpUnavailableReason ?? FuiRuntimeCatalogWorkbench.EmptyMcp,
+            "mcp" => (AppendGlobalMcpJump(catalog.McpChoices()), "MCP", catalog.McpUnavailableReason ?? FuiRuntimeCatalogWorkbench.EmptyMcp,
                 FuiRuntimeCatalogWorkbench.McpFooter, FuiOverlayKind.Mcp),
-            _ => (catalog.CapabilityChoices(source, kind, canSetProjectTrust: canManage),
+            _ => (AppendExtensionsJump(catalog.CapabilityChoices(source, kind, canSetProjectTrust: canManage), source, kind),
                 FuiRuntimeCatalogWorkbench.CapabilityTitle(source, kind), FuiRuntimeCatalogWorkbench.EmptyCapabilities,
-                FuiRuntimeCatalogWorkbench.CapabilitiesFooter, FuiOverlayKind.Capabilities)
+                FuiRuntimeCatalogWorkbench.CapabilitiesFooter + " · /settings 扩展", FuiOverlayKind.Capabilities)
         };
         return new Result(Choices: choices, Title: title, Message: choices.Count == 0 ? empty : null,
             Footer: footer, PanelKind: panelKind, Runtime: catalog, Query: query, SelectedValue: selectedValue);
+    }
+
+    private static IReadOnlyList<FuiChoice> AppendGlobalMcpJump(IReadOnlyList<FuiChoice> choices)
+    {
+        if (choices.Count == 0) return choices;
+        var list = new List<FuiChoice>(choices.Count + 2);
+        list.AddRange(choices);
+        list.Add(FuiChoiceGroups.Header("配置"));
+        list.Add(new(
+            FuiStaticCapabilitiesWorkbench.JumpToGlobalMcpValue,
+            "→ 设置 › 扩展 › MCP 服务器（全局配置）",
+            "打开全局 ~/.fumo/mcp.json 配置，支持启停服务器与项目 MCP 信任开关。",
+            SearchText: "settings extensions mcp 全局配置 设置"));
+        return list;
+    }
+
+    private static IReadOnlyList<FuiChoice> AppendExtensionsJump(
+        IReadOnlyList<FuiChoice> choices,
+        FuiCapabilitySource? source,
+        FuiCapabilityKind? kind)
+    {
+        if (choices.Count == 0 || source is not null || kind is not null) return choices;
+        var list = new List<FuiChoice>(choices.Count + 2);
+        list.AddRange(choices);
+        list.Add(FuiChoiceGroups.Header("全局配置"));
+        list.Add(new(
+            FuiStaticCapabilitiesWorkbench.JumpToSettingsExtensionsValue,
+            "→ 设置 › 扩展",
+            "打开已安装的扩展、MCP 服务器、技能、脚本与工具以及当前项目配置。",
+            SearchText: "settings extensions 扩展 设置 全局配置"));
+        return list;
     }
 
     private bool CanManageDynamicCapability(FuiChoice choice) =>

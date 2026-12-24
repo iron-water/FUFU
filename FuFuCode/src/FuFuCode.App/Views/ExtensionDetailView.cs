@@ -13,11 +13,14 @@ using FuFuCode.Core.Extensions;
 
 namespace FuFuCode.App.Views;
 
-/// <summary>设置 → 扩展 → 某扩展。清单信息、扩展贡献的设置分区与状态面板；与设置页共用行卡样式。</summary>
+/// <summary>设置 → 扩展 → 某扩展。清单信息、运行模式、工具、扩展贡献的设置分区与状态面板；与设置页共用行卡样式。</summary>
 public sealed class ExtensionDetailView : UserControl
 {
     private ExtensionDetailViewModel? _model;
     private readonly StackPanel _body = new() { Spacing = 0 };
+
+    /// <summary>可选：按扩展 ID 查询本进程已挂载的工具名。</summary>
+    public Func<string, IReadOnlyList<string>>? ToolsResolver { get; set; }
 
     public ExtensionDetailView()
     {
@@ -42,22 +45,55 @@ public sealed class ExtensionDetailView : UserControl
 
     private void OnModelChanged(object? sender, PropertyChangedEventArgs args) => Render();
 
+    /// <summary>根据清单字段如实描述运行模式（不猜测）。</summary>
+    public static string DescribeRuntimeMode(ExtensionManifest manifest)
+    {
+        var modes = new List<string>();
+        if (!string.IsNullOrWhiteSpace(manifest.Fumo))
+            modes.Add("宿主共享");
+        if (manifest.Faces.Count > 0)
+            modes.Add($"界面端（{string.Join(" / ", manifest.Faces.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase))}）");
+        if (!string.IsNullOrWhiteSpace(manifest.Bin))
+            modes.Add(string.IsNullOrWhiteSpace(manifest.Command)
+                ? "独立程序"
+                : $"独立程序（CLI: {manifest.Command}）");
+        return modes.Count > 0 ? string.Join(" · ", modes) : "未知";
+    }
+
     private void Render()
     {
         _body.Children.Clear();
         if (_model is not { } model) return;
         var manifest = model.Manifest;
+        var item = model.Item;
+
+        var runtimeMode = DescribeRuntimeMode(manifest);
+        var stateValue = new TextBlock { Text = item.StatusBadgeText, VerticalAlignment = VerticalAlignment.Center };
+        stateValue.Classes.Add("mono");
+        stateValue.Classes.Add("caption");
 
         var about = new List<Control>
         {
             SettingsLayout.Row(manifest.Description.Length > 0 ? manifest.Description : manifest.Name,
                 $"{manifest.Id} · v{manifest.Version} · {manifest.Author}", null, "PuzzlePiece"),
+            SettingsLayout.Row("运行模式", null, MonoText(runtimeMode), "Code"),
+            SettingsLayout.Row("状态", string.IsNullOrWhiteSpace(item.StatusMessage) ? null : item.StatusMessage,
+                stateValue, item.Phase == ExtensionPhase.Failed ? "Warning" : "Info"),
         };
-        if (manifest.Permissions.Count > 0)
-            about.Add(SettingsLayout.Row("权限", string.Join("\n", manifest.Permissions), null));
         if (manifest.Requires.Count > 0)
-            about.Add(SettingsLayout.Row("依赖", string.Join("、", manifest.Requires), null));
+            about.Add(SettingsLayout.Row("依赖", string.Join("、", manifest.Requires), null, "PlugConnected"));
+        if (manifest.Permissions.Count > 0)
+            about.Add(SettingsLayout.Row("权限", string.Join("\n", manifest.Permissions), null, "Key"));
+        _body.Children.Add(SettingsLayout.GroupHeader("基本信息", first: true));
         _body.Children.Add(SettingsLayout.Group(about.ToArray()));
+
+        var tools = ToolsResolver?.Invoke(manifest.Id) ?? [];
+        if (tools.Count > 0)
+        {
+            _body.Children.Add(SettingsLayout.GroupHeader("工具"));
+            _body.Children.Add(SettingsLayout.Group(tools.Select(name =>
+                SettingsLayout.Row(name, null, null, "Wrench")).ToArray()));
+        }
 
         if (model.Status is { Length: > 0 } status)
             _body.Children.Add(SettingsLayout.Note(status, warning: model.StatusIsError));
@@ -97,6 +133,14 @@ public sealed class ExtensionDetailView : UserControl
             rows.Add(SettingsLayout.Row("操作", null, actions));
             _body.Children.Add(SettingsLayout.Group(rows.ToArray()));
         }
+    }
+
+    private static TextBlock MonoText(string text)
+    {
+        var block = new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center };
+        block.Classes.Add("mono");
+        block.Classes.Add("caption");
+        return block;
     }
 
     private static Border FieldRow(ExtensionDetailViewModel model, ExtensionDetailField field)

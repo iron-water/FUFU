@@ -1105,12 +1105,94 @@ internal sealed partial class TuiController
                     new(SettingsMetaPrefix + "export", "导出带注释的配置模板", "写出 settings.example.jsonc 并复制路径"),
                     new(SettingsMetaPrefix + "reset", "恢复全部默认配置", "打开确认对话框，将全部设置与快捷键恢复默认"),
                 ];
-            case FuiSettingsSections.BlockExtensionsLink:
+            case FuiSettingsSections.BlockExtensionsInstalled:
             {
                 var summary = ExtensionCounts() is var (enabled, total)
-                    ? total > 0 ? $"已启用 {enabled}/{total} · 启停、锁定与详情在扩展管理中操作" : "未发现已安装扩展"
+                    ? total > 0 ? $"已启用 {enabled}/{total}" : "未发现已安装扩展"
                     : "当前会话未挂载扩展运行时";
-                return [new(SettingsMetaPrefix + "extensions", "打开扩展管理  /extensions", summary)];
+                return [new(SettingsMetaPrefix + "ext-installed", "已安装的扩展", summary,
+                    SearchText: "extensions installed 已安装的扩展 插件 扩展 启停")];
+            }
+            case FuiSettingsSections.BlockExtensionsMcp:
+            {
+                string summary;
+                try
+                {
+                    var mcp = FuFuCode.Core.Backend.StaticCapabilitiesCatalog.ReadMcp(projectPath: null);
+                    summary = $"{mcp.GlobalServers.Count} 个服务器 · 项目 MCP 信任 {(mcp.TrustProjectConfig ? "开" : "关")}";
+                    if (mcp.Errors.Count > 0) summary += $" · 配置异常 {mcp.Errors.Count}";
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+                {
+                    summary = $"读取失败：{ex.GetBaseException().Message}";
+                }
+                return [new(SettingsMetaPrefix + "ext-mcp", "MCP 服务器", summary,
+                    SearchText: "mcp servers 服务器 全局配置 mcp.json 信任")];
+            }
+            case FuiSettingsSections.BlockExtensionsSkills:
+            {
+                string summary;
+                try
+                {
+                    var skills = FuFuCode.Core.Backend.StaticCapabilitiesCatalog.ReadSkills(projectPath: null);
+                    var broken = skills.Count(s => s.IsBrokenLink);
+                    var errors = skills.Count(s => s.Status == "error");
+                    summary = $"{skills.Count} 个技能"
+                        + (broken > 0 ? $" · 断链 {broken}" : "")
+                        + (errors > 0 ? $" · 异常 {errors}" : "");
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+                {
+                    summary = $"读取失败：{ex.GetBaseException().Message}";
+                }
+                return [new(SettingsMetaPrefix + "ext-skills", "技能", summary,
+                    SearchText: "skills 技能 断链 全局 兼容 内置")];
+            }
+            case FuiSettingsSections.BlockExtensionsScripts:
+            {
+                string summary;
+                try
+                {
+                    var root = EffectiveDataRoot();
+                    if (string.IsNullOrWhiteSpace(root))
+                        summary = "未连接数据根";
+                    else
+                    {
+                        var scripts = FuFuCode.Core.Backend.StaticCapabilitiesCatalog.ReadScripts(projectPath: null, root);
+                        summary = $"{scripts.Count} 个脚本";
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+                {
+                    summary = $"读取失败：{ex.GetBaseException().Message}";
+                }
+                return [new(SettingsMetaPrefix + "ext-scripts", "脚本与工具", summary,
+                    SearchText: "scripts tools 脚本 工具 只读")];
+            }
+            case FuiSettingsSections.BlockExtensionsProject:
+            {
+                var projectPath = CurrentProjectPath();
+                if (string.IsNullOrWhiteSpace(projectPath))
+                    return [];
+                string summary;
+                try
+                {
+                    var root = EffectiveDataRoot();
+                    if (string.IsNullOrWhiteSpace(root))
+                        summary = "未连接数据根，无法读取项目信任与锁";
+                    else
+                    {
+                        var snap = FuFuCode.Core.Backend.StaticCapabilitiesCatalog.ReadProject(projectPath, root);
+                        summary = $"{FuiStaticCapabilitiesWorkbench.TrustLabel(snap.Trust.Decision)} · MCP {snap.Mcp.ProjectServers.Count} · 技能 {snap.Skills.Count} · 脚本 {snap.Scripts.Count}";
+                        if (snap.ProjectLocks.Count > 0) summary += $" · 锁 {snap.ProjectLocks.Count}";
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+                {
+                    summary = $"读取失败：{ex.GetBaseException().Message}";
+                }
+                return [new(SettingsMetaPrefix + "ext-project", "当前项目配置", summary,
+                    SearchText: $"project 当前项目配置 项目 信任 锁 {projectPath}")];
             }
             default:
                 return [];
@@ -1142,7 +1224,24 @@ internal sealed partial class TuiController
             case FuFuCode.Core.SettingsSections.Advanced:
                 return $"{FuiFumoSettingsCatalog.CategoryPreview(CurrentFumoSettings())} · {FuiSecuritySettingsCatalog.KernelExtrasPreview(CurrentSecuritySettings())}";
             case FuFuCode.Core.SettingsSections.Extensions:
-                return ExtensionCounts() is var (enabled, total) && total > 0 ? $"已启用 {enabled}/{total}" : "扩展管理";
+            {
+                var parts = new List<string>(3);
+                if (ExtensionCounts() is var (enabled, total) && total > 0)
+                    parts.Add($"已启用 {enabled}/{total}");
+                try
+                {
+                    var mcp = FuFuCode.Core.Backend.StaticCapabilitiesCatalog.ReadMcp(projectPath: null);
+                    parts.Add($"MCP {mcp.GlobalServers.Count}");
+                }
+                catch { }
+                try
+                {
+                    var skills = FuFuCode.Core.Backend.StaticCapabilitiesCatalog.ReadSkills(projectPath: null);
+                    parts.Add($"技能 {skills.Count}");
+                }
+                catch { }
+                return parts.Count > 0 ? string.Join(" · ", parts) : "扩展、MCP、技能与脚本";
+            }
             case FuFuCode.Core.SettingsSections.Browser:
                 return FuiBrowserSettingsCatalog.CategoryPreview(FuiBrowserSettingsCatalog.ReadDocument(EffectiveDataRoot()));
             case FuFuCode.Core.SettingsSections.Terminal:
@@ -2229,8 +2328,16 @@ internal sealed partial class TuiController
         }
         if (key.StartsWith(SettingsMetaPrefix, StringComparison.Ordinal))
         {
-            ApplyConfigChoice(key[SettingsMetaPrefix.Length..]);
-            return;
+            var meta = key[SettingsMetaPrefix.Length..];
+            switch (meta)
+            {
+                case "ext-installed": OpenExtensionsFromSettings(); return;
+                case "ext-mcp": OpenStaticMcpPicker(fromSettings: true, returnToSessionMcp: false); return;
+                case "ext-skills": OpenStaticSkillsPicker(); return;
+                case "ext-scripts": OpenStaticScriptsPicker(); return;
+                case "ext-project": OpenProjectCapabilitiesPicker(); return;
+                default: ApplyConfigChoice(meta); return;
+            }
         }
         if (key.StartsWith(RenderPresetPrefix, StringComparison.Ordinal))
         {

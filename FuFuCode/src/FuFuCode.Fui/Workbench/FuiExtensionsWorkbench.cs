@@ -5,8 +5,8 @@ namespace FuFuCode.Fui;
 
 internal static class FuiExtensionsWorkbench
 {
-    internal const string Title = "扩展管理";
-    internal const string ListFooter = "↑↓ 选择 · Enter 详情 · Esc 关闭";
+    internal const string Title = "已安装的扩展";
+    internal const string ListFooter = "↑↓ 选择 · Space 启停 · Ctrl+L 锁/解 · F5 重扫 · Enter 详情 · Esc 返回";
     internal const string DetailFooter = "↑↓ 选择 · Space 切换 · Enter 执行 · Esc 关闭";
     internal const string PanelFooter = "↑↓ 选择 · Enter 执行/查看 · Esc 关闭";
     internal const string ChoiceFooter = "↑↓ 选择 · Enter 应用 · Esc 关闭";
@@ -97,35 +97,22 @@ internal static class FuiExtensionsWorkbench
         var scanErrors = runtime.Catalog.Errors;
         if (entries.Count == 0 && scanErrors.Count == 0) return [];
 
-        var groups = new (ExtensionGroupKind Kind, string Label)[]
-        {
-            (ExtensionGroupKind.Active, "已启用"),
-            (ExtensionGroupKind.Waiting, "等待依赖"),
-            (ExtensionGroupKind.DesktopOnly, "仅桌面端"),
-            (ExtensionGroupKind.Disabled, "已停用"),
-            (ExtensionGroupKind.Failed, "加载异常")
-        };
+        var ordered = entries
+            .OrderBy(e => e.Manifest.Name, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(e => e.Manifest.Id, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
 
-        var choices = new List<FuiChoice>(entries.Count + scanErrors.Count + groups.Length + 1);
-        foreach (var (kind, label) in groups)
+        var choices = new List<FuiChoice>(ordered.Length + scanErrors.Count + 1);
+        foreach (var entry in ordered)
         {
-            var items = entries.Where(e => e.Group == kind)
-                .OrderBy(e => e.Manifest.Category, StringComparer.OrdinalIgnoreCase)
-                .ThenBy(e => e.Manifest.Name, StringComparer.OrdinalIgnoreCase)
-                .ToArray();
-            if (items.Length == 0) continue;
-
-            choices.Add(FuiChoiceGroups.Header($"{label} · {items.Length}"));
-            foreach (var entry in items)
-            {
-                var glyph = StateGlyph(entry.Group, entry.IsEnabled);
-                var manifest = entry.Manifest;
-                choices.Add(new FuiChoice(
-                    manifest.Id,
-                    $"{glyph} {manifest.Name} · {entry.StatusBadge}",
-                    BuildSummaryDetail(entry),
-                    SearchText: $"{manifest.Id}\n{manifest.Name}\n{entry.StatusBadge}\n{CategoryLabel(manifest.Category)}"));
-            }
+            var glyph = StateGlyph(entry.Group, entry.IsEnabled);
+            var manifest = entry.Manifest;
+            var runtimeLabel = RuntimeLabel(manifest);
+            choices.Add(new FuiChoice(
+                manifest.Id,
+                $"{glyph} {manifest.Name} · {entry.StatusBadge} · {runtimeLabel}",
+                BuildSummaryDetail(entry),
+                SearchText: $"{manifest.Id}\n{manifest.Name}\n{entry.StatusBadge}\n{runtimeLabel}\n{CategoryLabel(manifest.Category)}"));
         }
 
         if (scanErrors.Count > 0)
@@ -537,6 +524,15 @@ internal static class FuiExtensionsWorkbench
         if (updated is { IsDesktopOnly: true })
             return $"{verbLabel}（仅桌面端 · FUI 未加载视图部件）：{manifest.Name} ({manifest.Id})";
         return $"{verbLabel}：{manifest.Name} ({manifest.Id})";
+    }
+
+    internal static string RuntimeLabel(ExtensionManifest manifest)
+    {
+        var parts = new List<string>(3);
+        if (manifest.Fumo is not null) parts.Add("宿主共享");
+        if (manifest.Faces.Count > 0) parts.Add("界面端");
+        if (manifest.Bin is not null) parts.Add("独立程序");
+        return parts.Count == 0 ? "扩展" : string.Join("/", parts);
     }
 
     private static string StateGlyph(ExtensionGroupKind group, bool enabled) => group switch

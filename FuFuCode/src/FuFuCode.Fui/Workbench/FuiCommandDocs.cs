@@ -125,14 +125,15 @@ internal static class FuiCommandDocs
             Aliases: "/math-scale"),
 
         ["extensions"] = new(
-            "浏览、启用、禁用、诊断或重载已安装的 FuFuCode 扩展。",
-            "/extensions [关键词|enable|disable|reset|retry|rescan|info] [id]",
+            "浏览、启用、停用、锁定或重扫已安装的 FuFuCode 扩展（按名称字母顺序平铺列表）。",
+            "/extensions [关键词|enable|disable|lock|unlock|reset|retry|rescan|info] [id]",
             [
-                "不带参数：打开扩展管理面板，查看每个扩展的状态、能力与报错。",
-                "enable <id> / disable <id>：启用或禁用扩展。请将示例中的 example.renderer 换成列表中的实际 ID。",
-                "info <id>：查看单个扩展的详细信息与工具列表。",
-                "retry <id> / reset <id>：重试加载失败的扩展，或恢复其默认启用状态。",
-                "rescan：重新扫描扩展目录。默认安装位置为 <安装目录>/ext/<扩展目录>/，其中应包含 manifest.json。"
+                "不带参数：直接打开按名称字母排序的「已安装的扩展」单列列表（无状态分组头）。",
+                "快捷键：Space 启停（搜索框为空时）· Ctrl+L 锁定/解锁 · F5 重扫 · Enter 打开详情。",
+                "enable/disable/lock/unlock/reset/retry <id>：直接执行对应生命周期操作。",
+                "info <id>：查看单个扩展的详细信息、设置项与数据面板。",
+                "rescan：重新扫描扩展目录（默认 <安装目录>/ext/<扩展目录>/manifest.json）。",
+                "更多全局 MCP、技能、脚本与当前项目配置请在 /settings 扩展 中查看。"
             ],
             ["/extensions", "/extensions enable example.renderer", "/extensions rescan", "/ext info example.renderer"],
             Aliases: "/ext"),
@@ -278,13 +279,13 @@ internal static class FuiCommandDocs
             Shortcut: "Alt+T"),
 
         ["capabilities"] = new(
-            "查看能力目录并管理动态来源与项目信任。",
+            "查看当前会话能力目录，或跳转全局 MCP / 扩展静态配置。",
             "/capabilities [skills|mcp|关键词]",
             [
-                "不带参数：打开能力总览，Tab 筛选来源，Shift+Tab 筛选类型。",
-                "skills：查看技能，按 Enter 插入可调用技能。",
-                "mcp：查看 MCP 服务器及其状态。",
-                "支持管理的动态条目可按 F2 查看保存与移除操作。",
+                "不带参数：打开会话能力总览，Tab 筛选来源，Shift+Tab 筛选类型。",
+                "skills：查看本会话技能，按 Enter 插入 /skill:<名称>；动态条目可按 F2 管理。",
+                "mcp：有会话 MCP 事实时展示会话视图并提供跳转「设置 › 扩展 › MCP 服务器（全局配置）」；无会话源时直接打开全局 MCP 配置。",
+                "全局静态配置（已安装的扩展、MCP 服务器、技能、脚本与工具、当前项目配置）均在 /settings 扩展；也可直接用 /ext 打开扩展列表。",
                 "关键词：按名称或描述筛选能力条目。"
             ],
             ["/capabilities", "/capabilities skills", "/capabilities mcp"]),
