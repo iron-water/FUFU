@@ -1,6 +1,6 @@
-namespace Fufucode.Fufu;
+namespace FuFuCode.Fufu;
 
-/// <summary>FUFU 启动参数。数据根独立于 Fufucode：默认 %LOCALAPPDATA%\FufuPet。</summary>
+/// <summary>FUFU 启动参数。数据根独立于 FuFuCode：默认 %LOCALAPPDATA%\FufuPet。</summary>
 public sealed record FufuOptions(
     string? DataRootOverride = null,
     bool NoSingleInstance = false,

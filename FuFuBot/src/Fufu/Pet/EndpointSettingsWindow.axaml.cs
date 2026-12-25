@@ -1,7 +1,7 @@
 using Avalonia.Controls;
-using Fufucode.Core;
+using FuFuCode.Core;
 
-namespace Fufucode.Fufu.Pet;
+namespace FuFuCode.Fufu.Pet;
 
 /// <summary>FUFU 的 OpenAI 兼容端点设置窗口；密钥值只通过环境变量提供。</summary>
 public sealed partial class EndpointSettingsWindow : Window

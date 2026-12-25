@@ -1,6 +1,6 @@
 using Microsoft.Win32;
 
-namespace Fufucode.Fufu.Integration;
+namespace FuFuCode.Fufu.Integration;
 
 /// <summary>
 /// 登录自启动（任务书 §六.7）：HKCU Run 键，默认关闭，由用户显式开启。

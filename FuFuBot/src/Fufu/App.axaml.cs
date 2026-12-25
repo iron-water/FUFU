@@ -4,13 +4,16 @@ using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Controls.Primitives;
 using Avalonia.Markup.Xaml;
 using Avalonia.Threading;
-using Fufucode.App.Abstractions;
-using Fufucode.Fufu.Bot;
-using Fufucode.Fufu.Integration;
-using Fufucode.Fufu.Pet;
-using Fufucode.Fufu.Settings;
+using FuFuCode.App.Abstractions;
+using FuFuCode.Fufu.Bot;
+using FuFuCode.Fufu.Integration;
+using FuFuCode.Fufu.Integration.ComputerUse;
+using FuFuCode.Fufu.Im;
+using FuFuCode.Fufu.Pet;
+using FuFuCode.Fufu.Settings;
+using FuFuCode.Fufu.Applications;
 
-namespace Fufucode.Fufu;
+namespace FuFuCode.Fufu;
 
 public sealed class App : Application
 {
@@ -22,6 +25,11 @@ public sealed class App : Application
     private WanderController? _wander;
     private BotHost? _bot;
     private FufuSessionHost? _sessionHost;
+    private FufuComputerUseRuntime? _computerUse;
+    private ComputerControlConfirmWindow? _computerConfirmWindow;
+    private ImHost? _imHost;
+    private ImReplyService? _imReply;
+    private Task? _imShutdown;
     private PetChatWindow? _chatWindow;
     private EndpointSettingsWindow? _endpointSettingsWindow;
     private FufuPipeServer? _pipeServer;
@@ -63,10 +71,21 @@ public sealed class App : Application
         };
         _wander = new WanderController(_behavior);
         _bot = new BotHost(_behavior);
-        _sessionHost = new FufuSessionHost(dataRoot, _behavior);
+        _computerUse = new FufuComputerUseRuntime(() => _petWindow, _wander, _behavior);
         _pipeServer = new FufuPipeServer();
         _taskLog = new TaskLog(dataRoot);
         _resident = new ResidentCore(dataRoot);
+        var applications = new ApplicationRegistry();
+        applications.Register(new FuFuCodeLegacyBridgeAdapter(_pipeServer));
+        _sessionHost = new FufuSessionHost(dataRoot, _behavior, _computerUse, _resident,
+            new ApplicationToolCatalog(applications));
+        _sessionHost.ApprovalRequested += _ => Dispatcher.UIThread.Post(() =>
+        {
+            _tray?.RebuildMenu();
+            _bubble?.ShowNotice("有工具操作等待你确认，点击聊天或托盘中的待审批入口。",
+                _lastPos ?? _petWindow?.Position ?? new PixelPoint(0, 0));
+        });
+        _sessionHost.ApprovalClosed += _ => Dispatcher.UIThread.Post(() => _tray?.RebuildMenu());
         _resident.Observe("system", "started", "fufu", "FUFU resident core started");
         _residentTasks = new ResidentTaskStore(Path.Combine(dataRoot, "resident"));
         _residentSupervisor = new ResidentSupervisor(_pipeServer, _residentTasks, _resident, _taskLog);
@@ -104,8 +123,10 @@ public sealed class App : Application
             // 隐藏/还原期间平台可能回发 (0,0)，不采信；其余都是真实位置。
             if (_petWindow.Position != new PixelPoint(0, 0))
                 _lastPos = _petWindow.Position;
-            _petWindow.ClampToScreen();
+            // 受控移动允许跨屏，不能按当前位置所在屏钳回。
+            if (!_wander.IsControlled) _petWindow.ClampToScreen();
         };
+        if (settings.ComputerControlEnabled) _computerUse.Enable();
 
         try
         {
@@ -125,7 +146,67 @@ public sealed class App : Application
             guard.ActivationRequested += () => Dispatcher.UIThread.Post(ShowPet);
         }
 
+        StartIm(dataRoot);
+        // Also cancel polling/listeners when the desktop lifetime exits outside the tray action.
+        desktop.Exit += (_, _) => _ = StopImAsync();
         base.OnFrameworkInitializationCompleted();
+    }
+
+    /// <summary>Load im-settings.json once at startup; changes require an app restart.</summary>
+    private void StartIm(string dataRoot)
+    {
+        try
+        {
+            var imSettings = ImSettingsStore.Load(dataRoot, FufuLog.Write);
+            if (_sessionHost is null || !imSettings.Channels.Values.Any(options => options.Enabled)) return;
+            _imReply = new ImReplyService(_sessionHost.Settings);
+            var channels = ImAdapterLoader.Load(imSettings, FufuLog.Write);
+            if (channels.Count == 0)
+            {
+                _imReply.Dispose();
+                _imReply = null;
+                return;
+            }
+            _imHost = new ImHost(channels, (message, ct) => _imReply.ReplyAsync(message, ct), FufuLog.Write);
+            _imHost.Start();
+            FufuLog.Write($"IM channels started: {string.Join(",", channels.Select(c => c.Adapter.Platform))}");
+        }
+        catch (Exception ex)
+        {
+            // IM is optional: a broken channel must never prevent the pet window from starting.
+            FufuLog.Write($"IM startup failed ({ex.GetType().Name})");
+            try { _imHost?.StopAsync().Wait(TimeSpan.FromSeconds(1)); } catch (Exception) { }
+            _imHost = null;
+            _imReply?.Dispose();
+            _imReply = null;
+        }
+    }
+
+    private Task StopImAsync()
+    {
+        if (_imShutdown is not null) return _imShutdown;
+        if (_imHost is null && _imReply is null) return Task.CompletedTask;
+        _imShutdown = StopImCoreAsync();
+        return _imShutdown;
+    }
+
+    private async Task StopImCoreAsync()
+    {
+        var stopped = _imHost is null;
+        try
+        {
+            if (_imHost is not null)
+            {
+                await _imHost.StopAsync().WaitAsync(TimeSpan.FromSeconds(3));
+                stopped = true;
+            }
+        }
+        catch (Exception ex)
+        {
+            FufuLog.Write($"IM shutdown failed ({ex.GetType().Name})");
+        }
+        // Only release the model client after every consumer has stopped touching it.
+        if (stopped) _imReply?.Dispose();
     }
 
     private WindowIcon? LoadWindowIcon()
@@ -175,7 +256,7 @@ public sealed class App : Application
         };
         menu.Items.Add(showItem);
 
-        var chatItem = new NativeMenuItem("和 FUFU 聊天…");
+        var chatItem = new NativeMenuItem(_sessionHost?.PendingApprovals.Count > 0 ? "待审批 · 打开 FUFU 聊天…" : "和 FUFU 聊天…");
         chatItem.Click += (_, _) => ShowChat();
         menu.Items.Add(chatItem);
 
@@ -183,17 +264,24 @@ public sealed class App : Application
         endpointItem.Click += (_, _) => ShowEndpointSettings();
         menu.Items.Add(endpointItem);
 
-        var bridgeItem = new NativeMenuItem("连接 Fufucode…");
+        var bridgeItem = new NativeMenuItem("连接 FuFuCode…");
         bridgeItem.Click += (_, _) => ShowBridge();
         menu.Items.Add(bridgeItem);
 
-        var taskItem = new NativeMenuItem("常驻任务…");
+        var taskItem = new NativeMenuItem("任务与运行记录…");
         taskItem.Click += (_, _) => ShowResidentTasks();
         menu.Items.Add(taskItem);
 
         var memoryItem = new NativeMenuItem("记忆与观察规则…");
         memoryItem.Click += (_, _) => ShowResidentMemory();
         menu.Items.Add(memoryItem);
+
+        var computerItem = new NativeMenuItem(s.ComputerControlEnabled ? "停止电脑操控" : "电脑操控…")
+        {
+            IsChecked = s.ComputerControlEnabled,
+        };
+        computerItem.Click += (_, _) => ToggleComputerControl();
+        menu.Items.Add(computerItem);
 
         var proactiveItem = new NativeMenuItem("主动行为") { IsChecked = s.ProactiveEnabled };
         proactiveItem.Click += (_, _) =>
@@ -259,7 +347,7 @@ public sealed class App : Application
             hideItem.Click += (_, _) => { if (_petShown) HidePet(); else ShowPet(); _tray?.RebuildMenu(); };
             menu.Items.Add(hideItem);
 
-            var chatItem = new MenuItem { Header = "和 FUFU 聊天…" };
+            var chatItem = new MenuItem { Header = _sessionHost?.PendingApprovals.Count > 0 ? "待审批 · 打开 FUFU 聊天…" : "和 FUFU 聊天…" };
             chatItem.Click += (_, _) => ShowChat();
             menu.Items.Add(chatItem);
 
@@ -267,17 +355,25 @@ public sealed class App : Application
             endpointItem.Click += (_, _) => ShowEndpointSettings();
             menu.Items.Add(endpointItem);
 
-            var bridgeItem = new MenuItem { Header = "连接 Fufucode…" };
+            var bridgeItem = new MenuItem { Header = "连接 FuFuCode…" };
             bridgeItem.Click += (_, _) => ShowBridge();
             menu.Items.Add(bridgeItem);
 
-            var taskItem = new MenuItem { Header = "常驻任务…" };
+            var taskItem = new MenuItem { Header = "任务与运行记录…" };
             taskItem.Click += (_, _) => ShowResidentTasks();
             menu.Items.Add(taskItem);
 
             var memoryItem = new MenuItem { Header = "记忆与观察规则…" };
             memoryItem.Click += (_, _) => ShowResidentMemory();
             menu.Items.Add(memoryItem);
+
+            var computerItem = new MenuItem
+            {
+                Header = s.ComputerControlEnabled ? "停止电脑操控" : "电脑操控…",
+                IsChecked = s.ComputerControlEnabled,
+            };
+            computerItem.Click += (_, _) => ToggleComputerControl();
+            menu.Items.Add(computerItem);
 
             var proactiveItem = new MenuItem { Header = "主动行为", IsChecked = s.ProactiveEnabled };
             proactiveItem.Click += (_, _) =>
@@ -386,6 +482,31 @@ public sealed class App : Application
         }));
     }
 
+    /// <summary>开启前明确告知屏幕内容会发送给模型端点、会执行真实输入；关闭立即取消未执行动作。</summary>
+    private void ToggleComputerControl()
+    {
+        if (_computerUse is null || _settings is null) return;
+        if (_settings.Current.ComputerControlEnabled)
+        {
+            _computerUse.Stop();
+            _settings.Update(v => v with { ComputerControlEnabled = false });
+            _taskLog?.Append("user", "computer", "", "停止电脑操控");
+            _tray?.RebuildMenu();
+            return;
+        }
+        if (_computerConfirmWindow is { } existing) { existing.Activate(); return; }
+        var window = new ComputerControlConfirmWindow(() =>
+        {
+            _computerUse.Enable();
+            _settings.Update(v => v with { ComputerControlEnabled = true });
+            _taskLog?.Append("user", "computer", "", "启用电脑操控");
+            _tray?.RebuildMenu();
+        });
+        window.Closed += (_, _) => _computerConfirmWindow = null;
+        window.Show();
+        _computerConfirmWindow = window;
+    }
+
     /// <summary>打开/聚焦记忆管理窗口。</summary>
     private void ShowResidentMemory()
     {
@@ -402,7 +523,7 @@ public sealed class App : Application
     {
         if (_residentTasks is null) return;
         if (_residentTaskWindow is { } existing) { existing.Activate(); return; }
-        var window = new ResidentTaskWindow(_residentTasks);
+        var window = new ResidentTaskWindow(_residentTasks, _sessionHost?.Runs);
         window.Closed += (_, _) => _residentTaskWindow = null;
         window.Show();
         _residentTaskWindow = window;
@@ -427,24 +548,27 @@ public sealed class App : Application
     }
 
     /// <summary>托盘退出：真正结束 FUFU 进程（任务书 §六.6）。</summary>
-    private void Quit()
+    private async void Quit()
     {
         if (_exiting) return;
         _exiting = true;
         FufuLog.Write("FUFU quit");
+        await StopImAsync();
         SavePosition();
         _tray?.Dispose();
         _chatWindow?.Close();
         _endpointSettingsWindow?.Close();
         _residentTaskWindow?.Close();
         _residentMemoryWindow?.Close();
+        _computerConfirmWindow?.Close();
         _bridgeWindow?.Close();
         _bubble?.Close();
         _proactive?.Dispose();
         _residentSupervisor?.Dispose();
         _residentTriggerEngine?.Dispose();
         _pipeServer?.Dispose();
-        _sessionHost?.Dispose();
+        if (_sessionHost is not null) await _sessionHost.DisposeAsync();
+        _computerUse?.Dispose();
         _resident?.Observe("system", "stopped", "fufu", "FUFU resident core stopped");
         _petWindow?.Close();
         _wander?.Stop();

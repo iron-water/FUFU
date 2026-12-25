@@ -3,3 +3,6 @@
 .vs/
 logs/
 *.user
+
+.claude/
+out/

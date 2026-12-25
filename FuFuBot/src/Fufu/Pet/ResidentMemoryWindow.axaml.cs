@@ -1,8 +1,8 @@
 using System.Collections.ObjectModel;
 using Avalonia.Controls;
-using Fufucode.Fufu.Bot;
+using FuFuCode.Fufu.Bot;
 
-namespace Fufucode.Fufu.Pet;
+namespace FuFuCode.Fufu.Pet;
 
 public sealed record MemoryScopeRow(ResidentMemoryScope Scope, string Name);
 

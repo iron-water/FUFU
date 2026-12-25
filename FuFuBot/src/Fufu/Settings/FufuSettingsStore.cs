@@ -1,11 +1,11 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace Fufucode.Fufu.Settings;
+namespace FuFuCode.Fufu.Settings;
 
 /// <summary>
 /// FUFU 宠物自身设置（行为/外观/生命周期）。与 FUMO 会话用的 AppSettingsStore 分离：
-/// FUMO 端点与模型配置走同一数据根下的 settings.json（Fufucode.Core schema），
+/// FUMO 端点与模型配置走同一数据根下的 settings.json（FuFuCode.Core schema），
 /// 宠物行为设置走本文件 fufu-settings.json，两者互不覆盖。
 /// </summary>
 public sealed record FufuSettings(
@@ -25,10 +25,12 @@ public sealed record FufuSettings(
     double? PositionY = null,
     // 主动行为总开关（FUFU-05）：关闭时事件规则与看门狗全部静默，授权随时可收回。
     bool ProactiveEnabled = true,
-    // 关注全部 Fufucode 会话；false 时仅 WatchedSessionId 驱动通知与桌宠状态。
+    // 关注全部 FuFuCode 会话；false 时仅 WatchedSessionId 驱动通知与桌宠状态。
     bool WatchAllSessions = true,
     // 关注的会话 id（WatchAllSessions=false 时生效）。
-    string? WatchedSessionId = null);
+    string? WatchedSessionId = null,
+    // 电脑操控总开关：默认关闭；开启时明确提示屏幕与会发送给模型、可执行真实输入。
+    bool ComputerControlEnabled = false);
 
 [JsonSourceGenerationOptions(WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(FufuSettings))]
@@ -45,7 +47,6 @@ public sealed class FufuSettingsStore
         Directory.CreateDirectory(dataRoot);
         _path = Path.Combine(dataRoot, "fufu-settings.json");
         _current = Load();
-        LastLoadError = null;
     }
 
     public event Action<FufuSettings>? Changed;

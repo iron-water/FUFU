@@ -1,40 +1,71 @@
-using Fufucode.App.Abstractions;
-using Fufucode.Core;
-using Fufucode.Core.Backend;
-using Fufucode.Fufu.Integration;
-using Fufucode.Fufu.Pet;
+using FuFuCode.App.Abstractions;
+using FuFuCode.Core;
+using FuFuCode.Core.Backend;
+using FuFuCode.Fufu.Integration;
+using FuFuCode.Fufu.Integration.ComputerUse;
+using FuFuCode.Fufu.Pet;
+using FuFuCode.Fufu.Assistant;
+using FuFuCode.Fufu.Applications;
+using Avalonia.Threading;
 
-namespace Fufucode.Fufu.Bot;
+namespace FuFuCode.Fufu.Bot;
 
 /// <summary>
 /// FUFU 自己的 FUMO 会话宿主：复用 <see cref="NativeSessionFactory"/>，但数据根/端点/会话文件全部独立。
 /// 事件流 → <see cref="PetBehavior"/> 状态映射 + 聊天文本回调；权限门禁走会话内确认（见 <see cref="ApprovalRequested"/>）。
 /// </summary>
-public sealed class FufuSessionHost : IDisposable
+public sealed class FufuSessionHost : IDisposable, IAsyncDisposable
 {
     /// <summary>FUFU 会话的工程 id 与会话 id：持久化文件固定在 sessions/fufu/fumo/ 下。</summary>
     public const string ProjectId = "fufu";
     public const string SessionId = "fufu-main";
 
-    private readonly PetBehavior _behavior;
+    private readonly Action<PetState>? _notifyState;
+    private readonly Action<bool>? _holdAttention;
     private readonly AppDataLayout _layout;
     private readonly AppSettingsStore _settings;
     private readonly ResidentCore _resident;
+    private readonly Func<string, string, NativeCSharpChatSession?> _createSession;
+    private readonly SemaphoreSlim _sessionGate = new(1, 1);
+    private readonly SemaphoreSlim _submissionGate = new(1, 1);
+    private readonly AssistantRunTracker _runTracker;
     private NativeCSharpChatSession? _session;
     private bool _disposed;
 
-    public FufuSessionHost(string dataRoot, PetBehavior behavior)
+    public FufuSessionHost(string dataRoot, PetBehavior behavior, FufuComputerUseRuntime computer,
+        ResidentCore? resident = null, ApplicationToolCatalog? applications = null)
+        : this(dataRoot, resident ?? new ResidentCore(dataRoot))
     {
-        _behavior = behavior;
+        _notifyState = state => DispatchToUi(() => behavior.Notify(state));
+        _holdAttention = held => DispatchToUi(() => behavior.HoldAttention(held));
+        _createSession = (workspace, persist) => Endpoint is null ? null :
+            FufuSessionFactory.Create(_settings, _layout, SessionId, workspace, persist,
+                new ResidentPromptProvider(_resident), computer, applications);
+    }
+
+    /// <summary>Isolated execution seam; the host still owns real event tracking and approval lifetime.</summary>
+    public FufuSessionHost(string dataRoot, ResidentCore resident,
+        Func<string, string, NativeCSharpChatSession?> createSession) : this(dataRoot, resident)
+    {
+        _createSession = createSession ?? throw new ArgumentNullException(nameof(createSession));
+    }
+
+    private FufuSessionHost(string dataRoot, ResidentCore resident)
+    {
         _layout = new AppDataLayout(dataRoot);
         _settings = new AppSettingsStore(_layout);
-        _resident = new ResidentCore(dataRoot);
+        _resident = resident;
+        Runs = new AssistantRunStore(dataRoot);
+        _runTracker = new AssistantRunTracker(Runs, SessionId);
+        _createSession = (_, _) => null;
     }
 
     /// <summary>端点未配置时为 null —— UI 据此提示用户填写 settings.json，不伪造可用。</summary>
     public CompatibleEndpoint? Endpoint => _settings.Current.Endpoint;
     public AppSettingsStore Settings => _settings;
     public ResidentCore Resident => _resident;
+    public AssistantRunStore Runs { get; }
+    public IReadOnlyList<ExtensionUiRequest> PendingApprovals => _session?.PendingExtensionUiRequests ?? [];
 
     public string SettingsPath => Path.Combine(_layout.Root, "settings.json");
 
@@ -55,35 +86,38 @@ public sealed class FufuSessionHost : IDisposable
     /// </summary>
     public async Task<NativeCSharpChatSession?> EnsureSessionAsync()
     {
-        if (_disposed) return null;
-        if (_session is not null) return _session;
-        if (Endpoint is null) return null;
+        await _sessionGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (_disposed) return null;
+            if (_session is not null) return _session;
 
         var workspace = Path.Combine(_layout.Root, "workspace");
         Directory.CreateDirectory(workspace);
         var persist = NativeSessionFactory.SessionFilePath(_layout, ProjectId, SessionId);
-        var chat = (NativeCSharpChatSession)NativeSessionFactory.Create(_settings, SessionId, workspace,
-            systemPromptProvider: new ResidentPromptProvider(_resident),
-            persistFilePath: persist, supportsImages: false);
-        _session = chat;
-        // 宠物默认 auto 档：普通编辑工具自动放行，run_command 仍需用户确认（权限门禁真实生效）。
-        await chat.SetExecutionModeAsync("auto").ConfigureAwait(false);
-
-        // 恢复上次会话：历史/模型/思考等级；损坏文件由 LoadNativeMessages 自行隔离。
-        if (File.Exists(persist) && PersistentSessionManager.LoadNativeMessages(persist) is { } saved
-            && saved.Messages.Count > 0)
+        var chat = _createSession(workspace, persist);
+        if (chat is null) return null;
+        // Read before SetExecutionModeAsync: changing mode persists the session, including
+        // an empty history. Loading afterwards would overwrite the history we wanted to restore.
+        var saved = File.Exists(persist) ? PersistentSessionManager.LoadNativeMessages(persist) : null;
+        if (saved is { Messages.Count: > 0 })
         {
-            if (!string.IsNullOrWhiteSpace(saved.ModelId)) chat.SetModel(saved.ModelId);
-            if (!string.IsNullOrWhiteSpace(saved.ThinkingLevel)) chat.SetThinkingLevel(saved.ThinkingLevel);
+            // The configured endpoint is authoritative; an older history must not silently
+            // restore a removed model over a newly configured one.
             chat.RestoreHistory(saved.Messages);
             FufuLog.Write($"FUMO history restored: {saved.Messages.Count} messages");
         }
+        // 宠物默认 auto 档：普通编辑工具自动放行，run_command 仍需用户确认（权限门禁真实生效）。
+        await chat.SetExecutionModeAsync("auto").ConfigureAwait(false);
 
         chat.ExtensionUiRequestReceived += OnApprovalReceived;
         chat.ExtensionUiRequestClosed += OnApprovalClosed;
         chat.Event += OnSessionEvent;
+        _session = chat;
         FufuLog.Write($"FUMO session ready: model={chat.CurrentModel ?? "unknown"}");
         return _session;
+        }
+        finally { _sessionGate.Release(); }
     }
 
     /// <summary>
@@ -179,9 +213,21 @@ public sealed class FufuSessionHost : IDisposable
 
     public async Task SendAsync(string text, CancellationToken ct = default)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(text);
+        await _submissionGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
         var session = await EnsureSessionAsync().ConfigureAwait(false)
             ?? throw new InvalidOperationException("端点未配置");
-        await session.SendAsync(text, ct).ConfigureAwait(false);
+        var runId = _runTracker.RegisterSubmission(text);
+        try { await session.SendAsync(text, ct).ConfigureAwait(false); }
+        catch (Exception ex)
+        {
+            _runTracker.RejectSubmission(runId, ex.Message);
+            throw;
+        }
+        }
+        finally { _submissionGate.Release(); }
     }
 
     public async Task StopAsync(CancellationToken ct = default)
@@ -197,47 +243,82 @@ public sealed class FufuSessionHost : IDisposable
 
     private void OnApprovalReceived(ExtensionUiRequest request)
     {
-        _behavior.Notify(PetState.Attention);
+        _runTracker.OnApprovalOpened(request.Id);
+        _holdAttention?.Invoke(true);
+        _notifyState?.Invoke(PetState.Attention);
         ApprovalRequested?.Invoke(request);
     }
 
-    private void OnApprovalClosed(ExtensionUiRequest request) => ApprovalClosed?.Invoke(request);
+    private void OnApprovalClosed(ExtensionUiRequest request)
+    {
+        _runTracker.OnApprovalClosed(request.Id);
+        _holdAttention?.Invoke(PendingApprovals.Count > 0);
+        ApprovalClosed?.Invoke(request);
+    }
 
     private void OnSessionEvent(object? sender, SessionEvent e)
     {
+        _runTracker.OnSessionEvent(e);
         switch (e)
         {
             case SessionEvent.ActivityChanged activity:
-                _behavior.Notify(activity.Activity switch
+                _notifyState?.Invoke(activity.Activity switch
                 {
                     SessionActivity.Running or SessionActivity.Compacting or SessionActivity.Cancelling => PetState.Working,
                     SessionActivity.Retrying => PetState.Attention,
-                    _ => PetState.Thinking,
+                    _ => PetState.Idle,
                 });
                 break;
             case SessionEvent.TurnSettled settled:
-                _behavior.Notify(settled.Outcome == SessionOutcome.Failed ? PetState.Error : PetState.Success);
+                _notifyState?.Invoke(settled.Outcome switch
+                {
+                    SessionOutcome.Completed => PetState.Success,
+                    SessionOutcome.Failed => PetState.Error,
+                    _ => PetState.Idle,
+                });
                 break;
             case SessionEvent.SessionError:
-                _behavior.Notify(PetState.Error);
+                _notifyState?.Invoke(PetState.Error);
                 break;
             case SessionEvent.ThinkingAppended:
             case SessionEvent.ToolCallStatusChanged:
-                _behavior.Notify(PetState.Working);
+                _notifyState?.Invoke(PetState.Working);
                 break;
         }
         SessionEventReceived?.Invoke(this, e);
     }
 
-    public void Dispose()
+    public void Dispose() => DisposeAsync().AsTask().GetAwaiter().GetResult();
+
+    public async ValueTask DisposeAsync()
     {
-        if (_disposed) return;
-        _disposed = true;
-        if (_session is { } session)
+        await _submissionGate.WaitAsync().ConfigureAwait(false);
+        try
         {
-            session.ExtensionUiRequestReceived -= OnApprovalReceived;
-            session.ExtensionUiRequestClosed -= OnApprovalClosed;
-            session.Event -= OnSessionEvent;
+            await _sessionGate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                if (_disposed) return;
+                _disposed = true;
+            }
+            finally { _sessionGate.Release(); }
+            if (_session is { } session)
+            {
+                // Settle queued and active receipts before detaching, then release model/MCP resources.
+                await session.StopAsync().ConfigureAwait(false);
+                session.ExtensionUiRequestReceived -= OnApprovalReceived;
+                session.ExtensionUiRequestClosed -= OnApprovalClosed;
+                session.Event -= OnSessionEvent;
+                await session.DisposeAsync().ConfigureAwait(false);
+            }
+            _holdAttention?.Invoke(false);
         }
+        finally { _submissionGate.Release(); }
+    }
+
+    private static void DispatchToUi(Action action)
+    {
+        if (Dispatcher.UIThread.CheckAccess()) action();
+        else Dispatcher.UIThread.Post(action);
     }
 }

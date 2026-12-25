@@ -2,15 +2,15 @@ using System.Collections.ObjectModel;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Threading;
-using Fufucode.Fufu.Bot;
-using Fufucode.Fufu.Settings;
+using FuFuCode.Fufu.Bot;
+using FuFuCode.Fufu.Settings;
 
-namespace Fufucode.Fufu.Integration;
+namespace FuFuCode.Fufu.Integration;
 
 /// <summary>会话目录行模型（顶层类型：编译绑定无法解析嵌套类型）。</summary>
 public sealed record SessionRow(string Marker, string Watched, string Title, string State, string Id);
 
-/// <summary>FUFU ↔ Fufucode 桥接面板：会话目录、Agent 事件流、审批应答、受控提交/切换、关注与任务日志。</summary>
+/// <summary>FUFU ↔ FuFuCode 桥接面板：会话目录、Agent 事件流、审批应答、受控提交/切换、关注与任务日志。</summary>
 public sealed partial class BridgeWindow : Window
 {
     private readonly FufuPipeServer _server;
@@ -66,7 +66,7 @@ public sealed partial class BridgeWindow : Window
         Dispatcher.UIThread.Post(() => { RefreshSessions(); RefreshMeta(); RefreshLog(); UpdateStatus(_server.IsConnected); });
     }
 
-    private void OnSnapshot(IReadOnlyList<Fufucode.App.Abstractions.FufuBridgeProtocol.SessionEntry> sessions) =>
+    private void OnSnapshot(IReadOnlyList<FuFuCode.App.Abstractions.FufuBridgeProtocol.SessionEntry> sessions) =>
         Dispatcher.UIThread.Post(() =>
         {
             var s = _settings.Current;
@@ -116,7 +116,7 @@ public sealed partial class BridgeWindow : Window
 
     private void UpdateStatus(bool connected)
     {
-        StatusText.Text = connected ? "已连接 Fufucode" : "未连接 Fufucode（等待 Bridge 插件）";
+        StatusText.Text = connected ? "已连接 FuFuCode" : "未连接 FuFuCode（等待 Bridge 插件）";
         StatusText.Foreground = connected ? Avalonia.Media.Brushes.LightGreen : Avalonia.Media.Brushes.LightPink;
     }
 
@@ -183,7 +183,7 @@ public sealed partial class BridgeWindow : Window
             ApprovalBar.IsVisible = false;
             _taskLog.Append("user", "approve", "", $"{id}: {(approved ? "允许" : "拒绝")}");
             try { await _server.ApproveAsync(id, approved); }
-            catch { /* 断连后审批由 Fufucode 本地 UI 兜底 */ }
+            catch { /* 断连后审批由 FuFuCode 本地 UI 兜底 */ }
             RefreshLog();
         }
     }

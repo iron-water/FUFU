@@ -1,7 +1,7 @@
-using Fufucode.App.Abstractions;
-using Fufucode.Fufu.Integration;
+using FuFuCode.App.Abstractions;
+using FuFuCode.Fufu.Integration;
 
-namespace Fufucode.Fufu.Bot;
+namespace FuFuCode.Fufu.Bot;
 
 /// <summary>
 /// 观察型 Agent Supervisor：把桥接会话事件映射成常驻任务状态。
@@ -30,7 +30,7 @@ public sealed class ResidentSupervisor : IDisposable
 
     public IReadOnlyList<ResidentTask> Tasks => _tasks.Tasks;
 
-    private void OnSnapshot(IReadOnlyList<Fufucode.App.Abstractions.FufuBridgeProtocol.SessionEntry> sessions)
+    private void OnSnapshot(IReadOnlyList<FuFuCode.App.Abstractions.FufuBridgeProtocol.SessionEntry> sessions)
     {
         foreach (var session in sessions)
         {

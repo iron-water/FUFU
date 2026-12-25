@@ -1,15 +1,15 @@
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
-using Fufucode.App.Abstractions;
-using Fufucode.Fufu.Pet;
+using FuFuCode.App.Abstractions;
+using FuFuCode.Fufu.Pet;
 
-namespace Fufucode.Fufu.Integration;
+namespace FuFuCode.Fufu.Integration;
 
 /// <summary>
-/// FUFU 的命名管道服务端：监听 \\.\pipe\fufu.fufucode.v1，接受 Fufucode Bridge 插件连接。
+/// FUFU 的命名管道服务端：监听 \\.\pipe\fufu.fufucode.v1，接受 FuFuCode Bridge 插件连接。
 /// 协议 = <see cref="FufuBridgeProtocol"/>（JSON Lines）。身份校验 = 客户端进程镜像名
-/// 必须为 Fufucode.exe（同机管道 + PID 检查，无凭据场景下的真实校验）。
+/// 必须为 FuFuCode.exe（同机管道 + PID 检查，无凭据场景下的真实校验）。
 /// </summary>
 public sealed class FufuPipeServer : IDisposable
 {
@@ -17,7 +17,7 @@ public sealed class FufuPipeServer : IDisposable
     private static extern bool GetNamedPipeClientProcessId(SafeHandle pipeHandle, out uint clientProcessId);
 
     /// <summary>会话目录/事件/审批到达（线程不定；UI 订阅自行封送）。</summary>
-    public event Action<IReadOnlyList<Fufucode.App.Abstractions.FufuBridgeProtocol.SessionEntry>>? SnapshotReceived;
+    public event Action<IReadOnlyList<FuFuCode.App.Abstractions.FufuBridgeProtocol.SessionEntry>>? SnapshotReceived;
     public event Action<string, string, string>? AgentEventReceived; // sessionId, type, summary
     public event Action<string, string, string, string>? ApprovalReceived; // requestId, sessionId, tool, message
     public event Action<string>? ApprovalClosed; // requestId
@@ -28,7 +28,7 @@ public sealed class FufuPipeServer : IDisposable
 
     private readonly CancellationTokenSource _shutdown = new();
     private readonly SemaphoreSlim _writer = new(1, 1);
-    private readonly List<Fufucode.App.Abstractions.FufuBridgeProtocol.SessionEntry> _sessions = new();
+    private readonly List<FuFuCode.App.Abstractions.FufuBridgeProtocol.SessionEntry> _sessions = new();
     private StreamWriter? _out;
     private NamedPipeServerStream? _pipeStream;
     private NamedPipeServerStream? _current;
@@ -36,7 +36,7 @@ public sealed class FufuPipeServer : IDisposable
     private string? _currentSessionId;
     private bool _disposed;
 
-    public IReadOnlyList<Fufucode.App.Abstractions.FufuBridgeProtocol.SessionEntry> Sessions
+    public IReadOnlyList<FuFuCode.App.Abstractions.FufuBridgeProtocol.SessionEntry> Sessions
     {
         get { lock (_sessions) return _sessions.ToArray(); }
     }
@@ -64,17 +64,17 @@ public sealed class FufuPipeServer : IDisposable
                 await pipe.WaitForConnectionAsync(_shutdown.Token).ConfigureAwait(false);
                 await pipeOut.WaitForConnectionAsync(_shutdown.Token).ConfigureAwait(false);
 
-                // 身份校验：客户端进程必须是 Fufucode 本体。
+                // 身份校验：客户端进程必须是 FuFuCode 本体。
                 if (GetNamedPipeClientProcessId(pipe.SafePipeHandle, out var pid))
                 {
                     try
                     {
                         var name = System.Diagnostics.Process.GetProcessById((int)pid).ProcessName;
                         FufuLog.Write($"bridge client pid={pid} process={name}");
-                        // 发布产物进程名为 Fufucode.App（dev/main 构建可能叫 Fufucode）。
-                        if (!name.StartsWith("Fufucode", StringComparison.OrdinalIgnoreCase))
+                        // 发布产物进程名为 FuFuCode.App（dev/main 构建可能叫 FuFuCode）。
+                        if (!name.StartsWith("FuFuCode", StringComparison.OrdinalIgnoreCase))
                         {
-                            FufuLog.Write($"bridge client rejected: process {name} is not Fufucode");
+                            FufuLog.Write($"bridge client rejected: process {name} is not FuFuCode");
                             pipe.Disconnect();
                             continue;
                         }
@@ -135,7 +135,7 @@ public sealed class FufuPipeServer : IDisposable
                 }
                 case FufuBridgeProtocol.KindSnapshot:
                 {
-                    var entries = new List<Fufucode.App.Abstractions.FufuBridgeProtocol.SessionEntry>();
+                    var entries = new List<FuFuCode.App.Abstractions.FufuBridgeProtocol.SessionEntry>();
                     if (message["sessions"] is JsonArray array)
                     {
                         foreach (var node in array.OfType<JsonObject>())
@@ -211,7 +211,7 @@ public sealed class FufuPipeServer : IDisposable
     {
         NamedPipeServerStream? stream;
         lock (_sessions) stream = _pipeStream;
-        if (stream is null) throw new InvalidOperationException("Fufucode 未连接");
+        if (stream is null) throw new InvalidOperationException("FuFuCode 未连接");
         var bytes = System.Text.Encoding.UTF8.GetBytes(FufuBridgeProtocol.Write(message) + "\n");
         await _writer.WaitAsync(_shutdown.Token).ConfigureAwait(false);
         // 同步管道上 WriteAsync 会卸载到线程池执行，不阻塞调用方（UI 线程）。

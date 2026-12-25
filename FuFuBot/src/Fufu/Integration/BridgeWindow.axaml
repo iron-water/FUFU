@@ -1,15 +1,15 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:int="clr-namespace:Fufucode.Fufu.Integration"
-        x:Class="Fufucode.Fufu.Integration.BridgeWindow"
-        Title="连接 Fufucode" Width="420" Height="620"
+        xmlns:int="clr-namespace:FuFuCode.Fufu.Integration"
+        x:Class="FuFuCode.Fufu.Integration.BridgeWindow"
+        Title="连接 FuFuCode" Width="420" Height="620"
         MinWidth="320" MinHeight="360"
         ShowInTaskbar="False" Topmost="True"
         WindowStartupLocation="Manual"
         Background="#CC1E1E24" TransparencyLevelHint="AcrylicBlur">
   <Grid RowDefinitions="Auto,Auto,Auto,*,Auto,Auto" Margin="10" RowSpacing="6">
     <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="8">
-      <TextBlock Name="StatusText" Text="未连接 Fufucode" Foreground="#FFB0B0" FontWeight="SemiBold"
+      <TextBlock Name="StatusText" Text="未连接 FuFuCode" Foreground="#FFB0B0" FontWeight="SemiBold"
                  VerticalAlignment="Center" />
       <CheckBox Name="ProactiveCheck" Content="主动行为" Foreground="#B0C0D0" FontSize="11"
                 VerticalAlignment="Center" />
@@ -26,7 +26,7 @@
     <Border Name="ApprovalBar" Grid.Row="2" Background="#553A2A00" CornerRadius="6"
             Padding="8" IsVisible="False">
       <StackPanel Spacing="6">
-        <TextBlock Text="Fufucode 请求工具审批" FontWeight="SemiBold" Foreground="#FFD9A0" />
+        <TextBlock Text="FuFuCode 请求工具审批" FontWeight="SemiBold" Foreground="#FFD9A0" />
         <TextBlock Name="ApprovalText" TextWrapping="Wrap" Foreground="#FFC890" FontSize="11" MaxHeight="80" />
         <StackPanel Orientation="Horizontal" Spacing="8">
           <Button Name="ApproveButton" Content="允许" Padding="10,4" />

@@ -1,6 +1,6 @@
 using Avalonia.Threading;
 
-namespace Fufucode.Fufu.Pet;
+namespace FuFuCode.Fufu.Pet;
 
 /// <summary>
 /// 确定性宠物行为状态机（任务书 §四）：
@@ -20,6 +20,15 @@ public sealed class PetBehavior : IDisposable
     private PetState _base = PetState.Idle;   // 自由移动循环内的底层状态
     private DateTimeOffset _until;            // 短暂状态（Interact/Success/Error）到期时刻
     private DateTimeOffset _restUntil;
+    private bool _attentionHeld;
+
+    /// <summary>Unresolved local approvals outlive temporary animations and other event sources.</summary>
+    public void HoldAttention(bool held)
+    {
+        _attentionHeld = held;
+        if (held) Notify(PetState.Attention);
+        else if (State == PetState.Attention) Notify(PetState.Idle);
+    }
 
     public PetBehavior()
     {
@@ -50,6 +59,7 @@ public sealed class PetBehavior : IDisposable
     /// <summary>点击角色：进入短暂 Interact。</summary>
     public void Interact()
     {
+        if (_attentionHeld) return;
         _until = DateTimeOffset.UtcNow + InteractDuration;
         State = PetState.Interact;
     }
@@ -60,6 +70,12 @@ public sealed class PetBehavior : IDisposable
     /// </summary>
     public void Notify(PetState eventState)
     {
+        if (_attentionHeld)
+        {
+            _until = DateTimeOffset.MaxValue;
+            State = PetState.Attention;
+            return;
+        }
         switch (eventState)
         {
             case PetState.Success:

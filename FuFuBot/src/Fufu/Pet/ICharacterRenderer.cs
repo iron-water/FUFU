@@ -1,7 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
 
-namespace Fufucode.Fufu.Pet;
+namespace FuFuCode.Fufu.Pet;
 
 /// <summary>
 /// 角色渲染器抽象：窗口/行为层只依赖本接口，动画引擎（占位绘制 → Live2D）可替换。

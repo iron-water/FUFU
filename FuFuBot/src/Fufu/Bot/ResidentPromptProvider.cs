@@ -1,6 +1,6 @@
-using Fufucode.Core.Plugins;
+using FuFuCode.Core.Plugins;
 
-namespace Fufucode.Fufu.Bot;
+namespace FuFuCode.Fufu.Bot;
 
 /// <summary>每轮读取 Resident Core，保持记忆更新后无需重建 FUMO 会话。</summary>
 public sealed class ResidentPromptProvider : IPluginSystemPromptProvider

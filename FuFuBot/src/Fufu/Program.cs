@@ -1,8 +1,8 @@
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
-using Fufucode.Fufu.Integration;
+using FuFuCode.Fufu.Integration;
 
-namespace Fufucode.Fufu;
+namespace FuFuCode.Fufu;
 
 internal static class Program
 {

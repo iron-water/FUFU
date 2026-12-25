@@ -1,4 +1,4 @@
-namespace Fufucode.Fufu.Pet;
+namespace FuFuCode.Fufu.Pet;
 
 /// <summary>桌宠行为状态（任务书 §四）：确定性行为集合，由事件/规则驱动，不依赖 LLM。</summary>
 public enum PetState

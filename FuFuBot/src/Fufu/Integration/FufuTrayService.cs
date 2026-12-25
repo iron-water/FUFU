@@ -2,7 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Platform;
 
-namespace Fufucode.Fufu.Integration;
+namespace FuFuCode.Fufu.Integration;
 
 /// <summary>FUFU 独立托盘图标：左键恢复桌宠；右键菜单每次弹出前重建以反映真实状态。</summary>
 internal sealed class FufuTrayService : IDisposable

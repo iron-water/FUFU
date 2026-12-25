@@ -1,13 +1,13 @@
 using Avalonia;
 using Avalonia.Threading;
 
-namespace Fufucode.Fufu.Pet;
+namespace FuFuCode.Fufu.Pet;
 
 /// <summary>
 /// 自由移动执行器：Walk 状态下朝随机目标点平移窗口，逐 tick 推进并做边界钳制。
 /// 速度约 90 DIP/s；目标点落在当前屏幕工作区内。
 /// </summary>
-internal sealed class WanderController
+public sealed class WanderController
 {
     private const double SpeedDipPerSecond = 90;
 
@@ -17,6 +17,48 @@ internal sealed class WanderController
     private PetWindow? _window;
     private PixelPoint? _target;
     private DateTimeOffset _suspendUntil = DateTimeOffset.MinValue;
+    private bool _controlled;
+
+    /// <summary>外部受控移动进行中：随机漫步不推进，宿主也不得把跨屏移动钳回当前屏。</summary>
+    public bool IsControlled => _controlled;
+
+    /// <summary>
+    /// 定向移动（电脑操控点击前）。逐帧推进并在取消时停止；调用方负责目标落点。
+    /// 必须从 UI 线程进入，位置更新与漫步节拍共享同一线程。
+    /// </summary>
+    public async Task MoveToAsync(PixelPoint target, CancellationToken cancellationToken)
+    {
+        var window = _window ?? throw new InvalidOperationException("Wander controller has not been started.");
+        _target = null;
+        _controlled = true;
+        try
+        {
+            for (;;)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var pos = window.Position;
+                var dx = target.X - pos.X;
+                var dy = target.Y - pos.Y;
+                var distance = Math.Sqrt((double)dx * dx + (double)dy * dy);
+                var scaling = window.Screens.ScreenFromPoint(pos)?.Scaling ?? window.RenderScaling;
+                if (!double.IsFinite(scaling) || scaling <= 0) scaling = 1;
+                var step = SpeedDipPerSecond * scaling * 0.016;
+                if (distance <= Math.Max(step, 2))
+                {
+                    window.Position = target;
+                    return;
+                }
+                window.Position = new PixelPoint(
+                    (int)Math.Round(pos.X + dx / distance * step),
+                    (int)Math.Round(pos.Y + dy / distance * step));
+                await Task.Delay(16, cancellationToken).ConfigureAwait(true);
+            }
+        }
+        finally
+        {
+            _controlled = false;
+        }
+    }
 
     public WanderController(PetBehavior behavior) => _behavior = behavior;
 
@@ -44,6 +86,7 @@ internal sealed class WanderController
     private void Tick(object? sender, EventArgs e)
     {
         if (_window is null || !_window.IsVisible) return;
+        if (_controlled) return;
         if (DateTimeOffset.UtcNow < _suspendUntil) return;
         if (_behavior.State != PetState.Walk || !_behavior.FreeRoam || _behavior.MovementPaused)
         {

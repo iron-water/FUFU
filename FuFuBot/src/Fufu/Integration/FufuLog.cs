@@ -1,4 +1,4 @@
-namespace Fufucode.Fufu.Integration;
+namespace FuFuCode.Fufu.Integration;
 
 /// <summary>最小启动/运行日志：写 <dataRoot>/fufu.log，一行一条，便于独立排障。失败时静默（日志不能影响程序）。</summary>
 internal static class FufuLog

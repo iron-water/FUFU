@@ -1,10 +1,10 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
-namespace Fufucode.App.Abstractions;
+namespace FuFuCode.App.Abstractions;
 
 /// <summary>
-/// FUFU ⇄ Fufucode Bridge 命名管道协议（JSON Lines，一行一条 UTF-8 JSON）。
+/// FUFU ⇄ FuFuCode Bridge 命名管道协议（JSON Lines，一行一条 UTF-8 JSON）。
 /// 管道名 <see cref="PipeName"/>；FUFU 是服务端，Bridge 插件是客户端。
 /// 协议版本不一致时 helloAck 的 <c>accepted=false</c> 并由 FUFU 端主动断开。
 /// </summary>

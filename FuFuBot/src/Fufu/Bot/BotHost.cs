@@ -1,10 +1,10 @@
-using Fufucode.Fufu.Pet;
+using FuFuCode.Fufu.Pet;
 
-namespace Fufucode.Fufu.Bot;
+namespace FuFuCode.Fufu.Bot;
 
 /// <summary>
 /// Agent 生命周期事件种类（任务书 §五）：Bot 宿主把 Agent/任务事件翻译为宠物状态。
-/// FUFU-01 只有桌面渠道；FUFU-03 接入 FUMO 会话、FUFU-04 接入 Fufucode 会话事件。
+/// FUFU-01 只有桌面渠道；FUFU-03 接入 FUMO 会话、FUFU-04 接入 FuFuCode 会话事件。
 /// </summary>
 public enum AgentEventKind
 {

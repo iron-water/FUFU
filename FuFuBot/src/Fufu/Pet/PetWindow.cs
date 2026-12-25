@@ -2,15 +2,15 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Platform;
-using Fufucode.Fufu.Integration;
+using FuFuCode.Fufu.Integration;
 
-namespace Fufucode.Fufu.Pet;
+namespace FuFuCode.Fufu.Pet;
 
 /// <summary>
 /// 桌宠悬浮窗：透明、无边框、置顶、不进任务栏、不抢焦点（WS_EX_NOACTIVATE + TOOLWINDOW）。
 /// 窗口本体即角色包围盒；透明区命中经 Win32 WM_NCHITTEST 交给渲染器 HitTest 决定穿透。
 /// </summary>
-internal sealed class PetWindow : Window
+public sealed class PetWindow : Window
 {
     private readonly ICharacterRenderer _renderer;
     private readonly PetBehavior _behavior;

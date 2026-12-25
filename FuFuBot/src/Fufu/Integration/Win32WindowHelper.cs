@@ -1,8 +1,8 @@
 using System.Runtime.InteropServices;
 using Avalonia;
-using Fufucode.Fufu.Pet;
+using FuFuCode.Fufu.Pet;
 
-namespace Fufucode.Fufu.Integration;
+namespace FuFuCode.Fufu.Integration;
 
 /// <summary>桌宠窗口的 Win32 细节：不抢焦点的扩展样式 + 窗体过程子类化原语。</summary>
 internal static class Win32WindowHelper

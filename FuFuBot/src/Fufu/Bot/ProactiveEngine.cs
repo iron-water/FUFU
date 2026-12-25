@@ -1,9 +1,9 @@
 using Avalonia.Threading;
-using Fufucode.App.Abstractions;
-using Fufucode.Fufu.Integration;
-using Fufucode.Fufu.Settings;
+using FuFuCode.App.Abstractions;
+using FuFuCode.Fufu.Integration;
+using FuFuCode.Fufu.Settings;
 
-namespace Fufucode.Fufu.Bot;
+namespace FuFuCode.Fufu.Bot;
 
 /// <summary>
 /// FUFU-05 主动行为引擎：订阅桥接事件 → 规则表 → 气泡通知 + 桌宠状态 + 任务日志。
@@ -145,7 +145,7 @@ public sealed class ProactiveEngine : IDisposable
     {
         _log.Append("bridge", "connection", "", connected ? "connected" : "disconnected");
         if (connected) { _seenApprovals.Clear(); _runningSince = default; _watchdogFired = false; }
-        else if (_settings.Current.ProactiveEnabled) Notice("Fufucode 已断开");
+        else if (_settings.Current.ProactiveEnabled) Notice("FuFuCode 已断开");
     }
 
     /// <summary>简单自主调度：关注会话长任务看门狗，到点提醒一次。</summary>

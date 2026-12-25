@@ -6,11 +6,11 @@ using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
-using Fufucode.App.Abstractions;
-using Fufucode.Core;
-using Fufucode.Fufu.Bot;
+using FuFuCode.App.Abstractions;
+using FuFuCode.Core;
+using FuFuCode.Fufu.Bot;
 
-namespace Fufucode.Fufu.Pet;
+namespace FuFuCode.Fufu.Pet;
 
 /// <summary>聊天气泡行（供 XAML 编译绑定引用，须顶级公开类型）。</summary>
 public sealed record ChatLine(string Text, HorizontalAlignment Alignment, string BubbleColor);
@@ -27,6 +27,7 @@ public sealed partial class PetChatWindow : Window
     private readonly ObservableCollection<ChatLine> _lines = new();
     private readonly Dictionary<string, (StringBuilder Text, ChatLine Line)> _drafts = new(StringComparer.Ordinal);
     private ExtensionUiRequest? _pendingApproval;
+    private bool _closed;
 
     public PetChatWindow(FufuSessionHost host)
     {
@@ -37,15 +38,30 @@ public sealed partial class PetChatWindow : Window
         NoEndpointBanner.IsVisible = host.Endpoint is null;
         SendButton.Click += async (_, _) => await SendAsync();
         InputBox.KeyDown += async (_, e) => { if (e.Key == Key.Enter) await SendAsync(); };
-        StopButton.Click += async (_, _) => await _host.StopAsync();
+        StopButton.Click += async (_, _) =>
+        {
+            try { await _host.StopAsync(); }
+            catch (Exception ex) { Append($"停止失败：{ex.Message}", SysBubble, HorizontalAlignment.Left); }
+        };
         ApproveButton.Click += async (_, _) => await RespondAsync(true);
         DenyButton.Click += async (_, _) => await RespondAsync(false);
 
         host.SessionEventReceived += OnHostEvent;
-        host.ApprovalRequested += r => Dispatcher.UIThread.Post(() => ShowApproval(r));
-        host.ApprovalClosed += r => Dispatcher.UIThread.Post(() => HideApproval(r));
-        Closed += (_, _) => host.SessionEventReceived -= OnHostEvent;
-        Opened += async (_, _) => await RestoreHistoryAsync();
+        host.ApprovalRequested += OnApprovalChanged;
+        host.ApprovalClosed += OnApprovalChanged;
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            host.SessionEventReceived -= OnHostEvent;
+            host.ApprovalRequested -= OnApprovalChanged;
+            host.ApprovalClosed -= OnApprovalChanged;
+        };
+        Opened += async (_, _) =>
+        {
+            await RestoreHistoryAsync();
+            RefreshApproval();
+            StopButton.IsEnabled = _host.CanStop;
+        };
     }
 
     private async Task RestoreHistoryAsync()
@@ -71,7 +87,17 @@ public sealed partial class PetChatWindow : Window
     }
 
     private void OnHostEvent(object? sender, SessionEvent e) =>
-        Dispatcher.UIThread.Post(() => OnSessionEvent(e));
+        Dispatcher.UIThread.Post(() => { if (!_closed) OnSessionEvent(e); });
+
+    private void OnApprovalChanged(ExtensionUiRequest request) =>
+        Dispatcher.UIThread.Post(() => { if (!_closed) RefreshApproval(); });
+
+    private void RefreshApproval()
+    {
+        var pending = _host.PendingApprovals.FirstOrDefault();
+        if (pending is not null) ShowApproval(pending);
+        else { _pendingApproval = null; ApprovalBar.IsVisible = false; }
+    }
 
     private void OnSessionEvent(SessionEvent e)
     {
@@ -113,7 +139,7 @@ public sealed partial class PetChatWindow : Window
 
     /// <summary>显示文本 = 消息的 TextBlock 拼接（Thinking/ToolCall 块不入正文流）。</summary>
     private static string MessageText(ChatMessage msg) =>
-        string.Concat(msg.Blocks.OfType<Fufucode.App.Abstractions.TextBlock>().Select(b => b.Text));
+        string.Concat(msg.Blocks.OfType<FuFuCode.App.Abstractions.TextBlock>().Select(b => b.Text));
 
     private ChatLine Append(string text, string color, HorizontalAlignment align)
     {
@@ -133,14 +159,15 @@ public sealed partial class PetChatWindow : Window
     {
         var text = InputBox.Text?.Trim();
         if (string.IsNullOrEmpty(text)) return;
-        if (_host.Endpoint is null) { Append("（未配置端点，无法发送）", SysBubble, HorizontalAlignment.Left); return; }
-        InputBox.Text = "";
         if (_host.TryHandleResidentCommand(text, out var residentResponse))
         {
+            InputBox.Text = "";
             Append(text, UserBubble, HorizontalAlignment.Right);
             Append(residentResponse, SysBubble, HorizontalAlignment.Left);
             return;
         }
+        if (_host.Endpoint is null) { Append("（未配置端点，无法发送）", SysBubble, HorizontalAlignment.Left); return; }
+        InputBox.Text = "";
         try { await _host.SendAsync(text); }
         catch (Exception ex) { Append($"发送失败：{ex.Message}", SysBubble, HorizontalAlignment.Left); }
         MessageScroll.ScrollToEnd();
@@ -153,18 +180,13 @@ public sealed partial class PetChatWindow : Window
         ApprovalBar.IsVisible = true;
     }
 
-    private void HideApproval(ExtensionUiRequest request)
-    {
-        if (_pendingApproval?.Id == request.Id) { _pendingApproval = null; ApprovalBar.IsVisible = false; }
-    }
-
     private async Task RespondAsync(bool approved)
     {
         if (_pendingApproval is { } req)
         {
-            _pendingApproval = null;
-            ApprovalBar.IsVisible = false;
-            await _host.RespondToApprovalAsync(req, approved);
+            try { await _host.RespondToApprovalAsync(req, approved); }
+            catch (Exception ex) { Append($"审批未生效：{ex.Message}", SysBubble, HorizontalAlignment.Left); }
+            RefreshApproval();
         }
     }
 }

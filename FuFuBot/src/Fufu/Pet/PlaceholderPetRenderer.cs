@@ -3,7 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Media;
 using Avalonia.Threading;
 
-namespace Fufucode.Fufu.Pet;
+namespace FuFuCode.Fufu.Pet;
 
 /// <summary>
 /// 占位角色渲染器：纯 Avalonia 矢量绘制的小团子。
@@ -221,7 +221,7 @@ internal sealed class PlaceholderPetRenderer : ICharacterRenderer
                 }
             }
 
-            Fufucode.Core.Diagnostics.Perf.FufuRenderDiagnostics.ReportFrame(sw.Elapsed.TotalMilliseconds);
+            FuFuCode.Core.Diagnostics.Perf.FufuRenderDiagnostics.ReportFrame(sw.Elapsed.TotalMilliseconds);
         }
     }
 }

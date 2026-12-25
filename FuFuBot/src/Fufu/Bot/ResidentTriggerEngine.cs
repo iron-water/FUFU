@@ -1,7 +1,7 @@
 using Avalonia.Threading;
-using Fufucode.Fufu.Integration;
+using FuFuCode.Fufu.Integration;
 
-namespace Fufucode.Fufu.Bot;
+namespace FuFuCode.Fufu.Bot;
 
 /// <summary>
 /// Resident Core 触发引擎。它判断“是否值得观察”，并创建 queued 观察任务；不调用 FUMO、不执行工具。

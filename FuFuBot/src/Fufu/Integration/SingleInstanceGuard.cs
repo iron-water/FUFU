@@ -1,6 +1,6 @@
 using System.Text;
 
-namespace Fufucode.Fufu.Integration;
+namespace FuFuCode.Fufu.Integration;
 
 internal enum SingleInstanceAcquireResult
 {
@@ -11,8 +11,8 @@ internal enum SingleInstanceAcquireResult
 
 /// <summary>
 /// FUFU 单实例（任务书 §六.8）：同一登录会话只允许一个 FUFU 进程。
-/// 与 Fufucode 的 Local\ Mutex + 激活事件同型，但命名对象独立——
-/// FUFU 与 Fufucode 互不感知，各自独立单实例。
+/// 与 FuFuCode 的 Local\ Mutex + 激活事件同型，但命名对象独立——
+/// FUFU 与 FuFuCode 互不感知，各自独立单实例。
 /// </summary>
 internal sealed class SingleInstanceGuard : IDisposable
 {

@@ -1,7 +1,8 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Collections.Concurrent;
 
-namespace Fufucode.Fufu.Bot;
+namespace FuFuCode.Fufu.Bot;
 
 /// <summary>FUFU 常驻实体的四类长期记忆作用域。</summary>
 public enum ResidentMemoryScope
@@ -47,19 +48,28 @@ public sealed class ResidentCore
     };
     private static readonly JsonSerializerOptions CompactJsonOptions = new(JsonSerializerDefaults.Web);
 
+    // Instances for the same data root share a gate. This is an in-process guarantee;
+    // it does not coordinate independent processes or external editors.
+    private static readonly ConcurrentDictionary<string, object> RootGates = new(
+        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
     private readonly string _root;
     private readonly string _memoryRoot;
     private readonly string _observationPath;
-    private readonly object _gate = new();
+    private readonly object _gate;
 
     public ResidentCore(string dataRoot)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(dataRoot);
-        _root = Path.Combine(Path.GetFullPath(dataRoot), "resident");
+        _root = Path.Combine(Path.TrimEndingDirectorySeparator(Path.GetFullPath(dataRoot)), "resident");
+        _gate = RootGates.GetOrAdd(_root, static _ => new object());
         _memoryRoot = Path.Combine(_root, "memory");
         _observationPath = Path.Combine(_root, "observations.jsonl");
-        Directory.CreateDirectory(_memoryRoot);
-        EnsureMemoryFiles();
+        lock (_gate)
+        {
+            Directory.CreateDirectory(_memoryRoot);
+            EnsureMemoryFiles();
+        }
     }
 
     public string Root => _root;
@@ -67,7 +77,10 @@ public sealed class ResidentCore
     public string ObservationPath => _observationPath;
 
     /// <summary>常驻实体的固定身份元数据，不随聊天会话重建。</summary>
-    public ResidentIdentity Identity => ReadJson(Path.Combine(_root, "identity.json"), ResidentIdentity.Default);
+    public ResidentIdentity Identity
+    {
+        get { lock (_gate) return ReadJson(Path.Combine(_root, "identity.json"), ResidentIdentity.Default); }
+    }
 
     public ResidentIdentity UpdateIdentity(Func<ResidentIdentity, ResidentIdentity> change)
     {
@@ -100,7 +113,13 @@ public sealed class ResidentCore
             if (string.IsNullOrWhiteSpace(text)) continue;
             sections.Add($"\n## FUFU 记忆：{scope}\n{text}");
         }
-        sections.Add("\n记忆规则：只有用户明确要求记住的内容才能写入长期记忆；不确定时先询问。长期记忆可被用户查看、修改或删除。当前阶段只观察，不自行创建后台任务或向外部渠道发送消息。");
+        sections.Add("\n记忆规则：只有用户明确要求记住的内容才能写入长期记忆；不确定时先询问。长期记忆可被用户查看、修改或删除。常驻观察不会自动执行任务；用户当前明确交办的简单任务可使用已授权工具完成。不擅自建立后台循环或向外部渠道发送消息。");
+        sections.Add("\n## FUFU 电脑操控\n" +
+            "- 仅在用户明确要求操作桌面时使用 computer_* 工具；工具未出现表示用户尚未开启电脑操控。\n" +
+            "- 点击前先用 computer_screenshot 观察界面，坐标一律使用物理屏幕像素。\n" +
+            "- computer_mouse 点击需传 deliveryMode=\"foreground\"、route=\"win32\" 和 x/y；FUFU 会先爬到目标旁再执行点击。\n" +
+            "- 目标窗口移动、遮挡或隐藏时工具会返回 target_stale；重新截图观察后再试，不要沿用旧坐标。\n" +
+            "- 不要点击付款、删除、权限授予等敏感按钮，除非用户明确指定。");
         return string.Join("\n", sections);
     }
 
@@ -117,27 +136,33 @@ public sealed class ResidentCore
         lock (_gate)
         {
             Directory.CreateDirectory(_memoryRoot);
-            File.WriteAllText(MemoryPath(scope), markdown);
+            WriteTextAtomically(MemoryPath(scope), markdown);
         }
     }
 
     public void AppendMemory(ResidentMemoryScope scope, string fact)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(fact);
-        var current = ReadMemory(scope).TrimEnd();
-        var entry = $"\n- {DateTimeOffset.UtcNow:yyyy-MM-dd}: {fact.Trim()}\n";
-        WriteMemory(scope, current + entry);
+        lock (_gate)
+        {
+            var current = ReadMemory(scope).TrimEnd();
+            var entry = $"\n- {DateTimeOffset.UtcNow:yyyy-MM-dd}: {fact.Trim()}\n";
+            WriteMemory(scope, current + entry);
+        }
     }
 
     public bool ForgetMemory(ResidentMemoryScope scope, string text)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(text);
-        var current = ReadMemory(scope);
-        var lines = current.Split(["\r\n", "\n"], StringSplitOptions.None);
-        var kept = lines.Where(line => !line.Contains(text.Trim(), StringComparison.OrdinalIgnoreCase)).ToArray();
-        if (kept.Length == lines.Length) return false;
-        WriteMemory(scope, string.Join(Environment.NewLine, kept));
-        return true;
+        lock (_gate)
+        {
+            var current = ReadMemory(scope);
+            var lines = current.Split(["\r\n", "\n"], StringSplitOptions.None);
+            var kept = lines.Where(line => !line.Contains(text.Trim(), StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (kept.Length == lines.Length) return false;
+            WriteMemory(scope, string.Join(Environment.NewLine, kept));
+            return true;
+        }
     }
 
     /// <summary>
@@ -175,9 +200,15 @@ public sealed class ResidentCore
             lock (_gate)
             {
                 if (!File.Exists(_observationPath)) return Array.Empty<ResidentObservation>();
-                var lines = File.ReadAllLines(_observationPath);
-                var result = new List<ResidentObservation>(Math.Min(count, lines.Length));
-                foreach (var line in lines.Skip(Math.Max(0, lines.Length - count)))
+                // Preserve the previous last-N-lines behavior without loading the entire log.
+                var lines = new Queue<string>();
+                foreach (var line in File.ReadLines(_observationPath))
+                {
+                    if (lines.Count == count) lines.Dequeue();
+                    lines.Enqueue(line);
+                }
+                var result = new List<ResidentObservation>(lines.Count);
+                foreach (var line in lines)
                 {
                     try
                     {
@@ -201,11 +232,9 @@ public sealed class ResidentCore
         foreach (var scope in Enum.GetValues<ResidentMemoryScope>())
         {
             var path = MemoryPath(scope);
-            if (File.Exists(path)) continue;
-            File.WriteAllText(path, DefaultMemory(scope));
+            CreateIfMissing(path, DefaultMemory(scope));
         }
-        if (!File.Exists(Path.Combine(_root, "identity.json")))
-            WriteJson(Path.Combine(_root, "identity.json"), ResidentIdentity.Default);
+        CreateIfMissing(Path.Combine(_root, "identity.json"), JsonSerializer.Serialize(ResidentIdentity.Default, JsonOptions));
     }
 
     private string MemoryPath(ResidentMemoryScope scope) => Path.Combine(_memoryRoot, scope switch
@@ -238,10 +267,34 @@ public sealed class ResidentCore
 
     private static void WriteJson<T>(string path, T value)
     {
+        WriteTextAtomically(path, JsonSerializer.Serialize(value, JsonOptions));
+    }
+
+    private static void CreateIfMissing(string path, string contents)
+    {
+        if (File.Exists(path)) return;
         var temp = path + ".tmp-" + Guid.NewGuid().ToString("N");
         try
         {
-            File.WriteAllText(temp, JsonSerializer.Serialize(value, JsonOptions));
+            File.WriteAllText(temp, contents);
+            try { File.Move(temp, path, overwrite: false); }
+            catch (IOException) when (File.Exists(path))
+            {
+                // Another creator won the race; never replace its file.
+            }
+        }
+        finally
+        {
+            if (File.Exists(temp)) File.Delete(temp);
+        }
+    }
+
+    private static void WriteTextAtomically(string path, string contents)
+    {
+        var temp = path + ".tmp-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            File.WriteAllText(temp, contents);
             File.Move(temp, path, overwrite: true);
         }
         finally

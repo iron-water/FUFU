@@ -1,6 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        x:Class="Fufucode.Fufu.Pet.NoticeBubble"
+        x:Class="FuFuCode.Fufu.Pet.NoticeBubble"
         Title="FUFU" Width="260" Height="52"
         ShowInTaskbar="False" Topmost="True"
         CanResize="False" SizeToContent="WidthAndHeight"

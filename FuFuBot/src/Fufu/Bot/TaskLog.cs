@@ -1,7 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
-namespace Fufucode.Fufu.Bot;
+namespace FuFuCode.Fufu.Bot;
 
 /// <summary>
 /// FUFU 任务日志（FUFU-05）：JSONL 追加到 &lt;dataRoot&gt;/task-log.jsonl。

@@ -1,6 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        x:Class="Fufucode.Fufu.Pet.EndpointSettingsWindow"
+        x:Class="FuFuCode.Fufu.Pet.EndpointSettingsWindow"
         Title="FUFU 模型端点"
         Width="440" Height="430"
         MinWidth="360" MinHeight="360"

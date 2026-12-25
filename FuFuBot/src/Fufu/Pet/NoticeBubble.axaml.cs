@@ -2,7 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Threading;
 
-namespace Fufucode.Fufu.Pet;
+namespace FuFuCode.Fufu.Pet;
 
 /// <summary>
 /// FUFU 气泡通知（FUFU-05 基础通知通道）：桌宠上方的轻提示，约 4 秒自动消失。

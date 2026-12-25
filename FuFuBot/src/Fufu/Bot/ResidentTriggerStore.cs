@@ -1,6 +1,6 @@
 using System.Text.Json;
 
-namespace Fufucode.Fufu.Bot;
+namespace FuFuCode.Fufu.Bot;
 
 public enum ResidentTriggerKind
 {
