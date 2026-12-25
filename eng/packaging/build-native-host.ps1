@@ -1,5 +1,5 @@
 <#
-Compiles the FuFuCode Windows native in-process hostfxr executable (tools/fufucode-dotnet-host/host.c)
+Compiles the FuFuCode Windows native in-process hostfxr executable (apps/FuFuCode/tools/fufucode-dotnet-host/host.c)
 for CLI, App, or FUI. Supports both MinGW (gcc + windres) and MSVC BuildTools (cl.exe + rc.exe),
 with content-addressed caching under <MainRepoRoot>/tmp/native-host-cache.
 #>
@@ -16,7 +16,7 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 . (Join-Path $PSScriptRoot 'native-build-cache.ps1')
 
-$hostDir = Join-Path $root 'tools\fufucode-dotnet-host'
+$hostDir = Join-Path $root 'apps\FuFuCode\tools\fufucode-dotnet-host'
 $destFull = [IO.Path]::GetFullPath($Destination)
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destFull) | Out-Null
 

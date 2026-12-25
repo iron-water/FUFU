@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text;
+using FuFuCode.Core;
 using FuFuCode.Core.Backend;
 using FuFuCode.Core.Hosting;
 
@@ -260,7 +261,7 @@ internal sealed partial class TeamRuntime
         var dirs = metadata.ListSessionDirectories(member.Id);
         if (dirs.Count == 0 && !string.IsNullOrWhiteSpace(member.OperatorId))
             dirs = metadata.ListSessionDirectories(member.OperatorId);
-        if (dirs.Count == 0 && snapshot.Members.Count > 0)
+        if (dirs.Count == 0 && snapshot.Members.Length > 0)
             dirs = metadata.ListSessionDirectories(snapshot.Members[0].Id);
         if (dirs.Count == 0) return null;
         return dirs.Select(d => d.Path).Where(Directory.Exists).Distinct(PlatformFs.PathComparer).ToArray();

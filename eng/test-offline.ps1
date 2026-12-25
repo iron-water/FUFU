@@ -1,10 +1,10 @@
 ﻿<#
 Runs the solution's executable regression suites without live model probes.
 Runs on Windows and Linux; requires .NET 11 and Git.
-Reads non-.NET script suites from scripts/test-map.psd1 (single source of truth).
-Examples: pwsh scripts/test-offline.ps1
-          pwsh scripts/test-offline.ps1 -NoBuild -Suite FuFuCode.Fumo.Tests
-          pwsh scripts/test-offline.ps1 -Configuration Debug -MaxParallel 1
+Reads non-.NET script suites from eng/test-map.psd1 (single source of truth).
+Examples: pwsh eng/test-offline.ps1
+          pwsh eng/test-offline.ps1 -NoBuild -Suite FuFuCode.Fumo.Tests
+          pwsh eng/test-offline.ps1 -Configuration Debug -MaxParallel 1
 #>
 param(
     [ValidateSet('Debug', 'Release')][string]$Configuration = 'Release',
@@ -40,8 +40,15 @@ if ($BuildParallel -le 0) {
 }
 Write-Host "Offline regression plan: config=$Configuration, cpu=$cpu, build-m=$BuildParallel, outer=$MaxParallel, inner=$InnerParallel"
 
-$projects = [regex]::Matches((Get-Content (Join-Path $root 'FuFuCode.sln') -Raw),
-    '"(tests\\[^"\r\n]+\.csproj)"') | ForEach-Object { Join-Path $root $_.Groups[1].Value }
+# 解决方案已改为 XML（Fufu.slnx）：离线套件 = apps/FuFuCode/tests/**/*.csproj。
+$solutionPath = Join-Path $root 'Fufu.slnx'
+if (!(Test-Path -LiteralPath $solutionPath -PathType Leaf)) { throw "Solution file not found: $solutionPath" }
+try { [xml]$solution = Get-Content -LiteralPath $solutionPath -Raw } catch { throw "Cannot parse ${solutionPath}: $($_.Exception.Message)" }
+$projects = @($solution.SelectNodes('/Solution//Project') |
+    ForEach-Object { $_.GetAttribute('Path').Replace('\', '/') } |
+    Where-Object { $_ -match '(^|/)apps/FuFuCode/tests/[^/]+/[^/]+\.csproj$' } |
+    ForEach-Object { Join-Path $root $_ })
+if ($projects.Count -eq 0) { throw "No test projects found in $solutionPath (expected apps/FuFuCode/tests/*/*.csproj)." }
 $known = @($projects | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) })
 foreach ($name in $Suite) {
     if ($name -notin $known) { throw "Not an offline suite: $name" }
@@ -50,7 +57,7 @@ foreach ($name in $Suite) {
 if (!$NoBuild) {
     $buildSw = [Diagnostics.Stopwatch]::StartNew()
     $buildArgs = if ($ArtifactsPath) { @('--artifacts-path', $ArtifactsPath) } else { @() }
-    & dotnet build (Join-Path $root 'FuFuCode.sln') -c $Configuration --nologo "-m:$BuildParallel" @buildArgs *> (Join-Path $output 'build.log')
+    & dotnet build $solutionPath -c $Configuration --nologo "-m:$BuildParallel" @buildArgs *> (Join-Path $output 'build.log')
     if ($LASTEXITCODE -ne 0) {
         Write-Host "Build failed in $([math]::Round($buildSw.Elapsed.TotalSeconds, 1))s; tail of $output/build.log:" -ForegroundColor Red
         Get-Content -LiteralPath (Join-Path $output 'build.log') -Tail 40 | ForEach-Object { Write-Host "  $_" }
@@ -60,14 +67,14 @@ if (!$NoBuild) {
 }
 
 # A global.json SDK path is not used by a standalone apphost or by fixtures built outside the repo.
-$dotnetRoot = & dotnet msbuild (Join-Path $root 'src/FuFuCode.Cli/FuFuCode.Cli.csproj') -nologo -getProperty:NetCoreRoot
+$dotnetRoot = & dotnet msbuild (Join-Path $root 'apps/FuFuCode/src/FuFuCode.Cli/FuFuCode.Cli.csproj') -nologo -getProperty:NetCoreRoot
 if ($LASTEXITCODE -ne 0 -or !$dotnetRoot -or !(Test-Path -LiteralPath $dotnetRoot -PathType Container)) { throw 'Cannot locate the selected .NET SDK.' }
 $arch = [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString().ToUpperInvariant()
 $hostExeName = "FumoHost$(if ($IsWindows) { '.exe' })"
 $hostExePath = if ($ArtifactsPath) {
     Join-Path ([IO.Path]::GetFullPath($ArtifactsPath)) "bin/FuFuCode.Daemon/$($Configuration.ToLowerInvariant())/$hostExeName"
 } else {
-    Join-Path $root "src/FuFuCode.Daemon/bin/$Configuration/net11.0/$hostExeName"
+    Join-Path $root "apps/FuFuCode/src/FuFuCode.Daemon/bin/$Configuration/net11.0/$hostExeName"
 }
 
 $jobs = [System.Collections.Generic.List[object]]::new()

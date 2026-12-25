@@ -29,7 +29,9 @@ public static class BundledRuntimeEnvironment
     public static bool IsInstallRoot(string directory)
     {
         if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory)) return false;
-        if (File.Exists(Path.Combine(directory, "FuFuCode.sln"))) return false;
+        // 源码仓库根不是安装根：新布局的仓库根标记是 Fufu.slnx（旧布局兼容 FuFuCode.sln）。
+        if (File.Exists(Path.Combine(directory, "Fufu.slnx")) ||
+            File.Exists(Path.Combine(directory, "FuFuCode.sln"))) return false;
         if (!Directory.Exists(Path.Combine(directory, "cli"))) return false;
         return File.Exists(Path.Combine(directory, "integrity-native.sha256.json")) ||
                File.Exists(Path.Combine(directory, "bin", "fufucode")) ||

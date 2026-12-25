@@ -24,7 +24,8 @@ internal static class ArchitectureTests
     public static async Task RunAsync(string root, bool shrink)
     {
         _failures = 0;
-        var baselines = Path.Combine(root, "tests", "FuFuCode.Host.Tests");
+        // 单体仓库布局：FuFuCode 主应用在 apps/FuFuCode（源码 src/、测试 tests/），root 是仓库根。
+        var baselines = Path.Combine(root, "apps", "FuFuCode", "tests", "FuFuCode.Host.Tests");
         RemovalCheckRegression.Run();
         RemovalCheck.Run(root, Path.Combine(baselines, "removal-baseline.tsv"), shrink);
         await AdditionCheck.RunAsync(Path.Combine(baselines, "addition-baseline.tsv"), shrink);
@@ -56,11 +57,17 @@ internal static class ArchitectureTests
         : [];
 }
 
-/// <summary>拔除测试：扫描 src/ 下全部宿主源码，按（扩展 id, 文件）计数违规。</summary>
+/// <summary>拔除测试：扫描宿主源码（apps/FuFuCode/src 与 packages/）与扩展源码（extensions/），按（扩展 id, 文件）计数违规。</summary>
 internal static class RemovalCheck
 {
     private const string Header = "# 拔除测试基线：<扩展 id>\t<宿主文件>\t<违规次数>。只减不增，收紧用 --shrink。";
     private static readonly string[] SourceExtensions = [".cs", ".axaml", ".xaml", ".csproj", ".props", ".targets"];
+
+    /// <summary>宿主源码根（相对仓库根）：主应用 apps/FuFuCode/src 与共享库 packages/。</summary>
+    private static readonly string[] HostSourceRoots = [Path.Combine("apps", "FuFuCode", "src"), "packages"];
+
+    /// <summary>扩展源码目录（相对仓库根）：载荷目录名是 ext，源码目录是 extensions。</summary>
+    private const string ExtensionSourceDirectory = "extensions";
     private static readonly Regex StringConstant = new(@"\b(?:const|readonly|static)\s+(?:string|(?:global::)?(?:System\.)?String)\b");
 
     public static void Run(string root, string baselinePath, bool shrink)
@@ -115,7 +122,8 @@ internal static class RemovalCheck
 
         public Regex BuildPattern()
         {
-            var terms = new List<string> { @"(?<![\w.-])ext[\\/]+" + Regex.Escape(slug) + @"(?![\w.-])" };
+            // 源码路径：新布局 extensions/<slug>，兼容旧布局的 ext/<slug>。
+            var terms = new List<string> { @"(?<![\w.-])(?:extensions|ext)[\\/]+" + Regex.Escape(slug) + @"(?![\w.-])" };
             foreach (var name in Names)
             {
                 var literal = Regex.Escape(name);
@@ -137,7 +145,8 @@ internal static class RemovalCheck
         var extensions = LoadExtensions(root);
         // 先找宿主重导出的扩展常量，再查使用点，不能依赖文件系统枚举顺序。
         var sources = new List<(string File, string Text)>();
-        foreach (var file in SourceFiles(Path.Combine(root, "src"), extension: false))
+        foreach (var sourceRoot in HostSourceRoots.Select(relative => Path.Combine(root, relative)).Where(Directory.Exists))
+        foreach (var file in SourceFiles(sourceRoot, extension: false))
         {
             var text = File.ReadAllText(file);
             if (Path.GetExtension(file).Equals(".cs", StringComparison.OrdinalIgnoreCase) &&
@@ -198,7 +207,7 @@ internal static class RemovalCheck
     private static List<Extension> LoadExtensions(string root)
     {
         var result = new List<Extension>();
-        foreach (var directory in Directory.EnumerateDirectories(Path.Combine(root, "ext")).Where(ActiveDirectory))
+        foreach (var directory in Directory.EnumerateDirectories(Path.Combine(root, ExtensionSourceDirectory)).Where(ActiveDirectory))
         {
             string? id = null;
             var manifest = Path.Combine(directory, "manifest.json");
@@ -298,9 +307,10 @@ internal static class RemovalCheckRegression
         }
         try
         {
-            Write("ext/lens/manifest.json", """{"id":"fixture.lens"}""");
-            Write("ext/lens/Package.csproj", "<Project><AssemblyName>Fixtures.LensPackage</AssemblyName></Project>");
-            Write("ext/lens/Actions.cs", """
+            // 仓库布局：扩展源码在 extensions/，宿主源码在 apps/FuFuCode/src 与 packages/。
+            Write("extensions/lens/manifest.json", """{"id":"fixture.lens"}""");
+            Write("extensions/lens/Package.csproj", "<Project><AssemblyName>Fixtures.LensPackage</AssemblyName></Project>");
+            Write("extensions/lens/Actions.cs", """
                 class LensKeys
                 {
                     public const string Id = "fixture.lens";
@@ -317,11 +327,11 @@ internal static class RemovalCheckRegression
                     }
                 }
                 """);
-            Write("ext/future/lens/Legacy.csproj", "<Project />");
-            Write("ext/private.local/manifest.json", """{"id":"private.fixture"}""");
-            Write("ext/lens/scratch.local/Local.csproj", "<Project />");
-            Write("src/obj/Generated.cs", "fixture.lens");
-            Write("src/Ids.cs", """
+            Write("extensions/future/lens/Legacy.csproj", "<Project />");
+            Write("extensions/private.local/manifest.json", """{"id":"private.fixture"}""");
+            Write("extensions/lens/scratch.local/Local.csproj", "<Project />");
+            Write("apps/FuFuCode/src/obj/Generated.cs", "fixture.lens");
+            Write("apps/FuFuCode/src/Ids.cs", """
                 class HostKeys
                 {
                     const string Prefix = "fixture.";
@@ -329,21 +339,24 @@ internal static class RemovalCheckRegression
                     static readonly string Escaped = "fixture\u002elens";
                 }
                 """);
-            Write("src/References.cs", """
+            Write("apps/FuFuCode/src/References.cs", """
                 Use("fixture.lens", "enable FIXTURE.LENS here", LensKeys.Id, HostKeys.Plugin);
                 Use("session.lens", "preview.lens", "lens:copy", "lens.select", fixture.lens);
                 """);
-            Write("src/Layout.axaml", "<TextBlock>fixture.lens</TextBlock>");
-            Write("src/Host.csproj", """<Item Include="..\ext\lens\**" Link="Fixtures.LensPackage.dll" />""");
-            Write("src/Ignore.cs", """
+            Write("apps/FuFuCode/src/Layout.axaml", "<TextBlock>fixture.lens</TextBlock>");
+            Write("apps/FuFuCode/src/Host.csproj", """<Item Include="..\..\..\..\extensions\lens\**" Link="Fixtures.LensPackage.dll" />""");
+            Write("packages/Fixture.Core/Reference.cs", """Use("fixture.lens");""");
+            Write("apps/FuFuCode/src/Ignore.cs", """
                 // fixture.lens is only documentation.
                 Use("other.fixture.lens", "fixture.lens-more", "session.lenses", "unrelated.preview.lens");
                 Use("plan", "refresh", "context-refresh", "context", "preview", Id, Shared.Id, Other.Plugin);
-                Use("private.fixture", "ext/private.local", "ext/future/lens", "Legacy", "Local");
+                Use("private.fixture", "extensions/private.local", "extensions/future/lens", "Legacy", "Local");
                 """);
             var expected = new Dictionary<string, int>
             {
-                ["src/Ids.cs"] = 2, ["src/References.cs"] = 9, ["src/Layout.axaml"] = 1, ["src/Host.csproj"] = 2
+                ["apps/FuFuCode/src/Ids.cs"] = 2, ["apps/FuFuCode/src/References.cs"] = 9,
+                ["apps/FuFuCode/src/Layout.axaml"] = 1, ["apps/FuFuCode/src/Host.csproj"] = 2,
+                ["packages/Fixture.Core/Reference.cs"] = 1
             };
             var actual = RemovalCheck.Scan(root.FullName);
             if (actual.Count != expected.Count || expected.Any(p => actual.GetValueOrDefault(("fixture.lens", p.Key)) != p.Value))

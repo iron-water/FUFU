@@ -59,10 +59,10 @@ if ($isWindowsTarget) {
 Write-Host "Running unified restore + parallel build graph ($RuntimeIdentifier, v$AppVersion)..."
 . (Join-Path $PSScriptRoot 'build-graph.ps1')
 $buildProjects = [Collections.Generic.List[string]]::new()
-$buildProjects.Add('..\src\FuFuCode.Cli\FuFuCode.Cli.csproj')
-if ($isWindowsTarget) { $buildProjects.Add('..\src\FuFuCode.App\FuFuCode.App.csproj') }
-$buildProjects.Add('..\src\FuFuCode.Fui\FuFuCode.Fui.csproj')
-$buildProjects.Add('..\src\FuFuCode.Daemon\FuFuCode.Daemon.csproj')
+$buildProjects.Add('..\apps\FuFuCode\src\FuFuCode.Cli\FuFuCode.Cli.csproj')
+if ($isWindowsTarget) { $buildProjects.Add('..\apps\FuFuCode\src\FuFuCode.App\FuFuCode.App.csproj') }
+$buildProjects.Add('..\apps\FuFuCode\src\FuFuCode.Fui\FuFuCode.Fui.csproj')
+$buildProjects.Add('..\apps\FuFuCode\src\FuFuCode.Daemon\FuFuCode.Daemon.csproj')
 $buildProjects.Add('..\build\Plugins.Build.csproj')
 
 $pluginMap = Join-Path $ArtifactsPath 'native-plugins.txt'
@@ -73,7 +73,7 @@ Invoke-UnifiedBuild -RepoRoot $root -ArtifactsPath $ArtifactsPath -RuntimeIdenti
     -PluginOutputMapFile $pluginMap -DisableSourceLink:$false
 
 Write-Host "Publishing FuFuCode.Cli $RuntimeIdentifier (shared-runtime, --no-build, framework-dependent=$FrameworkDependent)..."
-dotnet publish (Join-Path $root 'src/FuFuCode.Cli/FuFuCode.Cli.csproj') -c Release -r $RuntimeIdentifier --artifacts-path $ArtifactsPath --no-restore --no-build --self-contained false "-p:Version=$AppVersion" -o $cliDir
+dotnet publish (Join-Path $root 'apps/FuFuCode/src/FuFuCode.Cli/FuFuCode.Cli.csproj') -c Release -r $RuntimeIdentifier --artifacts-path $ArtifactsPath --no-restore --no-build --self-contained false "-p:Version=$AppVersion" -o $cliDir
 if ($LASTEXITCODE -ne 0) { throw "FuFuCode.Cli publish failed." }
 
 if (-not $FrameworkDependent) {
@@ -83,7 +83,7 @@ if (-not $FrameworkDependent) {
 
 if ($isWindowsTarget) {
     Write-Host "Publishing FuFuCode.App $RuntimeIdentifier (shared-runtime, --no-build, decoupled from CLI)..."
-    dotnet publish (Join-Path $root 'src/FuFuCode.App/FuFuCode.App.csproj') -c Release -r $RuntimeIdentifier --artifacts-path $ArtifactsPath --no-restore --no-build --self-contained false "-p:Version=$AppVersion" -o $appPayload
+    dotnet publish (Join-Path $root 'apps/FuFuCode/src/FuFuCode.App/FuFuCode.App.csproj') -c Release -r $RuntimeIdentifier --artifacts-path $ArtifactsPath --no-restore --no-build --self-contained false "-p:Version=$AppVersion" -o $appPayload
     if ($LASTEXITCODE -ne 0) { throw 'FuFuCode.App publish failed.' }
     $publishedAppHost = Join-Path $appPayload 'FuFuCode.App.exe'
     if (Test-Path -LiteralPath $publishedAppHost) { Remove-Item -LiteralPath $publishedAppHost -Force }
@@ -434,12 +434,12 @@ $buildInfo | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $fuiP
 $buildInfo | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $hostPayload 'build-info.json') -Encoding Utf8
 Write-Host "Build marker: channel=$buildChannel version=$AppVersion"
 
-Copy-Item -LiteralPath (Join-Path $root 'LICENSE'), (Join-Path $root 'THIRD-PARTY-NOTICES.md') -Destination $packageRoot
+Copy-Item -LiteralPath (Join-Path $root 'apps/FuFuCode/LICENSE'), (Join-Path $root 'apps/FuFuCode/THIRD-PARTY-NOTICES.md') -Destination $packageRoot
 $noticeRoot = Join-Path $packageRoot 'licenses'
 $noticeProjects = if ($isWindowsTarget) { @('FuFuCode.App','FuFuCode.Cli','FuFuCode.Fui','FuFuCode.Daemon') } else { @('FuFuCode.Cli','FuFuCode.Fui','FuFuCode.Daemon') }
 $assetFiles = $noticeProjects | ForEach-Object { Join-Path $ArtifactsPath "obj/$_/project.assets.json" }
 & (Join-Path $PSScriptRoot 'collect-notices.ps1') -Destination $noticeRoot -AssetsFiles $assetFiles -RuntimeIdentifier $RuntimeIdentifier
-Copy-Item -LiteralPath (Join-Path $root 'assets/licenses/FUMO-RUNTIMES.txt') -Destination $noticeRoot
+Copy-Item -LiteralPath (Join-Path $root 'apps/FuFuCode/assets/licenses/FUMO-RUNTIMES.txt') -Destination $noticeRoot
 
 # --- 4. 发布文件完整性清单 ---
 & (Join-Path $PSScriptRoot 'integrity.ps1') -Mode Write -PackageRoot $packageRoot -ManifestName 'integrity-native.sha256.json'

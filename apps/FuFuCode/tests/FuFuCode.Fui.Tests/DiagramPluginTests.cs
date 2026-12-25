@@ -626,10 +626,11 @@ internal static class DiagramPluginTests
         var repoRoot = FindRepoRoot();
         if (repoRoot is not null)
         {
+            // 源码扩展在 extensions/<slug>（旧布局 ext/<slug>）；out/ext 仍是开发期构建输出载荷目录。
             if (current.Name == "net11.0" && current.Parent is { } configuration)
-                candidates.Add(Path.Combine(repoRoot, "ext", projectSlug, "bin", configuration.Name, current.Name));
-            candidates.Add(Path.Combine(repoRoot, "ext", projectSlug, "bin", "Release", "net11.0"));
-            candidates.Add(Path.Combine(repoRoot, "ext", projectSlug, "bin", "Debug", "net11.0"));
+                candidates.Add(Path.Combine(repoRoot, "extensions", projectSlug, "bin", configuration.Name, current.Name));
+            candidates.Add(Path.Combine(repoRoot, "extensions", projectSlug, "bin", "Release", "net11.0"));
+            candidates.Add(Path.Combine(repoRoot, "extensions", projectSlug, "bin", "Debug", "net11.0"));
             candidates.Add(Path.Combine(repoRoot, "out", "ext", projectSlug));
         }
 
@@ -640,7 +641,7 @@ internal static class DiagramPluginTests
         }
 
         throw new FileNotFoundException(
-            $"未找到已构建的扩展输出目录 ({dllName} + manifest.json)。请先构建 ext/{projectSlug}。",
+            $"未找到已构建的扩展输出目录 ({dllName} + manifest.json)。请先构建 extensions/{projectSlug}。",
             dllName);
     }
 
@@ -652,8 +653,8 @@ internal static class DiagramPluginTests
             var dir = new DirectoryInfo(start);
             for (var depth = 0; depth < 10 && dir is not null; depth++, dir = dir.Parent)
             {
-                if (Directory.Exists(Path.Combine(dir.FullName, "ext")) &&
-                    Directory.Exists(Path.Combine(dir.FullName, "src", "FuFuCode.Fui")))
+                if (Directory.Exists(Path.Combine(dir.FullName, "extensions")) &&
+                    Directory.Exists(Path.Combine(dir.FullName, "apps", "FuFuCode", "src", "FuFuCode.Fui")))
                 {
                     return dir.FullName;
                 }

@@ -108,7 +108,9 @@ public static class SelfUpdateInstaller
     public static bool IsValidInstallRoot(string directory)
     {
         if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory)) return false;
-        if (File.Exists(Path.Combine(directory, "FuFuCode.sln"))) return false;
+        // 源码仓库根不是安装根：新布局的仓库根标记是 Fufu.slnx（旧布局兼容 FuFuCode.sln）。
+        if (File.Exists(Path.Combine(directory, "Fufu.slnx")) ||
+            File.Exists(Path.Combine(directory, "FuFuCode.sln"))) return false;
         var hasCli = Directory.Exists(Path.Combine(directory, "cli"));
         var hasUiOrFui = Directory.Exists(Path.Combine(directory, "fui")) || Directory.Exists(Path.Combine(directory, "app"));
         if (!hasCli || !hasUiOrFui) return false;

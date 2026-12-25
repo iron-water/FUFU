@@ -333,8 +333,10 @@ internal static class Program
         foreach (var start in new[] { Environment.CurrentDirectory, AppContext.BaseDirectory })
         {
             for (var dir = new DirectoryInfo(start); dir is not null; dir = dir.Parent)
-                if (File.Exists(Path.Combine(dir.FullName, "FuFuCode.sln"))) return dir.FullName;
+                // 仓库根标记：新布局 Fufu.slnx，兼容旧布局 FuFuCode.sln。
+                if (File.Exists(Path.Combine(dir.FullName, "Fufu.slnx")) ||
+                    File.Exists(Path.Combine(dir.FullName, "FuFuCode.sln"))) return dir.FullName;
         }
-        throw new InvalidOperationException("Cannot locate repository root (FuFuCode.sln).");
+        throw new InvalidOperationException("Cannot locate repository root (Fufu.slnx).");
     }
 }

@@ -26,8 +26,8 @@ $ver = ConvertTo-VersionParts -AppVersion $AppVersion
 $numeric = $ver.Csv
 $numericString = $ver.Text
 $cacheDir = Get-NativeBinaryCacheDirectory -RepoRoot $root
-$hostDir = Join-Path $root 'tools\fufucode-dotnet-host'
-$launcherDir = Join-Path $root 'tools\fufucode-launcher'
+$hostDir = Join-Path $root 'apps\FuFuCode\tools\fufucode-dotnet-host'
+$launcherDir = Join-Path $root 'apps\FuFuCode\tools\fufucode-launcher'
 
 $targets = foreach ($role in ($Roles | Select-Object -Unique)) {
     switch ($role) {
@@ -71,7 +71,7 @@ $targets = foreach ($role in ($Roles | Select-Object -Unique)) {
                 InputFiles = @(
                     (Join-Path $launcherDir 'fufucode.c'),
                     (Join-Path $launcherDir 'fufucode.rc'),
-                    (Join-Path $root 'assets\icon\fufucode.ico')
+                    (Join-Path $root 'apps\FuFuCode\assets\icon\fufucode.ico')
                 )
             }
         }

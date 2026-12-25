@@ -13,7 +13,7 @@ $ErrorActionPreference='Stop'
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $artifacts=Join-Path $repo ('tmp/artifacts-refs-'+[Guid]::NewGuid().ToString('N').Substring(0,10))
 $config=if ($HotPaths) {'Release'} else {'Debug'}
-dotnet build (Join-Path $repo 'tests/FuFuCode.Host.Tests') -c $config --artifacts-path $artifacts --nologo -v:q
+dotnet build (Join-Path $repo 'apps/FuFuCode/tests/FuFuCode.Host.Tests') -c $config --artifacts-path $artifacts --nologo -v:q
 if($LASTEXITCODE){exit $LASTEXITCODE}
 $entry=Join-Path $artifacts ("bin/FuFuCode.Host.Tests/"+$config.ToLowerInvariant()+"/FuFuCode.Host.Tests.dll")
 $volume=(Resolve-Path -LiteralPath $DevDrive).Path

@@ -67,7 +67,7 @@ internal static class PluginMarketplaceTests
     private static void CatalogDefaults(Checks checks)
     {
         var repoExt = FindRepoExtDirectory();
-        checks.Check(repoExt is not null, "定位到仓库顶层 ext/ 源码清单目录");
+        checks.Check(repoExt is not null, "定位到仓库顶层 extensions/ 源码清单目录");
 
         ExtensionManifest LoadRepoManifest(string slug) =>
             ExtensionManifest.Load(Path.Combine(repoExt!, slug, "manifest.json"));
@@ -90,9 +90,9 @@ internal static class PluginMarketplaceTests
         checks.Check(defaultCatalog.Find("core.csharp") is null, "FUMO 原生内核内建，不作为扩展目录条目");
         checks.Check(defaultCatalog.Find("automation.auto-dev") is null, "AutoDev 已退役，不进入扩展目录");
         foreach (var retiredId in new[] { "automation.cron", "workspace.sidechat", "workspace.notifications", "tool.memory", "workspace.sidebar-jobs" })
-            checks.Check(defaultCatalog.Find(retiredId) is null, $"隔离区 ext/future 的 {retiredId} 不进入扩展目录");
+            checks.Check(defaultCatalog.Find(retiredId) is null, $"隔离区 extensions/future 的 {retiredId} 不进入扩展目录");
         checks.Check(!defaultCatalog.All.Any(p => p.Id.StartsWith("backend.", StringComparison.Ordinal)),
-            "隔离区 ext/future 的可选后端不进入扩展目录");
+            "隔离区 extensions/future 的可选后端不进入扩展目录");
     }
 
     private static void LifecycleAndPersistence(Checks checks)
@@ -169,9 +169,11 @@ internal static class PluginMarketplaceTests
         {
             for (var current = new DirectoryInfo(start); current is not null; current = current.Parent)
             {
-                if (File.Exists(Path.Combine(current.FullName, "FuFuCode.sln")))
+                // 仓库根标记：新布局 Fufu.slnx，兼容旧布局 FuFuCode.sln；源码扩展目录是 extensions/。
+                if (File.Exists(Path.Combine(current.FullName, "Fufu.slnx")) ||
+                    File.Exists(Path.Combine(current.FullName, "FuFuCode.sln")))
                 {
-                    var ext = Path.Combine(current.FullName, "ext");
+                    var ext = Path.Combine(current.FullName, "extensions");
                     if (Directory.Exists(ext)) return ext;
                 }
             }

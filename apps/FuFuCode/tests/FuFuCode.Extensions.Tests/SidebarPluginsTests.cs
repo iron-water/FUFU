@@ -134,8 +134,10 @@ internal static class SidebarPluginsTests
     {
         foreach (var start in new[] { AppContext.BaseDirectory, Environment.CurrentDirectory })
             for (var dir = new DirectoryInfo(start); dir is not null; dir = dir.Parent)
-                if (File.Exists(Path.Combine(dir.FullName, "FuFuCode.sln"))) return Path.Combine(dir.FullName, "ext");
-        throw new DirectoryNotFoundException("FuFuCode.sln not found.");
+                // 仓库根标记：新布局 Fufu.slnx，兼容旧布局 FuFuCode.sln；源码扩展目录是 extensions/。
+                if (File.Exists(Path.Combine(dir.FullName, "Fufu.slnx")) ||
+                    File.Exists(Path.Combine(dir.FullName, "FuFuCode.sln"))) return Path.Combine(dir.FullName, "extensions");
+        throw new DirectoryNotFoundException("Fufu.slnx not found.");
     }
 
     private sealed class SidebarState : ISidebarSessionStateProvider

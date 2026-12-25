@@ -25,14 +25,18 @@ internal static class SettingsCatalogTests
 
         static DirectoryInfo? FindRepoRoot(string start)
         {
+            // 仓库根标记：新布局 Fufu.slnx，兼容旧布局 FuFuCode.sln。
             var dir = new DirectoryInfo(start);
-            while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "FuFuCode.sln"))) dir = dir.Parent;
+            while (dir is not null &&
+                   !File.Exists(Path.Combine(dir.FullName, "Fufu.slnx")) &&
+                   !File.Exists(Path.Combine(dir.FullName, "FuFuCode.sln"))) dir = dir.Parent;
             return dir;
         }
 
         var root = FindRepoRoot(AppContext.BaseDirectory) ?? FindRepoRoot(Environment.CurrentDirectory);
-        var icons = Path.Combine(root?.FullName ?? throw new InvalidOperationException("找不到仓库根"),
-            "src", "FuFuCode.App", "Styles", "Icons.axaml");
+        var appDir = Path.Combine(root?.FullName ?? throw new InvalidOperationException("找不到仓库根"),
+            "apps", "FuFuCode", "src", "FuFuCode.App");
+        var icons = Path.Combine(appDir, "Styles", "Icons.axaml");
         XNamespace xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
         var keys = XDocument.Load(icons).Descendants().Attributes(xaml + "Key")
             .Select(key => key.Value).ToHashSet(StringComparer.Ordinal);
@@ -41,7 +45,7 @@ internal static class SettingsCatalogTests
 
         // 样式守卫（settings-design-spec.md §10.3）：设置页视图与代码不出现内嵌样式、裸 hex 与内联字号。
         // 分类图标色集中在 SettingsNavPalette（§9 声明的唯一例外）。
-        var app = Path.Combine(root?.FullName ?? throw new InvalidOperationException("找不到仓库根"), "src", "FuFuCode.App");
+        var app = appDir;
         var settingsDir = Path.Combine(app, "Views", "Settings");
         if (Directory.Exists(settingsDir))
         {

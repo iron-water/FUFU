@@ -200,9 +200,9 @@ internal static class SelfUpdateTests
             var fakeRepo = Path.Combine(root, "repo");
             Directory.CreateDirectory(Path.Combine(fakeRepo, "cli"));
             Directory.CreateDirectory(Path.Combine(fakeRepo, "fui"));
-            await File.WriteAllTextAsync(Path.Combine(fakeRepo, "FuFuCode.sln"), "");
+            await File.WriteAllTextAsync(Path.Combine(fakeRepo, "Fufu.slnx"), "");
             checks.Check(SelfUpdateInstaller.ResolveInstallRoot(Path.Combine(fakeRepo, "cli")) is null,
-                "ResolveInstallRoot 拒绝将含 FuFuCode.sln 的源码仓库识别为安装目录");
+                "ResolveInstallRoot 拒绝将含 Fufu.slnx 的源码仓库识别为安装目录");
 
             // 构造 2.1.0 归档（含完整 integrity-native.sha256.json，Windows 下 app/fui/host 均带 current.txt）
             CreateMockInstall(archiveDir, "2.1.0", isWindowsLayout: OperatingSystem.IsWindows());

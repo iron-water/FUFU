@@ -2,25 +2,25 @@
 param([string]$Checkout, [switch]$VerifyOnly)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
-$pin = Get-Content -Raw -LiteralPath (Join-Path $root 'vendor/FuFuReFS.lock.json') | ConvertFrom-Json
+$pin = Get-Content -Raw -LiteralPath (Join-Path $root 'third_party/FuFuReFS.lock.json') | ConvertFrom-Json
 if ([string]::IsNullOrWhiteSpace($Checkout)) {
-    # 总仓布局（C:\Projects\Fufu\FuFuCode）：FuFuReFS 仍是独立仓，位于总仓外一层；
-    # 兼容原同级布局（../FuFuReFS）与 reference/ 本地克隆。
-    $candidates = @((Join-Path $root '../FuFuReFS'), (Join-Path $root '../../FuFuReFS'), (Join-Path $root 'reference/FuFuReFS')) |
+    # 总仓布局（C:\Projects\Fufu）：FuFuReFS 仍是独立仓，位于总仓外一层（C:\Projects\FuFuReFS）；
+    # 也给 reference/ 本地克隆候选。
+    $candidates = @((Join-Path $root '../FuFuReFS'), (Join-Path $root 'reference/FuFuReFS')) |
         Where-Object { Test-Path -LiteralPath $_ }
     foreach ($candidate in $candidates) {
         git -C $candidate cat-file -e "$($pin.commit)^{commit}" 2>$null
         if ($LASTEXITCODE -eq 0) { $Checkout = $candidate; break }
     }
     if ([string]::IsNullOrWhiteSpace($Checkout)) {
-        $Checkout = if ($candidates.Count -gt 0) { $candidates[0] } else { Join-Path $root '../../FuFuReFS' }
+        $Checkout = if ($candidates.Count -gt 0) { $candidates[0] } else { Join-Path $root '../FuFuReFS' }
     }
 }
 $checkout = (Resolve-Path -LiteralPath $Checkout).Path
-if ($pin.commit -cnotmatch '^[0-9a-f]{40}$') { throw 'Pin a full commit in vendor/FuFuReFS.lock.json.' }
+if ($pin.commit -cnotmatch '^[0-9a-f]{40}$') { throw 'Pin a full commit in third_party/FuFuReFS.lock.json.' }
 $origin = git -C $checkout remote get-url origin
 if ($LASTEXITCODE -or (($origin -replace '^git@github.com:', 'https://github.com/') -replace '(\.git)?/$|\.git$','') -ne ($pin.repository -replace '\.git$','')) { throw 'Wrong upstream checkout.' }
-$base = Join-Path $root 'vendor/FuFuReFS'
+$base = Join-Path $root 'third_party/FuFuReFS'
 $entries = @(git -C $checkout ls-tree -r $pin.commit -- .gitattributes LICENSE README.md src/FuFuReFS src/FuFuReFS.Store)
 if ($LASTEXITCODE -or !$entries.Count) { throw 'Pinned source revision unavailable.' }
 $files = @{}
@@ -37,7 +37,7 @@ if (Test-Path -LiteralPath $base) {
     foreach ($f in Get-ChildItem -LiteralPath $base -File -Recurse -Force | Where-Object { $_.FullName -notmatch '[/\\](bin|obj)[/\\]' }) {
         if (!$files.ContainsKey([IO.Path]::GetRelativePath($base,$f.FullName).Replace('\','/'))) { throw "Unrecognized vendored file: $($f.FullName)" }
     }
-    if (!$VerifyOnly -and (git -C $root status --porcelain -- vendor/FuFuReFS)) { throw 'Vendored sources have local changes.' }
+    if (!$VerifyOnly -and (git -C $root status --porcelain -- third_party/FuFuReFS)) { throw 'Vendored sources have local changes.' }
 }
 if (!$VerifyOnly) {
     $tmp = [IO.Directory]::CreateDirectory((Join-Path $root 'tmp')).FullName
@@ -58,7 +58,7 @@ if (!$VerifyOnly) {
     } finally { [IO.File]::Delete($zip) }
 }
 foreach ($path in $files.Keys) {
-    $local = "vendor/FuFuReFS/$path"
+    $local = "third_party/FuFuReFS/$path"
     if (!(Test-Path -LiteralPath (Join-Path $root $local)) -or (git -C $root hash-object --path=$local -- $local) -cne $files[$path]) { throw "Upstream mismatch: $path" }
 }
 Write-Output "Verified $($files.Count) upstream blobs at $($pin.commit)"

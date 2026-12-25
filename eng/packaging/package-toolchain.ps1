@@ -12,8 +12,8 @@
   out/runtimes/<id>-<version>.json   （sha256 / size / 启动冒烟结果）
 
 用法：
-  pwsh scripts/packaging/package-toolchain.ps1 -Id node -Source "C:\Program Files\nodejs"
-  pwsh scripts/packaging/package-toolchain.ps1 -Id python -Source C:\Python315
+  pwsh eng/packaging/package-toolchain.ps1 -Id node -Source "C:\Program Files\nodejs"
+  pwsh eng/packaging/package-toolchain.ps1 -Id python -Source C:\Python315
 #>
 param(
     [Parameter(Mandatory)][ValidateSet('node', 'bun', 'python', 'git-bash')][string]$Id,

@@ -23,7 +23,7 @@ internal static class BrowserUseExtensionTests
             var dataRoot = Directory.CreateDirectory(Path.Combine(root, "data")).FullName;
             var extRoot = Directory.CreateDirectory(Path.Combine(root, "ext")).FullName;
             var pkgDir = Directory.CreateDirectory(Path.Combine(extRoot, "agent.browser-use")).FullName;
-            var manifestSrc = Path.Combine(FindRepoRoot(), "ext", "browser-use", "manifest.json");
+            var manifestSrc = Path.Combine(FindRepoRoot(), "extensions", "browser-use", "manifest.json");
             File.Copy(manifestSrc, Path.Combine(pkgDir, "manifest.json"), overwrite: true);
 
             var bridge = new FakeExternalBrowserBridge();
@@ -153,8 +153,10 @@ internal static class BrowserUseExtensionTests
     {
         foreach (var start in new[] { AppContext.BaseDirectory, Environment.CurrentDirectory })
             for (var dir = new DirectoryInfo(start); dir is not null; dir = dir.Parent)
-                if (File.Exists(Path.Combine(dir.FullName, "FuFuCode.sln"))) return dir.FullName;
-        throw new DirectoryNotFoundException("未找到 FuFuCode.sln 仓库根目录。");
+                // 仓库根标记：新布局 Fufu.slnx，兼容旧布局 FuFuCode.sln。
+                if (File.Exists(Path.Combine(dir.FullName, "Fufu.slnx")) ||
+                    File.Exists(Path.Combine(dir.FullName, "FuFuCode.sln"))) return dir.FullName;
+        throw new DirectoryNotFoundException("未找到 Fufu.slnx 仓库根目录。");
     }
 
     private sealed class FakeExternalBrowserBridge : ExternalBrowserBridge

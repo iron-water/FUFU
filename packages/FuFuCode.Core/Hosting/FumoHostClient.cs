@@ -329,8 +329,10 @@ public static class HostLauncher
         // 源码仓标准 bin/<Config>/<Tfm>/ 拓扑回退（方便直接 dotnet run 测试或 CLI 时定位 FumoHost）。
         for (var dir = new DirectoryInfo(baseDir); dir is not null; dir = dir.Parent)
         {
-            if (!File.Exists(Path.Combine(dir.FullName, "FuFuCode.sln"))) continue;
-            var daemonBin = Path.Combine(dir.FullName, "src", "FuFuCode.Daemon", "bin");
+            // 仓库根标记：新布局 Fufu.slnx，兼容旧布局 FuFuCode.sln。
+            if (!File.Exists(Path.Combine(dir.FullName, "Fufu.slnx")) &&
+                !File.Exists(Path.Combine(dir.FullName, "FuFuCode.sln"))) continue;
+            var daemonBin = Path.Combine(dir.FullName, "apps", "FuFuCode", "src", "FuFuCode.Daemon", "bin");
             if (Directory.Exists(daemonBin))
             {
                 foreach (var cfg in new[] { "Debug", "Release" })

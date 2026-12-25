@@ -14,8 +14,8 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 if ([string]::IsNullOrWhiteSpace($PackageRoot)) { $PackageRoot = Join-Path $root 'out/build-native' }
 . (Join-Path $PSScriptRoot 'resolve-iscc.ps1')
 $iscc = Resolve-InnoCompiler
-$iss = Join-Path $root "scripts/packaging/$IssName"
-$integrity = Join-Path $root 'scripts/packaging/integrity.ps1'
+$iss = Join-Path $PSScriptRoot $IssName
+$integrity = Join-Path $PSScriptRoot 'integrity.ps1'
 
 # Integrity manifest is part of the shipped payload and is installed by the installer.
 if (-not $NoManifest) {

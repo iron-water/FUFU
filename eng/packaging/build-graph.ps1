@@ -1,7 +1,7 @@
 <#
 Shared unified restore + parallel MSBuild graph kernel for both:
   - fufucode/deploy-install.ps1 (local incremental win-x64 deployment)
-  - scripts/packaging/package-native.ps1 (clean cross-platform release packaging)
+  - eng/packaging/package-native.ps1 (clean cross-platform release packaging)
 
 Fixes the deploy-restore.stamp false-hit bug by validating that every package referenced in
 project.assets.json actually exists inside the active NuGet global packages folder.

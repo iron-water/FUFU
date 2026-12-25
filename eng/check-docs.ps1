@@ -22,7 +22,9 @@
     -UpdateBaseline 会整体重写，只应在确实清理过存量后手动执行。
 
 .PARAMETER Root
-    仓库根，默认由脚本位置推断。
+    文档守卫的根目录，默认指向 FuFuCode 应用根。总仓布局下 eng/ 在总仓根（
+    docs/ 位于 apps/FuFuCode/docs），脚本会自动选中有 docs/ 的那一层；
+    单仓布局（仓根下直接有 docs/）仍以仓根为准。
 
 .PARAMETER UpdateBaseline
     按当前结果重写基线（含存量 error 与 warn）。
@@ -31,8 +33,8 @@
     打印每条 warn 与放行原因。
 
 .EXAMPLE
-    pwsh scripts/check-docs.ps1
-    pwsh scripts/check-docs.ps1 -Detailed
+    pwsh eng/check-docs.ps1
+    pwsh eng/check-docs.ps1 -Detailed
 #>
 [CmdletBinding()]
 param(
@@ -42,7 +44,14 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if (-not $Root) { $Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path }
+# eng/ 在总仓根：FuFuCode 的文档树在 apps/FuFuCode/docs，守卫的根仍应是“带 docs/ 的那一层”。
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+if (-not $Root) {
+    $appDocs = Join-Path $repoRoot 'apps/FuFuCode/docs'
+    $Root = if (Test-Path -LiteralPath (Join-Path $repoRoot 'docs') -PathType Container) { $repoRoot }
+            elseif (Test-Path -LiteralPath $appDocs -PathType Container) { Split-Path -Parent $appDocs }
+            else { $repoRoot }
+}
 $Root = (Resolve-Path $Root).Path
 $baselinePath = Join-Path $Root 'docs/.docs-check-baseline.json'
 
@@ -249,7 +258,11 @@ foreach ($f in $allMd) {
 # ---------------------------------------------------------------- 6. coderef
 
 $codeRoots = @('src', 'ext', 'tests', 'scripts', 'build', 'fufucode', 'tools') |
-    ForEach-Object { Join-Path $Root $_ } | Where-Object { Test-Path -LiteralPath $_ }
+    ForEach-Object { Join-Path $Root $_ }
+# 总仓布局把共享库/扩展/脚本放到了仓根下，这些代码里的 docs/**.md 引用同样要校验。
+$codeRoots += @('packages', 'extensions', 'eng', 'build') |
+    ForEach-Object { Join-Path $repoRoot $_ }
+$codeRoots = @($codeRoots | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -Unique)
 
 foreach ($dir in $codeRoots) {
     $codeFiles = Get-ChildItem -LiteralPath $dir -Recurse -File -Include *.cs, *.ps1, *.psm1, *.psd1, *.csproj, *.props, *.targets, *.axaml -ErrorAction SilentlyContinue

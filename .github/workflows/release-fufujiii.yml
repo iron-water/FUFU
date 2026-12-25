@@ -3,16 +3,16 @@ name: Build and Deploy to Play Store
 on:
   push:
     tags:
-      - "v*"
+      - "fufujiii/v*"
 
 jobs:
   build:
     name: Build and Deploy
     runs-on: ubuntu-latest
-    # Flutter 工程位于 app/ 子目录（仓库根只有协议与脚本）。
+    # Flutter 工程位于 apps/FuFuJiii/app 子目录（总仓根只有协议与脚本）。
     defaults:
       run:
-        working-directory: app
+        working-directory: apps/FuFuJiii/app
 
     steps:
       - name: Checkout code
@@ -43,12 +43,13 @@ jobs:
         id: extract_version
         run: |
           TAG=${GITHUB_REF#refs/tags/}
+          TAG=${TAG##*/}
           VERSION=${TAG#v}
           echo "VERSION=$VERSION" >> $GITHUB_ENV
 
       - name: Update pubspec.yaml
         run: |
-          cd "$GITHUB_WORKSPACE/app"
+          cd "$GITHUB_WORKSPACE/apps/FuFuJiii/app"
           sed -i "s/^version: .*/version: ${{ env.VERSION }}/" pubspec.yaml
 
       - name: Install dependencies
@@ -64,12 +65,12 @@ jobs:
           packageName: ${{ secrets.PACKAGE_NAME }}
           serviceAccountJsonPlainText: ${{ secrets.SERVICE_ACCOUNT_JSON }}
           inAppUpdatePriority: ${{ secrets.UPDATE_PRIORITY }} # Between 0-5 => Higher the number, higher the priority.
-          releaseFiles: app/build/app/outputs/bundle/release/app-release.aab
+          releaseFiles: apps/FuFuJiii/app/build/app/outputs/bundle/release/app-release.aab
           track: internal
           status: draft
           changesNotSentForReview: ${{ secrets.DONT_SEND_CHANGES_FOR_REVIEW }}  # true or false
-          # mappingFile: build/app/outputs/mapping/release/mapping.txt
-          # debugSymbols: build\app\intermediates\merged_native_libs\release\mergeReleaseNativeLibs\out\lib
+          # mappingFile: apps/FuFuJiii/app/build/app/outputs/mapping/release/mapping.txt
+          # debugSymbols: apps/FuFuJiii/app/build/app/intermediates/merged_native_libs/release/mergeReleaseNativeLibs/out/lib
 
       - name: Cleanup
         run: |

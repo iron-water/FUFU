@@ -20,10 +20,15 @@ $expectedProjects = @($public | ForEach-Object { @($_.Project) + @($_.ExtraProje
 [xml]$build = Get-Content (Join-Path $root 'build/Plugins.Build.csproj') -Raw
 $projects = @($build.Project.ItemGroup.ProjectReference | ForEach-Object { $_.Include.Replace('\', '/').Substring(3) })
 Assert-Set 'MSBuild projects' $expectedProjects $projects
-$sln = Get-Content (Join-Path $root 'FuFuCode.sln') -Raw
-$solutionProjects = @([regex]::Matches($sln, '"(ext\\[^"\r\n]+\.csproj)"') | ForEach-Object { $_.Groups[1].Value.Replace('\', '/') })
+$slnx = Join-Path $root 'Fufu.slnx'
+if (!(Test-Path -LiteralPath $slnx -PathType Leaf)) { throw "Missing solution file: $slnx" }
+[xml]$solution = Get-Content -LiteralPath $slnx -Raw
+$allSolutionProjects = @($solution.SelectNodes('/Solution//Project') | ForEach-Object { $_.GetAttribute('Path').Replace('\', '/') })
+$solutionProjects = @($allSolutionProjects | Where-Object { $_ -like 'extensions/*' })
 Assert-Set 'solution plugins' $expectedProjects $solutionProjects
-if ($sln -match 'FuFuCode\.(AutoDev|Store)\b') { throw 'Retired project still in solution.' }
+if (@($allSolutionProjects | Where-Object { $_ -match 'FuFuCode\.(AutoDev|Store)' -or $_ -like 'extensions/future/*' }).Count) {
+    throw 'Retired or archived project still in solution.'
+}
 
 $tmp = [IO.Directory]::CreateTempSubdirectory('ffc-plugin-staging-').FullName
 try {

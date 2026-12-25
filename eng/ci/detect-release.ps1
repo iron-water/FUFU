@@ -1,19 +1,26 @@
 <#
-Detects whether build/Version.props represents a release bump relative to existing vX.Y.Z tags.
+Detects whether build/Version.props represents a release bump relative to existing fufucode/vX.Y.Z tags.
   - Major bump (X jumped) -> major release (Windows + Linux + Linux offline tests)
   - Minor bump (Y jumped, same X) -> minor release (Windows only, Linux skipped)
   - Patch only / unchanged / tag already exists / prerelease -> no release
+Tag prefix defaults to 'fufucode/v' (FuFuCode 在总仓里的标签命名空间，如 fufucode/v2.4.0)；
+其它前缀的标签（fufucode/archive/*、fufucode/baseline 等）一律跳过。
 #>
 [CmdletBinding()]
 param(
     [string]$RepoRoot = '',
     [string]$VersionFile = 'build/Version.props',
     [string[]]$ExistingTags,
+    [string]$TagPrefix = 'fufucode/v',
     [ValidateSet('auto', 'minor', 'major')][string]$ForceKind = 'auto',
     [switch]$FromTagPush,
     [string]$GithubOutput = ''
 )
 $ErrorActionPreference = 'Stop'
+
+# 标签前缀（含 v）：生成的标签形如 <prefix><version>，即 fufucode/v3.0.0。
+$tagPrefix = if ([string]::IsNullOrWhiteSpace($TagPrefix)) { 'v' } else { $TagPrefix.Trim().TrimEnd('/') }
+$tagRegex = '^' + [regex]::Escape($tagPrefix) + '(\d+)\.(\d+)\.(\d+)$'
 
 if ([string]::IsNullOrWhiteSpace($RepoRoot)) {
     $RepoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -68,7 +75,7 @@ function Write-Decision {
 }
 
 if ($version -notmatch '^(\d+)\.(\d+)\.(\d+)$') {
-    Write-Decision -ShouldRelease $false -ReleaseKind 'none' -VersionText $version -Tag "v$version" -PreviousTag '' `
+    Write-Decision -ShouldRelease $false -ReleaseKind 'none' -VersionText $version -Tag "$tagPrefix$version" -PreviousTag '' `
         -RunLinux $false -Reason "Version '$version' is not a stable X.Y.Z SemVer; auto-release skipped."
     return
 }
@@ -76,20 +83,20 @@ if ($version -notmatch '^(\d+)\.(\d+)\.(\d+)$') {
 $currMajor = [int]$Matches[1]
 $currMinor = [int]$Matches[2]
 $currPatch = [int]$Matches[3]
-$tag = "v$version"
+$tag = "$tagPrefix$version"
 
 $tags = @()
 if ($PSBoundParameters.ContainsKey('ExistingTags')) {
     $tags = @($ExistingTags | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
 } else {
-    $rawTags = & git -C $RepoRoot tag --list 'v*'
+    $rawTags = & git -C $RepoRoot tag --list "$tagPrefix*"
     if ($LASTEXITCODE -ne 0) { throw "git tag --list failed (exit $LASTEXITCODE)." }
     $tags = @($rawTags | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 }
 
 $stableTags = @()
 foreach ($t in $tags) {
-    if ($t -match '^v(\d+)\.(\d+)\.(\d+)$') {
+    if ($t -match $tagRegex) {
         $stableTags += [pscustomobject]@{
             Tag   = $t
             Major = [int]$Matches[1]

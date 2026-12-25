@@ -68,7 +68,7 @@ public static class BrowserRelayInstaller
             if (sourceDir is not null)
                 CopyDirectoryClean(sourceDir, extTarget);
             else
-                warnings.Add("未找到扩展源码/构建目录 ext/browser-extension-mv3，跳过扩展文件同步。");
+                warnings.Add("未找到扩展源码/构建目录 extensions/browser-extension-mv3，跳过扩展文件同步。");
         }
 
         var launcherPath = WriteNativeHostLauncher(layout, relayRoot, options.CliExecutablePath, warnings);
@@ -128,12 +128,13 @@ public static class BrowserRelayInstaller
             candidates.Add(explicitPath);
 
         candidates.Add(Path.Combine(AppContext.BaseDirectory, "extensions", "browser-extension-mv3"));
-        candidates.Add(Path.Combine(Environment.CurrentDirectory, "ext", "browser-extension-mv3"));
-        candidates.Add(Path.Combine(Environment.CurrentDirectory, "FuFuCode", "ext", "browser-extension-mv3"));
+        // 源码树：扩展源码目录在 extensions/（旧布局为 ext/），候选仅指向源码目录，安装后的载荷目录仍叫 ext/。
+        candidates.Add(Path.Combine(Environment.CurrentDirectory, "extensions", "browser-extension-mv3"));
+        candidates.Add(Path.Combine(Environment.CurrentDirectory, "FuFuCode", "extensions", "browser-extension-mv3"));
 
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         for (var i = 0; i < 8 && dir is not null; i++, dir = dir.Parent)
-            candidates.Add(Path.Combine(dir.FullName, "ext", "browser-extension-mv3"));
+            candidates.Add(Path.Combine(dir.FullName, "extensions", "browser-extension-mv3"));
 
         foreach (var candidate in candidates)
         {
@@ -171,7 +172,7 @@ public static class BrowserRelayInstaller
         var dir = new DirectoryInfo(baseDir);
         for (var i = 0; i < 8 && dir is not null; i++, dir = dir.Parent)
         {
-            var cliBin = Path.Combine(dir.FullName, "src", "FuFuCode.Cli", "bin");
+            var cliBin = Path.Combine(dir.FullName, "apps", "FuFuCode", "src", "FuFuCode.Cli", "bin");
             if (Directory.Exists(cliBin))
             {
                 foreach (var name in exeNames)

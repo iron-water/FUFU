@@ -2,14 +2,14 @@
 Default Test-Impact-Analysis (TIA) runner for FuFuCode.
   T0 (default): changed files -> minimal fast targeted cases (target <= 15s)
   T1 (-Impact): changed files -> broader impacted & heavy cases (escalates core contracts to T2)
-  T2 (-Full):   full offline regression via scripts/test-offline.ps1 -MaxParallel 6 (target <= 60s -NoBuild)
-Docs-only changes run scripts/check-docs.ps1 with 0 .NET builds or tests.
+  T2 (-Full):   full offline regression via eng/test-offline.ps1 -MaxParallel 6 (target <= 60s -NoBuild)
+Docs-only changes run eng/check-docs.ps1 with 0 .NET builds or tests.
 Examples:
-  pwsh scripts/test.ps1
-  pwsh scripts/test.ps1 -Impact -Files src/FuFuCode.Daemon/Labmen/TeamHooks.cs
-  pwsh scripts/test.ps1 -Full -NoBuild -ArtifactsPath tmp/artifacts-my-session
-  pwsh scripts/test.ps1 -Suite FuFuCode.Fumo.Tests -Case elevation,permission-locks
-  pwsh scripts/test.ps1 -List
+  pwsh eng/test.ps1
+  pwsh eng/test.ps1 -Impact -Files apps/FuFuCode/src/FuFuCode.Daemon/Labmen/TeamHooks.cs
+  pwsh eng/test.ps1 -Full -NoBuild -ArtifactsPath tmp/artifacts-my-session
+  pwsh eng/test.ps1 -Suite FuFuCode.Fumo.Tests -Case elevation,permission-locks
+  pwsh eng/test.ps1 -List
 #>
 param(
     [ValidateSet('Debug', 'Release')][string]$Configuration = 'Release',
@@ -29,6 +29,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+# 总仓布局：应用壳在 apps/FuFuCode（src/、tests/），共享库在 packages/，扩展在 extensions/。
+$appRoot = Join-Path $root 'apps/FuFuCode'
+$suiteRoot = Join-Path $appRoot 'tests'
+$appSrcRoot = Join-Path $appRoot 'src'
 $map = Import-PowerShellDataFile -Path (Join-Path $PSScriptRoot 'test-map.psd1')
 $wallClock = [Diagnostics.Stopwatch]::StartNew()
 
@@ -57,6 +61,13 @@ function ConvertTo-GlobRegex([string]$glob) {
     }
     [void]$sb.Append('$')
     return [regex]::new($sb.ToString(), [Text.RegularExpressions.RegexOptions]::IgnoreCase)
+}
+
+function ConvertTo-RepoRelativePath([string]$path) {
+    # 只剥掉前导 './'：TrimStart('./') 会把 '.github/...' 的首字符也吃掉。
+    $norm = $path.Replace('\', '/').Trim()
+    while ($norm.StartsWith('./')) { $norm = $norm.Substring(2) }
+    return $norm
 }
 
 function Test-AnyGlob([string]$path, [string[]]$globs) {
@@ -101,7 +112,7 @@ function Invoke-FullSuite([string]$reason) {
 }
 
 function Get-SuiteExe([string]$projectName) {
-    $proj = Join-Path $root "tests/$projectName/$projectName.csproj"
+    $proj = Join-Path $suiteRoot "$projectName/$projectName.csproj"
     [xml]$def = Get-Content -LiteralPath $proj -Raw
     $assembly = @($def.Project.PropertyGroup.AssemblyName | Where-Object { $_ }) | Select-Object -First 1
     if (!$assembly) { $assembly = $projectName }
@@ -109,7 +120,7 @@ function Get-SuiteExe([string]$projectName) {
     if ($ArtifactsPath) {
         return Join-Path ([IO.Path]::GetFullPath($ArtifactsPath)) "bin/$projectName/$($Configuration.ToLowerInvariant())/$assembly$ext"
     }
-    return Join-Path $root "tests/$projectName/bin/$Configuration/net11.0/$assembly$ext"
+    return Join-Path $suiteRoot "$projectName/bin/$Configuration/net11.0/$assembly$ext"
 }
 
 function Get-HostExe {
@@ -117,7 +128,7 @@ function Get-HostExe {
     if ($ArtifactsPath) {
         return Join-Path ([IO.Path]::GetFullPath($ArtifactsPath)) "bin/FuFuCode.Daemon/$($Configuration.ToLowerInvariant())/$name"
     }
-    return Join-Path $root "src/FuFuCode.Daemon/bin/$Configuration/net11.0/$name"
+    return Join-Path $appSrcRoot "FuFuCode.Daemon/bin/$Configuration/net11.0/$name"
 }
 
 function Test-NeedsRestore([string]$projectPath, [string[]]$changed) {
@@ -186,7 +197,7 @@ if ($Suite.Count -gt 0) {
     }
 } else {
     $changed = if ($Files.Count -gt 0) {
-        @($Files | ForEach-Object { $_.Replace('\', '/').Trim().TrimStart('./') } | Where-Object { $_ } | Sort-Object -Unique)
+        @($Files | ForEach-Object { ConvertTo-RepoRelativePath $_ } | Where-Object { $_ } | Sort-Object -Unique)
     } else {
         Get-ChangedFiles
     }
@@ -198,7 +209,7 @@ if ($Suite.Count -gt 0) {
         $nonDocs = @($changed | Where-Object { !(Test-AnyGlob $_ $map.DocsOnlyGlobs) })
         if ($nonDocs.Count -eq 0) {
             Write-Host ("Tier: T0 (Docs-only) — {0} file(s); 0 .NET tests scheduled." -f $changed.Count)
-            if ($DryRun) { Write-Host 'DRYRUN: pwsh -NoProfile -File scripts/check-docs.ps1'; exit 0 }
+            if ($DryRun) { Write-Host 'DRYRUN: pwsh -NoProfile -File eng/check-docs.ps1'; exit 0 }
             & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'check-docs.ps1')
             $code = $LASTEXITCODE
             Write-Host ("Total wall time: {0}s" -f [math]::Round($wallClock.Elapsed.TotalSeconds, 2))
@@ -284,7 +295,7 @@ foreach ($k in $planSuites.Keys) {
 foreach ($sc in ($planScripts | Sort-Object)) { Write-Host "  - script:$sc" }
 if ($DryRun) { exit 0 }
 
-$dotnetRoot = & dotnet msbuild (Join-Path $root 'src/FuFuCode.Cli/FuFuCode.Cli.csproj') -nologo -getProperty:NetCoreRoot
+$dotnetRoot = & dotnet msbuild (Join-Path $appSrcRoot 'FuFuCode.Cli/FuFuCode.Cli.csproj') -nologo -getProperty:NetCoreRoot
 if ($LASTEXITCODE -ne 0 -or !$dotnetRoot) { throw 'Cannot locate the selected .NET SDK.' }
 $arch = [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString().ToUpperInvariant()
 
@@ -300,7 +311,7 @@ try {
     if (!$NoBuild -and $planSuites.Count -gt 0) {
         $buildSw = [Diagnostics.Stopwatch]::StartNew()
         foreach ($projName in $planSuites.Keys) {
-            $projPath = Join-Path $root "tests/$projName/$projName.csproj"
+            $projPath = Join-Path $suiteRoot "$projName/$projName.csproj"
             $bArgs = @('build', $projPath, '-c', $Configuration, '--nologo', '-v:q')
             if ($ArtifactsPath) { $bArgs += @('--artifacts-path', $ArtifactsPath) }
             if (!(Test-NeedsRestore $projPath $changed)) { $bArgs += '--no-restore' }

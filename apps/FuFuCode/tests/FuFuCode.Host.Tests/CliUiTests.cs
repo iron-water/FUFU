@@ -23,11 +23,11 @@ internal static class CliUiTests
         }
         else
         {
-            app = Path.Combine(root, "ext", "headless-ui", "bin", binary.Parent!.Name, binary.Name, hostName);
+            app = Path.Combine(root, "extensions", "headless-ui", "bin", binary.Parent!.Name, binary.Name, hostName);
         }
         if (!File.Exists(app))
         {
-            Console.WriteLine("FAIL CLI UI: Build ext/headless-ui before running GUI CLI acceptance: " + app);
+            Console.WriteLine("FAIL CLI UI: Build extensions/headless-ui before running GUI CLI acceptance: " + app);
             Environment.ExitCode = 1;
             return;
         }

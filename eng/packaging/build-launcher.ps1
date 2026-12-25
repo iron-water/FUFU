@@ -1,4 +1,4 @@
-﻿# 编译 GUI 启动器（tools/fufucode-launcher），把版本号与产品名写进资源。
+﻿# 编译 GUI 启动器（apps/FuFuCode/tools/fufucode-launcher），把版本号与产品名写进资源。
 # 同时支持 MinGW（gcc + windres）与 Visual Studio C++ Build Tools（cl.exe + rc.exe），
 # 并通过 <MainRepoRoot>/tmp/native-host-cache 按内容寻址缓存产物。
 param(
@@ -14,7 +14,7 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 . (Join-Path $PSScriptRoot 'native-build-cache.ps1')
 
-$launcherDir = Join-Path $root 'tools\fufucode-launcher'
+$launcherDir = Join-Path $root 'apps\FuFuCode\tools\fufucode-launcher'
 $destFull = [IO.Path]::GetFullPath($Destination)
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destFull) | Out-Null
 
@@ -30,7 +30,7 @@ if (!$toolchain) {
 $inputFiles = @(
     (Join-Path $launcherDir 'fufucode.c'),
     (Join-Path $launcherDir 'fufucode.rc'),
-    (Join-Path $root 'assets\icon\fufucode.ico')
+    (Join-Path $root 'apps\FuFuCode\assets\icon\fufucode.ico')
 )
 $cacheKey = Get-NativeBinaryCacheKey -TargetKind 'launcher' -Role 'launcher' -NumericVersion $numericString `
     -ProductName $ProductName -InternalName $InternalName -ToolchainIdentity $toolchain.Identity -InputFiles $inputFiles

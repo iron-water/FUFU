@@ -12,8 +12,8 @@ jobs:
       - name: Upload sources to Crowdin
         uses: crowdin/github-action@v1
         with:
-          # 配置文件在 app/ 子目录，动作默认找仓库根的 crowdin.yml。
-          config: app/crowdin.yml
+          # 配置文件在 Flutter 工程子目录，动作默认找仓库根的 crowdin.yml。
+          config: apps/FuFuJiii/app/crowdin.yml
           upload_sources: true
           upload_translations: false
           download_translations: false

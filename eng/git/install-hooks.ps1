@@ -1,6 +1,6 @@
 <#
 Installs local Git hooks (pre-commit, pre-merge-commit, post-commit) that invoke
-scripts/git/bump-patch-version.ps1 to auto-increment build/Version.props Patch on every commit.
+eng/git/bump-patch-version.ps1 to auto-increment build/Version.props Patch on every commit.
 Preserves any pre-existing non-managed lines in existing hook files.
 #>
 [CmdletBinding()]
@@ -36,8 +36,8 @@ function Install-ManagedHook {
     $block = @"
 $markerBegin
 _FUFUCODE_TOP="`$(git rev-parse --show-toplevel 2>/dev/null)"
-if [ -n "`$_FUFUCODE_TOP" ] && [ -f "`$_FUFUCODE_TOP/scripts/git/bump-patch-version.ps1" ]; then
-    pwsh -NoProfile -ExecutionPolicy Bypass -File "`$_FUFUCODE_TOP/scripts/git/bump-patch-version.ps1" -Hook $Mode
+if [ -n "`$_FUFUCODE_TOP" ] && [ -f "`$_FUFUCODE_TOP/eng/git/bump-patch-version.ps1" ]; then
+    pwsh -NoProfile -ExecutionPolicy Bypass -File "`$_FUFUCODE_TOP/eng/git/bump-patch-version.ps1" -Hook $Mode
     _fufucode_rc=`$?
     if [ `$_fufucode_rc -ne 0 ]; then
         exit `$_fufucode_rc

@@ -18,6 +18,7 @@ public sealed record ExtensionScanError(string Directory, string Error);
 /// 扫描扩展根目录下的 <c>*/manifest.json</c>。根目录按顺序优先：同 id 先到先得。
 /// 默认根：环境变量 <c>FUFUCODE_EXTENSION_ROOT</c>（分号分隔），否则从程序目录向上找第一个含扩展的
 /// <c>ext</c>（安装布局 <c>&lt;InstallRoot&gt;/ext</c>），再找开发期构建输出 <c>out/ext</c>。
+/// 载荷目录名恒为 <c>ext</c>；仓库源码树里的扩展源码在 <c>extensions/</c>（旧布局 <c>ext/</c>），不直接作为载荷加载。
 /// </summary>
 public sealed class ExtensionCatalog
 {
@@ -79,18 +80,34 @@ public sealed class ExtensionCatalog
             var separators = OperatingSystem.IsWindows() ? new[] { ';' } : new[] { Path.PathSeparator, ';' };
             return configured.Split(separators, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         }
-        // 源码树根（有 FuFuCode.sln）里的 ext/ 是源码不是载荷，只认它的构建输出 out/ext。
+        // 载荷目录名固定为 ext（安装布局 <InstallRoot>/ext、开发期构建输出 <源码树根>/out/ext）。
+        // 源码树根（仓库根标记 Fufu.slnx，兼容旧布局 FuFuCode.sln）里的扩展源码目录叫 extensions/
+        // （旧布局叫 ext/），那是源码不是载荷：安装根查找跳过源码树根，源码树的载荷只认构建输出 out/ext。
         var roots = new List<string>();
         if (FindUpward(baseDirectory, "ext", 5, sourceTree: false) is { } installed) roots.Add(installed);
         if (FindUpward(baseDirectory, Path.Combine("out", "ext"), 8, sourceTree: true) is { } built) roots.Add(built);
         return roots;
     }
 
+    /// <summary>
+    /// 源码树根识别：仓库根标记 <c>Fufu.slnx</c>（旧布局兼容 <c>FuFuCode.sln</c>），或源码扩展目录
+    /// <c>extensions/</c> 下存在带 <c>manifest.json</c> 的扩展目录（旧布局的源码目录 <c>ext/</c>
+    /// 与安装载荷同名，故这里只把新布局的 <c>extensions/</c> 当作源码路径信号）。
+    /// </summary>
+    private static bool IsSourceTreeRoot(string directory) =>
+        File.Exists(Path.Combine(directory, "Fufu.slnx")) ||
+        File.Exists(Path.Combine(directory, "FuFuCode.sln")) ||
+        HasExtensionManifests(Path.Combine(directory, "extensions"));
+
+    private static bool HasExtensionManifests(string directory) =>
+        Directory.Exists(directory) &&
+        Directory.EnumerateDirectories(directory).Any(d => File.Exists(Path.Combine(d, "manifest.json")));
+
     private static string? FindUpward(string start, string relative, int depth, bool sourceTree)
     {
         for (var current = new DirectoryInfo(Path.GetFullPath(start)); current is not null && depth-- >= 0; current = current.Parent)
         {
-            if (!sourceTree && File.Exists(Path.Combine(current.FullName, "FuFuCode.sln"))) continue;
+            if (!sourceTree && IsSourceTreeRoot(current.FullName)) continue;
             var candidate = Path.Combine(current.FullName, relative);
             if (Directory.Exists(candidate) &&
                 Directory.EnumerateDirectories(candidate).Any(d => File.Exists(Path.Combine(d, "manifest.json"))))

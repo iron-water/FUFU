@@ -41,9 +41,9 @@ jobs:
             $range = '${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}'
           }
           if ($range) {
-            pwsh -NoProfile -File scripts/ci/privacy-guard.ps1 -CommitRange $range
+            pwsh -NoProfile -File eng/ci/privacy-guard.ps1 -CommitRange $range
           } else {
-            pwsh -NoProfile -File scripts/ci/privacy-guard.ps1
+            pwsh -NoProfile -File eng/ci/privacy-guard.ps1
           }
 
       - name: Install Gitleaks CLI (verified SHA-256)

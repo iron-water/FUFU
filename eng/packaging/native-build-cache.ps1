@@ -137,8 +137,8 @@ function Get-NativeHostInputFiles {
     $files.Add((Join-Path $HostDir 'host.rc'))
     $files.Add((Join-Path $ScriptsDir 'build-native-host.ps1'))
     if ($IsGui) {
-        $files.Add((Join-Path $RepoRoot 'assets\icon\fufucode.ico'))
-        $files.Add((Join-Path $RepoRoot 'src\FuFuCode.App\app.manifest'))
+        $files.Add((Join-Path $RepoRoot 'apps\FuFuCode\assets\icon\fufucode.ico'))
+        $files.Add((Join-Path $RepoRoot 'apps\FuFuCode\src\FuFuCode.App\app.manifest'))
     }
     return @($files.ToArray())
 }

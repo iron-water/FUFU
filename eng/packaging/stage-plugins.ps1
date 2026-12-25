@@ -1,6 +1,6 @@
 ﻿<#
 统一并行编译并裁剪提取标准插件载荷，以及（可选）发布本机扩展预览插件 preview.enhanced。
-插件列表与宿主剥离规则的唯一事实源为 scripts/packaging/plugins-catalog.psd1。
+插件列表与宿主剥离规则的唯一事实源为 eng/packaging/plugins-catalog.psd1。
 #>
 [CmdletBinding()]
 param(
@@ -30,7 +30,7 @@ foreach ($entry in $catalog.Plugins) {
     foreach ($project in @($entry.Project) + @($entry.ExtraProjects)) {
         if (!$project) { continue }
         $relative = [IO.Path]::GetRelativePath($root, [IO.Path]::GetFullPath($project, $root)).Replace('\', '/')
-        if ($relative -notlike 'ext/*' -or $relative -like 'ext/future/*') {
+        if ($relative -notlike 'extensions/*' -or $relative -like 'extensions/future/*') {
             throw "Plugin $($entry.Id) is outside the active extension tree: $project"
         }
     }
