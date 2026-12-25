@@ -1,0 +1,28 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="FuFuCode.Fufu.Pet.ComputerControlConfirmWindow"
+        Title="启用 FUFU 电脑操控"
+        Width="460" Height="330"
+        CanResize="False" ShowInTaskbar="False" Topmost="True"
+        WindowStartupLocation="CenterOwner"
+        Background="#CC1E1E24" TransparencyLevelHint="AcrylicBlur">
+  <Grid RowDefinitions="Auto,*,Auto" Margin="18" RowSpacing="12">
+    <TextBlock Text="启用 FUFU 电脑操控" FontSize="18" FontWeight="SemiBold" Foreground="#F0F0F0" />
+    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+      <StackPanel Spacing="10">
+        <TextBlock TextWrapping="Wrap" Foreground="#D8D8E0" FontSize="12.5"
+                   Text="开启后，FUFU 可以截取屏幕并把截图发送到你配置的模型端点，以识别按钮位置。" />
+        <TextBlock TextWrapping="Wrap" Foreground="#D8D8E0" FontSize="12.5"
+                   Text="当模型决定点击时，FUFU 会先爬到你指定的按钮旁边，再通过原有电脑操控工具执行真实鼠标点击。点击前仍会遵守现有的工具审批规则。" />
+        <TextBlock TextWrapping="Wrap" Foreground="#FFC890" FontSize="12"
+                   Text="注意：屏幕截图可能包含私人内容；真实输入会作用到当前桌面。请只在明确需要时开启，并可随时从菜单停止。" />
+        <TextBlock TextWrapping="Wrap" Foreground="#9FA4B5" FontSize="11"
+                   Text="第一版仅支持前台 Win32 坐标；后台窗口坐标不会被猜测或静默升级为前台点击。" />
+      </StackPanel>
+    </ScrollViewer>
+    <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+      <Button Name="CancelButton" Content="取消" Padding="14,6" />
+      <Button Name="EnableButton" Content="启用" Padding="14,6" />
+    </StackPanel>
+  </Grid>
+</Window>
