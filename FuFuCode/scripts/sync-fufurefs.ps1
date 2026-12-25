@@ -4,14 +4,16 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $pin = Get-Content -Raw -LiteralPath (Join-Path $root 'vendor/FuFuReFS.lock.json') | ConvertFrom-Json
 if ([string]::IsNullOrWhiteSpace($Checkout)) {
-    $candidates = @((Join-Path $root '../FuFuReFS'), (Join-Path $root 'reference/FuFuReFS')) |
+    # 总仓布局（C:\Projects\Fufu\FuFuCode）：FuFuReFS 仍是独立仓，位于总仓外一层；
+    # 兼容原同级布局（../FuFuReFS）与 reference/ 本地克隆。
+    $candidates = @((Join-Path $root '../FuFuReFS'), (Join-Path $root '../../FuFuReFS'), (Join-Path $root 'reference/FuFuReFS')) |
         Where-Object { Test-Path -LiteralPath $_ }
     foreach ($candidate in $candidates) {
         git -C $candidate cat-file -e "$($pin.commit)^{commit}" 2>$null
         if ($LASTEXITCODE -eq 0) { $Checkout = $candidate; break }
     }
     if ([string]::IsNullOrWhiteSpace($Checkout)) {
-        $Checkout = if ($candidates.Count -gt 0) { $candidates[0] } else { Join-Path $root '../FuFuReFS' }
+        $Checkout = if ($candidates.Count -gt 0) { $candidates[0] } else { Join-Path $root '../../FuFuReFS' }
     }
 }
 $checkout = (Resolve-Path -LiteralPath $Checkout).Path
