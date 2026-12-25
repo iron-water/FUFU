@@ -7,3 +7,8 @@
 /tmp/
 /out/
 build.log
+
+# 文档与本地私有资料一律不入库（公开仓不携带任何文档）
+*.md
+/apps/FuFuBot/docs/
+/apps/FuFuJiii/app/docs/
