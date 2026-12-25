@@ -1,0 +1,3 @@
+# Linux 打包入口由 /bin/sh 执行，必须 LF
+eng/packaging/linux/* text eol=lf
+*.sh text eol=lf

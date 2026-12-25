@@ -1,2 +1,0 @@
-# Linux package entries run under /bin/sh; CRLF would break them.
-scripts/packaging/linux/* text eol=lf

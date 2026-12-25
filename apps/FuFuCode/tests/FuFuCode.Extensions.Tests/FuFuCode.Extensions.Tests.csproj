@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>$(FuFuCodeTargetFramework)</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>FuFuCode.Extensions.Tests</AssemblyName>
+    <RootNamespace>FuFuCode.Extensions.Tests</RootNamespace>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../../../packages/FuFuCode.Core/FuFuCode.Core.csproj" />
+    <ProjectReference Include="../../src/FuFuCode.Daemon/FuFuCode.Daemon.csproj" />
+    <ProjectReference Include="../../../../packages/FuFuCode.App.ExtensionUi/FuFuCode.App.ExtensionUi.csproj" />
+    <ProjectReference Include="../../src/FuFuCode.App/FuFuCode.App.csproj" />
+    <ProjectReference Include="../../../../extensions/browser-use/FuFuCode.Extensions.BrowserUse.csproj" />
+    <ProjectReference Include="../../../../extensions/diagram-plantuml/FuFuCode.Extensions.DiagramPlantUml.csproj" />
+    <ProjectReference Include="../../../../extensions/diagram-drawio/FuFuCode.Extensions.DiagramDrawio.csproj" />
+    <ProjectReference Include="../../../../extensions/antifufu/FuFuCode.Extensions.AntiFuFu.csproj" />
+    <ProjectReference Include="../../../../extensions/sidebar-info/FuFuCode.Extensions.SidebarInfo.csproj" />
+    <ProjectReference Include="../../../../extensions/sidebar-context/FuFuCode.Extensions.SidebarContext.csproj" />
+    <ProjectReference Include="../../../../extensions/sidebar-plan/FuFuCode.Extensions.SidebarPlan.csproj" />
+    <ProjectReference Include="../../../../extensions/sidebar-sessions/Core/FuFuCode.Extensions.SidebarSessions.csproj" />
+    <ProjectReference Include="../../../../extensions/sidebar-sessions/Avalonia/FuFuCode.Extensions.SidebarSessions.Avalonia.csproj" />
+    <ProjectReference Include="../../../../extensions/island-token-meter/FuFuCode.Extensions.IslandTokenMeter.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Avalonia" />
+    <PackageReference Include="Avalonia.Headless" />
+    <PackageReference Include="Avalonia.Themes.Fluent" />
+  </ItemGroup>
+</Project>

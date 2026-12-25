@@ -1,0 +1,14 @@
+<Project>
+  <!--
+    FUFU 总仓根级构建入口：全仓公共属性。
+    FuFuCode 系（apps/FuFuCode、packages、extensions、build）的专属配置在 build/FuFuCode.props 中，
+    由本文件按项目路径条件导入；FuFuJiii / FuFuBot 不继承 FuFuCode 的版本/许可/开发开关。
+  -->
+  <PropertyGroup>
+    <FufuRoot>$(MSBuildThisFileDirectory)</FufuRoot>
+    <FuFuCodeTargetFramework>net11.0</FuFuCodeTargetFramework>
+    <_FuFuCodeReferencePrefix>$(FufuRoot)reference/</_FuFuCodeReferencePrefix>
+    <_FufuIsFuFuCodeProduct Condition="$([System.String]::Copy('$(MSBuildProjectFullPath)').StartsWith('$(FufuRoot)apps\FuFuCode\')) or $([System.String]::Copy('$(MSBuildProjectFullPath)').StartsWith('$(FufuRoot)packages\')) or $([System.String]::Copy('$(MSBuildProjectFullPath)').StartsWith('$(FufuRoot)extensions\')) or $([System.String]::Copy('$(MSBuildProjectFullPath)').StartsWith('$(FufuRoot)build\'))">true</_FufuIsFuFuCodeProduct>
+  </PropertyGroup>
+  <Import Project="$(FufuRoot)build/FuFuCode.props" Condition="'$(_FufuIsFuFuCodeProduct)' == 'true'" />
+</Project>

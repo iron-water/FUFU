@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <FuFuCodeCore Condition="'$(FuFuCodeCore)' == ''">$(MSBuildThisFileDirectory)..\..\..\..\packages\FuFuCode.Core\FuFuCode.Core.csproj</FuFuCodeCore>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(FuFuCodeCore)" />
+    <Compile Include="../../src/Fufu/Assistant/*.cs" Link="Assistant/%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>
