@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
-import type { GitChangeFileDto, GitDiffHunkDto, InspectProResult } from "./protocol";
+import type { GitChangeFileDto, GitDiffHunkDto, InspectProResult, SessionDirectoryDto } from "./protocol";
 import type { WebApi } from "./platform";
 
-export function GitDiffPane({ projectPath, rpc }: { projectPath: string | null; rpc: WebApi }) {
+export function GitDiffPane({ projectPath, additionalDirectories = [], rpc }: { projectPath: string | null; additionalDirectories?: SessionDirectoryDto[]; rpc: WebApi }) {
+  const [selectedRoot, setSelectedRoot] = useState<string | null>(projectPath);
   const [files, setFiles] = useState<GitChangeFileDto[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [hunks, setHunks] = useState<GitDiffHunkDto[]>([]);
@@ -12,16 +13,25 @@ export function GitDiffPane({ projectPath, rpc }: { projectPath: string | null; 
   const filesSeq = useRef(0);
   const diffSeq = useRef(0);
 
+  useEffect(() => {
+    setSelectedRoot(prev => {
+      if (prev && (prev === projectPath || additionalDirectories.some(d => d.path === prev))) return prev;
+      return projectPath;
+    });
+  }, [projectPath, additionalDirectories]);
+
+  const effectiveRoot = selectedRoot || projectPath;
+
   const load = useCallback(async () => {
     const seq = ++filesSeq.current;
-    if (!projectPath) { setFiles([]); setErr(null); return; }
+    if (!effectiveRoot) { setFiles([]); setErr(null); return; }
     setErr(null);
     try {
-      const d = (await rpc.gitChanges(projectPath)) as { files?: GitChangeFileDto[]; error?: string };
+      const d = (await rpc.gitChanges(effectiveRoot)) as { files?: GitChangeFileDto[]; error?: string };
       if (seq !== filesSeq.current) return;
       setFiles(d?.files ?? []); if (d?.error) setErr(d.error);
     } catch (e) { if (seq === filesSeq.current) setErr(e instanceof Error ? e.message : String(e)); }
-  }, [projectPath]);
+  }, [effectiveRoot, rpc]);
 
   // 切项目：作废在途的 diff 响应，并立刻清掉上一个项目的残留内容。
   useEffect(() => {
@@ -32,19 +42,28 @@ export function GitDiffPane({ projectPath, rpc }: { projectPath: string | null; 
 
   return (
     <div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
-      <div className="topbar" style={{ justifyContent: "space-between" }}>
+      <div className="topbar" style={{ justifyContent: "space-between", gap: 6 }}>
         <strong>Git 变更 ({files.length})</strong>
+        {projectPath && additionalDirectories.length > 0 && (
+          <select className="select" style={{ flex: 1, minWidth: 0, fontSize: 11 }} value={effectiveRoot ?? ""}
+            onChange={e => setSelectedRoot(e.currentTarget.value)}>
+            <option value={projectPath}>主目录 · {projectPath.split(/[\\/]/).filter(Boolean).pop() || projectPath}</option>
+            {additionalDirectories.map(d => (
+              <option key={d.path} value={d.path}>+{d.displayName || d.path} ({d.access})</option>
+            ))}
+          </select>
+        )}
         <button className="btn-ghost" onClick={load}>⟳</button>
       </div>
       {err && <div className="banner-warn" style={{ margin: 8 }}>{err}</div>}
       <div className="scroll-y" style={{ display: "flex", flexDirection: "column", gap: 5 }}>
-        {!projectPath ? <span style={{ color: "var(--muted)" }}>打开会话后查看工作区变更</span> : files.map((f) => (
+        {!effectiveRoot ? <span style={{ color: "var(--muted)" }}>打开会话后查看工作区变更</span> : files.map((f) => (
           <button key={f.path} className={`btn-ghost ${selected === f.path ? "active" : ""}`} style={{ justifyContent: "space-between", width: "100%" }}
             onClick={async () => {
               const seq = ++diffSeq.current;
               setSelected(f.path); setHunks([]); setErr(null);
               try {
-                const d = (await rpc.gitDiff(projectPath, f.path)) as { hunks?: GitDiffHunkDto[]; error?: string };
+                const d = (await rpc.gitDiff(effectiveRoot, f.path)) as { hunks?: GitDiffHunkDto[]; error?: string };
                 if (seq !== diffSeq.current) return;
                 setHunks(d?.hunks ?? []); if (d?.error) setErr(d.error);
               } catch (e) { if (seq === diffSeq.current) setErr(e instanceof Error ? e.message : String(e)); }

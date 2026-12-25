@@ -639,7 +639,7 @@ public sealed class AssistantMessageViewModel : TimelineEntryViewModel
             catch (System.Text.Json.JsonException) { }
         }
         if (this is AssistantMessageViewModel assistant && assistant.ProjectRootForReferences is { } root)
-            assistant.ResolveReferencedFiles(root);
+            assistant.ResolveReferencedFiles(root, assistant.AdditionalRootsForReferences);
         OnPropertyChanged(nameof(HasLinks));
         OnPropertyChanged(nameof(HasFiles));
         OnPropertyChanged(nameof(RelatedFilesHeaderText));
@@ -647,11 +647,13 @@ public sealed class AssistantMessageViewModel : TimelineEntryViewModel
     }
 
     public string? ProjectRootForReferences { get; private set; }
+    public IReadOnlyList<string>? AdditionalRootsForReferences { get; private set; }
 
-    public void ResolveReferencedFiles(string? projectRoot)
+    public void ResolveReferencedFiles(string? projectRoot, IReadOnlyList<string>? additionalRoots = null)
     {
         ProjectRootForReferences = projectRoot;
-        foreach (var file in Files) file.Resolve(projectRoot);
+        AdditionalRootsForReferences = additionalRoots;
+        foreach (var file in Files) file.Resolve(projectRoot, additionalRoots);
         OnPropertyChanged(nameof(Files));
     }
 

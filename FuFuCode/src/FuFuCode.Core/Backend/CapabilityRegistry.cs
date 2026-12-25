@@ -150,6 +150,7 @@ public static class EntrySchema
 public static partial class CapabilityRegistry
 {
     public const string SessionApproval = "session.approval";
+    public const string SessionDirectories = "session.directories";
     public const string BrowserEnabled = "browser.enabled";
     public const string BrowserSiteTools = "browser.site-tools";
     public const string BrowserDefaultBrowse = "browser.default-browse";
@@ -389,6 +390,25 @@ public static partial class CapabilityRegistry
                 ChoiceItems: [C("Full", "全自动 (Full)"), C("Automatic", "低风险放行 (Automatic)"), C("Rules", "规则表 (Rules)"), C("Human", "每次确认 (Human)")]),
             AllowedText: "Full, Automatic, Rules, Human",
             DelegatedFields: new(Fields: AgentPolicyField.Approval)));
+
+        list.Add(new(
+            Key: SessionDirectories,
+            Aliases: ["directories", "additional-directories", "add-dir"],
+            Kind: EntryKind.Policy,
+            Category: "session",
+            Title: "会话附加目录",
+            Description: "绑定到当前会话的附加目录清单（默认 rw，可标 ro: 与 alias=）；未锁时模型可通过 kernel(set_permission) 增删或整表替换",
+            Owner: "kernel",
+            Schema: EntrySchema.StringArray(SessionDirectorySet.MaxAdditionalDirectories),
+            Default: J(Array.Empty<string>()),
+            Store: StoreSession,
+            Apply: ApplyMode.Live,
+            ModelExposed: true,
+            PromptVisible: false,
+            Lockable: true,
+            Advisory: PolicyAdvisory.Safe,
+            Ui: new EntryUiBinding(SettingsSections.Advanced, "会话权限锁", Order: 101, Editor: "list", Icon: "Folder", UiOwner: "kernel"),
+            AllowedText: "string[]（每项 [ro:|rw:][alias=]path）或单个 +spec / -pathOrAlias"));
 
         // ── 2. 安全中心（security.enabled 与 fumo.write-isolation 为 PromptVisible）──
         ChoiceItemSpec[] secActions = [C("allow", "允许"), C("ask", "询问"), C("deny", "拒绝")];
@@ -854,6 +874,25 @@ public static partial class CapabilityRegistry
             Advisory: PolicyAdvisory.Safe,
             Ui: new EntryUiBinding(SettingsSections.Advanced, "运行与检查点", Order: 8, Editor: "number", UiOwner: "advanced"),
             AllowedText: $"1..{FumoSettings.MaxRulesMaxChars}"));
+
+        list.Add(new(
+            Key: SettingKeys.FumoAdditionalDirInstructions,
+            Aliases: ["additional-dir-instructions", "extra-dir-instructions"],
+            Kind: EntryKind.Setting,
+            Category: "fumo",
+            Title: "自动加载附加目录约定",
+            Description: "为会话绑定的附加目录自动加载 AGENTS.md / CLAUDE.md / GEMINI.md 与 .fumo/rules/*.md（作为尾注注入，不破坏主前缀缓存）",
+            Owner: "fumo",
+            Schema: EntrySchema.Bool(),
+            Default: J(fumoDefaults.LoadAdditionalDirectoryInstructions),
+            Store: StoreFumo,
+            Apply: ApplyMode.NextTurn,
+            ModelExposed: true,
+            PromptVisible: false,
+            Lockable: true,
+            Advisory: PolicyAdvisory.Safe,
+            Ui: new EntryUiBinding(SettingsSections.Advanced, "运行与检查点", Order: 9, Editor: "toggle", Icon: "Folder", UiOwner: "advanced"),
+            AllowedText: "true / false"));
 
         // ── 6. 团队汇报策略（3 项）──
         list.Add(new(

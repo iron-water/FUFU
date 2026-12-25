@@ -29,7 +29,9 @@ public sealed record AppOptions(
     // 任务栏跳转列表/命令行：在已运行实例中再开一个窗口。
     bool NewWindow = false,
     // 任务栏跳转列表/命令行：直接在终端打开 FUI 并退出当前引导进程。
-    bool OpenFui = false)
+    bool OpenFui = false,
+    // 命令行附加目录绑定（可重复传入 --add-dir [ro:|rw:][alias=]path）。
+    System.Collections.Generic.IReadOnlyList<string>? AddDirs = null)
 {
     public static readonly AppOptions Mock = new(AppSessionMode.Mock, null, null);
 
@@ -53,6 +55,7 @@ public sealed record AppOptions(
         var openFui = false;
         string? reviewLabel = null;
         string? activation = null;
+        var addDirs = new System.Collections.Generic.List<string>();
         for (var i = 0; i < args.Length; i++)
         {
             if (ApprovalLink.LooksLikeApprovalLink(args[i]))
@@ -80,6 +83,13 @@ public sealed record AppOptions(
                     break;
                 case "--project" when i + 1 < args.Length:
                     project = args[++i];
+                    break;
+                case "--add-dir" when i + 1 < args.Length:
+                    addDirs.Add(args[++i]);
+                    break;
+                case string opt when opt.StartsWith("--add-dir=", System.StringComparison.Ordinal):
+                    var dirVal = opt["--add-dir=".Length..];
+                    if (!string.IsNullOrWhiteSpace(dirVal)) addDirs.Add(dirVal);
                     break;
                 case "--resume" when i + 1 < args.Length:
                 case "--session" when i + 1 < args.Length:
@@ -112,6 +122,6 @@ public sealed record AppOptions(
 
         return new AppOptions(mode, project, newSession ? null : session, dataRoot,
             parallelReview, reviewLabel, activation, newSession, StartTopology: startTopology,
-            NewWindow: newWindow, OpenFui: openFui);
+            NewWindow: newWindow, OpenFui: openFui, AddDirs: addDirs.Count > 0 ? addDirs.ToArray() : null);
     }
 }

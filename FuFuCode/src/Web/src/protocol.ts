@@ -56,12 +56,20 @@ export interface TranscriptEntryDto {
   blocks: TranscriptBlockDto[];
 }
 
+export interface SessionDirectoryDto {
+  path: string;
+  access: "rw" | "ro";
+  alias?: string | null;
+  displayName?: string;
+}
+
 export interface SessionSnapshotDto {
   session: {
     id: string;
     projectId: string;
     projectPath: string;
     projectName: string;
+    additionalDirectories?: SessionDirectoryDto[];
     name?: string | null;
     backend: string;
     activity: string;
@@ -97,6 +105,7 @@ export interface WorkspaceProjectDto {
     pendingApprovals: number;
     parentSessionId?: string | null;
     forkEntryId?: string | null;
+    additionalDirectories?: SessionDirectoryDto[];
   }[];
 }
 

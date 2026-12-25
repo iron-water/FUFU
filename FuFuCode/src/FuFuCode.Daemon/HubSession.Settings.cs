@@ -64,6 +64,30 @@ internal sealed partial class HubSession
             native.MaxIterations = maxIterations is > 0 ? maxIterations : null;
     }
 
+    public IReadOnlyList<SessionDirectoryBinding> SetDirectories(IReadOnlyList<SessionDirectoryBinding> directories)
+    {
+        var set = Session.Directories ?? throw new NotSupportedException("当前会话不支持附加目录绑定。");
+        var updated = set.ReplaceAll(directories, requireExists: true);
+        RefreshState();
+        return updated;
+    }
+
+    public SessionDirectoryBinding AddDirectory(string path, SessionDirectoryAccess access = SessionDirectoryAccess.ReadWrite, string? alias = null)
+    {
+        var set = Session.Directories ?? throw new NotSupportedException("当前会话不支持附加目录绑定。");
+        var added = set.AddOrUpdate(path, access, alias, requireExists: true);
+        RefreshState();
+        return added;
+    }
+
+    public bool RemoveDirectory(string pathOrAlias)
+    {
+        var set = Session.Directories ?? throw new NotSupportedException("当前会话不支持附加目录绑定。");
+        var removed = set.Remove(pathOrAlias, out _);
+        if (removed) RefreshState();
+        return removed;
+    }
+
     /// <summary>换模型，可同时换思考级别；任一步失败就恢复原模型与原级别。</summary>
     public Task SetModelAsync(string model, string? thinking, CancellationToken cancellationToken) =>
         MaintainAsync(async () =>

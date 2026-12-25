@@ -54,8 +54,96 @@ public partial class ChatPage : UserControl
     private MainViewModel? _attachedViewModel;
 
     internal Func<Task>? ChangeProjectRequested { get; set; }
+    internal Func<Task>? AddDirectoryRequested { get; set; }
+    internal Func<FuFuCode.Core.SessionDirectoryBinding, Task>? ToggleDirectoryAccessRequested { get; set; }
+    internal Func<string, Task>? RemoveDirectoryRequested { get; set; }
 
     internal void RefreshSessionContext() => SessionContextBar.IsVisible = ChangeProjectRequested is not null;
+
+    private void ShowSessionDirectoriesMenu()
+    {
+        if (ChangeProjectRequested is null) return;
+        var vm = DataContext as MainViewModel;
+        var conv = vm?.Conversation;
+        var menu = new MenuFlyout();
+
+        var primaryLabel = conv is { HasProject: true } ? $"主目录：{conv.ProjectName}" : "主目录";
+        var primaryItem = new MenuItem { Header = primaryLabel };
+        primaryItem.Classes.Add("pickerItem");
+        primaryItem.Click += (_, _) =>
+        {
+            if (conv is { ProjectPath.Length: > 0 })
+                MainWindow.OpenExternal(conv.ProjectPath);
+        };
+        menu.Items.Add(primaryItem);
+
+        var extras = conv?.AdditionalDirectories;
+        if (extras is { Count: > 0 })
+        {
+            menu.Items.Add(new Separator());
+            foreach (var dir in extras)
+            {
+                var captured = dir;
+                var dirItem = new MenuItem
+                {
+                    Header = $"[{captured.DisplayName}] ({captured.AccessCode}) · {captured.Path}"
+                };
+                dirItem.Classes.Add("pickerItem");
+
+                var toggleItem = new MenuItem
+                {
+                    Header = captured.IsReadOnly ? "切换为可读写 (rw)" : "切换为只读 (ro)"
+                };
+                toggleItem.Classes.Add("pickerItem");
+                toggleItem.Click += async (_, _) =>
+                {
+                    if (ToggleDirectoryAccessRequested is { } toggle)
+                        await toggle(captured);
+                };
+
+                var openItem = new MenuItem { Header = "在资源管理器中打开" };
+                openItem.Classes.Add("pickerItem");
+                openItem.Click += (_, _) => MainWindow.OpenExternal(captured.Path);
+
+                var removeItem = new MenuItem { Header = "从当前会话移除" };
+                removeItem.Classes.Add("pickerItem");
+                removeItem.Click += async (_, _) =>
+                {
+                    if (RemoveDirectoryRequested is { } remove)
+                        await remove(captured.Path);
+                };
+
+                dirItem.Items.Add(toggleItem);
+                dirItem.Items.Add(openItem);
+                dirItem.Items.Add(removeItem);
+                menu.Items.Add(dirItem);
+            }
+        }
+
+        menu.Items.Add(new Separator());
+        if (AddDirectoryRequested is not null)
+        {
+            var addItem = new MenuItem { Header = "＋ 添加附加目录…" };
+            addItem.Classes.Add("pickerItem");
+            addItem.Click += async (_, _) =>
+            {
+                if (AddDirectoryRequested is { } add)
+                    await add();
+            };
+            menu.Items.Add(addItem);
+        }
+
+        var switchItem = new MenuItem { Header = "切换主项目文件夹…" };
+        switchItem.Classes.Add("pickerItem");
+        switchItem.Click += async (_, _) =>
+        {
+            if (ChangeProjectRequested is { } change)
+                await change();
+        };
+        menu.Items.Add(switchItem);
+
+        menu.ShowAt(SessionProjectChip);
+    }
 
     public ChatPage()
     {
@@ -86,11 +174,7 @@ public partial class ChatPage : UserControl
 
         Loaded += (_, _) => HookInputPreedit();
         BackToLatestButton.Click += (_, _) => HideBackToLatest();
-        SessionProjectChip.Click += async (_, _) =>
-        {
-            if (ChangeProjectRequested is null) return;
-            await ChangeProjectRequested();
-        };
+        SessionProjectChip.Click += (_, _) => ShowSessionDirectoriesMenu();
 
         // D-R4-1：会话头与输入区高度会随内容变化（草稿增长、队列条、待恢复提示），
         // 窗口层据此重算抽屉避让带；只发事件，不做任何布局决策。

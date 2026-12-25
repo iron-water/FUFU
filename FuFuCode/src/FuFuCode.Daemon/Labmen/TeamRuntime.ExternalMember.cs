@@ -201,6 +201,7 @@ internal sealed partial class TeamRuntime
                 }), "external-turn-started");
             }
 
+            var extraDirs = ResolveExternalAdditionalDirs(snapshot, member);
             var request = new ExternalAgentTurnRequest(
                 Prompt: effectivePrompt,
                 WorkingDirectory: workingDir,
@@ -208,6 +209,7 @@ internal sealed partial class TeamRuntime
                 Model: member.Model,
                 Effort: member.Effort,
                 Mode: mode,
+                AdditionalDirs: extraDirs,
                 McpServers: mcpServers,
                 Sandbox: sandbox,
                 SystemPromptAppend: BuildExternalSystemPrompt(member));
@@ -249,6 +251,19 @@ internal sealed partial class TeamRuntime
 
         await SettleExternalMemberTurnAsync(teamId, memberId, slot, result).ConfigureAwait(false);
         return result;
+    }
+
+    private IReadOnlyList<string>? ResolveExternalAdditionalDirs(TeamSnapshot snapshot, TeamMember member)
+    {
+        if (member.Workspace == "none") return null;
+        var metadata = _services.Manager.Metadata;
+        var dirs = metadata.ListSessionDirectories(member.Id);
+        if (dirs.Count == 0 && !string.IsNullOrWhiteSpace(member.OperatorId))
+            dirs = metadata.ListSessionDirectories(member.OperatorId);
+        if (dirs.Count == 0 && snapshot.Members.Count > 0)
+            dirs = metadata.ListSessionDirectories(snapshot.Members[0].Id);
+        if (dirs.Count == 0) return null;
+        return dirs.Select(d => d.Path).Where(Directory.Exists).Distinct(PlatformFs.PathComparer).ToArray();
     }
 
     private static string BuildExternalSystemPrompt(TeamMember member) =>

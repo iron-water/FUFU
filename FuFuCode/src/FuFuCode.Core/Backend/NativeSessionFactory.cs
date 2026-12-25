@@ -49,6 +49,7 @@ public static class NativeSessionFactory
 
         host ??= new("chat", Path.GetFullPath(workspaceRoot ?? Environment.CurrentDirectory));
         workspaceRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(host.Workspace));
+        var sessionDirectories = host.SessionDirectories ?? new SessionDirectorySet(workspaceRoot);
         var workspaces = new WorkspaceService(settings.DataRoot, host.ApplicationServices);
         var executionRoute = workspaces.PinExecution(workspaceRoot, host.WorkspaceIdentity);
         var identity = executionRoute.Identity ?? new(workspaceRoot, null, null, null, workspaceRoot);
@@ -67,6 +68,7 @@ public static class NativeSessionFactory
         host = host with
         {
             WorkspaceIdentity = identity,
+            SessionDirectories = sessionDirectories,
             ManagedWorkspace = host.ManagedWorkspace || executionRoute.RequiresProvider,
             Agent = agent with { Permissions = permissions with { Approval = effectiveApproval, Dispatch = effectiveDispatch } },
             Allowed = effects,
@@ -106,7 +108,7 @@ public static class NativeSessionFactory
             ? WorkspaceTimeline.ForBackend(checkpointHistory, checkpoints.Shadow, log, host.CheckpointPerRound, host.RoundCheckpoint, checkpoints.Backend)
             : WorkspaceTimeline.Unavailable(log, checkpoints.UnavailableReason!, host.CheckpointPerRound, host.RoundCheckpoint, checkpoints.Backend);
         var parameters = KernelParameters.Load(projectRoot);
-        var directoryGrants = host.ManagedWorkspace ? null : new Security.CommandDirectoryGrants();
+        var directoryGrants = host.ManagedWorkspace ? null : new Security.CommandDirectoryGrants { SessionDirectories = sessionDirectories };
         var prefixGrants = new Security.CommandPrefixGrants();
         AgentIdentity CurrentIdentity() => AgentIdentity.Require(host.ResolveAgent is null ? host.Agent : host.ResolveAgent(), agent.MemberId);
         AgentGrants CurrentGrants() => CurrentIdentity().Permissions.Grants;
@@ -120,6 +122,7 @@ public static class NativeSessionFactory
             AgentGrantsProvider = CurrentGrants,
             ManagedWorkspaceRoot = host.ManagedWorkspace ? workspaceRoot : null,
             CommandDirectories = directoryGrants,
+            SessionDirectories = sessionDirectories,
             CommandPrefixes = prefixGrants
         };
         log.RulesStamp = () => $"1:{host.EffectiveAllowed}:{host.Permissions.Level}:{evaluator.Store.Revision}";
@@ -182,7 +185,8 @@ public static class NativeSessionFactory
             dynamicSources: dynamicSources,
             sessionElevations: sessionElevations,
             extensionTarget: ExtensionTarget,
-            extensionDispatcher: permissionDispatcher);
+            extensionDispatcher: permissionDispatcher,
+            sessionDirectories: sessionDirectories);
         Action IssueWorkspaceMutation(WorkspaceBuild build, WorkspacePermissionBinding owner, JsonElement binding,
             IReadOnlyDictionary<string, JsonElement> candidate)
         {
@@ -224,6 +228,7 @@ public static class NativeSessionFactory
                     "execution.mode" => activeChat?.ExecutionMode,
                     "workspace.root" => workspaceRoot,
                     "project.root" => projectRoot,
+                    "session.directories" => string.Join(";", sessionDirectories.Snapshot().Select(static b => b.FormatSpec())),
                     "project.trusted" => projectTrusted?.Invoke().ToString().ToLowerInvariant() ?? "false",
                     _ => null,
                 },
@@ -314,7 +319,7 @@ public static class NativeSessionFactory
                     throw new SessionExecutionException("lockDenied", "Execution policy changed; no automatic retry is safe.");
             };
         }
-        var builtin = new ProductionToolDispatcher(workspaceRoot) { SecurityEvaluator = evaluator, CommandServices = host.ApplicationServices,
+        var builtin = new ProductionToolDispatcher(workspaceRoot) { SecurityEvaluator = evaluator, SessionDirectories = sessionDirectories, CommandServices = host.ApplicationServices,
             ProcessEnvironment = host.ProcessEnvironment,
             LogicalLeaseFactory = logicalLeaseFactory,
             CommandExecutionRoute = executionRoute,
@@ -327,7 +332,11 @@ public static class NativeSessionFactory
             {
                 if (RequiredIsolation(call) is not { } policy) return null;
                 if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Linux 3.0 暂不支持写入隔离（fumo.write-isolation 仅支持 Windows）。");
-                return new WindowsWriteSandbox(workspaceRoot, settings.DataRoot, policy.WritableRoots);
+                var extraWritable = sessionDirectories.WritableAdditionalRoots();
+                IReadOnlyList<string> mergedRoots = extraWritable.Count == 0
+                    ? policy.WritableRoots
+                    : [.. policy.WritableRoots, .. extraWritable];
+                return new WindowsWriteSandbox(workspaceRoot, settings.DataRoot, mergedRoots);
             } };
         builtin.HostExecutionAudit = (call, state, pid) =>
         {
@@ -475,7 +484,13 @@ public static class NativeSessionFactory
             projectInstructionsMaxChars: parameters.ProjectDocMaxChars
                 ?? current.Fumo?.ProjectDocMaxChars ?? FumoSettings.DefaultProjectDocMaxChars,
             rulesMaxChars: parameters.RulesMaxChars
-                ?? current.Fumo?.RulesMaxChars ?? FumoSettings.DefaultRulesMaxChars)
+                ?? current.Fumo?.RulesMaxChars ?? FumoSettings.DefaultRulesMaxChars,
+            sessionDirectories: sessionDirectories,
+            loadAdditionalDirInstructions: () =>
+            {
+                settings.ReloadIfChanged();
+                return settings.Current.Fumo?.LoadAdditionalDirectoryInstructions ?? true;
+            })
         {
             Governance = governance,
             WorkspaceExecutionPolicy = IssueWorkspaceMutation,

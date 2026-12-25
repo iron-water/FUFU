@@ -12,7 +12,7 @@ internal sealed partial class TuiController
     private readonly string? _dataRoot;
     private ProjectFiles? _files;
     private ProjectFiles Files() => LazyInitializer.EnsureInitialized(ref _files,
-        () => new ProjectFiles(_active.Project, _dataRoot ?? AppDataLayout.DefaultRoot()));
+        () => new ProjectFiles(_active.Project, _dataRoot ?? AppDataLayout.DefaultRoot(), CurrentAdditionalDirectories));
     private List<FileAttachment> _attachments = [];
     private Dictionary<string, FileAttachment> _detachedAtomFiles = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (ComposerDraftState Draft, FileAttachment[] Files)> _drafts = new();
@@ -775,6 +775,7 @@ internal sealed partial class TuiController
             case "commands": Commands(); break;
             case "help": OpenHelpModal(); break;
             case "tab": RunTabCommand(argument); break;
+            case "dir": RunDirCommand(argument); break;
             case "panel": RunPanelCommand(argument); break;
             case "settings": RunSettingsCommand(argument); break;
             case "math-syntax": RunMathSyntaxCommand(argument); break;

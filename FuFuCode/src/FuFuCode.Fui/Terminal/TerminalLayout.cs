@@ -1270,7 +1270,8 @@ internal sealed class TerminalLayout
             return new(TerminalText.Clip(brand, columns), Ink.Header);
         }
 
-        var project = TerminalText.ProjectLabel(view.Project);
+        var project = TerminalText.ProjectLabel(view.Project) +
+            (view.AdditionalDirectories is { Count: > 0 } extraDirs ? $" (+{extraDirs.Count})" : "");
         var title = string.IsNullOrWhiteSpace(view.SessionTitle) ? "" : TerminalText.SingleLine(view.SessionTitle);
         var session = SessionLabel(view.Session);
         var (elevationBadge, elevationInk) = ResolveHeaderElevationBadge(view, columns);

@@ -29,10 +29,14 @@ public partial class MainWindow
     private void AttachWorkspaceContext(MainViewModel vm)
     {
         _chatPage.ChangeProjectRequested = _host is null ? null : OpenProjectAsync;
+        _chatPage.AddDirectoryRequested = _host is null ? null : AddDirectoryAsync;
+        _chatPage.ToggleDirectoryAccessRequested = _host is null ? null : ToggleDirectoryAccessAsync;
+        _chatPage.RemoveDirectoryRequested = _host is null ? null : RemoveDirectoryAsync;
         _chatPage.RefreshSessionContext();
         var path = _host?.ProjectPath ?? _options.ProjectPath ?? Environment.CurrentDirectory;
+        var extraRoots = _host?.AdditionalDirectories.Select(d => d.Path).ToArray();
         vm.ProjectRootPath = Path.GetFullPath(path);
-        vm.Timeline.ResolveReferencedFiles(vm.ProjectRootPath);
+        vm.Timeline.ResolveReferencedFiles(vm.ProjectRootPath, extraRoots);
         if (_workspaceSession is not null)
         {
             _workspaceSession.Event -= OnWorkspaceSessionEvent;

@@ -23,6 +23,7 @@ internal static class SidebarProjection
         var users = messages.Count(m => m.Role == MessageRole.User);
         return window with
         {
+            AdditionalDirectories = state.AdditionalDirectories ?? window.AdditionalDirectories,
             Model = state.Model ?? window.Model,
             ThinkingLevel = state.ThinkingLevel ?? inspection?.ThinkingLevel,
             ExecutionMode = state.ExecutionMode ?? window.ExecutionMode,

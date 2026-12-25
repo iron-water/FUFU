@@ -43,12 +43,9 @@ public sealed class SafeFileReader
 
         try
         {
-            var root = Path.GetFullPath(request.ProjectRoot);
-            if (!IsWithinRoot(requested, root)) return SafeFileReadResult.Failure(requested, "文件路径超出当前项目范围。");
-            var resolvedRoot = ResolvePhysicalPath(root, 0);
-            var resolvedPath = ResolvePhysicalPath(requested, 0);
-            if (!IsWithinRoot(resolvedPath, resolvedRoot))
-                return SafeFileReadResult.Failure(requested, "文件路径超出当前项目范围。");
+            var resolvedPath = ResolveWithinAllowedRoots(request.ProjectRoot, request.AdditionalRoots, requested, out var boundaryError);
+            if (resolvedPath is null)
+                return SafeFileReadResult.Failure(requested, boundaryError ?? "文件路径超出当前项目范围。");
             if (!File.Exists(resolvedPath))
                 return SafeFileReadResult.Failure(requested, "文件不存在或已被移除。");
 
@@ -90,28 +87,56 @@ public sealed class SafeFileReader
         }
     }
 
-    public string? ResolvePathWithinRoot(string projectRoot, string path, out string? error)
+    public string? ResolvePathWithinRoot(string projectRoot, string path, out string? error) =>
+        ResolvePathWithinRoots(projectRoot, null, path, out error);
+
+    public string? ResolvePathWithinRoots(string projectRoot, System.Collections.Generic.IReadOnlyList<string>? additionalRoots,
+        string path, out string? error)
     {
         error = null;
         try
         {
             var root = Path.GetFullPath(projectRoot);
             var requested = Path.GetFullPath(path, root);
-            if (!IsWithinRoot(requested, root)) throw new IOException("路径超出当前项目范围。");
-            var resolvedRoot = ResolvePhysicalPath(root, 0);
-            var resolved = ResolvePhysicalPath(requested, 0);
-            if (!IsWithinRoot(resolved, resolvedRoot))
-            {
-                error = "路径超出当前项目范围。";
-                return null;
-            }
-            return resolved;
+            return ResolveWithinAllowedRoots(root, additionalRoots, requested, out error);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
             error = $"路径无法解析：{exception.Message}";
             return null;
         }
+    }
+
+    private static string? ResolveWithinAllowedRoots(string projectRoot,
+        System.Collections.Generic.IReadOnlyList<string>? additionalRoots, string requested, out string? error)
+    {
+        error = null;
+        var primary = Path.GetFullPath(projectRoot);
+        var resolvedPath = ResolvePhysicalPath(requested, 0);
+
+        bool MatchesRoot(string candidateRoot)
+        {
+            var norm = Path.GetFullPath(candidateRoot);
+            if (!IsWithinRoot(requested, norm)) return false;
+            var resolvedRoot = ResolvePhysicalPath(norm, 0);
+            return IsWithinRoot(resolvedPath, resolvedRoot);
+        }
+
+        if (MatchesRoot(primary)) return resolvedPath;
+        if (additionalRoots is { Count: > 0 })
+        {
+            foreach (var extra in additionalRoots)
+            {
+                if (string.IsNullOrWhiteSpace(extra)) continue;
+                try
+                {
+                    if (MatchesRoot(extra)) return resolvedPath;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { }
+            }
+        }
+        error = "文件路径超出当前项目及已绑定目录范围。";
+        return null;
     }
 
     private static string ResolvePhysicalPath(string path, int depth)

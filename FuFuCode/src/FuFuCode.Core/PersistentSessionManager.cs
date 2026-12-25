@@ -150,6 +150,14 @@ public sealed partial class PersistentSessionManager
             }
             var child = _metadata.CreateForkSession(destination, session.Session.Id, entryId);
             registered = true;
+            var inheritedDirs = _metadata.ListSessionDirectories(session.Session.Id)
+                .Where(d => !string.Equals(
+                    AppDataLayout.NormalizeProjectPath(d.Path),
+                    AppDataLayout.NormalizeProjectPath(destination.Path),
+                    PlatformFs.PathComparison))
+                .ToArray();
+            if (inheritedDirs.Length > 0)
+                _metadata.SetSessionDirectories(child.Id, inheritedDirs);
             var file = NativeSessionFactory.SessionFilePath(_layout, destination.Id, child.Id);
             var log = new KernelEventLog(); log.Bind(file);
             foreach (var e in events.TakeWhile(e => e.Sequence <= at.Sequence)) log.Append(e);
@@ -263,15 +271,25 @@ public sealed partial class PersistentSessionManager
             // 图片能力探测是可选能力，不是打开会话的前置条件：本地网关未就绪时会白等 2 秒。
             // 先按“支持图片”创建会话，探测在后台完成后再更新能力位。
             var binding = BindKernel(project, session);
+            var savedDirectories = _metadata.ListSessionDirectories(session.Id);
+            var sessionDirectories = binding.Host.SessionDirectories
+                ?? new SessionDirectorySet(binding.Host.Workspace, savedDirectories);
+            Action<IReadOnlyList<SessionDirectoryBinding>> persistDirectories = dirs =>
+                _metadata.SetSessionDirectories(session.Id, dirs);
+            sessionDirectories.Changed += persistDirectories;
+            var effectiveHost = ReferenceEquals(binding.Host.SessionDirectories, sessionDirectories)
+                ? binding.Host
+                : binding.Host with { SessionDirectories = sessionDirectories };
             var projectTrustKey = ProjectTrustState.PreferenceKey(SourceProject(project.Path).Id);
             var chat = (NativeCSharpChatSession)NativeSessionFactory.CreateBound(
-                _settings, session.Id, binding.Host.Workspace, persistFilePath: file, apiKey: apiKey,
-                extensionPrompt: binding.Prompt, extensionTools: binding.Tools, host: binding.Host,
+                _settings, session.Id, effectiveHost.Workspace, persistFilePath: file, apiKey: apiKey,
+                extensionPrompt: binding.Prompt, extensionTools: binding.Tools, host: effectiveHost,
                 projectTrusted: () => _metadata.GetPreference(projectTrustKey) == "trust",
                 logicalLeaseFactory: binding.LogicalLeaseFactory,
                 extensions: binding.Extensions,
                 sidebarPanels: binding.SidebarPanels,
                 surfaces: binding.Surfaces);
+            chat.RegisterDisposeAction(() => sessionDirectories.Changed -= persistDirectories);
             if (AllowSharedNativeSessions)
                 chat.ConfigureSharedTurnLock(sessionDirectory, ClientName);
             if (endpoint is not null && !string.IsNullOrWhiteSpace(resolvedModel))
@@ -392,6 +410,7 @@ public sealed class PersistentSession : IAsyncDisposable
     public ISessionCoordinator Coordinator { get; }
     public SessionHistory History { get; }
     public FuFuCode.App.Abstractions.IChatSession Chat => _chat;
+    public SessionDirectorySet? Directories => (_chat as NativeCSharpChatSession)?.SessionDirectories;
     public List<IAsyncDisposable> Disposables { get; } = new();
 
     internal DiagnosticLog Diagnostics => _diagnosticLog;

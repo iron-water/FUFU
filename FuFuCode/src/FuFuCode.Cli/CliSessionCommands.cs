@@ -10,26 +10,31 @@ public static class CliSessionCommands
     public static void RequireProject(DesktopMetadataStore metadata, string projectPath, string id)
     {
         var session = metadata.GetSession(id);
-        if (!metadata.BelongsToProject(session.ProjectId, projectPath))
+        if (!metadata.SessionContainsDirectory(session.Id, projectPath))
             throw new InvalidOperationException("Session belongs to another project.");
     }
 
     public static Task ShowAsync(RemoteAppSession session, bool json, TextWriter output) =>
-        ShowCoreAsync(session.Session, session.Project, session.Chat.CurrentModel, session.History, json, output);
+        ShowCoreAsync(session.Session, session.Project, session.Chat.CurrentModel, session.History,
+            session.Remote.AdditionalDirectories, json, output);
 
     private static async Task ShowCoreAsync(SessionRecord record, ProjectRecord project, string? currentModel,
-        SessionHistory history, bool json, TextWriter output)
+        SessionHistory history, IReadOnlyList<SessionDirectoryBinding> additionalDirectories, bool json, TextWriter output)
     {
         var summary = Summarize(history);
         if (json) await output.WriteLineAsync(JsonSerializer.Serialize(new
         { id = record.Id, name = record.Name, projectId = record.ProjectId,
-            project = project.Path, backend = BackendCapabilities.StorageId(record.Backend),
+            project = project.Path,
+            additionalDirectories = additionalDirectories.Select(d => new { path = d.Path, access = d.AccessCode, alias = d.Alias }).ToArray(),
+            backend = BackendCapabilities.StorageId(record.Backend),
             model = currentModel,
             lastOpenedUtc = record.LastOpened, active = record.WasActive,
             leafId = history.LeafId, totalEntries = history.Entries.Count, summary }));
         else
         {
             await output.WriteLineAsync($"{record.Id}  {BackendCapabilities.StorageId(record.Backend)}  {record.Name ?? "(unnamed)"}\n{project.Path}");
+            foreach (var dir in additionalDirectories)
+                await output.WriteLineAsync($"  + [{dir.DisplayName}] {dir.Path} ({dir.AccessCode})");
             if (currentModel is { Length: > 0 } model) await output.WriteLineAsync("model: " + model);
             foreach (var entry in summary) await output.WriteLineAsync($"{entry.id} [{entry.role ?? "summary"}]: {entry.text}");
         }
@@ -46,13 +51,15 @@ public static class CliSessionCommands
         RequireProject(metadata, projectPath, id);
         var record = metadata.GetSession(id);
         var project = metadata.GetProject(record.ProjectId);
-        var report = ReadOnlySessionReport.Load(layout, projectPath, id);
+        var additionalDirectories = metadata.ListSessionDirectories(id);
+        var report = ReadOnlySessionReport.Load(layout, project.Path, id);
         var summary = Summarize(report.History);
         if (json)
         {
             await output.WriteLineAsync(JsonSerializer.Serialize(new
             {
                 id = record.Id, name = record.Name, projectId = record.ProjectId, project = project.Path,
+                additionalDirectories = additionalDirectories.Select(d => new { path = d.Path, access = d.AccessCode, alias = d.Alias }).ToArray(),
                 backend = BackendCapabilities.StorageId(record.Backend), model = report.ModelId,
                 thinkingLevel = report.ThinkingLevel, executionMode = report.ExecutionMode,
                 lastOpenedUtc = record.LastOpened, active = record.WasActive,
@@ -63,6 +70,8 @@ public static class CliSessionCommands
         }
 
         await output.WriteLineAsync($"{record.Id}  {BackendCapabilities.StorageId(record.Backend)}  {record.Name ?? "(unnamed)"}\n{project.Path}");
+        foreach (var dir in additionalDirectories)
+            await output.WriteLineAsync($"  + [{dir.DisplayName}] {dir.Path} ({dir.AccessCode})");
         if (report.ModelId is { Length: > 0 } model) await output.WriteLineAsync("model: " + model);
         if (report.ThinkingLevel is { Length: > 0 } thinking) await output.WriteLineAsync("thinking: " + thinking);
         if (report.PartialTail) await output.WriteLineAsync("warning: history tail is incomplete");

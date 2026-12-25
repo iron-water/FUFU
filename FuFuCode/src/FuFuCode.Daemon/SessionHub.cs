@@ -161,9 +161,13 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
         try
         {
             using (session.Pin())
+            {
+                if (args.AdditionalDirectories is { Count: > 0 } extraDirs)
+                    session.SetDirectories(extraDirs);
                 await session.ConfigureAsync(args.Model, args.ThinkingLevel, args.ExecutionMode, cancellationToken,
                         args.MaxIterations, args.Execution?.Workspace?.RestoreCheckpointId)
                     .ConfigureAwait(false);
+            }
         }
         catch
         {
@@ -209,11 +213,45 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
         var metadata = services.Manager.Metadata;
         var filter = string.IsNullOrWhiteSpace(projectPath) ? null : AppDataLayout.NormalizeProjectPath(projectPath);
         var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-        return metadata.ListProjects()
-            .Where(project => filter is null || comparer.Equals(project.Path, filter))
-            .SelectMany(project => metadata.ListSessions(project.Id).Select(session => new HostSessionInfo(session.Id,
-                project.Id, project.Path, SessionTitles.Display(session), BackendCapabilities.StorageId(session.Backend),
-                session.ParentSessionId)))
+        var projectMap = metadata.ListProjects().ToDictionary(p => p.Id, p => p, StringComparer.Ordinal);
+        var rows = new List<(ProjectRecord Project, SessionRecord Session)>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var project in projectMap.Values)
+        {
+            if (filter is not null && !comparer.Equals(project.Path, filter)) continue;
+            foreach (var session in metadata.ListSessions(project.Id))
+            {
+                if (seen.Add(session.Id))
+                    rows.Add((project, session));
+            }
+        }
+
+        if (filter is not null)
+        {
+            foreach (var session in metadata.ListSessionsByAdditionalDirectory(filter))
+            {
+                if (!seen.Add(session.Id)) continue;
+                var proj = projectMap.GetValueOrDefault(session.ProjectId);
+                if (proj is null)
+                {
+                    try { proj = metadata.GetProject(session.ProjectId); }
+                    catch (KeyNotFoundException) { continue; }
+                }
+                rows.Add((proj, session));
+            }
+            rows.Sort((a, b) => b.Session.LastOpened.CompareTo(a.Session.LastOpened));
+        }
+
+        var dirMap = metadata.ListSessionDirectoriesMap(rows.Select(r => r.Session.Id));
+        return rows.Select(r => new HostSessionInfo(
+            r.Session.Id,
+            r.Project.Id,
+            r.Project.Path,
+            SessionTitles.Display(r.Session),
+            BackendCapabilities.StorageId(r.Session.Backend),
+            r.Session.ParentSessionId,
+            dirMap.GetValueOrDefault(r.Session.Id)))
             .ToArray();
     }
 

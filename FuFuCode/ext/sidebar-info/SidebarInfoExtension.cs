@@ -51,7 +51,12 @@ public sealed class SidebarInfoExtension : IExtension
         Line("会话", SidebarPanelTone.Header);
         Line($"标题：{title}", SidebarPanelTone.Plain, "rename");
         Line($"ID：{shortId}", SidebarPanelTone.Quiet, "resume");
-        Line($"目录：{dirName}", SidebarPanelTone.Info);
+        var dirLabel = snap.AdditionalDirectories.Count > 0
+            ? $"{dirName} (+{snap.AdditionalDirectories.Count})"
+            : dirName;
+        Line($"目录：{dirLabel}", SidebarPanelTone.Info, "dir");
+        foreach (var extra in snap.AdditionalDirectories)
+            Line($"  +{extra.DisplayName} ({extra.AccessCode}) · {extra.Path}", SidebarPanelTone.Quiet, "dir");
         Line($"模型：{model}{effort}", SidebarPanelTone.Accent, "model");
         Line($"权限：{snap.ExecutionMode}", SidebarPanelTone.Warning, "mode");
         Line($"运行：{(snap.IsBusy ? "运行中" : (string.IsNullOrWhiteSpace(snap.StatusText) ? "就绪" : snap.StatusText))}",

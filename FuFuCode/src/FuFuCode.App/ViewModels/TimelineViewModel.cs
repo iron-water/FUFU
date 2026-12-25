@@ -121,11 +121,14 @@ public sealed partial class TimelineViewModel : ViewModelBase, IDisposable
 
     public string LoadEarlierLabel => _visibleStart > 0 ? $"加载更早（还有 {_visibleStart} 条）" : string.Empty;
 
-    public void ResolveReferencedFiles(string? projectRoot)
+    private IReadOnlyList<string>? _additionalRoots;
+
+    public void ResolveReferencedFiles(string? projectRoot, IReadOnlyList<string>? additionalRoots = null)
     {
         _projectRoot = projectRoot;
+        _additionalRoots = additionalRoots;
         foreach (var entry in Entries.OfType<AssistantMessageViewModel>())
-            entry.ResolveReferencedFiles(projectRoot);
+            entry.ResolveReferencedFiles(projectRoot, additionalRoots);
     }
 
     /// <summary>时间线为空（用于对话页空态插画）。</summary>
@@ -534,7 +537,7 @@ public sealed partial class TimelineViewModel : ViewModelBase, IDisposable
             }
 
             vm.Timestamp = entry.Timestamp;
-            if (!_restoringHistory && vm is AssistantMessageViewModel assistant) assistant.ResolveReferencedFiles(_projectRoot);
+            if (!_restoringHistory && vm is AssistantMessageViewModel assistant) assistant.ResolveReferencedFiles(_projectRoot, _additionalRoots);
             _byId[entry.Id] = vm;
             if (entry.Kind != TimelineEntryKind.AssistantMessage) Entries.Add(vm);
         }
@@ -731,7 +734,7 @@ public sealed partial class TimelineViewModel : ViewModelBase, IDisposable
         if (_currentTurn is null || _currentTurn.IsComplete)
         {
             _currentTurn = new AssistantMessageViewModel(_clipboard) { Id = entry.Id };
-            _currentTurn.ResolveReferencedFiles(_projectRoot);
+            _currentTurn.ResolveReferencedFiles(_projectRoot, _additionalRoots);
             _currentTurnStartedAt = entry.Timestamp;
             _currentTurn.Timestamp = entry.Timestamp;
             Entries.Add(_currentTurn);

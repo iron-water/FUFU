@@ -138,6 +138,7 @@ internal interface IMainWindowShell
     Task OpenSettingsCategoryAsync(string categoryId);
     Task OpenExtensionMarketAsync();
     Task OpenProjectAsync();
+    Task AddDirectoryAsync();
     AppOptions Options { get; set; }
     GlobalOverlays Overlays { get; }
     MainWindow Owner { get; }

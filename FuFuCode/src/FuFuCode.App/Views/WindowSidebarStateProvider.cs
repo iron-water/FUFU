@@ -130,6 +130,7 @@ internal sealed class WindowSidebarStateProvider(IMainWindowShell shell) : ISide
             SessionId = session?.Session.Id ?? string.Empty,
             SessionTitle = vm?.Conversation.Title ?? session?.Session.Name,
             ProjectPath = host?.ProjectPath ?? shell.Options.ProjectPath ?? Environment.CurrentDirectory,
+            AdditionalDirectories = state?.AdditionalDirectories ?? host?.AdditionalDirectories ?? [],
             Model = host?.Chat.CurrentModel ?? vm?.Settings.SelectedModel?.Value,
             ExecutionMode = vm?.Input.ExecutionMode ?? "未知",
             IsBusy = vm?.Input.IsTurnActive == true,
@@ -225,6 +226,9 @@ internal sealed class WindowSidebarStateProvider(IMainWindowShell shell) : ISide
             case "plan": case "jobs": case "context": case "stats": case "queue": case "usage":
                 var (title, detail) = Describe(id, ReadSnapshot());
                 await shell.ShowTextAsync(title, detail);
+                return string.Empty;
+            case "dir":
+                await shell.AddDirectoryAsync();
                 return string.Empty;
             case "mode": case "model": case "attach": case "detach": case "rename": case "transcript":
                 await shell.NavigateWorkspaceAsync(AppPage.Chat);

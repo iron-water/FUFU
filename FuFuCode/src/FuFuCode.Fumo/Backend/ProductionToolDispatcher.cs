@@ -29,6 +29,8 @@ public sealed partial class ProductionToolDispatcher : CodingToolSet, IPureToolD
     /// <summary>记录实际进程的启动与退出，不参与放行决策。</summary>
     public Action<PureToolCall, string, int?>? HostExecutionAudit { get; set; }
     public Security.SecurityPolicyEvaluator? SecurityEvaluator { get; set; }
+    /// <summary>当前会话绑定的多目录集合；用于只读保护与逻辑工作区分流。</summary>
+    public SessionDirectorySet? SessionDirectories { get; init; }
     /// <summary>覆盖进程级 FUMO 高级设置（测试或独立宿主使用）；null 时读 <see cref="FumoRuntimeSettings"/>。</summary>
     public Func<FumoSettings?>? FumoSettingsProvider { get; set; }
     /// <summary>命令进程使用的环境；null 继承当前进程。见 <see cref="KernelHost.ProcessEnvironment"/>。</summary>
@@ -38,6 +40,9 @@ public sealed partial class ProductionToolDispatcher : CodingToolSet, IPureToolD
 
     internal override bool DeniesWrite(string target, string writeTarget, bool committing = false)
     {
+        if (SessionDirectories is { } boundDirs &&
+            (boundDirs.IsExplicitlyReadOnly(target) || boundDirs.IsExplicitlyReadOnly(writeTarget)))
+            return true;
         var literal = SecurityEvaluator?.FileAction(target, "write");
         var resolved = !string.Equals(writeTarget, target, PathComparison)
             ? SecurityEvaluator?.FileAction(writeTarget, "write")
@@ -247,6 +252,9 @@ public sealed partial class ProductionToolDispatcher : CodingToolSet, IPureToolD
             if (lease.IsLogical && call != null && call.Name != "run_command" &&
                 await TryLogicalAsync(lease, call, ct).ConfigureAwait(false) is { } result) return result;
 #endif
+            // 仅访问主工作区之外路径（例如会话附加目录）的只读/检索工具不应误触发主工作区逻辑分叉永久物化。
+            if (call != null && IsReadOnlyCallOutsideWorkspace(call))
+                return null;
             // No alternative tree or empty placeholder. Unsupported input (media, encoding, etc.) and
             // external commands cross the same irreversible materialization barrier before dispatch.
             string ready = await lease.GetExecutionRootAsync(ct).ConfigureAwait(false);
@@ -258,9 +266,70 @@ public sealed partial class ProductionToolDispatcher : CodingToolSet, IPureToolD
         finally { _logicalGate.Release(); }
     }
 
+    private bool IsReadOnlyCallOutsideWorkspace(PureToolCall call)
+    {
+        if (call.Name is not ("read_file" or "list_dir" or "glob_files" or "grep_search"))
+            return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(call.ArgumentsJson);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return false;
+            var paths = new List<string>();
+            void AddPath(string? raw, bool splitSelector)
+            {
+                if (string.IsNullOrWhiteSpace(raw)) return;
+                var candidate = splitSelector ? SplitReadSelector(raw.Trim()).Path : raw.Trim();
+                if (!string.IsNullOrWhiteSpace(candidate)) paths.Add(candidate);
+            }
+            if (call.Name is "read_file" or "list_dir")
+            {
+                if (root.TryGetProperty("files", out var files) && files.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var item in files.EnumerateArray())
+                    {
+                        if (item.ValueKind == JsonValueKind.String)
+                            AddPath(item.GetString(), call.Name == "read_file");
+                        else if (item.ValueKind == JsonValueKind.Object)
+                        {
+                            foreach (var key in (ReadOnlySpan<string>)["path", "file_path", "filePath"])
+                            {
+                                if (item.TryGetProperty(key, out var p) && p.ValueKind == JsonValueKind.String)
+                                {
+                                    AddPath(p.GetString(), call.Name == "read_file");
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            foreach (var key in (ReadOnlySpan<string>)["path", "file_path", "filePath"])
+            {
+                if (root.TryGetProperty(key, out var p) && p.ValueKind == JsonValueKind.String)
+                {
+                    AddPath(p.GetString(), call.Name == "read_file");
+                    break;
+                }
+            }
+            if (paths.Count == 0) return false;
+            foreach (var raw in paths)
+            {
+                var resolved = ResolveReadablePath(raw, _workspaceRoot, out _);
+                if (resolved is null || IsWithinWorkspace(resolved))
+                    return false;
+            }
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>
     /// 可写工具路径解析：极客模式下普通会话允许写入/编辑工作区外的显式路径（与 <see cref="RunCommand"/> 对齐），
-    /// 但仍受安全策略（受管工作树边界、内核私有数据目录底线、文件规则与写入隔离）约束。
+    /// 但仍受安全策略（受管工作树边界、内核私有数据目录底线、文件规则、附加目录 ro 与写入隔离）约束。
     /// </summary>
     internal override string? ResolveWritablePath(string relativeOrAbsolute, out string error)
     {
@@ -272,6 +341,13 @@ public sealed partial class ProductionToolDispatcher : CodingToolSet, IPureToolD
             (!IsWithinWorkspace(resolved) || !IsWithinWorkspace(ResolveRealPath(resolved))))
         {
             error = $"访问被拒绝：路径 '{relativeOrAbsolute}' 超出受管工作区范围。";
+            return null;
+        }
+
+        if (SessionDirectories is { } boundDirs &&
+            (boundDirs.IsExplicitlyReadOnly(resolved) || boundDirs.IsExplicitlyReadOnly(ResolveRealPath(resolved))))
+        {
+            error = $"访问被拒绝：路径 '{relativeOrAbsolute}' 位于以只读 (ro) 模式绑定的附加目录中。";
             return null;
         }
 

@@ -93,6 +93,7 @@ export function App({ rpc, initPanel, subscribe, SettingsModal, TeachModal }: We
   const entries = snapshot?.entries ?? [];
   const activeSessionId = snapshot?.session.id;
   const activeProjectPath = snapshot?.session.projectPath || tree?.activeProjectPath || null;
+  const additionalDirectories = snapshot?.session.additionalDirectories ?? [];
   const busy = isBusy(snapshot?.session.activity);
   const currentTab = tabs.find(t => tabMode === "pin" ? t.tabId === pinnedTabId : t.active);
   const referenceTabId = () => {
@@ -237,7 +238,7 @@ export function App({ rpc, initPanel, subscribe, SettingsModal, TeachModal }: We
         {isFullTab && <div className="col-left">{renderTree()}</div>}
         <div className="col-center">
           {!isFullTab && drawerTab === "tree" && renderTree()}
-          {!isFullTab && drawerTab === "diff" && <GitDiffPane rpc={rpc} projectPath={activeProjectPath} />}
+          {!isFullTab && drawerTab === "diff" && <GitDiffPane rpc={rpc} projectPath={activeProjectPath} additionalDirectories={additionalDirectories} />}
           {!isFullTab && drawerTab === "inspect" && <InspectPane inspect={inspectResult} onInject={injectInspectToDraft} onCopy={(s) => { void navigator.clipboard.writeText(s); flash("已复制"); }} />}
 
           {(isFullTab || drawerTab === "chat") && (
@@ -250,6 +251,37 @@ export function App({ rpc, initPanel, subscribe, SettingsModal, TeachModal }: We
                   <button className="btn-ghost" onClick={async () => { try { const r = await rpc.exportGif(activeSessionId || "default"); Object.assign(document.createElement("a"), { href: r.dataUrl, download: `fufucode-${Date.now()}.gif` }).click(); flash(`已导出 ${r.frameCount} 帧 GIF`); } catch (e) { flash(e instanceof Error ? e.message : String(e)); } }}>导出 GIF</button>
                 </div>
               </div>
+              {activeSessionId && (additionalDirectories.length > 0 || rpc.addDirectory) && (
+                <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 4, padding: "4px 10px", borderBottom: "1px solid var(--border)", fontSize: 11 }}>
+                  {activeProjectPath && <span className="btn-ghost" style={{ padding: "1px 6px", cursor: "default" }} title={`主目录：${activeProjectPath}`}>★ {snapshot?.session.projectName || activeProjectPath}</span>}
+                  {additionalDirectories.map((dir) => (
+                    <span key={dir.path} className="btn-ghost" style={{ padding: "1px 6px", display: "inline-flex", alignItems: "center", gap: 4 }} title={`${dir.path} (${dir.access})`}>
+                      <span>{dir.displayName || dir.path}</span>
+                      {rpc.addDirectory && (
+                        <button className="btn-ghost" style={{ padding: "0 3px", fontSize: 10 }} title="点击切换 rw / ro"
+                          onClick={() => changeSetting(sid => rpc.addDirectory!(sid, dir.path, dir.access === "ro" ? "rw" : "ro", dir.alias ?? undefined))}>
+                          {dir.access}
+                        </button>
+                      )}
+                      {rpc.removeDirectory && (
+                        <button className="btn-ghost" style={{ padding: "0 2px", fontSize: 10 }} title="移除附加目录"
+                          onClick={() => changeSetting(sid => rpc.removeDirectory!(sid, dir.path))}>
+                          ✕
+                        </button>
+                      )}
+                    </span>
+                  ))}
+                  {rpc.addDirectory && (
+                    <button className="btn-ghost" style={{ padding: "1px 6px", fontSize: 11 }} title="绑定附加目录（支持 ro:alias=path 语法）"
+                      onClick={() => {
+                        const raw = prompt("绑定附加目录（可写 [ro:][alias=]路径）：", "");
+                        if (raw && raw.trim()) changeSetting(sid => rpc.addDirectory!(sid, raw.trim()));
+                      }}>
+                      + 目录
+                    </button>
+                  )}
+                </div>
+              )}
 
               <div className="scroll-y">
                 {entries.map((entry) => {
@@ -399,7 +431,7 @@ export function App({ rpc, initPanel, subscribe, SettingsModal, TeachModal }: We
               <button className={`btn-ghost ${rightTab === "diff" ? "active" : ""}`} onClick={() => setRightTab("diff")}>Git Diff</button>
               <button className={`btn-ghost ${rightTab === "inspect" ? "active" : ""}`} onClick={() => setRightTab("inspect")}>Inspect Pro</button>
             </div>
-            {rightTab === "diff" ? <GitDiffPane rpc={rpc} projectPath={activeProjectPath} /> : <InspectPane inspect={inspectResult} onInject={injectInspectToDraft} onCopy={(s) => { void navigator.clipboard.writeText(s); flash("已复制"); }} />}
+            {rightTab === "diff" ? <GitDiffPane rpc={rpc} projectPath={activeProjectPath} additionalDirectories={additionalDirectories} /> : <InspectPane inspect={inspectResult} onInject={injectInspectToDraft} onCopy={(s) => { void navigator.clipboard.writeText(s); flash("已复制"); }} />}
           </div>
         )}
       </div>

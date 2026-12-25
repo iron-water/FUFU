@@ -31,6 +31,20 @@ internal static class FuiCommandDocs
             Shortcut: "Ctrl+P",
             Tip: "平时直接输入 / 即可实时弹出带右侧说明屏的斜杠命令提示。"),
 
+        ["dir"] = new(
+            "管理当前会话绑定的主目录与附加目录（支持运行期热增删、rw/ro 切换与短别名）。",
+            "/dir [add [--ro|--rw] [--alias 名称] <路径> | rm <路径或别名> | toggle <路径或别名> | clear]",
+            [
+                "不带参数：打开目录管理面板，查看主目录与全部附加目录，支持切换 rw/ro 或移除。",
+                "add <路径>：热绑定一个附加目录（默认 rw 可读写，支持 --ro 只读、--alias 短别名或 ro:alias=path 写法）。",
+                "rm <路径或别名>：从当前会话解绑指定附加目录（不会删除磁盘文件）。",
+                "toggle <路径或别名>：在 rw（可读写）与 ro（只读）之间切换指定附加目录。",
+                "附加目录变更会持久化并实时同步至 CLI / FUI / App / Web，同时更新 @ 补全与次轮上下文约定。"
+            ],
+            ["/dir", "/dir add ../shared-lib", "/dir add --ro --alias specs C:\\docs\\specs", "/dir rm specs"],
+            Aliases: "/add-dir、/dirs",
+            Tip: "启动时也可重复传入 --add-dir [ro:|rw:][alias=]path 预绑定多个目录。"),
+
         ["help"] = new(
             "打开 FUI 快捷键与编辑操作速查屏（不包含斜杠命令列表）。",
             "/help",

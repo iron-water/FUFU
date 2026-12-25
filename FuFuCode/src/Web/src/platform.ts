@@ -56,6 +56,8 @@ export interface WebApi {
   setModel(id: string, provider: string, model: string): Promise<unknown>;
   setThinking(id: string, level: string): Promise<unknown>;
   setMode(id: string, mode: string): Promise<unknown>;
+  addDirectory?(id: string, path: string, access?: "rw" | "ro", alias?: string): Promise<unknown>;
+  removeDirectory?(id: string, pathOrAlias: string): Promise<unknown>;
   compactSession(id: string): Promise<unknown>;
   uiResponse(id: string, requestId: string, decision?: string, value?: string, cancelled?: boolean): Promise<unknown>;
   gitChanges(project: string): Promise<unknown>;

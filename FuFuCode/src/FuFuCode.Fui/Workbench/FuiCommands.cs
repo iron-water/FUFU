@@ -29,6 +29,7 @@ internal static class FuiCommands
         new("resume", "恢复会话", "会话与内核", CommandKind.Session, "[ID|all]", Picker: true),
         new("fork", "从历史消息分叉", "会话与内核", CommandKind.Session, "[节点]", Picker: true),
         new("rename", "重命名会话（按命名模式执行，或 /rename <名称> / /rename auto）", "会话与内核", CommandKind.Session, "[名称|auto|manual]"),
+        new("dir", "管理会话绑定目录（主目录 + 附加目录）", "会话与内核", CommandKind.Local, "[add [--ro] [--alias 名] <路径>|rm <路径或别名>|toggle <路径或别名>]", Picker: true),
         new("compact", "压缩会话上下文", "会话与内核", CommandKind.Session, "[force]"),
         new("kernel", "热重载或回退内核代", "会话与内核", CommandKind.Session, "[reload|rollback]"),
         // 模型与能力（4）
@@ -64,6 +65,8 @@ internal static class FuiCommands
         ["math"] = "math-syntax",
         ["math-scale"] = "math-size",
         ["tabs"] = "tab",
+        ["add-dir"] = "dir",
+        ["dirs"] = "dir",
         ["exit"] = "quit",
         ["q"] = "quit"
     };

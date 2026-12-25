@@ -1,4 +1,4 @@
-import type { ExtensionUiRequestDto, SessionSnapshotDto, TranscriptBlockDto, TranscriptEntryDto, WorkspaceTreeDto } from "./protocol";
+import type { ExtensionUiRequestDto, SessionDirectoryDto, SessionSnapshotDto, TranscriptBlockDto, TranscriptEntryDto, WorkspaceTreeDto } from "./protocol";
 
 type Fields = Record<string, unknown>;
 export const fields = (value: unknown): Fields => value && typeof value === "object" && !Array.isArray(value) ? value as Fields : {};
@@ -79,12 +79,27 @@ export function normalizePage(value: unknown) {
   return { entries, hasMoreEntries: entries.length > 0 && (r.hasEarlier ?? r.hasMoreEntries ?? r.hasMore) === true };
 }
 
+function normalizeDirectories(value: unknown): SessionDirectoryDto[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.flatMap(item => {
+    const d = fields(item);
+    const path = text(d.path);
+    if (!path) return [];
+    const rawAccess = text(d.access)?.toLowerCase();
+    const access: "rw" | "ro" = rawAccess === "ro" || rawAccess === "readonly" ? "ro" : "rw";
+    const alias = text(d.alias) ?? null;
+    const displayName = text(d.displayName) || alias || path.split(/[\\/]/).filter(Boolean).pop() || path;
+    return [{ path, access, alias, displayName }];
+  });
+}
+
 export function sessionStatus(s: Fields, previous?: PanelSession): PanelSession {
   return {
     id: previous?.id ?? text(s.id) ?? "",
     projectId: text(s.projectId) ?? previous?.projectId ?? "",
     projectPath: text(s.projectPath) ?? previous?.projectPath ?? "",
     projectName: text(s.projectName) ?? previous?.projectName ?? "",
+    additionalDirectories: normalizeDirectories(s.additionalDirectories) ?? previous?.additionalDirectories ?? [],
     name: text(s.name) ?? previous?.name ?? null, backend: text(s.backend) ?? previous?.backend ?? "fumo",
     activity: text(s.activity) ?? previous?.activity ?? "Idle",
     connection: text(s.connection) ?? previous?.connection,

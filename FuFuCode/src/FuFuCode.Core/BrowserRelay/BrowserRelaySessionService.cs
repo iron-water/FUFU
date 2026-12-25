@@ -64,10 +64,12 @@ public sealed partial class BrowserRelaySessionService : IAsyncDisposable
     {
         var activeSessionId = ActiveSessionIdAccessor?.Invoke();
         var projects = _metadata.ListProjects();
+        var sessionsByProject = projects.ToDictionary(p => p.Id, p => _metadata.ListSessions(p.Id), StringComparer.Ordinal);
+        var dirMap = _metadata.ListSessionDirectoriesMap(sessionsByProject.Values.SelectMany(list => list).Select(s => s.Id));
         var projectList = new List<object>(projects.Count);
         foreach (var project in projects)
         {
-            var sessions = _metadata.ListSessions(project.Id);
+            var sessions = sessionsByProject[project.Id];
             var sessionList = new List<object>(sessions.Count);
             foreach (var s in sessions)
             {
@@ -75,6 +77,7 @@ public sealed partial class BrowserRelaySessionService : IAsyncDisposable
                 var live = HostSessionResolver?.Invoke(s.Id) ?? _sessions.GetValueOrDefault(s.Id)?.Session;
                 var activity = live?.Chat.Activity.ToString() ?? (s.WasActive ? "Running" : "Idle");
                 var pendingCount = live?.Chat is IExtensionUiSession ui ? SharedApprovalRegistry.For(ui).Pending.Count : 0;
+                var extraDirs = live?.Directories?.Snapshot() ?? dirMap.GetValueOrDefault(s.Id) ?? [];
                 sessionList.Add(new
                 {
                     id = s.Id,
@@ -91,7 +94,8 @@ public sealed partial class BrowserRelaySessionService : IAsyncDisposable
                     isActiveHostSession = string.Equals(s.Id, activeSessionId, StringComparison.Ordinal),
                     pendingApprovals = pendingCount,
                     parentSessionId = s.ParentSessionId,
-                    forkEntryId = s.ForkEntryId
+                    forkEntryId = s.ForkEntryId,
+                    additionalDirectories = MapDirectoriesDto(extraDirs)
                 });
             }
             projectList.Add(new
@@ -151,7 +155,7 @@ public sealed partial class BrowserRelaySessionService : IAsyncDisposable
     }
 
     public async Task<string> CreateSessionJsonAsync(string projectIdOrPath, string? backendId, string? name,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, IReadOnlyList<SessionDirectoryBinding>? additionalDirectories = null)
     {
         var project = ResolveProject(projectIdOrPath);
         if (!string.IsNullOrWhiteSpace(backendId)) BackendCapabilities.Parse(backendId);
@@ -160,13 +164,101 @@ public sealed partial class BrowserRelaySessionService : IAsyncDisposable
             throw new ProjectTrustDecisionRequiredException(trust);
         if (Host is { } host)
         {
-            var info = await host.CreateAsync(new HostCreateArgs(project.Path, name, backendId), cancellationToken, focus: false).ConfigureAwait(false);
+            var info = await host.CreateAsync(
+                new HostCreateArgs(project.Path, name, backendId, AdditionalDirectories: additionalDirectories),
+                cancellationToken, focus: false).ConfigureAwait(false);
             return await GetSnapshotJsonAsync(info.Id, cancellationToken).ConfigureAwait(false);
         }
         var created = await _manager.CreateAsync(project.Path, name, cancellationToken).ConfigureAwait(false);
+        if (additionalDirectories is { Count: > 0 } && created.Directories is { } dirSet)
+            dirSet.ReplaceAll(additionalDirectories, requireExists: true);
         var tracked = TrackOwned(created);
         return BuildSnapshotJson(tracked);
     }
+
+    public async Task<string> GetDirectoriesJsonAsync(string sessionId, CancellationToken cancellationToken)
+    {
+        using var lease = await AcquireAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        var s = lease.Tracked.Session;
+        var extraDirs = s.Directories?.Snapshot() ?? _metadata.ListSessionDirectories(sessionId);
+        return JsonSerializer.Serialize(new
+        {
+            sessionId,
+            primaryRoot = s.Project.Path,
+            additionalDirectories = MapDirectoriesDto(extraDirs)
+        });
+    }
+
+    public async Task<string> AddDirectoryJsonAsync(string sessionId, string pathOrSpec, string? access, string? alias,
+        CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(pathOrSpec);
+        using var lease = await AcquireAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        var primaryRoot = lease.Tracked.Session.Project.Path;
+        SessionDirectoryBinding binding;
+        if (string.IsNullOrWhiteSpace(access) && string.IsNullOrWhiteSpace(alias))
+        {
+            if (!SessionDirectoryBinding.TryParseSpec(pathOrSpec, primaryRoot, out var parsed, out var error))
+                throw new ArgumentException(error);
+            binding = parsed!;
+        }
+        else
+        {
+            var resolvedAccess = SessionDirectoryBinding.ParseAccess(access);
+            binding = new SessionDirectoryBinding(SessionDirectoryBinding.NormalizePath(pathOrSpec, primaryRoot), resolvedAccess, alias);
+        }
+        if (lease.Commands is { } commands)
+            commands.AddDirectory(binding.Path, binding.Access, binding.Alias);
+        else
+        {
+            var set = lease.Tracked.Session.Directories ?? throw new NotSupportedException("当前会话不支持附加目录绑定。");
+            set.AddOrUpdate(binding.Path, binding.Access, binding.Alias, requireExists: true);
+            lease.Tracked.PublishStatus();
+        }
+        return BuildSnapshotJson(lease.Tracked);
+    }
+
+    public async Task<string> SetDirectoriesJsonAsync(string sessionId, IReadOnlyList<SessionDirectoryBinding> directories,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(directories);
+        using var lease = await AcquireAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        if (lease.Commands is { } commands)
+            commands.SetDirectories(directories);
+        else
+        {
+            var set = lease.Tracked.Session.Directories ?? throw new NotSupportedException("当前会话不支持附加目录绑定。");
+            set.ReplaceAll(directories, requireExists: true);
+            lease.Tracked.PublishStatus();
+        }
+        return BuildSnapshotJson(lease.Tracked);
+    }
+
+    public async Task<string> RemoveDirectoryJsonAsync(string sessionId, string pathOrAlias, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(pathOrAlias);
+        using var lease = await AcquireAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        if (lease.Commands is { } commands)
+            commands.RemoveDirectory(pathOrAlias);
+        else
+        {
+            var set = lease.Tracked.Session.Directories ?? throw new NotSupportedException("当前会话不支持附加目录绑定。");
+            set.Remove(pathOrAlias, out _);
+            lease.Tracked.PublishStatus();
+        }
+        return BuildSnapshotJson(lease.Tracked);
+    }
+
+    private static object[] MapDirectoriesDto(IReadOnlyList<SessionDirectoryBinding>? dirs) =>
+        dirs is null or { Count: 0 }
+            ? []
+            : dirs.Select(d => (object)new
+            {
+                path = d.Path,
+                access = d.AccessCode,
+                alias = d.Alias,
+                displayName = d.DisplayName
+            }).ToArray();
 
     public async Task<string> PatchSessionJsonAsync(string sessionId, string? name, bool? archived, CancellationToken cancellationToken)
     {
@@ -564,7 +656,7 @@ public sealed partial class BrowserRelaySessionService : IAsyncDisposable
 
     public async Task<string> GetGitChangesJsonAsync(string projectIdOrPath, CancellationToken cancellationToken)
     {
-        var project = ResolveProject(projectIdOrPath);
+        var project = ResolveGitDirectory(projectIdOrPath);
         var report = await ChangeRangeQuery.WorkspaceAsync(project.Path, cancellationToken).ConfigureAwait(false);
         var evaluator = new SecurityPolicyEvaluator(new SecurityPolicyStore(_layout.Root), project.Path);
         var visible = report.Files.Where(f => !IsPathSensitive(evaluator, project.Path, f.Path)).ToArray();
@@ -594,7 +686,7 @@ public sealed partial class BrowserRelaySessionService : IAsyncDisposable
     {
         if (string.IsNullOrWhiteSpace(relativePath))
             throw new ArgumentException("缺少 path 参数。");
-        var project = ResolveProject(projectIdOrPath);
+        var project = ResolveGitDirectory(projectIdOrPath);
         var evaluator = new SecurityPolicyEvaluator(new SecurityPolicyStore(_layout.Root), project.Path);
         if (IsPathSensitive(evaluator, project.Path, relativePath))
             throw new UnauthorizedAccessException("安全策略禁止预览该文件差异。");
@@ -651,6 +743,21 @@ public sealed partial class BrowserRelaySessionService : IAsyncDisposable
         var frame = new BrowserRelayStreamFrame(seq, type, JsonSerializer.SerializeToElement(payload), DateTimeOffset.UtcNow);
         foreach (var writer in _globalListeners.Values)
             writer.TryWrite(frame);
+    }
+
+    private ProjectRecord ResolveGitDirectory(string projectIdOrPath)
+    {
+        try { return ResolveProject(projectIdOrPath); }
+        catch (KeyNotFoundException)
+        {
+            if (!string.IsNullOrWhiteSpace(projectIdOrPath))
+            {
+                var normalized = AppDataLayout.NormalizeProjectPath(projectIdOrPath);
+                if (Directory.Exists(normalized) && _metadata.ListSessionsByAdditionalDirectory(normalized).Count > 0)
+                    return new ProjectRecord(AppDataLayout.PathKey(normalized), normalized);
+            }
+            throw;
+        }
     }
 
     private ProjectRecord ResolveProject(string projectIdOrPath)
@@ -744,6 +851,7 @@ public sealed partial class BrowserRelaySessionService : IAsyncDisposable
                 projectId = s.Project.Id,
                 projectPath = s.Project.Path,
                 projectName = ProjectName(s.Project),
+                additionalDirectories = MapDirectoriesDto(state?.AdditionalDirectories ?? s.Directories?.Snapshot()),
                 name = state?.Title ?? SessionTitles.Display(s.Session),
                 backend = BackendCapabilities.StorageId(s.Session.Backend),
                 backendName = BackendCapabilities.For(s.Session.Backend).Name,
@@ -1000,7 +1108,8 @@ public sealed partial class BrowserRelaySessionService : IAsyncDisposable
             canSend = state.CanSend,
             canStop = state.CanStop,
             queuedCount = state.QueuedCount,
-            queuedTexts = state.Queue.Select(item => item.Text).ToArray()
+            queuedTexts = state.Queue.Select(item => item.Text).ToArray(),
+            additionalDirectories = MapDirectoriesDto(state.AdditionalDirectories)
         });
 
         public void PublishStatus()
@@ -1017,7 +1126,8 @@ public sealed partial class BrowserRelaySessionService : IAsyncDisposable
                 canSend = _session.Chat.CanSend,
                 canStop = _session.Chat.CanStop,
                 queuedCount = _session.Chat.QueuedCount,
-                queuedTexts = (_session.Chat as IQueuedChatSession)?.PendingQueue.QueuedTexts ?? []
+                queuedTexts = (_session.Chat as IQueuedChatSession)?.PendingQueue.QueuedTexts ?? [],
+                additionalDirectories = MapDirectoriesDto(_session.Directories?.Snapshot())
             });
         }
 

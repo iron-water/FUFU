@@ -95,6 +95,7 @@ public partial class MainWindow : Window
     private IChatSession? _extensionUiWiredSession;
     private FuFuCode.Core.Hosting.RemoteChatSession? _resyncWiredChat;
     private Action<FuFuCode.Core.Hosting.HostSnapshot>? _resyncHandler;
+    private Action<FuFuCode.Core.Hosting.HostSessionState>? _stateChangedHandler;
     private IDisposable? _extensionUiWiring;
     // Overlays.AttachGlobalContext 的页面切换处理器：持引用以便换 VM/关闭时解除。
     private PropertyChangedEventHandler? _globalVmPropertyChanged;

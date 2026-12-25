@@ -28,6 +28,7 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
     private readonly SessionElevationTracker? _sessionElevations;
     private readonly Func<bool>? _isPlanMode;
     private readonly IReadOnlyList<IEntrySource>? _dynamicSources;
+    private readonly SessionDirectorySet? _sessionDirectories;
 
     public PermissionCatalogService(
         AppSettingsStore settings,
@@ -43,7 +44,8 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
         IReadOnlyList<IEntrySource>? dynamicSources = null,
         SessionElevationTracker? sessionElevations = null,
         Func<ExtensionPermissionTarget?>? extensionTarget = null,
-        IExtensionPermissionDispatcher? extensionDispatcher = null)
+        IExtensionPermissionDispatcher? extensionDispatcher = null,
+        SessionDirectorySet? sessionDirectories = null)
     {
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _security = security ?? throw new ArgumentNullException(nameof(security));
@@ -56,6 +58,7 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
         _sessionLocks = sessionLocks;
         _sessionElevations = sessionElevations;
         _isPlanMode = isPlanMode;
+        _sessionDirectories = sessionDirectories ?? host?.SessionDirectories;
         _extensionKeys = (_locks as PermissionLockStore)?.ExtensionKeys ?? new ExtensionPermissionKeys(settings.DataRoot);
         _extensionTarget = extensionTarget;
         _extensionDispatcher = extensionDispatcher;
@@ -218,6 +221,13 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
                 extraLayer: approvalLayer, extraSetBy: approvalSetBy, overrideAllowed: allowedText, useDirectLockOverride: true);
         }
 
+        if (string.Equals(def.Key, CapabilityRegistry.SessionDirectories, StringComparison.OrdinalIgnoreCase))
+        {
+            if (_sessionDirectories is null) return null;
+            var currentSpecs = _sessionDirectories.Snapshot().Select(static b => b.FormatSpec()).ToArray();
+            return ProjectFromDef(def, currentSpecs, Array.Empty<string>(), subordinate);
+        }
+
         if (string.Equals(def.Key, "project.trusted", StringComparison.OrdinalIgnoreCase))
         {
             if (_projectTrusted is null) return null;
@@ -371,6 +381,7 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
         SettingKeys.FumoCheckpoints => fumo.EffectiveCheckpoints,
         "fumo.project-doc-max-chars" => fumo.ProjectDocMaxChars,
         "fumo.rules-max-chars" => fumo.RulesMaxChars,
+        SettingKeys.FumoAdditionalDirInstructions => fumo.LoadAdditionalDirectoryInstructions,
         _ => null,
     };
 
@@ -505,6 +516,9 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
         {
             if (string.Equals(entry.Key, PermissionKeyRegistry.SessionApproval, StringComparison.OrdinalIgnoreCase))
                 return SetSessionApproval(value, human);
+
+            if (string.Equals(entry.Key, CapabilityRegistry.SessionDirectories, StringComparison.OrdinalIgnoreCase))
+                return SetSessionDirectories(value);
 
             if (entry.Key.StartsWith("ext.", StringComparison.OrdinalIgnoreCase))
                 return SetExtensionState(entry, value, human);
@@ -734,6 +748,12 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
                     parsedValue is { } approvalVal)
                 {
                     var res = SetSessionApproval(approvalVal, human: true);
+                    if (!res.Success) return new(request.Id, def.Key, decision, Applied: false, res.Message);
+                }
+                else if (string.Equals(def.Key, CapabilityRegistry.SessionDirectories, StringComparison.OrdinalIgnoreCase) &&
+                         parsedValue is { } dirsVal)
+                {
+                    var res = SetSessionDirectories(dirsVal);
                     if (!res.Success) return new(request.Id, def.Key, decision, Applied: false, res.Message);
                 }
 
@@ -997,6 +1017,67 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
         return new(true, $"当前会话审批档位已更新为 {_host.Permissions.Level}。", FindEntry(PermissionKeyRegistry.SessionApproval));
     }
 
+    private PolicyMutationResult SetSessionDirectories(JsonElement value)
+    {
+        if (_sessionDirectories is null)
+            return new(false, "当前会话未启用附加目录集合。");
+
+        if (value.ValueKind == JsonValueKind.String)
+        {
+            var raw = (value.GetString() ?? string.Empty).Trim();
+            if (raw.Length == 0 || raw == "[]")
+            {
+                _sessionDirectories.ReplaceAll([], requireExists: true);
+                return new(true, "已清空当前会话的全部附加目录。", FindEntry(CapabilityRegistry.SessionDirectories));
+            }
+            if (raw.StartsWith('+'))
+            {
+                var spec = raw[1..].Trim();
+                if (!SessionDirectoryBinding.TryParseSpec(spec, _sessionDirectories.PrimaryRoot, out var item, out var error))
+                    return new(false, error);
+                var applied = _sessionDirectories.AddOrUpdate(item!.Path, item.Access, item.Alias, requireExists: true);
+                return new(true, $"已绑定附加目录：{applied.FormatSpec()}（共 {_sessionDirectories.Snapshot().Count} 项）。",
+                    FindEntry(CapabilityRegistry.SessionDirectories));
+            }
+            if (raw.StartsWith('-'))
+            {
+                var target = raw[1..].Trim();
+                if (!_sessionDirectories.Remove(target, out var removed))
+                    return new(false, $"当前会话未绑定目录或别名：{target}");
+                return new(true, $"已移除附加目录：{removed!.Path}（剩余 {_sessionDirectories.Snapshot().Count} 项）。",
+                    FindEntry(CapabilityRegistry.SessionDirectories));
+            }
+            var parts = raw.Split([';', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var parsedList = new List<SessionDirectoryBinding>(parts.Length);
+            foreach (var part in parts)
+            {
+                if (!SessionDirectoryBinding.TryParseSpec(part, _sessionDirectories.PrimaryRoot, out var item, out var error))
+                    return new(false, error);
+                parsedList.Add(item!);
+            }
+            var next = _sessionDirectories.ReplaceAll(parsedList, requireExists: true);
+            return new(true, $"已更新会话附加目录（共 {next.Count} 项）。", FindEntry(CapabilityRegistry.SessionDirectories));
+        }
+
+        if (value.ValueKind == JsonValueKind.Array)
+        {
+            var parsedList = new List<SessionDirectoryBinding>();
+            foreach (var elem in value.EnumerateArray())
+            {
+                if (elem.ValueKind != JsonValueKind.String)
+                    return new(false, "session.directories 数组元素必须为路径规格字符串（[ro:|rw:][alias=]path）。");
+                var spec = elem.GetString();
+                if (!SessionDirectoryBinding.TryParseSpec(spec, _sessionDirectories.PrimaryRoot, out var item, out var error))
+                    return new(false, error);
+                parsedList.Add(item!);
+            }
+            var next = _sessionDirectories.ReplaceAll(parsedList, requireExists: true);
+            return new(true, $"已更新会话附加目录（共 {next.Count} 项）。", FindEntry(CapabilityRegistry.SessionDirectories));
+        }
+
+        return new(false, "session.directories 仅支持路径规格数组（string[]）或增量字符串（\"+spec\" / \"-pathOrAlias\"）。");
+    }
+
     private PolicyMutationResult SetExtensionState(PolicyEntry entry, JsonElement value, bool human)
     {
         if (_extensions is null)
@@ -1102,6 +1183,10 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
                 {
                     RulesMaxChars = SecurityPolicyKeys.ParseOptionalBoundedInt(raw, canonical, 500, FumoSettings.MaxRulesMaxChars)
                         ?? FumoSettings.DefaultRulesMaxChars
+                },
+                SettingKeys.FumoAdditionalDirInstructions => fumo with
+                {
+                    LoadAdditionalDirectoryInstructions = SecurityPolicyKeys.ParseBool(raw, canonical)
                 },
                 _ => throw new ArgumentException($"未知或只读的权限键：'{key}'。")
             };

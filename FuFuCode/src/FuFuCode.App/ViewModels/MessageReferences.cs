@@ -44,28 +44,45 @@ public sealed class MessageFileViewModel : ViewModelBase
     public string StatusText => Exists ? "可预览" : "未在当前项目找到";
 
     /// <summary>路径解析后通知可点击状态，避免卡片先渲染、根目录后到时按钮一直灰着。</summary>
-    public void Resolve(string? projectRoot)
+    public void Resolve(string? projectRoot, IReadOnlyList<string>? additionalRoots = null)
     {
         ResolvedPath = null;
         Exists = false;
-        if (!string.IsNullOrWhiteSpace(projectRoot))
+        var roots = new List<string>(1 + (additionalRoots?.Count ?? 0));
+        if (!string.IsNullOrWhiteSpace(projectRoot)) roots.Add(projectRoot);
+        if (additionalRoots is { Count: > 0 })
+        {
+            foreach (var extra in additionalRoots)
+                if (!string.IsNullOrWhiteSpace(extra)) roots.Add(extra);
+        }
+
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        string? fallbackResolved = null;
+        foreach (var rawRoot in roots)
         {
             try
             {
+                var root = System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(rawRoot));
                 var candidate = System.IO.Path.IsPathRooted(Path)
                     ? System.IO.Path.GetFullPath(Path)
-                    : System.IO.Path.GetFullPath(System.IO.Path.Combine(projectRoot, Path));
-                var root = System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(projectRoot));
-                var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                    : System.IO.Path.GetFullPath(System.IO.Path.Combine(root, Path));
                 if (candidate.Equals(root, comparison) || candidate.StartsWith(root + System.IO.Path.DirectorySeparatorChar, comparison))
                 {
-                    ResolvedPath = candidate;
-                    Exists = File.Exists(candidate);
+                    if (File.Exists(candidate))
+                    {
+                        ResolvedPath = candidate;
+                        Exists = true;
+                        break;
+                    }
+                    fallbackResolved ??= candidate;
                 }
             }
             catch (ArgumentException) { }
             catch (NotSupportedException) { }
         }
+        if (!Exists && fallbackResolved is not null)
+            ResolvedPath = fallbackResolved;
+
         OnPropertyChanged(nameof(ResolvedPath));
         OnPropertyChanged(nameof(Exists));
         OnPropertyChanged(nameof(StatusText));

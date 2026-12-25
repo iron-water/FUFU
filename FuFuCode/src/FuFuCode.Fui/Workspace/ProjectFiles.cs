@@ -48,11 +48,50 @@ internal sealed class ProjectFiles
     private static readonly UTF8Encoding Utf8 = new(false, true);
     private readonly string _root;
     private readonly SecurityPolicyEvaluator _policy;
+    private volatile IReadOnlyList<SessionDirectoryBinding> _additionalDirs = [];
 
-    public ProjectFiles(string project, string dataRoot)
+    public ProjectFiles(string project, string dataRoot, IReadOnlyList<SessionDirectoryBinding>? additionalDirs = null)
     {
         _root = AppDataLayout.NormalizeProjectPath(project);
         _policy = new(new SecurityPolicyStore(dataRoot), _root);
+        _additionalDirs = additionalDirs ?? [];
+    }
+
+    public void SetAdditionalDirectories(IReadOnlyList<SessionDirectoryBinding>? additionalDirs)
+    {
+        _additionalDirs = additionalDirs?.ToArray() ?? [];
+    }
+
+    internal IReadOnlyList<string> AdditionalRoots() =>
+        _additionalDirs.Count == 0 ? [] : _additionalDirs.Select(d => d.Path).ToArray();
+
+    internal bool TryResolveAdditionalPath(string candidate, out string fullPath)
+    {
+        fullPath = "";
+        var extras = _additionalDirs;
+        if (extras.Count == 0 || string.IsNullOrWhiteSpace(candidate)) return false;
+        var norm = candidate.Replace('\\', '/').TrimStart('/');
+        var slash = norm.IndexOf('/');
+        var prefix = slash >= 0 ? norm[..slash] : norm;
+        var rest = slash >= 0 ? norm[(slash + 1)..] : "";
+        foreach (var dir in extras)
+        {
+            if (!string.Equals(dir.DisplayName, prefix, PlatformFs.PathComparison)) continue;
+            try
+            {
+                var combined = string.IsNullOrEmpty(rest)
+                    ? Path.GetFullPath(dir.Path)
+                    : Path.GetFullPath(rest, dir.Path);
+                if (!PlatformFs.IsSubPathOf(combined, dir.Path)) continue;
+                if (File.Exists(combined) || Directory.Exists(combined))
+                {
+                    fullPath = combined;
+                    return true;
+                }
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { }
+        }
+        return false;
     }
 
     public string Relative(string path) => Path.GetRelativePath(_root, path).Replace('\\', '/');
@@ -155,6 +194,40 @@ internal sealed class ProjectFiles
                 continue;
             }
         }
+        foreach (var extra in _additionalDirs)
+        {
+            if (paths.Count >= maximum || !Directory.Exists(extra.Path)) continue;
+            var label = extra.DisplayName;
+            var extraPending = new Stack<string>();
+            extraPending.Push(extra.Path);
+            while (extraPending.Count != 0 && paths.Count < maximum)
+            {
+                ct.ThrowIfCancellationRequested();
+                var directory = extraPending.Pop();
+                try
+                {
+                    foreach (var entry in new DirectoryInfo(directory).EnumerateFileSystemInfos())
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        try
+                        {
+                            if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
+                            var isDirectory = entry.Attributes.HasFlag(FileAttributes.Directory);
+                            if (isDirectory && HiddenDirectories.Contains(entry.Name)) continue;
+                            var rel = Path.GetRelativePath(extra.Path, entry.FullName).Replace('\\', '/');
+                            paths.Add(label + "/" + (isDirectory ? rel + "/" : rel));
+                            if (isDirectory) extraPending.Push(entry.FullName);
+                        }
+                        catch (Exception error) when (error is IOException or UnauthorizedAccessException or FileNotFoundException) { }
+                        if (paths.Count == maximum) break;
+                    }
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or DirectoryNotFoundException)
+                {
+                    continue;
+                }
+            }
+        }
         return paths;
     }
 
@@ -169,6 +242,8 @@ internal sealed class ProjectFiles
         var cleanPath = effectivePath == "." ? "." : effectivePath.TrimEnd('/', '\\');
         if (cleanPath.Length > 0 && TryResolveProjectDirectory(cleanPath, out var dirFull))
             return ReadProjectDirectoryAttachment(dirFull, ct);
+        if (cleanPath.Length > 0 && TryResolveAdditionalPath(cleanPath, out var extraFull))
+            return await ReadExternalAttachmentAsync(extraFull, ct, lineSelector, pageSelector);
         return (await ReadFileAsync(effectivePath, allowImages: true, MaxAttachmentBytes, ct,
             strictTextOnly: false, lineSelector: lineSelector, pageSelector: pageSelector)).File;
     }

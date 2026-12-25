@@ -736,6 +736,8 @@ function createRpcHandlers(panel?: Panel, from?: chrome.tabs.Tab) {
     setModel: (sessionId: string, provider: string, modelId: string) => proxyRpc("POST", `/api/sessions/${encodeURIComponent(sessionId)}/model`, "setModel", { sessionId, provider, modelId }, { provider, modelId }),
     setThinking: (sessionId: string, level: string) => proxyRpc("POST", `/api/sessions/${encodeURIComponent(sessionId)}/thinking`, "setThinking", { sessionId, level }, { level }),
     setMode: (sessionId: string, mode: string) => proxyRpc("POST", `/api/sessions/${encodeURIComponent(sessionId)}/mode`, "setMode", { sessionId, mode }, { mode }),
+    addDirectory: (sessionId: string, path: string, access?: "rw" | "ro", alias?: string) => proxyRpc("POST", `/api/sessions/${encodeURIComponent(sessionId)}/directories`, "addDirectory", { sessionId, path, access, alias }, { path, access, alias }),
+    removeDirectory: (sessionId: string, pathOrAlias: string) => proxyRpc("DELETE", `/api/sessions/${encodeURIComponent(sessionId)}/directories?pathOrAlias=${encodeURIComponent(pathOrAlias)}`, "removeDirectory", { sessionId, pathOrAlias }),
     compactSession: (sessionId: string, force = false) => proxyRpc("POST", `/api/sessions/${encodeURIComponent(sessionId)}/compact`, "compact", { sessionId, force }, { force }),
     uiResponse: (sessionId: string, requestId: string, decision?: string, value?: string, cancelled = false) => proxyRpc("POST", `/api/sessions/${encodeURIComponent(sessionId)}/ui-response`, "uiResponse", { sessionId, requestId, decision, value, cancelled }, { requestId, decision, value, cancelled }),
     gitChanges: (project: string) => proxyRpc("GET", `/api/git/changes?project=${encodeURIComponent(project)}`, "gitChanges", { project }),

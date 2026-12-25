@@ -16,7 +16,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     IFuiPlanSession, IFuiSessionInspector, IFuiStatusProvider, IFuiRuntimeCatalogManagement, IFuiProviderSession,
     IFuiBusyPromptSession, IFuiBusyAttachmentSession, IFuiQueueControlSession, IFuiContextNoteSession,
     IFuiSessionSyncSession, IFuiDialogSession, IFuiExtensionSession,
-    IFuiAppSettingsSession, IFuiTabSession, IFuiHostControlSession
+    IFuiAppSettingsSession, IFuiTabSession, IFuiHostControlSession, IFuiDirectoriesSession
 {
     private static readonly string NativeBackend = BackendCapabilities.StorageId(BackendId.NativeCSharp);
 
@@ -34,6 +34,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     private IReadOnlyList<string?> _historySources;
     private FumoEventProjection _projection;
     private IReadOnlyList<HostBackgroundCommand> _background;
+    private IReadOnlyList<SessionDirectoryBinding> _additionalDirectories = [];
     private string? _lastTitle;
     private string? _blockedWaitingFor;
     // 回合落定后等宿主宣布空闲再投影，期间的普通发送会被宿主当成后续消息。
@@ -59,6 +60,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         _historySources = projected.Sources;
         _projection = NewProjection(history);
         _background = snapshot.State.BackgroundCommands;
+        _additionalDirectories = snapshot.State.AdditionalDirectories ?? snapshot.Session.AdditionalDirectories ?? [];
         _reclaimer = new AdaptiveIdleReclaimer(() => _remote.State.Busy || Volatile.Read(ref _workerPending));
         lock (_gate) ApplySnapshotLocked(snapshot, announceHistory: false);
         var releasedBytes = _remote.ReleaseSnapshotPayloadBytes();
@@ -82,6 +84,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     }
 
     public string Project => _remote.Info.ProjectPath;
+    public IReadOnlyList<SessionDirectoryBinding> AdditionalDirectories => _remote.AdditionalDirectories;
     public string Id => _remote.Id;
     public AppSettingsStore AppSettings => _runtime.Settings;
     public string? Model => _remote.State.Model;
@@ -127,7 +130,8 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     // ── 打开 ──────────────────────────────────────────────────────
 
     public static async Task<FumoTuiSession> OpenAsync(string project, string? dataRoot, string? sessionId,
-        bool resumeLatest, CancellationToken ct, string? checkpointsMode = null, bool allowOtherProjects = false)
+        bool resumeLatest, CancellationToken ct, string? checkpointsMode = null, bool allowOtherProjects = false,
+        IReadOnlyList<string>? additionalDirs = null)
     {
         ct.ThrowIfCancellationRequested();
         if (sessionId is not null && resumeLatest)
@@ -144,8 +148,20 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
                 selected = await FindReusableEmptySessionAsync(runtime, targetProject, ct);
                 reusedEmpty = selected is not null;
             }
+            IReadOnlyList<SessionDirectoryBinding>? parsedExtraDirs = null;
+            if (additionalDirs is { Count: > 0 })
+            {
+                var list = new List<SessionDirectoryBinding>(additionalDirs.Count);
+                foreach (var raw in additionalDirs)
+                {
+                    if (!SessionDirectoryBinding.TryParseSpec(raw, targetProject, out var parsed, out var err))
+                        throw new ArgumentException($"无效的 --add-dir 参数 '{raw}'：{err}");
+                    list.Add(parsed!);
+                }
+                parsedExtraDirs = list;
+            }
             await runtime.StartAsync(targetProject, ct);
-            return await OpenSelectedAsync(runtime, targetProject, selected, ct, reusedEmpty, runtime.NextTabId());
+            return await OpenSelectedAsync(runtime, targetProject, selected, ct, reusedEmpty, runtime.NextTabId(), parsedExtraDirs);
         }
         finally { await runtime.ReleaseAsync(); }
     }
@@ -185,19 +201,26 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
 
     /// <summary>新开或订阅宿主里的会话。新会话默认完全访问权限并立即落盘，空会话同样可恢复。</summary>
     private static async Task<FumoTuiSession> OpenSelectedAsync(FumoClientRuntime runtime, string project, SessionRecord? selected,
-        CancellationToken ct, bool reusedEmpty = false, string? clientId = null)
+        CancellationToken ct, bool reusedEmpty = false, string? clientId = null,
+        IReadOnlyList<SessionDirectoryBinding>? additionalDirs = null)
     {
         var hadMessages = selected is not null && CheckPersistedHistory(runtime.Layout, selected);
         ct.ThrowIfCancellationRequested();
         var options = runtime.RemoteForTab(clientId);
         var remote = await FuiHostCalls.Run(() => selected is null
             ? RemoteSession.CreateAsync(options,
-                new HostCreateArgs(project, Backend: NativeBackend, ExecutionMode: FuiPermissionModes.FullAccess), ct)
+                new HostCreateArgs(project, Backend: NativeBackend, ExecutionMode: FuiPermissionModes.FullAccess,
+                    AdditionalDirectories: additionalDirs), ct)
             : RemoteSession.OpenAsync(options, selected.Id, ct));
         try
         {
             if (hadMessages && remote.Snapshot.History.Native.Count == 0)
                 throw new InvalidDataException("FUMO 未能恢复已有历史；未打开替代会话。");
+            if (selected is not null && additionalDirs is { Count: > 0 })
+            {
+                foreach (var dir in additionalDirs)
+                    await FuiHostCalls.Run(() => remote.AddDirectoryAsync(dir.Path, dir.Access, dir.Alias, ct));
+            }
             string? startupNotice = null;
             if (selected is not null)
             {
@@ -380,7 +403,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
                     throw new InvalidOperationException($"会话前缀“{id}”匹配多条会话，请使用更长前缀或完整 ID。");
             }
             record ??= metadata.GetSession(id);
-            if (!allowOtherProjects && owner?.Id != record.ProjectId)
+            if (!allowOtherProjects && !metadata.SessionContainsDirectory(record.Id, project))
                 throw new InvalidOperationException("所选会话不属于当前项目。");
             if (record.Backend != BackendId.NativeCSharp)
                 throw new InvalidOperationException("所选会话不是 FUMO 会话。");
@@ -949,6 +972,34 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
             _background = state.BackgroundCommands;
             _events.Writer.TryWrite(new TuiEvent.BackgroundCommandsUpdated(ToCommands(_background), null));
         }
+        var nextDirs = state.AdditionalDirectories ?? [];
+        if (!_additionalDirectories.SequenceEqual(nextDirs))
+        {
+            _additionalDirectories = nextDirs;
+            _events.Writer.TryWrite(new TuiEvent.DirectoriesChanged(nextDirs));
+        }
+    }
+
+    public async Task<IReadOnlyList<SessionDirectoryBinding>> AddDirectoryAsync(string path, SessionDirectoryAccess access,
+        string? alias, CancellationToken ct)
+    {
+        using var operation = BeginOperation(ct);
+        var state = await FuiHostCalls.Run(() => _remote.AddDirectoryAsync(path, access, alias, operation.Token));
+        return state.AdditionalDirectories ?? _remote.AdditionalDirectories;
+    }
+
+    public async Task<IReadOnlyList<SessionDirectoryBinding>> RemoveDirectoryAsync(string pathOrAlias, CancellationToken ct)
+    {
+        using var operation = BeginOperation(ct);
+        var state = await FuiHostCalls.Run(() => _remote.RemoveDirectoryAsync(pathOrAlias, operation.Token));
+        return state.AdditionalDirectories ?? _remote.AdditionalDirectories;
+    }
+
+    public async Task<IReadOnlyList<SessionDirectoryBinding>> SetDirectoriesAsync(IReadOnlyList<SessionDirectoryBinding> directories, CancellationToken ct)
+    {
+        using var operation = BeginOperation(ct);
+        var state = await FuiHostCalls.Run(() => _remote.SetDirectoriesAsync(directories, operation.Token));
+        return state.AdditionalDirectories ?? _remote.AdditionalDirectories;
     }
 
     private void FlushSettledLocked()
@@ -975,6 +1026,13 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     {
         var state = snapshot.State;
         _lastTitle = state.Title;
+        var nextDirs = state.AdditionalDirectories ?? snapshot.Session.AdditionalDirectories ?? [];
+        if (!_additionalDirectories.SequenceEqual(nextDirs))
+        {
+            _additionalDirectories = nextDirs;
+            if (announceHistory)
+                _events.Writer.TryWrite(new TuiEvent.DirectoriesChanged(nextDirs));
+        }
         if (announceHistory)
         {
             var history = FumoEventProjection.ToSessionHistory(snapshot.History);

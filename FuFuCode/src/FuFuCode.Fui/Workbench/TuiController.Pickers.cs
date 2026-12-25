@@ -563,6 +563,12 @@ internal sealed partial class TuiController
             case "tab":
                 ApplyTabPickerChoice(choice.Value);
                 return;
+            case "dir":
+                AcceptDirPickerChoice(choice);
+                return;
+            case "dir-item":
+                AcceptDirItemChoice(choice);
+                return;
             case "panel":
                 ApplyPanelPickerChoice(choice.Value);
                 return;

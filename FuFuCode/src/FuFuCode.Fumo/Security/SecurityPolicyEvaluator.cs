@@ -22,6 +22,8 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
     public Func<AgentGrants>? AgentGrantsProvider { get; set; }
     /// <summary>本会话授权过的命令起始目录。为 null 时工作区外的起始目录一律拒绝（受管工作树、团队成员工作树）。</summary>
     public CommandDirectoryGrants? CommandDirectories { get; init; }
+    /// <summary>当前会话绑定的多目录集合（主目录 + 附加目录）；用于 ro 写拒、附加目录内相对规则匹配与受管只读放行。</summary>
+    public SessionDirectorySet? SessionDirectories { get; init; }
     /// <summary>本会话授权过的写入隔离外执行简单命令前缀；为 null 时仅允许逐次人工审批。</summary>
     public CommandPrefixGrants? CommandPrefixes { get; init; }
     public SecurityDecision Evaluate(PureToolCall call)
@@ -299,18 +301,40 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
                     !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) &&
                     !relative.Split(Path.DirectorySeparatorChar).Contains(".git", PlatformFs.PathComparer);
             }
-            if (!IsManagedSource(full) || !IsManagedSource(real)) return SecurityAction.Deny;
+            var inManaged = IsManagedSource(full) && IsManagedSource(real);
+            if (!inManaged)
+            {
+                // 受管工作树（如 Labmen fork）允许读取显式继承的只读附加目录，但写/删仍严格锁在受管工作树内。
+                var allowedReadAdditional = operation == "read" &&
+                    SessionDirectories is { } bound &&
+                    bound.TryFindContaining(full, out var bf, out var pf) && !pf && bf is not null &&
+                    bound.TryFindContaining(real, out var br, out var pr) && !pr && br is not null;
+                if (!allowedReadAdditional)
+                    return SecurityAction.Deny;
+            }
         }
         var isPrivate = IsPrivateDataPath(path, full, real);
         // 内核私有数据目录的写/删始终拒绝（不可关底线，防止篡改策略与会话库）；关闭安全策略时放行读取。
         if (isPrivate && (settings.Enabled || operation is "write" or "delete")) return SecurityAction.Deny;
         if (MissingFileGrant(full, real, operation) != AgentGrants.None) return SecurityAction.Deny;
+        // 显式以 ro 模式绑定的附加目录：即使关闭安全策略也拒绝 write/delete。
+        if (operation is "write" or "delete" &&
+            SessionDirectories is { } roDirs &&
+            (roDirs.IsExplicitlyReadOnly(full) || roDirs.IsExplicitlyReadOnly(real)))
+            return SecurityAction.Deny;
         if (!settings.Enabled) return SecurityAction.Allow;
         // Both aliases and targets must pass; an alias cannot weaken a target rule.
         SecurityAction Match(string candidate)
         {
             var normalized = candidate.Replace('\\', '/');
-            var relative = Path.GetRelativePath(workspaceRoot, candidate).Replace('\\', '/');
+            var effectiveRoot = workspaceRoot;
+            if (SessionDirectories is { } dirs &&
+                dirs.TryFindContaining(candidate, out var binding, out var isPrimary) &&
+                !isPrimary && binding is not null)
+            {
+                effectiveRoot = binding.Path;
+            }
+            var relative = Path.GetRelativePath(effectiveRoot, candidate).Replace('\\', '/');
             // Inside any workspace, not only a managed one, a relative rule judges the part below the
             // root: the folders the workspace lives in (%TEMP% is under AppData) must not deny every file.
             var inside = !Path.IsPathRooted(relative) && relative != ".." && !relative.StartsWith("../", StringComparison.Ordinal);
@@ -371,6 +395,10 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
                     ? "内核私有数据目录不可写入/删除。" : "内核私有数据目录受保护。");
             var missing = MissingFileGrant(full, real, operation);
             if (missing != AgentGrants.None) return MissingGrant(missing);
+            if (operation is "write" or "delete" &&
+                SessionDirectories is { } roDirs &&
+                (roDirs.IsExplicitlyReadOnly(full) || roDirs.IsExplicitlyReadOnly(real)))
+                return new(SecurityAction.Deny, "file", "该目录在当前会话中以只读 (ro) 模式绑定，不允许写入或删除。");
             if (ManagedWorkspaceRoot is { } managed)
             {
                 bool InManaged(string candidate)

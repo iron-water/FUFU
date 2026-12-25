@@ -3,7 +3,7 @@ using System.Collections.Generic;
 
 namespace FuFuCode.App.Features.FilePreview;
 
-public sealed record FilePreviewRequest(string ProjectRoot, string Path)
+public sealed record FilePreviewRequest(string ProjectRoot, string Path, IReadOnlyList<string>? AdditionalRoots = null)
 {
     public string FullPath => System.IO.Path.GetFullPath(Path, System.IO.Path.GetFullPath(ProjectRoot));
 }

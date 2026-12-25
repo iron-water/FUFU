@@ -41,6 +41,9 @@ public interface IBrowserSessionCommands
     HostDequeued? DequeueLast();
     Task RenameAsync(string name, bool userSet, CancellationToken cancellationToken, bool clearUserSet = false);
     Task SetModeAsync(string mode, CancellationToken cancellationToken);
+    IReadOnlyList<SessionDirectoryBinding> SetDirectories(IReadOnlyList<SessionDirectoryBinding> directories);
+    SessionDirectoryBinding AddDirectory(string path, SessionDirectoryAccess access = SessionDirectoryAccess.ReadWrite, string? alias = null);
+    bool RemoveDirectory(string pathOrAlias);
     Task SetModelAsync(string model, string? thinking, CancellationToken cancellationToken);
     Task SetThinkingAsync(string level, CancellationToken cancellationToken);
     Task<string> CompactAsync(bool aggressive, CancellationToken cancellationToken);

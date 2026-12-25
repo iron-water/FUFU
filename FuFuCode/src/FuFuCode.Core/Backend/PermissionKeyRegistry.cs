@@ -19,6 +19,7 @@ public sealed record LockKeyDef(
 public static class PermissionKeyRegistry
 {
     public const string SessionApproval = CapabilityRegistry.SessionApproval;
+    public const string SessionDirectories = CapabilityRegistry.SessionDirectories;
     public const string BrowserEnabled = CapabilityRegistry.BrowserEnabled;
     public const string BrowserSiteTools = CapabilityRegistry.BrowserSiteTools;
     public const string BrowserDefaultBrowse = CapabilityRegistry.BrowserDefaultBrowse;

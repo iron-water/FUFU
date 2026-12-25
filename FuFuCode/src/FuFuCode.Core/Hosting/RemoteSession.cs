@@ -122,6 +122,11 @@ public sealed partial class RemoteSession : IAsyncDisposable
 
     public HostSessionState State { get { lock (_gate) return _state; } }
 
+    public IReadOnlyList<SessionDirectoryBinding> AdditionalDirectories
+    {
+        get { lock (_gate) return _state.AdditionalDirectories ?? _info.AdditionalDirectories ?? []; }
+    }
+
     /// <summary>最近一次快照（打开时或重同步时）。之后的变化只经 <see cref="Updates"/> 到达。</summary>
     public HostSnapshot Snapshot { get { lock (_gate) return _snapshot; } }
 
@@ -347,6 +352,8 @@ public sealed partial class RemoteSession : IAsyncDisposable
                 case HostProtocol.Frames.State:
                     if (frame.ClosedToolCall is { } completed) _toolCalls.Remove(completed);
                     _state = HostProtocol.Read<HostSessionState>(frame.Payload);
+                    if (_state.AdditionalDirectories is not null)
+                        _info = _info with { AdditionalDirectories = _state.AdditionalDirectories };
                     update = new RemoteUpdate.State(_state);
                     break;
                 case HostProtocol.Frames.Sent:
@@ -518,6 +525,47 @@ public sealed partial class RemoteSession : IAsyncDisposable
 
     public Task<HostSessionState> SetModeAsync(string mode, CancellationToken cancellationToken = default) =>
         Request<HostSessionState>(HostProtocol.Ops.SetMode, new HostTextArgs(Id, mode), cancellationToken);
+
+    public async Task<HostSessionState> SetDirectoriesAsync(IReadOnlyList<SessionDirectoryBinding> directories, CancellationToken cancellationToken = default)
+    {
+        var state = await Request<HostSessionState>(HostProtocol.Ops.SetDirectories,
+            new HostSetDirectoriesArgs(Id, directories), cancellationToken).ConfigureAwait(false);
+        lock (_gate)
+        {
+            _state = state;
+            if (state.AdditionalDirectories is not null)
+                _info = _info with { AdditionalDirectories = state.AdditionalDirectories };
+        }
+        return state;
+    }
+
+    public async Task<HostSessionState> AddDirectoryAsync(string path, SessionDirectoryAccess access = SessionDirectoryAccess.ReadWrite,
+        string? alias = null, CancellationToken cancellationToken = default)
+    {
+        var state = await Request<HostSessionState>(HostProtocol.Ops.AddDirectory,
+            new HostAddDirectoryArgs(Id, path, access == SessionDirectoryAccess.ReadOnly ? "ro" : "rw", alias),
+            cancellationToken).ConfigureAwait(false);
+        lock (_gate)
+        {
+            _state = state;
+            if (state.AdditionalDirectories is not null)
+                _info = _info with { AdditionalDirectories = state.AdditionalDirectories };
+        }
+        return state;
+    }
+
+    public async Task<HostSessionState> RemoveDirectoryAsync(string pathOrAlias, CancellationToken cancellationToken = default)
+    {
+        var state = await Request<HostSessionState>(HostProtocol.Ops.RemoveDirectory,
+            new HostRemoveDirectoryArgs(Id, pathOrAlias), cancellationToken).ConfigureAwait(false);
+        lock (_gate)
+        {
+            _state = state;
+            if (state.AdditionalDirectories is not null)
+                _info = _info with { AdditionalDirectories = state.AdditionalDirectories };
+        }
+        return state;
+    }
 
     public Task SetMaxIterationsAsync(int? maxIterations, CancellationToken cancellationToken = default) =>
         Request(HostProtocol.Ops.SetMaxIterations, new HostMaxIterationsArgs(Id, maxIterations), cancellationToken);

@@ -108,7 +108,11 @@ internal sealed partial class HubSession : IAsyncDisposable, IBrowserSessionComm
         _stateBytes = HostProtocol.Serialize(_state);
         chat.Event += OnEvent;
         if (chat is IExecutionModeSession modes) modes.ExecutionModeChanged += OnModeChanged;
-        if (chat is NativeCSharpChatSession observed) observed.BackgroundCommandsChanged += OnBackgroundCommandsChanged;
+        if (chat is NativeCSharpChatSession observed)
+        {
+            observed.BackgroundCommandsChanged += OnBackgroundCommandsChanged;
+            observed.DirectoriesChanged += OnDirectoriesChanged;
+        }
         AttachInteraction();
         if (_services.Teams?.ReconcileOrphanSuspensions(this) == true) RefreshState();
         _services.Bridges.Attach(Info.Id, this);
@@ -178,7 +182,8 @@ internal sealed partial class HubSession : IAsyncDisposable, IBrowserSessionComm
 
     internal static HostSessionInfo Describe(PersistentSession session) =>
         new(session.Session.Id, session.Project.Id, session.Project.Path, SessionTitles.Display(session.Session),
-            BackendCapabilities.StorageId(session.Session.Backend), session.Session.ParentSessionId);
+            BackendCapabilities.StorageId(session.Session.Backend), session.Session.ParentSessionId,
+            session.Directories?.Snapshot());
 
     /// <summary>
     /// 订阅：<paramref name="epoch"/> 与本次装载一致且 <paramref name="since"/> 之后的帧仍在缓冲里就补发，否则给快照。
@@ -369,6 +374,12 @@ internal sealed partial class HubSession : IAsyncDisposable, IBrowserSessionComm
 
     private void OnModeChanged(string mode) => RefreshState();
 
+    private void OnDirectoriesChanged(IReadOnlyList<SessionDirectoryBinding> directories)
+    {
+        lock (_gate) Info = Info with { AdditionalDirectories = directories };
+        RefreshState();
+    }
+
     private void OnBackgroundCommandsChanged(IReadOnlyList<NativeCSharpChatSession.BackgroundCommandInfo> commands, string? notice)
     {
         RefreshState();
@@ -389,7 +400,8 @@ internal sealed partial class HubSession : IAsyncDisposable, IBrowserSessionComm
     private sealed record Props(string? Model, bool CanSend, string? ThinkingLevel, string? ExecutionMode, string? Title,
         IReadOnlyList<string> Recoverable, string? Plan, IReadOnlyList<HostBackgroundCommand> Background,
         UsageTotals? Usage,
-        long? ContextTokens, double? CompactionThreshold, string? BlockedWaitingFor);
+        long? ContextTokens, double? CompactionThreshold, string? BlockedWaitingFor,
+        IReadOnlyList<SessionDirectoryBinding> AdditionalDirectories);
 
     // 用量按整段历史计算；只在消息落定与回合结束时重算，流式与其他边界沿用上次结果。
     private volatile UsageTotals? _usage;
@@ -416,7 +428,8 @@ internal sealed partial class HubSession : IAsyncDisposable, IBrowserSessionComm
             _usage,
             contextTokens,
             native?.CompactionThreshold,
-            native?.BlockedWaitingFor);
+            native?.BlockedWaitingFor,
+            native?.SessionDirectories?.Snapshot() ?? []);
     }
 
     private long? LatestHistoryPromptTokens()
@@ -451,7 +464,7 @@ internal sealed partial class HubSession : IAsyncDisposable, IBrowserSessionComm
             _activity != SessionActivity.Idle || _queue.Count > 0 || _workerPending || blocked, props.Model, props.ThinkingLevel,
             props.ExecutionMode, props.Title, _queue, props.Recoverable, props.Plan, props.Background,
             _previousRunInterrupted, ImagesAllowed(props.Model), ContextWindowFor(props.Model, startProbe: !_closed), props.Usage,
-            props.ContextTokens, props.CompactionThreshold, props.BlockedWaitingFor);
+            props.ContextTokens, props.CompactionThreshold, props.BlockedWaitingFor, props.AdditionalDirectories);
     }
 
     /// <summary>持锁调用：按序列化结果判断是否变化（记录里的列表按引用比较，不可靠）。</summary>
@@ -556,7 +569,11 @@ internal sealed partial class HubSession : IAsyncDisposable, IBrowserSessionComm
         var chat = Session.Chat;
         chat.Event -= OnEvent;
         if (chat is IExecutionModeSession modes) modes.ExecutionModeChanged -= OnModeChanged;
-        if (chat is NativeCSharpChatSession native) native.BackgroundCommandsChanged -= OnBackgroundCommandsChanged;
+        if (chat is NativeCSharpChatSession native)
+        {
+            native.BackgroundCommandsChanged -= OnBackgroundCommandsChanged;
+            native.DirectoriesChanged -= OnDirectoriesChanged;
+        }
         DetachInteraction();
         ReleaseTurnSlot();
         await Session.DisposeAsync().ConfigureAwait(false);

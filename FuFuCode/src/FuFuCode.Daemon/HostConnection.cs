@@ -29,7 +29,8 @@ internal sealed partial class HostConnection(HostRuntime runtime, WebSocket sock
         HostProtocol.Ops.Send, HostProtocol.Ops.Stop, HostProtocol.Ops.Approve, HostProtocol.Ops.RespondDialog,
         HostProtocol.Ops.DequeueLast, HostProtocol.Ops.ContextNote, HostProtocol.Ops.RetryLast, HostProtocol.Ops.History,
         HostProtocol.Ops.Models, HostProtocol.Ops.ThinkingLevels, HostProtocol.Ops.SetModel, HostProtocol.Ops.SetThinking,
-        HostProtocol.Ops.SetMode, HostProtocol.Ops.Reconnect, HostProtocol.Ops.Rename, HostProtocol.Ops.Compact,
+        HostProtocol.Ops.SetMode, HostProtocol.Ops.SetDirectories, HostProtocol.Ops.AddDirectory, HostProtocol.Ops.RemoveDirectory,
+        HostProtocol.Ops.Reconnect, HostProtocol.Ops.Rename, HostProtocol.Ops.Compact,
         HostProtocol.Ops.Kernel, HostProtocol.Ops.Inspect, HostProtocol.Ops.GenerateTitle,
         HostProtocol.Ops.Runtime, HostProtocol.Ops.ManageDynamic,
         HostProtocol.Ops.SetProjectTrust, HostProtocol.Ops.SetMaxIterations,
@@ -424,6 +425,18 @@ internal sealed partial class HostConnection(HostRuntime runtime, WebSocket sock
                     return session.State;
                 case HostProtocol.Ops.SetMode:
                     await session.SetModeAsync(Args<HostTextArgs>(request).Text, token).ConfigureAwait(false);
+                    return session.State;
+                case HostProtocol.Ops.SetDirectories:
+                    session.SetDirectories(Args<HostSetDirectoriesArgs>(request).Directories);
+                    return session.State;
+                case HostProtocol.Ops.AddDirectory:
+                {
+                    var add = Args<HostAddDirectoryArgs>(request);
+                    session.AddDirectory(add.Path, SessionDirectoryBinding.ParseAccess(add.Access), add.Alias);
+                    return session.State;
+                }
+                case HostProtocol.Ops.RemoveDirectory:
+                    session.RemoveDirectory(Args<HostRemoveDirectoryArgs>(request).PathOrAlias);
                     return session.State;
                 case HostProtocol.Ops.Reconnect:
                     await session.ReconnectAsync(Args<HostReconnectArgs>(request).Endpoint, token).ConfigureAwait(false);

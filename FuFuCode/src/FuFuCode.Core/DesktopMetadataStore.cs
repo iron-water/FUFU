@@ -23,7 +23,7 @@ internal enum SessionRepointOutcome
 /// <summary>项目与会话索引、草稿和通用偏好。对话历史以事件日志为准，不依赖旧版展示偏好。</summary>
 public sealed class DesktopMetadataStore
 {
-    public const int SchemaVersion = 5;
+    public const int SchemaVersion = 6;
     /// <summary>Read-only reports tolerate every schema that still has the session/project tables.</summary>
     public const int MinimumReadOnlySchemaVersion = 2;
     private readonly string _path;
@@ -108,6 +108,21 @@ public sealed class DesktopMetadataStore
             AddColumn(connection, tx, "sessions", "backend_session_id", "ALTER TABLE sessions ADD COLUMN backend_session_id TEXT;");
         }
         if(version < 5) AddColumn(connection,tx,"projects","source_id","ALTER TABLE projects ADD COLUMN source_id TEXT REFERENCES projects(id)");
+        if (version < 6)
+        {
+            Execute(connection, tx, """
+                CREATE TABLE IF NOT EXISTS session_directories (
+                  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                  path TEXT NOT NULL,
+                  path_key TEXT NOT NULL,
+                  access TEXT NOT NULL DEFAULT 'rw',
+                  alias TEXT,
+                  added_utc TEXT NOT NULL,
+                  PRIMARY KEY (session_id, path_key)
+                );
+                CREATE INDEX IF NOT EXISTS idx_session_directories_path_key ON session_directories(path_key);
+                """);
+        }
         Execute(connection, tx, $"PRAGMA user_version={SchemaVersion}");
         tx.Commit();
     }
@@ -576,5 +591,205 @@ public sealed class DesktopMetadataStore
         using var reader = command.ExecuteReader();
         while (reader.Read()) result[reader.GetString(0)] = reader.GetString(1);
         return result;
+    }
+
+    // ── 会话附加目录绑定（Schema v6） ─────────────────────────────────
+
+    public IReadOnlyList<SessionDirectoryBinding> ListSessionDirectories(string sessionId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT path, access, alias
+            FROM session_directories
+            WHERE session_id=$id
+            ORDER BY added_utc ASC, rowid ASC
+            """;
+        command.Parameters.AddWithValue("$id", sessionId);
+        using var reader = command.ExecuteReader();
+        var list = new List<SessionDirectoryBinding>();
+        while (reader.Read())
+        {
+            var path = reader.GetString(0);
+            var access = SessionDirectoryBinding.TryParseAccess(reader.IsDBNull(1) ? null : reader.GetString(1), out var parsed)
+                ? parsed
+                : SessionDirectoryAccess.ReadWrite;
+            var alias = reader.IsDBNull(2) ? null : reader.GetString(2);
+            list.Add(new SessionDirectoryBinding(path, access, alias));
+        }
+        return list;
+    }
+
+    public IReadOnlyDictionary<string, IReadOnlyList<SessionDirectoryBinding>> ListSessionDirectoriesMap(IEnumerable<string> sessionIds)
+    {
+        var ids = sessionIds.Where(static id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.Ordinal).ToArray();
+        var map = new Dictionary<string, IReadOnlyList<SessionDirectoryBinding>>(StringComparer.Ordinal);
+        if (ids.Length == 0) return map;
+
+        using var connection = Open();
+        var grouped = new Dictionary<string, List<SessionDirectoryBinding>>(StringComparer.Ordinal);
+        const int chunkSize = 200;
+        for (var offset = 0; offset < ids.Length; offset += chunkSize)
+        {
+            var count = Math.Min(chunkSize, ids.Length - offset);
+            using var command = connection.CreateCommand();
+            var placeholders = new string[count];
+            for (var i = 0; i < count; i++)
+            {
+                var paramName = "$id" + i;
+                placeholders[i] = paramName;
+                command.Parameters.AddWithValue(paramName, ids[offset + i]);
+            }
+            command.CommandText = $"""
+                SELECT session_id, path, access, alias
+                FROM session_directories
+                WHERE session_id IN ({string.Join(",", placeholders)})
+                ORDER BY added_utc ASC, rowid ASC
+                """;
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+            {
+                var sid = reader.GetString(0);
+                var path = reader.GetString(1);
+                var access = SessionDirectoryBinding.TryParseAccess(reader.IsDBNull(2) ? null : reader.GetString(2), out var parsed)
+                    ? parsed
+                    : SessionDirectoryAccess.ReadWrite;
+                var alias = reader.IsDBNull(3) ? null : reader.GetString(3);
+                if (!grouped.TryGetValue(sid, out var list))
+                {
+                    list = [];
+                    grouped[sid] = list;
+                }
+                list.Add(new SessionDirectoryBinding(path, access, alias));
+            }
+        }
+
+        foreach (var pair in grouped)
+            map[pair.Key] = pair.Value;
+        return map;
+    }
+
+    public void SetSessionDirectories(string sessionId, IReadOnlyList<SessionDirectoryBinding> bindings)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        ArgumentNullException.ThrowIfNull(bindings);
+        using var connection = Open();
+        using var tx = connection.BeginTransaction();
+        using (var del = connection.CreateCommand())
+        {
+            del.Transaction = tx;
+            del.CommandText = "DELETE FROM session_directories WHERE session_id=$id";
+            del.Parameters.AddWithValue("$id", sessionId);
+            del.ExecuteNonQuery();
+        }
+        var baseUtc = DateTimeOffset.UtcNow;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var index = 0;
+        foreach (var item in bindings)
+        {
+            if (string.IsNullOrWhiteSpace(item.Path)) continue;
+            var full = AppDataLayout.NormalizeProjectPath(item.Path);
+            var key = AppDataLayout.PathKey(full);
+            if (!seen.Add(key)) continue;
+            using var ins = connection.CreateCommand();
+            ins.Transaction = tx;
+            ins.CommandText = """
+                INSERT INTO session_directories(session_id, path, path_key, access, alias, added_utc)
+                VALUES($id, $path, $key, $access, $alias, $added)
+                """;
+            ins.Parameters.AddWithValue("$id", sessionId);
+            ins.Parameters.AddWithValue("$path", full);
+            ins.Parameters.AddWithValue("$key", key);
+            ins.Parameters.AddWithValue("$access", item.AccessCode);
+            ins.Parameters.AddWithValue("$alias", string.IsNullOrWhiteSpace(item.Alias) ? DBNull.Value : item.Alias.Trim());
+            ins.Parameters.AddWithValue("$added", baseUtc.AddTicks(index++).ToString("O"));
+            ins.ExecuteNonQuery();
+        }
+        tx.Commit();
+    }
+
+    public void AddSessionDirectory(string sessionId, SessionDirectoryBinding binding)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        ArgumentNullException.ThrowIfNull(binding);
+        var full = AppDataLayout.NormalizeProjectPath(binding.Path);
+        var key = AppDataLayout.PathKey(full);
+        using var connection = Open();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO session_directories(session_id, path, path_key, access, alias, added_utc)
+            VALUES($id, $path, $key, $access, $alias, $added)
+            ON CONFLICT(session_id, path_key) DO UPDATE SET
+                path = excluded.path,
+                access = excluded.access,
+                alias = COALESCE(excluded.alias, session_directories.alias)
+            """;
+        cmd.Parameters.AddWithValue("$id", sessionId);
+        cmd.Parameters.AddWithValue("$path", full);
+        cmd.Parameters.AddWithValue("$key", key);
+        cmd.Parameters.AddWithValue("$access", binding.AccessCode);
+        cmd.Parameters.AddWithValue("$alias", string.IsNullOrWhiteSpace(binding.Alias) ? DBNull.Value : binding.Alias.Trim());
+        cmd.Parameters.AddWithValue("$added", DateTimeOffset.UtcNow.ToString("O"));
+        cmd.ExecuteNonQuery();
+    }
+
+    public bool RemoveSessionDirectory(string sessionId, string pathOrAlias)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        if (string.IsNullOrWhiteSpace(pathOrAlias)) return false;
+        var trimmed = pathOrAlias.Trim();
+        using var connection = Open();
+
+        using (var byAlias = connection.CreateCommand())
+        {
+            byAlias.CommandText = "DELETE FROM session_directories WHERE session_id=$id AND alias IS NOT NULL AND lower(alias)=lower($alias)";
+            byAlias.Parameters.AddWithValue("$id", sessionId);
+            byAlias.Parameters.AddWithValue("$alias", trimmed);
+            if (byAlias.ExecuteNonQuery() > 0) return true;
+        }
+
+        try
+        {
+            var full = AppDataLayout.NormalizeProjectPath(trimmed);
+            var key = AppDataLayout.PathKey(full);
+            using var byKey = connection.CreateCommand();
+            byKey.CommandText = "DELETE FROM session_directories WHERE session_id=$id AND path_key=$key";
+            byKey.Parameters.AddWithValue("$id", sessionId);
+            byKey.Parameters.AddWithValue("$key", key);
+            if (byKey.ExecuteNonQuery() > 0) return true;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { }
+
+        return false;
+    }
+
+    /// <summary>判断会话的主项目（含 source_id 根）或已绑定附加目录是否命中目标目录。</summary>
+    public bool SessionContainsDirectory(string sessionId, string projectPath)
+    {
+        var session = TryGetSession(sessionId);
+        if (session is null) return false;
+        if (BelongsToProject(session.ProjectId, projectPath)) return true;
+        var targetKey = AppDataLayout.PathKey(AppDataLayout.NormalizeProjectPath(projectPath));
+        using var connection = Open();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = "SELECT 1 FROM session_directories WHERE session_id=$id AND path_key=$key LIMIT 1";
+        cmd.Parameters.AddWithValue("$id", sessionId);
+        cmd.Parameters.AddWithValue("$key", targetKey);
+        return cmd.ExecuteScalar() is not null;
+    }
+
+    /// <summary>返回所有通过附加目录绑定了目标路径的会话（不含仅作为主项目的会话）。</summary>
+    public IReadOnlyList<SessionRecord> ListSessionsByAdditionalDirectory(string projectPath)
+    {
+        var targetKey = AppDataLayout.PathKey(AppDataLayout.NormalizeProjectPath(projectPath));
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = SelectSessions + " WHERE id IN (SELECT session_id FROM session_directories WHERE path_key=$key) ORDER BY last_opened_utc DESC";
+        command.Parameters.AddWithValue("$key", targetKey);
+        using var reader = command.ExecuteReader();
+        var sessions = new List<SessionRecord>();
+        while (reader.Read()) sessions.Add(ReadSession(reader));
+        return sessions;
     }
 }

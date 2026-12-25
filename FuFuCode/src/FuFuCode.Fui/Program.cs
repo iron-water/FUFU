@@ -71,7 +71,8 @@ internal static class Program
                 terminalProgress: settings.Current.TerminalProgress))
             {
                 var session = await FumoTuiSession.OpenAsync(options.Project, layout.Root, options.SessionId, options.Continue,
-                    lifetime.Token, checkpointsMode: options.CheckpointsMode, allowOtherProjects: allowOtherProjects);
+                    lifetime.Token, checkpointsMode: options.CheckpointsMode, allowOtherProjects: allowOtherProjects,
+                    additionalDirs: options.AddDirs);
                 var controller = new TuiController(session, lifetime.Token, layout.Root, settings: settings,
                     terminal: terminal, terminalState: surface.DiagnosticsState(layout.Root),
                     notification: (current, title, body) => surface.Notify(current, title, body),
@@ -265,14 +266,14 @@ internal static class Program
 internal sealed record FuiExitResumeInfo(string SessionId, string Command, bool CopiedToClipboard);
 
 internal sealed record TuiOptions(string Project, string? AppData, string? SessionId, bool Continue, bool Help,
-    string? CheckpointsMode = null, bool ExplicitProject = false)
+    string? CheckpointsMode = null, bool ExplicitProject = false, IReadOnlyList<string>? AddDirs = null)
 {
     internal const string Usage = """
         FUI · FUMO
 
-        fui [--project <目录>] [--app-data <目录>] [--session <ID> | [<名称>] ---#<ID> | --continue] [--checkpoints <auto|on|off> | --no-checkpoints]
+        fui [--project <目录>] [--add-dir <[ro:|rw:][alias=]目录>]... [--app-data <目录>] [--session <ID> | [<名称>] ---#<ID> | --continue] [--checkpoints <auto|on|off> | --no-checkpoints]
 
-        默认新建 FUMO 会话；--continue 恢复本项目最近的 FUMO 会话；[<名称>] ---#<ID> 可直接按会话标记恢复。
+        默认新建 FUMO 会话；--add-dir 可重复传入，绑定多个附加目录；--continue 恢复本项目最近的 FUMO 会话；[<名称>] ---#<ID> 可直接按会话标记恢复。
         --no-checkpoints / --checkpoints=<auto|on|off> 仅覆写本次运行的影子 Git 检查点模式。
         Ctrl+P 打开命令面板，F1 查看按键。无界面、管道和 JSON 输出使用独立的 fufucode CLI。
         """;
@@ -382,6 +383,7 @@ internal sealed record TuiOptions(string Project, string? AppData, string? Sessi
         bool resume = false, help = false, explicitProject = false, hasSessionTag = false;
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var positional = new List<string>();
+        var addDirs = new List<string>();
         void SetCheckpoints(string raw)
         {
             if (checkpointsMode is not null)
@@ -413,7 +415,10 @@ internal sealed record TuiOptions(string Project, string? AppData, string? Sessi
                 positional.Add(arg);
                 continue;
             }
-            if (!arg.StartsWith("--checkpoints=", StringComparison.Ordinal) && !seen.Add(arg))
+            if (!arg.StartsWith("--checkpoints=", StringComparison.Ordinal) &&
+                arg != "--add-dir" &&
+                !arg.StartsWith("--add-dir=", StringComparison.Ordinal) &&
+                !seen.Add(arg))
                 throw new ArgumentException($"重复参数：{arg}");
             string Value() => i + 1 < args.Length && !string.IsNullOrWhiteSpace(args[i + 1]) &&
                 !args[i + 1].StartsWith("--", StringComparison.Ordinal) ? args[++i] :
@@ -421,6 +426,12 @@ internal sealed record TuiOptions(string Project, string? AppData, string? Sessi
             switch (arg)
             {
                 case "--project": project = Value(); explicitProject = true; break;
+                case "--add-dir": addDirs.Add(Value()); break;
+                case string opt when opt.StartsWith("--add-dir=", StringComparison.Ordinal):
+                    var dirVal = opt["--add-dir=".Length..];
+                    if (string.IsNullOrWhiteSpace(dirVal)) throw new ArgumentException("--add-dir 缺少参数值。");
+                    addDirs.Add(dirVal);
+                    break;
                 case "--app-data": appData = Value(); break;
                 case "--session": SetSession(Value(), fromTag: false); break;
                 case "--continue": resume = true; break;
@@ -435,6 +446,7 @@ internal sealed record TuiOptions(string Project, string? AppData, string? Sessi
         if (positional.Count > 0 && !hasSessionTag)
             throw new ArgumentException($"未知参数：{positional[0]}。使用 --help 查看用法。");
         if (session is not null && resume) throw new ArgumentException("--session 与 --continue 不能同时使用。");
-        return new(project ?? Environment.CurrentDirectory, appData, session, resume, help, checkpointsMode, explicitProject);
+        return new(project ?? Environment.CurrentDirectory, appData, session, resume, help, checkpointsMode, explicitProject,
+            addDirs.Count > 0 ? addDirs.ToArray() : null);
     }
 }

@@ -894,7 +894,8 @@ public sealed partial class BrowserRelayServer : ExternalBrowserBridge, IAsyncDi
             if (path == "/api/sessions" && req.Method == "POST")
             {
                 var proj = ReadString(req.Body, "project") ?? ReadString(req.Body, "projectId") ?? "";
-                var json = await _sessions.CreateSessionJsonAsync(proj, ReadString(req.Body, "backend"), ReadString(req.Body, "name"), ct);
+                var extraDirs = ReadDirectoryBindings(req.Body, "additionalDirectories");
+                var json = await _sessions.CreateSessionJsonAsync(proj, ReadString(req.Body, "backend"), ReadString(req.Body, "name"), ct, extraDirs);
                 await WriteJsonAsync(stream, 200, json, origin, ct);
                 return;
             }
@@ -985,6 +986,33 @@ public sealed partial class BrowserRelayServer : ExternalBrowserBridge, IAsyncDi
                     case "mode" when req.Method == "POST":
                         await WriteJsonAsync(stream, 200, await _sessions.SetExecutionModeJsonAsync(sessionId, ReadString(req.Body, "mode") ?? "manual", ct), origin, ct);
                         return;
+                    case "directories" when req.Method == "GET":
+                        await WriteJsonAsync(stream, 200, await _sessions.GetDirectoriesJsonAsync(sessionId, ct), origin, ct);
+                        return;
+                    case "directories" when req.Method == "POST":
+                    {
+                        var rawPath = ReadString(req.Body, "spec") ?? ReadString(req.Body, "path") ?? "";
+                        var access = ReadString(req.Body, "access");
+                        var alias = ReadString(req.Body, "alias");
+                        await WriteJsonAsync(stream, 200, await _sessions.AddDirectoryJsonAsync(sessionId, rawPath, access, alias, ct), origin, ct);
+                        return;
+                    }
+                    case "directories" when req.Method == "PUT":
+                    {
+                        var dirs = ReadDirectoryBindings(req.Body, "directories") ?? ReadDirectoryBindings(req.Body, "additionalDirectories") ?? [];
+                        await WriteJsonAsync(stream, 200, await _sessions.SetDirectoriesJsonAsync(sessionId, dirs, ct), origin, ct);
+                        return;
+                    }
+                    case "directories" when req.Method == "DELETE":
+                    {
+                        var target = ReadString(req.Body, "pathOrAlias") ?? ReadString(req.Body, "path") ?? ReadString(req.Body, "alias")
+                            ?? (req.Query.TryGetValue("pathOrAlias", out var q1) ? q1 : null)
+                            ?? (req.Query.TryGetValue("path", out var q2) ? q2 : null)
+                            ?? (req.Query.TryGetValue("alias", out var q3) ? q3 : null)
+                            ?? "";
+                        await WriteJsonAsync(stream, 200, await _sessions.RemoveDirectoryJsonAsync(sessionId, target, ct), origin, ct);
+                        return;
+                    }
                     case "compact" when req.Method == "POST":
                         await WriteJsonAsync(stream, 200, await _sessions.CompactAsync(sessionId, ReadBool(req.Body, "force"), ct), origin, ct);
                         return;
@@ -1629,6 +1657,43 @@ public sealed partial class BrowserRelayServer : ExternalBrowserBridge, IAsyncDi
                 : null;
         }
         catch { return null; }
+    }
+
+    private static IReadOnlyList<SessionDirectoryBinding>? ReadDirectoryBindings(string json, string name)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(json) ? "{}" : json);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object ||
+                !doc.RootElement.TryGetProperty(name, out var arr) ||
+                arr.ValueKind != JsonValueKind.Array)
+                return null;
+            var list = new List<SessionDirectoryBinding>();
+            foreach (var item in arr.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.String)
+                {
+                    var raw = item.GetString();
+                    if (string.IsNullOrWhiteSpace(raw)) continue;
+                    if (!SessionDirectoryBinding.TryParseSpec(raw, Environment.CurrentDirectory, out var parsed, out var err, requireExists: false))
+                        throw new ArgumentException(err);
+                    list.Add(parsed!);
+                }
+                else if (item.ValueKind == JsonValueKind.Object)
+                {
+                    var p = item.TryGetProperty("path", out var pe) && pe.ValueKind == JsonValueKind.String ? pe.GetString() : null;
+                    if (string.IsNullOrWhiteSpace(p)) throw new ArgumentException("目录项缺少 path。");
+                    var accStr = item.TryGetProperty("access", out var ae) && ae.ValueKind == JsonValueKind.String ? ae.GetString() : null;
+                    var alias = item.TryGetProperty("alias", out var ale) && ale.ValueKind == JsonValueKind.String ? ale.GetString() : null;
+                    list.Add(new SessionDirectoryBinding(p.Trim(), SessionDirectoryBinding.ParseAccess(accStr), alias));
+                }
+            }
+            return list;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     private static string? ReadString(string json, string name)

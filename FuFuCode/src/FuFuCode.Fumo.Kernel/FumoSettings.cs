@@ -19,7 +19,9 @@ public sealed record FumoSettings(
     // RULES.md 恒定生效规则正文的总字符预算；项目 .fumo/kernel.json 可覆盖。
     int RulesMaxChars = FumoSettings.DefaultRulesMaxChars,
     // 允许模型在 run_command 中显式传入 timeout_seconds 覆写单次命令超时；关闭后从工具 schema 移除并在运行时拒绝。
-    bool AllowCommandTimeoutOverride = true)
+    bool AllowCommandTimeoutOverride = true,
+    // 自动加载已绑定附加目录中的 AGENTS.md / CLAUDE.md / GEMINI.md 与 .fumo/rules/*.md（作为尾注差量注入，不破坏主前缀缓存）。
+    bool LoadAdditionalDirectoryInstructions = true)
 {
     public const int DefaultCommandTimeoutSeconds = 300;
     public const int MaxCommandTimeoutSeconds = 3600;

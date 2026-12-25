@@ -45,8 +45,11 @@ public partial class MainWindow
             // 旧 VM 的会话/输入订阅：先解除再释放，避免旧会话继续驱动已废弃的 VM。
             if (_resyncWiredChat is not null && _resyncHandler is not null)
                 _resyncWiredChat.Resynced -= _resyncHandler;
+            if (_resyncWiredChat is not null && _stateChangedHandler is not null)
+                _resyncWiredChat.StateChanged -= _stateChangedHandler;
             _resyncWiredChat = null;
             _resyncHandler = null;
+            _stateChangedHandler = null;
             _extensionUiWiring?.Dispose();
             _extensionUiWiring = null;
             _extensionUiWiredSession = null;
@@ -260,6 +263,72 @@ public partial class MainWindow
         }
     }
 
+    /// <summary>向当前会话热绑定一个或多个附加目录（不切换主项目）。</summary>
+    private async Task AddDirectoryAsync()
+    {
+        if (_host is null || _vm is null || _closed) return;
+        var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        {
+            Title = "添加会话附加目录（可多选）",
+            AllowMultiple = true,
+        });
+        if (folders.Count == 0) return;
+        var added = 0;
+        foreach (var folder in folders)
+        {
+            var localPath = folder.TryGetLocalPath();
+            if (string.IsNullOrWhiteSpace(localPath)) continue;
+            try
+            {
+                await _host.AddDirectoryAsync(localPath, SessionDirectoryAccess.ReadWrite, null, _bootstrapCts.Token);
+                added++;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _vm.Timeline.AddNotification($"绑定附加目录失败（{localPath}）：{ex.GetBaseException().Message}");
+            }
+        }
+        if (added > 0)
+            SyncSessionDirectoriesUi();
+    }
+
+    private async Task ToggleDirectoryAccessAsync(SessionDirectoryBinding binding)
+    {
+        if (_host is null || _vm is null || _closed) return;
+        var next = binding.IsReadOnly ? SessionDirectoryAccess.ReadWrite : SessionDirectoryAccess.ReadOnly;
+        try
+        {
+            await _host.AddDirectoryAsync(binding.Path, next, binding.Alias, _bootstrapCts.Token);
+            SyncSessionDirectoriesUi();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _vm.Timeline.AddNotification($"切换目录权限失败：{ex.GetBaseException().Message}");
+        }
+    }
+
+    private async Task RemoveDirectoryAsync(string pathOrAlias)
+    {
+        if (_host is null || _vm is null || _closed) return;
+        try
+        {
+            await _host.RemoveDirectoryAsync(pathOrAlias, _bootstrapCts.Token);
+            SyncSessionDirectoriesUi();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _vm.Timeline.AddNotification($"移除附加目录失败：{ex.GetBaseException().Message}");
+        }
+    }
+
+    private void SyncSessionDirectoriesUi()
+    {
+        if (_closed || _host is null || _vm is null) return;
+        var dirs = _host.AdditionalDirectories;
+        _vm.Conversation.AdditionalDirectories = dirs;
+        _vm.Timeline.ResolveReferencedFiles(_vm.ProjectRootPath, dirs.Select(d => d.Path).ToArray());
+    }
+
     /// <summary>自测入口：与侧栏项目 Flyout“最近项目”同一路径。</summary>
     internal Task SwitchProjectForTestingAsync(string path) => SwitchProjectAsync(path);
 
@@ -277,7 +346,7 @@ public partial class MainWindow
         var current = host.Current.Session;
         StartLabmenClient();
         StartSurfaceClient();
-        var header = new ConversationHeaderViewModel(current.Id, current.Name, host.ProjectPath, RenameSessionAsync);
+        var header = new ConversationHeaderViewModel(current.Id, current.Name, host.ProjectPath, RenameSessionAsync, host.AdditionalDirectories);
         AttachSession(host.Chat, header, new RealPromptSteering(host), page);
         // 启动落点只用一次；跟随成员或新建窗口不应继承。激活请求仍由 BootstrapRealAsync 定位。
         if (_options.StartTopology || _options.ActivationPayload is not null)
@@ -307,6 +376,8 @@ public partial class MainWindow
         {
             if (_resyncWiredChat is not null && _resyncHandler is not null)
                 _resyncWiredChat.Resynced -= _resyncHandler;
+            if (_resyncWiredChat is not null && _stateChangedHandler is not null)
+                _resyncWiredChat.StateChanged -= _stateChangedHandler;
             var chatRef = host.Current.Chat;
             var hostRef = host;
             var vmRef = vm;
@@ -315,8 +386,20 @@ public partial class MainWindow
                 if (_closed || !ReferenceEquals(_host, hostRef) || !ReferenceEquals(_vm, vmRef)) return;
                 vmRef.Timeline.LoadLiveHistory(hostRef.CurrentTranscriptSnapshot());
                 RefreshConversationName();
+                SyncSessionDirectoriesUi();
+            });
+            _stateChangedHandler = state => Dispatcher.UIThread.Post(() =>
+            {
+                if (_closed || !ReferenceEquals(_host, hostRef) || !ReferenceEquals(_vm, vmRef)) return;
+                var nextDirs = state.AdditionalDirectories ?? [];
+                if (!vmRef.Conversation.AdditionalDirectories.SequenceEqual(nextDirs))
+                {
+                    vmRef.Conversation.AdditionalDirectories = nextDirs;
+                    vmRef.Timeline.ResolveReferencedFiles(vmRef.ProjectRootPath, nextDirs.Select(d => d.Path).ToArray());
+                }
             });
             chatRef.Resynced += _resyncHandler;
+            chatRef.StateChanged += _stateChangedHandler;
             _resyncWiredChat = chatRef;
         }
         if (!ReferenceEquals(_extensionUiWiredSession, host.Chat))

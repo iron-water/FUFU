@@ -228,6 +228,28 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
                 var sid = RequireSessionId(p);
                 return await ForwardHostHttpAsync(ep, HttpMethod.Post, $"/api/sessions/{Uri.EscapeDataString(sid)}/mode", p.GetRawText(), ct).ConfigureAwait(false);
             }
+            case "getDirectories":
+            {
+                var sid = RequireSessionId(p);
+                return await ForwardHostHttpAsync(ep, HttpMethod.Get, $"/api/sessions/{Uri.EscapeDataString(sid)}/directories", null, ct).ConfigureAwait(false);
+            }
+            case "addDirectory":
+            {
+                var sid = RequireSessionId(p);
+                return await ForwardHostHttpAsync(ep, HttpMethod.Post, $"/api/sessions/{Uri.EscapeDataString(sid)}/directories", p.GetRawText(), ct).ConfigureAwait(false);
+            }
+            case "setDirectories":
+            {
+                var sid = RequireSessionId(p);
+                return await ForwardHostHttpAsync(ep, HttpMethod.Put, $"/api/sessions/{Uri.EscapeDataString(sid)}/directories", p.GetRawText(), ct).ConfigureAwait(false);
+            }
+            case "removeDirectory":
+            {
+                var sid = RequireSessionId(p);
+                var target = ReadString(p, "pathOrAlias") ?? ReadString(p, "path") ?? ReadString(p, "alias") ?? string.Empty;
+                return await ForwardHostHttpAsync(ep, HttpMethod.Delete,
+                    $"/api/sessions/{Uri.EscapeDataString(sid)}/directories?pathOrAlias={Uri.EscapeDataString(target)}", null, ct).ConfigureAwait(false);
+            }
             case "compact":
             {
                 var sid = RequireSessionId(p);

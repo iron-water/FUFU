@@ -43,6 +43,9 @@ public sealed class CommandDirectoryGrants
     private readonly List<string> _roots = [];
     private readonly AsyncLocal<OnceApproval?> _once = new();
 
+    /// <summary>当前会话绑定的多目录集合；集合内目录（含主目录与全部附加目录）自动获准作为命令起始目录。</summary>
+    public SessionDirectorySet? SessionDirectories { get; init; }
+
     private sealed record OnceApproval(string CallId, string Name, string Arguments, string Target);
 
     /// <summary>按工作区解析 cwd（相对路径以工作区为基准）。路径非法或链接无法解析时抛出。</summary>
@@ -56,10 +59,12 @@ public sealed class CommandDirectoryGrants
         return new(requested, target, inWorkspace);
     }
 
-    /// <summary>实际目录 <paramref name="target"/> 是否在本会话授权过的目录树内。</summary>
+    /// <summary>实际目录 <paramref name="target"/> 是否在本会话授权过的目录树内（含已绑定的会话附加目录）。</summary>
     public bool Covers(string target)
     {
         target = Path.TrimEndingDirectorySeparator(target);
+        if (SessionDirectories is { } dirs && dirs.TryFindContaining(target, out _, out _))
+            return true;
         lock (_gate) return _roots.Exists(root => IsWithin(target, root));
     }
 

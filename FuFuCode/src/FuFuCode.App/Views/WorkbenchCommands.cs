@@ -84,6 +84,7 @@ internal sealed class WorkbenchCommands(IMainWindowShell shell)
         Action("copy.deeplink", "复制深度链接", "会话", () => CopyAsync(SessionDeepLink.Create(_shell.CurrentSessionId!, _shell.Host!.ProjectPath)), () => _shell.Host is null ? "Mock 没有持久会话链接" : null);
         Now("project.explorer", "在资源管理器中打开", "项目", () => MainWindow.OpenExternal(_shell.Host?.ProjectPath ?? Environment.CurrentDirectory));
         Action("project.open", "打开文件夹", "项目", _shell.OpenProjectAsync);
+        Action("project.addDir", "添加会话附加目录…", "项目", _shell.AddDirectoryAsync, _shell.Ready);
         Action("project.openWith", "打开方式", "项目", ShowOpenWithAsync);
         Action("session.foreground", "前台运行", "会话", () => { _shell.Window.Activate(); return _shell.NavigateWorkspaceAsync(AppPage.Chat); }, _shell.Ready);
         Action("diagnostics.export", "导出完整诊断包", "诊断", ExportDiagnosticsAsync);

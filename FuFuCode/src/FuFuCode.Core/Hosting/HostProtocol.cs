@@ -57,6 +57,9 @@ public static class HostProtocol
         public const string SetModel = "session.setModel";
         public const string SetThinking = "session.setThinking";
         public const string SetMode = "session.setMode";
+        public const string SetDirectories = "session.setDirectories";
+        public const string AddDirectory = "session.addDirectory";
+        public const string RemoveDirectory = "session.removeDirectory";
         public const string Reconnect = "session.reconnect";
         public const string Restart = "session.restart";
         public const string Rename = "session.rename";
@@ -534,7 +537,7 @@ public sealed record HostWelcome(int Protocol, string HostEpoch, int Pid, string
 }
 
 public sealed record HostSessionInfo(string Id, string ProjectId, string ProjectPath, string? Name, string Backend,
-    string? ParentSessionId = null);
+    string? ParentSessionId = null, IReadOnlyList<SessionDirectoryBinding>? AdditionalDirectories = null);
 
 public sealed record HostSent(string Client, string Text, HostDelivery Delivery, int Images);
 
@@ -576,7 +579,8 @@ public sealed record HostStatus(string Epoch, int Pid, DateTimeOffset StartedAtU
 public sealed record HostCreateArgs(string ProjectPath, string? Name = null, string? Backend = null, bool Trust = false,
     string? ExecutionMode = null, string? Model = null, string? ThinkingLevel = null,
     IReadOnlyDictionary<string, string>? Environment = null, string? CheckpointsMode = null,
-    int? MaxIterations = null, HostExecutionSpec? Execution = null);
+    int? MaxIterations = null, HostExecutionSpec? Execution = null,
+    IReadOnlyList<SessionDirectoryBinding>? AdditionalDirectories = null);
 
 /// <summary>
 /// <see cref="Environment"/> 与 <see cref="CheckpointsMode"/> 只在这次订阅让宿主装载会话时生效
@@ -631,6 +635,12 @@ public sealed record HostDialogArgs(string SessionId, string DialogId, PiExtensi
 
 /// <summary><see cref="ThinkingLevel"/> 为 null 时只换模型。</summary>
 public sealed record HostSetModelArgs(string SessionId, string Model, string? ThinkingLevel = null);
+
+public sealed record HostSetDirectoriesArgs(string SessionId, IReadOnlyList<SessionDirectoryBinding> Directories);
+
+public sealed record HostAddDirectoryArgs(string SessionId, string Path, string Access = "rw", string? Alias = null);
+
+public sealed record HostRemoveDirectoryArgs(string SessionId, string PathOrAlias);
 
 public sealed record HostApprovalsListArgs(string? SessionId = null);
 

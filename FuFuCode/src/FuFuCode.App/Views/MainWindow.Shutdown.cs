@@ -100,8 +100,11 @@ public partial class MainWindow
             _globalVmPropertyChanged = null;
             if (_resyncWiredChat is not null && _resyncHandler is not null)
                 _resyncWiredChat.Resynced -= _resyncHandler;
+            if (_resyncWiredChat is not null && _stateChangedHandler is not null)
+                _resyncWiredChat.StateChanged -= _stateChangedHandler;
             _resyncWiredChat = null;
             _resyncHandler = null;
+            _stateChangedHandler = null;
             _extensionUiWiring?.Dispose();
             _extensionUiWiring = null;
             _extensionUiWiredSession = null;

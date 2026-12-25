@@ -27,6 +27,15 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
     private readonly ScriptCatalog? _scripts;
     private readonly string? _workspaceRoot;
     private readonly string? _globalInstructionsRoot;
+    private readonly SessionDirectorySet? _sessionDirectories;
+    private readonly Func<bool>? _loadAdditionalDirInstructions;
+    private readonly Action<IReadOnlyList<SessionDirectoryBinding>>? _directoriesChangedRelay;
+
+    /// <summary>当前会话绑定的多目录集合（主目录 + 附加目录）。</summary>
+    public SessionDirectorySet? SessionDirectories => _sessionDirectories;
+
+    /// <summary>会话附加目录集合热变更事件（含 kernel(set_permission) 与 HostProtocol 修改）。</summary>
+    public event Action<IReadOnlyList<SessionDirectoryBinding>>? DirectoriesChanged;
     /// <summary>项目约定（含全局层与祖先链）的总字符预算。</summary>
     public int ProjectInstructionsMaxChars { get; init; } = 32_000;
     private readonly object _gate = new();
@@ -848,7 +857,8 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
         McpManager? mcp = null,
         string? workspaceRoot = null,
         IDisposable? ownedResource = null, ScriptCatalog? scripts = null,
-        string? globalInstructionsRoot = null, int projectInstructionsMaxChars = 32_000, int rulesMaxChars = 8_000)
+        string? globalInstructionsRoot = null, int projectInstructionsMaxChars = 32_000, int rulesMaxChars = 8_000,
+        SessionDirectorySet? sessionDirectories = null, Func<bool>? loadAdditionalDirInstructions = null)
     {
         _engine = engine ?? throw new ArgumentNullException(nameof(engine));
         _ownedResource = ownedResource;
@@ -858,6 +868,14 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
         _mcp = mcp;
         _workspaceRoot = workspaceRoot;
         _globalInstructionsRoot = globalInstructionsRoot;
+        _sessionDirectories = sessionDirectories ?? (engine as PureCSharpAgentEngine)?.Host?.SessionDirectories;
+        _loadAdditionalDirInstructions = loadAdditionalDirInstructions;
+        if (_sessionDirectories is not null)
+        {
+            _directoriesChangedRelay = dirs => DirectoriesChanged?.Invoke(dirs);
+            _sessionDirectories.Changed += _directoriesChangedRelay;
+            RegisterDisposeAction(() => _sessionDirectories.Changed -= _directoriesChangedRelay);
+        }
         ProjectInstructionsMaxChars = projectInstructionsMaxChars;
         RulesMaxChars = rulesMaxChars;
         _extensionPrompt = extensionPrompt;

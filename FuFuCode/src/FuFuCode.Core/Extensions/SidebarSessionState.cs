@@ -55,6 +55,7 @@ public sealed record SidebarSessionSnapshot
     public string SessionId { get; init; } = "";
     public string? SessionTitle { get; init; }
     public string ProjectPath { get; init; } = "";
+    public IReadOnlyList<SessionDirectoryBinding> AdditionalDirectories { get; init; } = [];
     public string? Model { get; init; }
     public string? ThinkingLevel { get; init; }
     public string ExecutionMode { get; init; } = "未知";

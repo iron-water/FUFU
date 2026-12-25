@@ -293,7 +293,8 @@ internal sealed partial class TuiController
         CompactionThreshold: CurrentCompactionThreshold(),
         ToolBadges: CurrentToolBadges(), Labmen: VisibleLabmen,
         TerminalProgress: _settings.TerminalProgress,
-        KeyboardProtocol: _settings.KeyboardProtocol);
+        KeyboardProtocol: _settings.KeyboardProtocol,
+        AdditionalDirectories: CurrentAdditionalDirectories is { Count: > 0 } extraDirs ? extraDirs : null);
     }
 
     private double NowSeconds() => _clock() / 1000.0;
@@ -521,6 +522,10 @@ internal sealed partial class TuiController
                     MaybeStartAutoTitle(turn);
                     break;
                 case TuiEvent.TitleChanged:
+                    break;
+                case TuiEvent.DirectoriesChanged:
+                    SyncFilesAdditionalDirectories();
+                    Dirty = true;
                     break;
                 case TuiEvent.HistorySynced synced:
                     ApplySyncedHistory(synced);

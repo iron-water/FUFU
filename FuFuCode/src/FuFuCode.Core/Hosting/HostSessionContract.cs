@@ -35,7 +35,8 @@ public sealed record HostSessionState(
     UsageTotals? Usage,
     long? ContextTokens = null,
     double? CompactionThreshold = null,
-    string? BlockedWaitingFor = null)
+    string? BlockedWaitingFor = null,
+    IReadOnlyList<SessionDirectoryBinding>? AdditionalDirectories = null)
 {
     public int QueuedCount => Queue.Count;
 }

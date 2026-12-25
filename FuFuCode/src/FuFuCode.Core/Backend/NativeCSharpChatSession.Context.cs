@@ -84,7 +84,8 @@ public sealed partial class NativeCSharpChatSession
             Observe("计划", GetCurrentPlanSnippet());
             // 工作区路径是进程级易变项，不属于稳定前缀：留在 system 里会让同项目多 worktree
             // 各自算出不同的前缀指纹、缓存无法共享。改作尾部差量，首轮注入一次后由历史承载。
-            Observe("工作区", _workspaceRoot is null ? null : $"当前工作区根目录：{_workspaceRoot}", verb: string.Empty);
+            Observe("工作区", BuildWorkspaceNote(), verb: string.Empty);
+            Observe("附加目录约定", BuildAdditionalDirectoryInstructionsSection());
             _contextNotesArmed = true;
         }
 
@@ -398,6 +399,223 @@ public sealed partial class NativeCSharpChatSession
               .Append(display).Append("\">\n")
               .Append(text).Append("\n</project_instructions>");
         return sb.ToString();
+    }
+
+    private string? BuildWorkspaceNote()
+    {
+        if (_workspaceRoot is null) return null;
+        var extras = _sessionDirectories?.Snapshot();
+        if (extras is null || extras.Count == 0)
+            return $"当前工作区根目录：{_workspaceRoot}";
+
+        var sb = new StringBuilder();
+        sb.Append("当前工作区根目录（主目录，默认 cwd 与相对路径基准）：").AppendLine(_workspaceRoot);
+        sb.AppendLine("已绑定附加目录（使用绝对路径访问；ro 目录禁止写入）：");
+        foreach (var item in extras)
+        {
+            sb.Append("- [").Append(item.DisplayName).Append("] ")
+              .Append(item.Path).Append(" (").Append(item.AccessCode).AppendLine(")");
+        }
+        return sb.ToString().TrimEnd();
+    }
+
+    /// <summary>
+    /// 动态扫描附加目录中的项目约定（AGENTS.md / CLAUDE.md / GEMINI.md）与 .fumo/RULES.md / .fumo/rules/*.md，
+    /// 以尾部差量注入（不进稳定前缀，确保主工作区 KV 前缀缓存不受影响且支持运行期热增删）。
+    /// </summary>
+    private string? BuildAdditionalDirectoryInstructionsSection()
+    {
+        if (_sessionDirectories is null) return null;
+        if (_loadAdditionalDirInstructions?.Invoke() == false) return null;
+        var extras = _sessionDirectories.Snapshot();
+        if (extras.Count == 0) return null;
+
+        var seenDocPaths = new HashSet<string>(PlatformFs.PathComparer);
+        var seenRulePaths = new HashSet<string>(PlatformFs.PathComparer);
+
+        static string? FindDoc(string dir)
+        {
+            foreach (var name in ProjectInstructionCandidates)
+            {
+                var path = Path.Combine(dir, name);
+                if (File.Exists(path)) return path;
+            }
+            return null;
+        }
+
+        static (List<string> Chain, string RepoRoot, string? WorktreeMainRoot) BuildRepoChain(string targetRoot)
+        {
+            var chain = new List<string>();
+            string? worktreeMainRoot = null;
+            string? repoRoot = null;
+            var foundRoot = false;
+            for (var dir = new DirectoryInfo(targetRoot); dir is not null; dir = dir.Parent)
+            {
+                chain.Add(dir.FullName);
+                var dotGit = Path.Combine(dir.FullName, ".git");
+                if (Directory.Exists(dotGit)) { foundRoot = true; repoRoot = dir.FullName; break; }
+                if (File.Exists(dotGit))
+                {
+                    foundRoot = true;
+                    repoRoot = dir.FullName;
+                    worktreeMainRoot = ReadWorktreeMainRoot(dotGit);
+                    break;
+                }
+            }
+            if (!foundRoot)
+            {
+                chain.Clear();
+                repoRoot = Path.GetFullPath(targetRoot);
+                chain.Add(repoRoot);
+            }
+            else
+            {
+                chain.Reverse();
+                if (worktreeMainRoot is not null && !chain.Contains(worktreeMainRoot, StringComparer.OrdinalIgnoreCase))
+                    chain.Insert(0, worktreeMainRoot);
+            }
+            return (chain, repoRoot!, worktreeMainRoot);
+        }
+
+        // 先登记全局与主工作区已注入的约定和规则路径，避免附加目录与主目录同属一个父仓时重复注入。
+        if (!string.IsNullOrWhiteSpace(_globalInstructionsRoot))
+        {
+            if (FindDoc(_globalInstructionsRoot) is { } globalDoc)
+                seenDocPaths.Add(Path.GetFullPath(globalDoc));
+            var globalSingleRule = Path.Combine(_globalInstructionsRoot, "RULES.md");
+            if (File.Exists(globalSingleRule)) seenRulePaths.Add(Path.GetFullPath(globalSingleRule));
+            var globalRulesDir = Path.Combine(_globalInstructionsRoot, "rules");
+            if (Directory.Exists(globalRulesDir))
+            {
+                foreach (var f in Directory.EnumerateFiles(globalRulesDir, "*.md"))
+                    seenRulePaths.Add(Path.GetFullPath(f));
+            }
+        }
+        if (!string.IsNullOrWhiteSpace(_workspaceRoot) && Directory.Exists(_workspaceRoot))
+        {
+            var (primaryChain, _, _) = BuildRepoChain(_workspaceRoot);
+            foreach (var dir in primaryChain)
+                if (FindDoc(dir) is { } primaryDoc)
+                    seenDocPaths.Add(Path.GetFullPath(primaryDoc));
+            var primaryFumo = Path.Combine(_workspaceRoot, ".fumo");
+            var primarySingleRule = Path.Combine(primaryFumo, "RULES.md");
+            if (File.Exists(primarySingleRule)) seenRulePaths.Add(Path.GetFullPath(primarySingleRule));
+            var primaryRulesDir = Path.Combine(primaryFumo, "rules");
+            if (Directory.Exists(primaryRulesDir))
+            {
+                foreach (var f in Directory.EnumerateFiles(primaryRulesDir, "*.md"))
+                    seenRulePaths.Add(Path.GetFullPath(f));
+            }
+        }
+
+        var docBudget = ProjectInstructionsMaxChars;
+        var ruleBudget = RulesMaxChars;
+        var docSections = new List<(string RootName, string Path, string Text)>();
+        var alwaysRules = new List<(string RootName, string Path, RuleFile Rule)>();
+        var domainRules = new List<(string RootName, string FullPath, RuleFile Rule)>();
+
+        foreach (var item in extras)
+        {
+            if (!Directory.Exists(item.Path)) continue;
+            var rootLabel = item.DisplayName;
+
+            // 1) 附加目录的项目约定（AGENTS.md / CLAUDE.md / GEMINI.md）
+            var (chain, repoRoot, worktreeMainRoot) = BuildRepoChain(item.Path);
+            foreach (var dir in chain)
+            {
+                if (docBudget <= 0) break;
+                if (FindDoc(dir) is not { } docPath) continue;
+                var fullDoc = Path.GetFullPath(docPath);
+                if (!seenDocPaths.Add(fullDoc)) continue;
+                var relRoot = string.Equals(dir, worktreeMainRoot, StringComparison.OrdinalIgnoreCase)
+                    ? worktreeMainRoot
+                    : repoRoot;
+                var display = RelativePath(fullDoc, relRoot);
+                try
+                {
+                    var text = File.ReadAllText(fullDoc);
+                    if (text.Length > docBudget)
+                    {
+                        var head = text[..docBudget];
+                        var cut = head.LastIndexOf('\n');
+                        if (cut > docBudget / 4) head = head[..cut];
+                        text = head + $"\n…[已截断 {text.Length - head.Length} 字符；完整内容见 {fullDoc}]";
+                    }
+                    docBudget -= text.Length;
+                    if (!string.IsNullOrWhiteSpace(text))
+                        docSections.Add((rootLabel, display, text.Trim()));
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+
+            // 2) 附加目录的 .fumo/RULES.md 与 .fumo/rules/*.md
+            var fumoDir = Path.Combine(item.Path, ".fumo");
+            if (!Directory.Exists(fumoDir)) continue;
+            void TryReadRule(string filePath)
+            {
+                var fullRule = Path.GetFullPath(filePath);
+                if (!seenRulePaths.Add(fullRule)) return;
+                try
+                {
+                    if (ParseRuleFile(File.ReadAllText(fullRule), Path.GetFileNameWithoutExtension(fullRule)) is not { } rule)
+                        return;
+                    if (rule.AlwaysApply)
+                        alwaysRules.Add((rootLabel, RelativePath(fullRule, item.Path), rule));
+                    else
+                        domainRules.Add((rootLabel, fullRule, rule));
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+
+            var singleRule = Path.Combine(fumoDir, "RULES.md");
+            if (File.Exists(singleRule)) TryReadRule(singleRule);
+            var rulesDir = Path.Combine(fumoDir, "rules");
+            if (Directory.Exists(rulesDir))
+            {
+                foreach (var file in Directory.EnumerateFiles(rulesDir, "*.md").OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
+                    TryReadRule(file);
+            }
+        }
+
+        if (docSections.Count == 0 && alwaysRules.Count == 0 && domainRules.Count == 0)
+            return null;
+
+        var sb = new StringBuilder();
+        if (docSections.Count > 0)
+        {
+            sb.Append("## 附加目录项目约定");
+            foreach (var (rootName, display, text) in docSections)
+                sb.Append("\n<project_instructions scope=\"additional\" root=\"").Append(rootName)
+                  .Append("\" path=\"").Append(display).Append("\">\n")
+                  .Append(text).Append("\n</project_instructions>");
+        }
+        if (alwaysRules.Count > 0)
+        {
+            if (sb.Length > 0) sb.Append("\n\n");
+            sb.Append("## 附加目录规则（恒定生效）");
+            foreach (var (rootName, path, rule) in alwaysRules)
+            {
+                if (ruleBudget <= 0) break;
+                var body = rule.Body;
+                if (body.Length > ruleBudget) body = body[..ruleBudget] + $"\n…[已截断，完整内容见 {rootName}:{path}]";
+                ruleBudget -= body.Length;
+                sb.Append("\n<rule scope=\"additional\" root=\"").Append(rootName)
+                  .Append("\" path=\"").Append(path).Append("\">\n")
+                  .Append(body).Append("\n</rule>");
+            }
+        }
+        if (domainRules.Count > 0)
+        {
+            if (sb.Length > 0) sb.Append("\n\n");
+            sb.Append("## 附加目录规则目录（改动对应目录文件时先用 read_file 读正文）");
+            foreach (var (rootName, fullPath, rule) in domainRules)
+                sb.Append("\n- [").Append(rootName).Append("] ").Append(rule.Name)
+                  .Append(" (").Append(string.Join(", ", rule.Globs)).Append("): ")
+                  .Append(rule.Description).Append(" → ").Append(fullPath);
+        }
+        return sb.Length == 0 ? null : sb.ToString();
     }
 
     /// <summary>规则文件总预算（只算 alwaysApply 正文与目录行）。</summary>

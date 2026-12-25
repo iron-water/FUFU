@@ -78,18 +78,32 @@ public sealed class RealSessionHost : IAsyncDisposable
         };
 
         string? diagnostic = null;
+        IReadOnlyList<SessionDirectoryBinding>? parsedAddDirs = null;
+        if (options.AddDirs is { Count: > 0 })
+        {
+            var list = new List<SessionDirectoryBinding>(options.AddDirs.Count);
+            foreach (var raw in options.AddDirs)
+            {
+                if (!SessionDirectoryBinding.TryParseSpec(raw, projectPath, out var parsed, out var err))
+                    throw new ArgumentException($"无效的 --add-dir 参数 '{raw}'：{err}");
+                list.Add(parsed!);
+            }
+            parsedAddDirs = list;
+        }
         RemoteAppSession session;
+        var createdNew = false;
         FuFuCode.Core.Diagnostics.StartupProbe.Mark("host.session.open.begin", options.SessionId ?? "recent-or-new");
         if (options.SessionId is { Length: > 0 } sessionId)
         {
-            if (manager.Metadata.GetSession(sessionId).ProjectId != project.Id)
+            if (!manager.Metadata.SessionContainsDirectory(sessionId, projectPath))
                 throw new InvalidOperationException("会话与指定工作目录不匹配。");
             session = await OpenRemoteAsync(manager, remoteOptions, sessionId, cancellationToken).ConfigureAwait(false);
         }
         else if (options.NewSession)
         {
-            session = await CreateRemoteAsync(manager, remoteOptions, projectPath, null, cancellationToken)
+            session = await CreateRemoteAsync(manager, remoteOptions, projectPath, null, cancellationToken, parsedAddDirs)
                 .ConfigureAwait(false);
+            createdNew = true;
         }
         else
         {
@@ -100,8 +114,9 @@ public sealed class RealSessionHost : IAsyncDisposable
                 .FirstOrDefault();
             if (existing is null)
             {
-                session = await CreateRemoteAsync(manager, remoteOptions, projectPath, null, cancellationToken)
+                session = await CreateRemoteAsync(manager, remoteOptions, projectPath, null, cancellationToken, parsedAddDirs)
                     .ConfigureAwait(false);
+                createdNew = true;
             }
             else
             {
@@ -114,10 +129,16 @@ public sealed class RealSessionHost : IAsyncDisposable
                                               and not OperationCanceledException)
                 {
                     diagnostic = $"恢复最近会话失败（{error.GetBaseException().Message}），已新建会话。";
-                    session = await CreateRemoteAsync(manager, remoteOptions, projectPath, null, cancellationToken)
+                    session = await CreateRemoteAsync(manager, remoteOptions, projectPath, null, cancellationToken, parsedAddDirs)
                         .ConfigureAwait(false);
+                    createdNew = true;
                 }
             }
+        }
+        if (!createdNew && parsedAddDirs is { Count: > 0 })
+        {
+            foreach (var dir in parsedAddDirs)
+                await session.Remote.AddDirectoryAsync(dir.Path, dir.Access, dir.Alias, cancellationToken).ConfigureAwait(false);
         }
 
         if (extHost is not null)
@@ -148,12 +169,12 @@ public sealed class RealSessionHost : IAsyncDisposable
 
     private static async Task<RemoteAppSession> CreateRemoteAsync(PersistentSessionManager manager,
         RemoteSessionOptions options, string projectPath, string? name,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, IReadOnlyList<SessionDirectoryBinding>? additionalDirs = null)
     {
         try
         {
             var remote = await RemoteSession.CreateAsync(options,
-                new HostCreateArgs(projectPath, Name: name), cancellationToken).ConfigureAwait(false);
+                new HostCreateArgs(projectPath, Name: name, AdditionalDirectories: additionalDirs), cancellationToken).ConfigureAwait(false);
             return LiveSessionPool.Register(manager, new RemoteAppSession(remote, manager.Metadata));
         }
         catch (HostRequestException ex) when (ex.Error == "project-trust-required")
@@ -161,6 +182,21 @@ public sealed class RealSessionHost : IAsyncDisposable
             throw new ProjectTrustDecisionRequiredException(manager.GetProjectTrustStatus(projectPath));
         }
     }
+
+    public IReadOnlyList<SessionDirectoryBinding> AdditionalDirectories => _current.Remote.AdditionalDirectories;
+
+    public Task<HostSessionState> AddDirectoryAsync(string path,
+        SessionDirectoryAccess access = SessionDirectoryAccess.ReadWrite, string? alias = null,
+        CancellationToken cancellationToken = default) =>
+        _current.Remote.AddDirectoryAsync(path, access, alias, cancellationToken);
+
+    public Task<HostSessionState> RemoveDirectoryAsync(string pathOrAlias,
+        CancellationToken cancellationToken = default) =>
+        _current.Remote.RemoveDirectoryAsync(pathOrAlias, cancellationToken);
+
+    public Task<HostSessionState> SetDirectoriesAsync(IReadOnlyList<SessionDirectoryBinding> directories,
+        CancellationToken cancellationToken = default) =>
+        _current.Remote.SetDirectoriesAsync(directories, cancellationToken);
 
     /// <summary>新窗口为同一会话建立独立 <c>FumoHost</c> 订阅（独立 <c>ClientId</c>，审批互不混淆）。</summary>
     internal async Task<RealSessionHost> CreateWindowViewAsync(CancellationToken cancellationToken = default)

@@ -236,16 +236,23 @@ internal sealed partial class TeamRuntime
 
             try
             {
+                var parentAdditionalDirs = parent.State.AdditionalDirectories ?? [];
                 foreach (var spec in specs)
                 {
                     var member = spec.Member;
                     if (spec.Forked) PrepareFork(team, member, owner, token);
+                    IReadOnlyList<SessionDirectoryBinding>? inheritedDirs = parentAdditionalDirs.Count == 0 || member.Workspace == "none"
+                        ? null
+                        : member.Workspace == "shared_rw"
+                            ? parentAdditionalDirs
+                            : parentAdditionalDirs.Select(d => d with { Access = SessionDirectoryAccess.ReadOnly }).ToArray();
                     _creating.Value = member;
                     try
                     {
                         var session = await _hub.CreateAsync(new(parent.Info.ProjectPath, member.Name,
                             ExecutionMode: spec.ExecutionMode, Model: spec.Model, ThinkingLevel: spec.RequireEffort ? null : spec.Thinking,
-                            MaxIterations: spec.MaxTurns, CheckpointsMode: member.ForkKey != null ? "off" : null), token, focus: false);
+                            MaxIterations: spec.MaxTurns, CheckpointsMode: member.ForkKey != null ? "off" : null,
+                            AdditionalDirectories: inheritedDirs), token, focus: false);
                         member = Binding(session.Id)!;
                     }
                     catch

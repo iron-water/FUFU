@@ -258,6 +258,8 @@ public static class Program
                 return 0;
             case "sessions" when args.Count >= 1 && sub == "import-claude":
                 return await ImportClaudeAsync(layout, options, args);
+            case "dirs":
+                return await DirsCommandAsync(active, options, cancellationToken);
             case "settings":
                 await CliSettingsCommands.RunAsync(args, new AppSettingsStore(layout), Credentials(layout), options.Json, Console.Out, cancellationToken,
                     projectRoot: options.ProjectSpecified ? options.ProjectPath : null);
@@ -302,26 +304,61 @@ public static class Program
         var project = metadata.TryGetProject(canonical);
         // 注意力模型：默认只列本项目自身「已经交流过的人类对话串」；--all 保留旧的完整列表（含空会话/子工作区/非 FUMO）。
         IReadOnlyList<SessionRecord> sessions;
-        if (project is null) sessions = [];
-        else if (includeAll) sessions = metadata.ListSessions(project.Id);
+        if (project is null) sessions = metadata.ListSessionsByAdditionalDirectory(canonical);
+        else if (includeAll)
+        {
+            var own = metadata.ListSessions(project.Id);
+            var bound = metadata.ListSessionsByAdditionalDirectory(canonical);
+            var seen = new HashSet<string>(own.Select(s => s.Id), StringComparer.Ordinal);
+            sessions = own.Concat(bound.Where(s => seen.Add(s.Id)))
+                .OrderByDescending(s => s.LastOpened).ToArray();
+        }
         else
-            sessions = SessionAttentionCatalog.OrderForAttention(
+        {
+            var own = SessionAttentionCatalog.OrderForAttention(
                     SessionAttentionCatalog.Load(layout, metadata, project.Id, null, project.Id)
                         .Where(card => card.Resumable && SessionAttention.IsOwnProject(card.Record, project)), null)
                 .Select(card => card.Record)
                 .ToArray();
+            var bound = metadata.ListSessionsByAdditionalDirectory(canonical);
+            var seen = new HashSet<string>(own.Select(s => s.Id), StringComparer.Ordinal);
+            sessions = own.Concat(bound.Where(s => seen.Add(s.Id))).ToArray();
+        }
+        var dirMap = metadata.ListSessionDirectoriesMap(sessions.Select(s => s.Id));
+        var projCache = new Dictionary<string, string>(StringComparer.Ordinal);
+        string ResolveProjPath(string projId)
+        {
+            if (project is not null && projId == project.Id) return project.Path;
+            if (!projCache.TryGetValue(projId, out var p))
+            {
+                try { p = metadata.GetProject(projId).Path; }
+                catch (KeyNotFoundException) { p = canonical; }
+                projCache[projId] = p;
+            }
+            return p;
+        }
         if (options.Json)
         {
-            Console.Out.WriteLine(JsonSerializer.Serialize(sessions.Select(session => new
+            Console.Out.WriteLine(JsonSerializer.Serialize(sessions.Select(session =>
             {
-                id = session.Id, name = session.Name, projectId = session.ProjectId,
-                project = project?.Path ?? canonical, backend = BackendCapabilities.StorageId(session.Backend),
-                lastOpenedUtc = session.LastOpened, active = session.WasActive
+                var extras = dirMap.GetValueOrDefault(session.Id) ?? [];
+                return new
+                {
+                    id = session.Id, name = session.Name, projectId = session.ProjectId,
+                    project = ResolveProjPath(session.ProjectId),
+                    additionalDirectories = extras.Select(d => new { path = d.Path, access = d.AccessCode, alias = d.Alias }).ToArray(),
+                    backend = BackendCapabilities.StorageId(session.Backend),
+                    lastOpenedUtc = session.LastOpened, active = session.WasActive
+                };
             })));
         }
         else if (sessions.Count == 0) Console.Out.WriteLine("No sessions for this project.");
         else foreach (var session in sessions)
-            Console.Out.WriteLine($"{session.Id}  {BackendCapabilities.StorageId(session.Backend),-6}  {(session.Name ?? "(unnamed)")}  {session.LastOpened.ToLocalTime():g}{(session.WasActive ? "  [interrupted]" : "")}");
+        {
+            var extras = dirMap.GetValueOrDefault(session.Id);
+            var extraTag = extras is { Count: > 0 } ? $"  (+{extras.Count} dirs)" : "";
+            Console.Out.WriteLine($"{session.Id}  {BackendCapabilities.StorageId(session.Backend),-6}  {(session.Name ?? "(unnamed)")}{extraTag}  {session.LastOpened.ToLocalTime():g}{(session.WasActive ? "  [interrupted]" : "")}");
+        }
         return 0;
     }
 
@@ -767,6 +804,90 @@ public static class Program
         }
     }
 
+    private static async Task<int> DirsCommandAsync(RemoteAppSession? active, CliOptions options,
+        CancellationToken cancellationToken)
+    {
+        var args = options.Arguments;
+        var action = args.Count == 0 ? "list" : args[0].ToLowerInvariant();
+        if (action is not ("list" or "add" or "remove" or "rm"))
+            throw new ArgumentException("Usage: fufucode dirs [list | add [--ro|--rw] [--alias <name>] <path> | remove <path-or-alias>] [--session <id>] [--json].");
+
+        var owns = active is null || (options.SessionId is not null && !string.Equals(options.SessionId, active.Session.Id, StringComparison.Ordinal));
+        var session = owns ? await OpenSessionAsync(options, cancellationToken, allowNew: true) : active!;
+        try
+        {
+            if (action == "add")
+            {
+                SessionDirectoryAccess? explicitAccess = null;
+                string? explicitAlias = null;
+                string? rawTarget = null;
+                for (var i = 1; i < args.Count; i++)
+                {
+                    switch (args[i].ToLowerInvariant())
+                    {
+                        case "--ro": explicitAccess = SessionDirectoryAccess.ReadOnly; break;
+                        case "--rw": explicitAccess = SessionDirectoryAccess.ReadWrite; break;
+                        case "--alias" when i + 1 < args.Count: explicitAlias = args[++i]; break;
+                        default:
+                            if (args[i].StartsWith("--alias=", StringComparison.OrdinalIgnoreCase))
+                                explicitAlias = args[i]["--alias=".Length..];
+                            else if (rawTarget is null)
+                                rawTarget = args[i];
+                            else
+                                throw new ArgumentException("Usage: fufucode dirs add [--ro|--rw] [--alias <name>] <path>");
+                            break;
+                    }
+                }
+                if (string.IsNullOrWhiteSpace(rawTarget))
+                    throw new ArgumentException("Usage: fufucode dirs add [--ro|--rw] [--alias <name>] <path>");
+                if (!SessionDirectoryBinding.TryParseSpec(rawTarget, session.Project.Path, out var parsed, out var err))
+                    throw new ArgumentException(err);
+                var access = explicitAccess ?? parsed!.Access;
+                var alias = explicitAlias ?? parsed!.Alias;
+                await session.Remote.AddDirectoryAsync(parsed!.Path, access, alias, cancellationToken);
+            }
+            else if (action is "remove" or "rm")
+            {
+                if (args.Count < 2 || string.IsNullOrWhiteSpace(args[1]))
+                    throw new ArgumentException("Usage: fufucode dirs remove <path-or-alias>");
+                await session.Remote.RemoveDirectoryAsync(args[1], cancellationToken);
+            }
+
+            var current = session.Remote.AdditionalDirectories;
+            if (options.Json)
+            {
+                await Console.Out.WriteLineAsync(JsonSerializer.Serialize(new
+                {
+                    sessionId = session.Session.Id,
+                    primaryRoot = session.Project.Path,
+                    additionalDirectories = current.Select(d => new
+                    {
+                        path = d.Path,
+                        access = d.AccessCode,
+                        alias = d.Alias,
+                        displayName = d.DisplayName
+                    }).ToArray()
+                }));
+            }
+            else
+            {
+                await Console.Out.WriteLineAsync($"Primary: {session.Project.Path}");
+                if (current.Count == 0)
+                    await Console.Out.WriteLineAsync("Additional directories: (none)");
+                else
+                {
+                    foreach (var d in current)
+                        await Console.Out.WriteLineAsync($"  + [{d.DisplayName}] {d.Path} ({d.AccessCode})");
+                }
+            }
+            return 0;
+        }
+        finally
+        {
+            if (owns) await session.DisposeAsync();
+        }
+    }
+
     private static int OpenGui(CliOptions options)
     {
         if (options.Arguments.Count > 1)
@@ -868,17 +989,34 @@ public static class Program
         return new RemoteAppSession(remote, metadata);
     }
 
+    private static IReadOnlyList<SessionDirectoryBinding>? ParseCliAdditionalDirectories(CliOptions options, string baseDir)
+    {
+        if (options.AddDirs is not { Count: > 0 }) return null;
+        var list = new List<SessionDirectoryBinding>(options.AddDirs.Count);
+        foreach (var raw in options.AddDirs)
+        {
+            if (!SessionDirectoryBinding.TryParseSpec(raw, baseDir, out var binding, out var error))
+                throw new ArgumentException($"Invalid --add-dir '{raw}': {error}");
+            list.Add(binding!);
+        }
+        return list;
+    }
+
     private static async Task<RemoteSession> CreateOrOpenRemoteAsync(CliOptions options, RemoteSessionOptions remoteOptions,
         DesktopMetadataStore metadata, string projectPath, bool allowNew, CancellationToken cancellationToken)
     {
+        var extraDirs = ParseCliAdditionalDirectories(options, projectPath);
         RemoteSession remote;
+        var appliedOnCreate = false;
         if (allowNew && options.NewSession)
         {
             if (options.SessionId is not null)
                 throw new ArgumentException("--new cannot be combined with --session.");
             remote = await RemoteSession.CreateAsync(remoteOptions, new HostCreateArgs(
                 projectPath,
-                MaxIterations: options.MaxIterations), cancellationToken).ConfigureAwait(false);
+                MaxIterations: options.MaxIterations,
+                AdditionalDirectories: extraDirs), cancellationToken).ConfigureAwait(false);
+            appliedOnCreate = true;
         }
         else if (options.SessionId is { Length: > 0 } id)
         {
@@ -898,8 +1036,15 @@ public static class Program
             {
                 remote = await RemoteSession.CreateAsync(remoteOptions, new HostCreateArgs(
                     projectPath,
-                    MaxIterations: options.MaxIterations), cancellationToken).ConfigureAwait(false);
+                    MaxIterations: options.MaxIterations,
+                    AdditionalDirectories: extraDirs), cancellationToken).ConfigureAwait(false);
+                appliedOnCreate = true;
             }
+        }
+        if (!appliedOnCreate && extraDirs is { Count: > 0 })
+        {
+            foreach (var dir in extraDirs)
+                await remote.AddDirectoryAsync(dir.Path, dir.Access, dir.Alias, cancellationToken).ConfigureAwait(false);
         }
         return remote;
     }
@@ -940,11 +1085,13 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
     /// <summary>提交提示后立即退出，让 <c>FumoHost</c> 在后台继续执行回合。</summary>
     bool Detach = false,
     /// <summary>帮助界面语言（zh / en），未指定时读取 FUFUCODE_LANG 或默认中文。</summary>
-    string? Language = null)
+    string? Language = null,
+    /// <summary>附加绑定到当前会话的额外目录规格列表（可重复传入 --add-dir [ro:|rw:][alias=]path）。</summary>
+    IReadOnlyList<string>? AddDirs = null)
 {
     private static readonly HashSet<string> KnownCommands = new(StringComparer.OrdinalIgnoreCase)
     {
-        "chat", "sessions", "models", "settings", "extensions", "ext", "diag", "approve",
+        "chat", "sessions", "dirs", "models", "settings", "extensions", "ext", "diag", "approve",
         "changes", "usage", "ui", "open", "runtime",
         "status", "top", "commands", "team", "trust", "browser-relay", "host", "update", "help"
     };
@@ -968,6 +1115,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
         var newSession = false; var projectSpecified = false;
         string? checkpointsMode = null;
         string? language = null;
+        var addDirs = new List<string>();
         var positional = new List<(string Token, bool AfterDash)>();
         void SetCheckpoints(string raw)
         {
@@ -1017,6 +1165,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
                     case "--thinking" or "--thinking-level": thinkingLevel = optValue; continue;
                     case "--checkpoints": SetCheckpoints(optValue); continue;
                     case "--app-data" or "--data-root": data = optValue; continue;
+                    case "--add-dir": addDirs.Add(optValue); continue;
                     case "--lang": language = CliHelp.NormalizeLanguage(optValue); continue;
                 }
             }
@@ -1055,6 +1204,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
                 case "--checkpoints":
                     SetCheckpoints(RequireValue(args, ref index)); break;
                 case "--app-data" or "--data-root": data = RequireValue(args, ref index); break;
+                case "--add-dir": addDirs.Add(RequireValue(args, ref index)); break;
                 case "--lang": language = CliHelp.NormalizeLanguage(RequireValue(args, ref index)); break;
                 default: positional.Add((arg, false)); break;
             }
@@ -1101,7 +1251,8 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
         return new CliOptions(command, commandArgs, json, help,
             Path.GetFullPath(project ?? Environment.CurrentDirectory), session, data, literal,
             autoApprove, modelOverride, permissionMode, continueLast, maxIterations, thinkingLevel,
-            newSession, projectSpecified, checkpointsMode, detach, language);
+            newSession, projectSpecified, checkpointsMode, detach, language,
+            addDirs.Count > 0 ? addDirs.ToArray() : null);
     }
 
     private static bool IsOptionLike(string token) =>
@@ -1117,7 +1268,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
             value = arg[(equals + 1)..];
             if (value.Length == 0 && name is "--project" or "--session" or "--resume" or "--model" or "--permission-mode"
                 or "--max-iterations" or "--max-turns" or "--thinking" or "--thinking-level" or "--checkpoints"
-                or "--app-data" or "--data-root" or "--lang")
+                or "--app-data" or "--data-root" or "--add-dir" or "--lang")
                 throw new ArgumentException($"Missing value for {name}.");
             return true;
         }

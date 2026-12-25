@@ -83,7 +83,8 @@ internal static partial class FuiFileLinks
         return text.IndexOfAny(['/', '\\', '.']) >= 0;
     }
 
-    internal static bool TryResolveMarkdownLink(string? rawTarget, string? projectRoot, out string fileUri)
+    internal static bool TryResolveMarkdownLink(string? rawTarget, string? projectRoot, out string fileUri,
+        IReadOnlyList<string>? additionalRoots = null)
     {
         fileUri = "";
         if (string.IsNullOrWhiteSpace(rawTarget)) return false;
@@ -104,7 +105,7 @@ internal static partial class FuiFileLinks
             return TuiHyperlinkPolicy.IsSafeLocalFileUri(fileUri);
         }
 
-        if (TryResolveExisting(target, projectRoot, out fileUri))
+        if (TryResolveExisting(target, projectRoot, out fileUri, additionalRoots))
             return true;
 
         if (target.Contains('%'))
@@ -113,7 +114,7 @@ internal static partial class FuiFileLinks
             {
                 var unescaped = Uri.UnescapeDataString(target);
                 if (!string.Equals(unescaped, target, StringComparison.Ordinal) &&
-                    TryResolveExisting(unescaped, projectRoot, out fileUri))
+                    TryResolveExisting(unescaped, projectRoot, out fileUri, additionalRoots))
                     return true;
             }
             catch (UriFormatException) { }
@@ -122,7 +123,8 @@ internal static partial class FuiFileLinks
         return false;
     }
 
-    internal static bool TryResolveExisting(string? rawToken, string? projectRoot, out string fileUri)
+    internal static bool TryResolveExisting(string? rawToken, string? projectRoot, out string fileUri,
+        IReadOnlyList<string>? additionalRoots = null)
     {
         fileUri = "";
         if (string.IsNullOrWhiteSpace(rawToken)) return false;
@@ -153,7 +155,7 @@ internal static partial class FuiFileLinks
         }
 
         // First try exact path before stripping line/col anchor (protects literal filenames containing '#' or ':').
-        if (TryMapLocalPath(token, projectRoot, out var directFull) && ProbeExists(directFull, out _))
+        if (TryMapLocalPath(token, projectRoot, out var directFull, additionalRoots) && ProbeExists(directFull, out _))
         {
             fileUri = BuildFileUri(directFull);
             return TuiHyperlinkPolicy.IsSafeLocalFileUri(fileUri);
@@ -163,7 +165,7 @@ internal static partial class FuiFileLinks
         if (anchor.Success)
         {
             var basePath = anchor.Groups["base"].Value;
-            if (TryMapLocalPath(basePath, projectRoot, out var full) && ProbeExists(full, out _))
+            if (TryMapLocalPath(basePath, projectRoot, out var full, additionalRoots) && ProbeExists(full, out _))
             {
                 int? line = ParseOptionalPositiveInt(anchor.Groups["hl"].Success
                     ? anchor.Groups["hl"].Value
@@ -179,7 +181,8 @@ internal static partial class FuiFileLinks
         return false;
     }
 
-    internal static IReadOnlyList<StyledSpan>? Annotate(string text, Ink ink, string? projectRoot)
+    internal static IReadOnlyList<StyledSpan>? Annotate(string text, Ink ink, string? projectRoot,
+        IReadOnlyList<string>? additionalRoots = null)
     {
         if (!MayContainFilePath(text, projectRoot)) return null;
         var matches = BarePathCandidateRegex().Matches(text);
@@ -196,7 +199,7 @@ internal static partial class FuiFileLinks
 
             // Skip bare single words without path separator unless they have a realistic extension.
             if (!LooksWorthProbing(candidate, projectRoot)) continue;
-            if (!TryResolveExisting(candidate, projectRoot, out var fileUri)) continue;
+            if (!TryResolveExisting(candidate, projectRoot, out var fileUri, additionalRoots)) continue;
 
             spans ??= [];
             if (match.Index > copied) Add(text[copied..match.Index], ink, null);
@@ -456,7 +459,8 @@ internal static partial class FuiFileLinks
         return TerminalText.Clip(name, 48);
     }
 
-    private static bool TryMapLocalPath(string raw, string? projectRoot, out string fullPath)
+    private static bool TryMapLocalPath(string raw, string? projectRoot, out string fullPath,
+        IReadOnlyList<string>? additionalRoots = null)
     {
         fullPath = "";
         var path = raw.Trim();
@@ -488,18 +492,45 @@ internal static partial class FuiFileLinks
                 fullPath = Path.GetFullPath(path);
                 return !fullPath.StartsWith("\\\\", StringComparison.Ordinal);
             }
-            if (string.IsNullOrWhiteSpace(projectRoot)) return false;
             var cleanRel = path.TrimEnd('/', '\\');
             if (cleanRel is "" or "." or "..") return false;
-            var combined = Path.GetFullPath(path, projectRoot);
-            // Relative path links must stay inside projectRoot (explicit absolute paths still allowed).
-            var rootFull = Path.GetFullPath(projectRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-            if (!combined.Equals(rootFull, cmp) &&
-                !combined.StartsWith(rootFull + Path.DirectorySeparatorChar, cmp))
-                return false;
-            fullPath = combined;
-            return true;
+            static bool TryResolveUnder(string candidateRel, string root, out string resolved)
+            {
+                resolved = "";
+                var combined = Path.GetFullPath(candidateRel, root);
+                var rootFull = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                if (!combined.Equals(rootFull, cmp) &&
+                    !combined.StartsWith(rootFull + Path.DirectorySeparatorChar, cmp))
+                    return false;
+                resolved = combined;
+                return true;
+            }
+            if (!string.IsNullOrWhiteSpace(projectRoot) &&
+                TryResolveUnder(path, projectRoot, out var primaryFull) &&
+                (additionalRoots is not { Count: > 0 } || ProbeExists(primaryFull, out _)))
+            {
+                fullPath = primaryFull;
+                return true;
+            }
+            if (additionalRoots is { Count: > 0 })
+            {
+                foreach (var extraRoot in additionalRoots)
+                {
+                    if (string.IsNullOrWhiteSpace(extraRoot)) continue;
+                    if (TryResolveUnder(path, extraRoot, out var extraFull) && ProbeExists(extraFull, out _))
+                    {
+                        fullPath = extraFull;
+                        return true;
+                    }
+                }
+            }
+            if (!string.IsNullOrWhiteSpace(projectRoot) && TryResolveUnder(path, projectRoot, out var fallbackFull))
+            {
+                fullPath = fallbackFull;
+                return true;
+            }
+            return false;
         }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
         {

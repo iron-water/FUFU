@@ -308,7 +308,7 @@ internal sealed partial class TuiController
     }
 
     internal static bool IsSidebarCommand(string actionId) =>
-        actionId is "doctor" or "update-check" or "context-refresh" or "compact" or "plan" or "jobs";
+        actionId is "doctor" or "update-check" or "context-refresh" or "compact" or "plan" or "jobs" or "dir";
 
     private void RunExtensionSidebarAction(string extensionId, string panelId, string actionId)
     {
@@ -437,6 +437,7 @@ internal sealed partial class TuiController
             SessionId = _active.Id,
             SessionTitle = CurrentSessionTitle,
             ProjectPath = _active.Project,
+            AdditionalDirectories = CurrentAdditionalDirectories,
             Model = _active.Model,
             ThinkingLevel = string.IsNullOrWhiteSpace(status?.ThinkingLevel) ? null : FuiThinkingLevels.ChineseLabel(status.ThinkingLevel),
             ExecutionMode = FuiPermissionModes.Label(mode),

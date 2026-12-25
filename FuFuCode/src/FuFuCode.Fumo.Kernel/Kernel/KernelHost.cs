@@ -87,6 +87,8 @@ public sealed record KernelHost(string Identity, string Workspace, ToolEffect Al
     public Func<IEnumerable<Capability>>? LabmenCapabilities { get; init; }
     public KernelBudget Budget { get; init; } = new();
     public WorkspaceIdentity? WorkspaceIdentity { get; init; }
+    /// <summary>会话多目录集合（1 主目录 + N 有序附加目录，支持运行期热增删）；null 时仅锚定主目录 <see cref="Workspace"/>。</summary>
+    public SessionDirectorySet? SessionDirectories { get; init; }
     /// <summary>是否为受管隔离工作树（如 团队成员 fork）；为 true 时启用工作树读写边界墙。普通会话默认为 false。</summary>
     public bool ManagedWorkspace { get; init; }
     public bool CheckpointPerRound { get; init; }

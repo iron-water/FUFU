@@ -62,7 +62,8 @@ internal sealed record TuiView(string Project, string Session, string Model, str
     IReadOnlyList<FuiStatusToolBadge>? ToolBadges = null,
     LabmenView? Labmen = null,
     string TerminalProgress = "auto",
-    string KeyboardProtocol = "auto");
+    string KeyboardProtocol = "auto",
+    IReadOnlyList<SessionDirectoryBinding>? AdditionalDirectories = null);
 
 internal abstract record TuiEvent
 {
@@ -80,6 +81,7 @@ internal abstract record TuiEvent
     public sealed record QueueUpdated(IReadOnlyList<FuiQueueEntry> Entries) : TuiEvent;
     public sealed record BackgroundCommandsUpdated(IReadOnlyList<FuiBackgroundCommand> Commands, string? Notice) : TuiEvent;
     public sealed record TitleChanged(string? Title) : TuiEvent;
+    public sealed record DirectoriesChanged(IReadOnlyList<SessionDirectoryBinding> Directories) : TuiEvent;
     public sealed record HistorySynced(IReadOnlyList<TuiLine> Lines, IReadOnlyList<string?> Sources, string? Title) : TuiEvent;
 }
 
@@ -248,4 +250,12 @@ internal interface IFuiTabSession
     Task<ITuiSession> CloneTabAsync(string tabId, CancellationToken ct);
     Task<ITuiSession> OpenTabAsync(string tabId, string? sessionId, CancellationToken ct);
     void NotifyFocused() { }
+}
+
+internal interface IFuiDirectoriesSession
+{
+    IReadOnlyList<SessionDirectoryBinding> AdditionalDirectories { get; }
+    Task<IReadOnlyList<SessionDirectoryBinding>> AddDirectoryAsync(string path, SessionDirectoryAccess access, string? alias, CancellationToken ct);
+    Task<IReadOnlyList<SessionDirectoryBinding>> RemoveDirectoryAsync(string pathOrAlias, CancellationToken ct);
+    Task<IReadOnlyList<SessionDirectoryBinding>> SetDirectoriesAsync(IReadOnlyList<SessionDirectoryBinding> directories, CancellationToken ct);
 }
