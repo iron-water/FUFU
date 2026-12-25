@@ -1,4 +1,5 @@
 using Android.Content;
+using Android.Content.Res;
 using Android.Graphics;
 using Android.Graphics.Drawables;
 using Android.Text;
@@ -91,8 +92,15 @@ internal sealed class UiKit(Context context)
         button.SetTypeface(Typeface.SansSerif, TypefaceStyle.Bold);
         var fill = danger ? Colors.DangerSoft : primary ? Colors.Mint : Colors.AccentSoft;
         var fg = danger ? Colors.DangerText : primary ? Colors.MintDark : Colors.Ink;
-        button.SetTextColor(fg);
-        button.Background = Pill(fill, 99);
+        var disabledFill = new Color(fill.R, fill.G, fill.B, (byte)96);
+        var disabledFg = new Color(fg.R, fg.G, fg.B, (byte)112);
+        button.SetTextColor(new ColorStateList(
+            [[-global::Android.Resource.Attribute.StateEnabled], []],
+            [disabledFg.ToArgb(), fg.ToArgb()]));
+        var bg = new StateListDrawable();
+        bg.AddState([-global::Android.Resource.Attribute.StateEnabled], Pill(disabledFill, 99));
+        bg.AddState([], Pill(fill, 99));
+        button.Background = bg;
         button.SetPadding(Dp(14), Dp(8), Dp(14), Dp(8));
         button.SetMinimumHeight(Dp(38));
         button.SetMinHeight(Dp(38));

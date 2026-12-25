@@ -27,6 +27,8 @@ internal sealed class AndroidAgentHost(AndroidAppHost host)
     public AgentTurnHost Turn { get; } = new();
     public ProposalInbox Approvals { get; } = new();
     public string ModelId { get; private set; } = OfflineId;
+    public string? ActiveProviderId { get; private set; }
+    public string? ActiveProviderLabel { get; private set; }
     public string Mode => ModelId == OfflineId ? "离线验证" : ModelId;
     public string? Notice { get; private set; }
     public bool UsesTailscale { get; private set; }
@@ -53,7 +55,21 @@ internal sealed class AndroidAgentHost(AndroidAppHost host)
         string? restoreError = null;
         try
         {
-            if (host.SecretStore.ReadConnection() is { Active: true } stored)
+            var catalog = host.SecretStore.ReadCatalog();
+            if (catalog.FindProvider(catalog.ActiveProviderId) is { } provider
+                && !string.IsNullOrWhiteSpace(catalog.ActiveModelId))
+            {
+                var key = host.SecretStore.ReadProviderApiKey(provider.Id) ?? "";
+                if (provider.RequiresKey && key.Length == 0)
+                    restoreError = $"未保存「{provider.Label}」的模型密钥，已进入离线模式。请重新连接模型。";
+                else
+                {
+                    var conn = AndroidSecretStore.ToConnection(provider, catalog.ActiveModelId, active: true);
+                    await ConnectAsync(conn, key, save: false, rememberKey: false,
+                        providerId: provider.Id, providerLabel: provider.Label).ConfigureAwait(false);
+                }
+            }
+            else if (host.SecretStore.ReadConnection() is { Active: true } stored)
             {
                 var key = host.SecretStore.ReadApiKey() ?? "";
                 if (stored.RequiresKey && key.Length == 0)
@@ -164,7 +180,35 @@ internal sealed class AndroidAgentHost(AndroidAppHost host)
         await work.ConfigureAwait(false);
     }
 
-    public async Task ConnectAsync(StoredModelConnection? connection, string key, bool save, bool rememberKey)
+    public async Task SwitchToProviderModelAsync(string providerId, string modelId)
+    {
+        var catalog = host.SecretStore.ReadCatalog();
+        var provider = catalog.FindProvider(providerId)
+            ?? throw new InvalidOperationException("未找到所选提供商配置。");
+        var cleanModel = modelId.Trim();
+        if (cleanModel.Length == 0)
+            throw new ArgumentException("模型 ID 不能为空。", nameof(modelId));
+        var key = host.SecretStore.ReadProviderApiKey(provider.Id) ?? "";
+        if (provider.RequiresKey && key.Length == 0)
+            throw new InvalidOperationException($"「{provider.Label}」尚未保存 API 密钥，请在编辑页填写并保存。");
+
+        var conn = AndroidSecretStore.ToConnection(provider, cleanModel, active: true);
+        await ConnectAsync(conn, key, save: false, rememberKey: false,
+            providerId: provider.Id, providerLabel: provider.Label,
+            persistActiveSelection: true).ConfigureAwait(false);
+    }
+
+    public Task DeactivateAsync() =>
+        ConnectAsync(null, "", save: true, rememberKey: false);
+
+    public async Task ConnectAsync(
+        StoredModelConnection? connection,
+        string key,
+        bool save,
+        bool rememberKey,
+        string? providerId = null,
+        string? providerLabel = null,
+        bool persistActiveSelection = false)
     {
         await _changing.WaitAsync().ConfigureAwait(false);
         HttpClient? http = null;
@@ -187,7 +231,8 @@ internal sealed class AndroidAgentHost(AndroidAppHost host)
             try
             {
                 if (save && connection is null) host.SecretStore.DeactivateConnection();
-                if (save && connection is not null) host.SecretStore.SaveConnection(connection, rememberKey ? key : null);
+                else if (save && connection is not null) host.SecretStore.SaveConnection(connection, rememberKey ? key : null);
+                else if (persistActiveSelection && connection is not null) host.SecretStore.SetActiveSelection(providerId, id);
             }
             catch
             {
@@ -196,7 +241,14 @@ internal sealed class AndroidAgentHost(AndroidAppHost host)
             }
             var old = _model;
             var oldHttp = _http;
-            (_model, _http, ModelId, _resolve, UsesTailscale) = (candidate, http, id, resolver, connection?.RouteThroughTailscale == true);
+            (_model, _http, ModelId, _resolve, UsesTailscale, ActiveProviderId, ActiveProviderLabel) = (
+                candidate,
+                http,
+                id,
+                resolver,
+                connection?.RouteThroughTailscale == true,
+                connection is null ? null : providerId,
+                connection is null ? null : (providerLabel ?? connection.ProviderLabel));
             candidate = null;
             http = null;
             (old as IDisposable)?.Dispose();

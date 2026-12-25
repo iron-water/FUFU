@@ -93,7 +93,19 @@ internal sealed class AndroidRuntimeInstaller : ISandboxRuntimeInstaller
             var extractor = new TarSafeExtractor(
                 chmod: static (path, mode) => Os.Chmod(path, mode & 0x1ff),
                 createSymlink: static (linkPath, target) => Os.Symlink(target, linkPath),
-                createHardlink: static (linkPath, existingPath) => Os.Link(existingPath, linkPath));
+                createHardlink: static (linkPath, existingPath) =>
+                {
+                    try
+                    {
+                        Os.Link(existingPath, linkPath);
+                    }
+                    catch (ErrnoException ex) when (ex.Errno == OsConstants.Eacces || ex.Errno == OsConstants.Eperm)
+                    {
+                        // Android SELinux denies link(2) in app_data_file; symlink the validated in-root regular file.
+                        var relative = Path.GetRelativePath(Path.GetDirectoryName(linkPath)!, existingPath);
+                        Os.Symlink(relative, linkPath);
+                    }
+                });
             var scratch = Path.Combine(Path.GetDirectoryName(root)!, "layer.tgz");
             foreach (var layer in manifest.Archives)
             {

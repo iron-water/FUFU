@@ -154,7 +154,7 @@ internal sealed class SettingsPageController
                 break;
             case Destination.Models:
                 AddMenu(
-                    (Destination.ModelConnection, "协议、服务端点与模型 ID"),
+                    (Destination.ModelConnection, "提供商、模型组与快速切换"),
                     (Destination.Credentials, "管理本机保存的密钥"));
                 break;
             case Destination.Device:
@@ -669,40 +669,113 @@ internal sealed class SettingsPageController
         var refresh = _ui.ActionButton("刷新状态");
         Uri? loginUri = null;
         var busy = false;
+        CancellationTokenSource? pollCts = null;
         start.Enabled = login.Enabled = stop.Enabled = false;
 
-        async Task UpdateAsync(Func<Task<TailscaleStatus>> operation)
+        bool IsCurrent() => Route == Destination.Tailscale && ReferenceEquals(card.Parent, _body)
+            && !_activity.IsFinishing && !_activity.IsDestroyed;
+
+        void CancelPoll()
+        {
+            var cts = pollCts;
+            pollCts = null;
+            if (cts is null) return;
+            try { cts.Cancel(); } catch { }
+            cts.Dispose();
+        }
+
+        void ApplySnapshot(TailscaleStatus snapshot, string? overrideText = null)
+        {
+            loginUri = snapshot.LoginUri;
+            status.Text = overrideText ?? snapshot.State switch
+            {
+                "Off" => "Tailscale 已关闭。",
+                "Running" => $"已连接\n{string.Join('\n', new[] { snapshot.DnsName }.Concat(snapshot.Addresses).Where(s => !string.IsNullOrEmpty(s)))}",
+                "NeedsLogin" when loginUri is null => "节点需要登录，但暂未拿到授权链接。可点「刷新状态」重试，或停止后改填授权密钥。",
+                "NeedsLogin" => "已获取授权链接，请点「在浏览器中授权」，完成后返回此页点「刷新状态」。",
+                "NeedsMachineAuth" => "等待 Tailnet 管理员批准此节点。",
+                _ => $"节点状态 · {snapshot.State}",
+            };
+            start.Enabled = snapshot.State == "Off";
+            stop.Enabled = snapshot.State != "Off";
+            login.Enabled = loginUri is not null;
+            key.Enabled = start.Enabled;
+        }
+
+        async Task PollAuthUrlAsync(CancellationToken ct)
+        {
+            for (var second = 1; second <= 15; second++)
+            {
+                await Task.Delay(1000, ct);
+                if (!IsCurrent() || ct.IsCancellationRequested) return;
+                var snapshot = await _host.Tailscale.ReadAsync();
+                if (!IsCurrent() || ct.IsCancellationRequested) return;
+                if (snapshot.State != "NeedsLogin" || snapshot.LoginUri is not null)
+                {
+                    ApplySnapshot(snapshot);
+                    return;
+                }
+                ApplySnapshot(snapshot, $"节点需要登录，正在获取授权链接…（{second}/15s）");
+            }
+            if (!IsCurrent() || ct.IsCancellationRequested) return;
+            status.Text = "仍未获取到授权链接（可能是当前网络或 VPN 阻断 controlplane.tailscale.com）。可点「刷新状态」重试，或停止后改填授权密钥。";
+        }
+
+        async Task UpdateAsync(Func<Task<TailscaleStatus>> operation, bool autoPollAuth = false)
         {
             if (busy) return;
+            CancelPoll();
             busy = true;
             start.Enabled = stop.Enabled = login.Enabled = refresh.Enabled = false;
+            var shouldPoll = false;
             try
             {
                 var snapshot = await operation();
-                loginUri = snapshot.LoginUri;
-                status.Text = snapshot.State switch
+                if (!IsCurrent()) return;
+                if (autoPollAuth && snapshot.State == "NeedsLogin" && snapshot.LoginUri is null)
                 {
-                    "Off" => "Tailscale 已关闭。",
-                    "Running" => $"已连接\n{string.Join('\n', new[] { snapshot.DnsName }.Concat(snapshot.Addresses).Where(s => !string.IsNullOrEmpty(s)))}",
-                    "NeedsLogin" when loginUri is null => "节点需要登录。请点「刷新状态」获取授权入口。",
-                    "NeedsLogin" => "节点需要登录。点「在浏览器中授权」，完成后返回此页刷新状态。",
-                    "NeedsMachineAuth" => "等待 Tailnet 管理员批准此节点。",
-                    _ => $"节点状态 · {snapshot.State}",
-                };
-                start.Enabled = snapshot.State == "Off";
-                stop.Enabled = snapshot.State != "Off";
-                login.Enabled = loginUri is not null;
-                key.Enabled = start.Enabled;
+                    ApplySnapshot(snapshot, "节点需要登录，正在获取授权链接…（0/15s）");
+                    shouldPoll = true;
+                }
+                else
+                {
+                    ApplySnapshot(snapshot);
+                }
             }
-            catch (Exception)
+            catch (Exception ex)
             {
-                status.Text = "无法读取或更新节点状态。请尝试刷新或停止节点。";
+                if (!IsCurrent()) return;
+                status.Text = $"无法读取或更新节点状态（{ex.Message}）。请尝试刷新或停止节点。";
                 start.Enabled = stop.Enabled = key.Enabled = true;
             }
             finally
             {
                 busy = false;
-                refresh.Enabled = true;
+                if (IsCurrent()) refresh.Enabled = true;
+            }
+
+            if (shouldPoll && IsCurrent())
+            {
+                var cts = new CancellationTokenSource();
+                pollCts = cts;
+                try
+                {
+                    await PollAuthUrlAsync(cts.Token);
+                }
+                catch (OperationCanceledException) { }
+                catch (Exception ex)
+                {
+                    if (IsCurrent() && ReferenceEquals(pollCts, cts))
+                        status.Text = $"获取授权链接失败（{ex.Message}）。可点「刷新状态」重试或停止节点。";
+                }
+                finally
+                {
+                    if (ReferenceEquals(pollCts, cts))
+                    {
+                        pollCts = null;
+                        cts.Dispose();
+                    }
+                }
             }
         }
 
@@ -711,10 +784,11 @@ internal sealed class SettingsPageController
             var authKey = key.Text?.Trim() ?? "";
             key.Text = "";
             HideKeyboard();
-            await UpdateAsync(() => _host.Tailscale.StartAsync(authKey));
+            await UpdateAsync(() => _host.Tailscale.StartAsync(authKey), autoPollAuth: string.IsNullOrEmpty(authKey));
         };
         stop.Click += async (_, _) =>
         {
+            CancelPoll();
             if (!await _disconnectTailscaleModel())
             {
                 status.Text = "请先结束当前对话回合或等模型配置完成。";
@@ -724,19 +798,24 @@ internal sealed class SettingsPageController
         };
         login.Click += (_, _) =>
         {
-            if (loginUri is null) return;
+            if (loginUri is null)
+            {
+                status.Text = "暂未获取到授权链接，请先点「刷新状态」。";
+                return;
+            }
             try
             {
                 using var intent = new Intent(Intent.ActionView, global::Android.Net.Uri.Parse(loginUri.AbsoluteUri));
+                intent.AddCategory(Intent.CategoryBrowsable);
                 _activity.StartActivity(intent);
             }
-            catch (ActivityNotFoundException)
+            catch (Exception ex)
             {
-                status.Text = "未找到可打开授权页面的浏览器。";
+                status.Text = $"无法打开授权页面：{ex.Message}";
             }
         };
-        refresh.Click += async (_, _) => await UpdateAsync(_host.Tailscale.ReadAsync);
-        _refresh = () => _ = UpdateAsync(_host.Tailscale.ReadAsync);
+        refresh.Click += async (_, _) => await UpdateAsync(_host.Tailscale.ReadAsync, autoPollAuth: true);
+        _refresh = () => _ = UpdateAsync(_host.Tailscale.ReadAsync, autoPollAuth: true);
         card.AddView(status, _ui.FillWidth(0, 10));
         card.AddView(_ui.Label("模型连接可选择这条网络。沙盒沿用当前网络。", 13, _ui.Colors.Muted), _ui.FillWidth(0, 12));
         card.AddView(key, _ui.FillWidth(0, 8));

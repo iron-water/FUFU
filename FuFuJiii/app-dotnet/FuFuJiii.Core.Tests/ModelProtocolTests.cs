@@ -140,6 +140,46 @@ public sealed class ModelProtocolTests
     public void MinisConfig_RejectsUnknownProviderType() =>
         Assert.Throws<FormatException>(() => MinisProviderConfigParser.Parse("""{"providerType":"mystery"}"""));
 
+    [Fact]
+    public void MinisConfig_ParseMany_SupportsSingleObjectArrayAndProvidersWrapper()
+    {
+        var single = MinisProviderConfigParser.ParseMany("""
+            {"providerType":"openai","label":"Magpie","customBaseURL":"https://ironwater.tail71da61.ts.net","appendV1Suffix":true,"models":[{"modelId":"a"},{"modelId":"b"}]}
+            """);
+        Assert.Single(single);
+        Assert.Equal("Magpie", single[0].Label);
+        Assert.Equal(2, single[0].Models.Count);
+        Assert.Equal("https://ironwater.tail71da61.ts.net/v1", single[0].EffectiveBaseUrl);
+
+        var array = MinisProviderConfigParser.ParseMany("""
+            [
+              {"providerType":"openai","label":"One","models":[{"modelId":"m1"}]},
+              {"providerType":"gemini","label":"Two","appendV1Suffix":true,"models":[{"modelId":"g1"}]}
+            ]
+            """);
+        Assert.Equal(2, array.Count);
+        Assert.Equal(ModelProtocolKind.OpenAiCompatible, array[0].Protocol);
+        Assert.Equal(ModelProtocolKind.GoogleGemini, array[1].Protocol);
+        Assert.False(array[1].AppendV1Suffix);
+
+        var wrapped = MinisProviderConfigParser.ParseMany("""
+            {
+              "providers": [
+                {"providerType":"anthropic","label":"Claude","models":[{"modelId":"c1"}]},
+                {"providerType":"openai","label":"Local","customBaseURL":"http://127.0.0.1:3425","models":[{"modelId":"l1"}]}
+              ]
+            }
+            """);
+        Assert.Equal(2, wrapped.Count);
+        Assert.Equal("Claude", wrapped[0].Label);
+        Assert.Equal("http://127.0.0.1:3425/v1", wrapped[1].EffectiveBaseUrl);
+
+        Assert.Throws<FormatException>(() => MinisProviderConfigParser.ParseMany("[]"));
+        Assert.Throws<FormatException>(() => MinisProviderConfigParser.ParseMany("""{"providers":[]}"""));
+        Assert.Throws<FormatException>(() => MinisProviderConfigParser.ParseMany("""[123]"""));
+        Assert.Throws<ArgumentException>(() => MinisProviderConfigParser.ParseMany("""[{"providerType":"openai","customBaseURL":"http://evil.test/v1"}]"""));
+    }
+
     // ───────────────────────── 工厂装配与内核语义转接 ─────────────────────────
 
     [Fact]

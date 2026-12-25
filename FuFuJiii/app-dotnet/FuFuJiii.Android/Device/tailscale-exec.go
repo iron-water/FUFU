@@ -5,10 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"time"
 
 	_ "tailscale.com/feature/androidbin"
+	"tailscale.com/net/dnscache"
+	"tailscale.com/net/netns"
 	"tailscale.com/tsnet"
 	"tailscale.com/types/logger"
 )
@@ -23,6 +26,12 @@ func main() {
 	if !input.Scan() {
 		return
 	}
+
+	// GOOS=linux static builds run on Android without /etc/resolv.conf or a kernel TUN.
+	// Reuse androiddns (installed on net.DefaultResolver) and skip Linux SO_BINDTODEVICE/SO_MARK
+	// so sockets follow Android's active/VPN route (including FakeIP TUNs) instead of hanging on wlan0.
+	dnscache.Get().Forward = net.DefaultResolver
+	netns.SetEnabled(false)
 
 	node := &tsnet.Server{
 		Dir: os.Args[1], Hostname: "fufujiii-android", AuthKey: input.Text(),

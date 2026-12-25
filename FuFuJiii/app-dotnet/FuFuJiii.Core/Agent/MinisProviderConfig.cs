@@ -64,6 +64,7 @@ public static class MinisProviderConfigParser
 {
     public const int MaxConfigBytes = 2 * 1024 * 1024;
     private const int MaxModels = 512;
+    private const int MaxProviders = 64;
 
     public static MinisProviderConfig Parse(string json)
     {
@@ -78,38 +79,90 @@ public static class MinisProviderConfigParser
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
                 throw new FormatException("Minis 配置根节点必须是 JSON 对象。");
-
-            var providerType = RequiredString(root, "providerType");
-            var label = OptionalString(root, "label") ?? providerType;
-            var credentialType = OptionalString(root, "credentialType") ?? "apiKey";
-            if (!credentialType.Equals("apiKey", StringComparison.OrdinalIgnoreCase))
-                throw new FormatException("此导入入口支持使用 API 密钥的 Minis 提供商。");
-
-            var appendV1 = OptionalBool(root, "appendV1Suffix") ?? true;
-            var apiKey = OptionalString(root, "apiKey");
-            var customBaseUrl = OptionalString(root, "customBaseURL");
-            var models = ReadModels(root);
-
-            var result = new MinisProviderConfig(
-                label.Trim(),
-                providerType.Trim(),
-                credentialType.Trim(),
-                string.IsNullOrWhiteSpace(apiKey) ? null : apiKey.Trim(),
-                string.IsNullOrWhiteSpace(customBaseUrl) ? null : customBaseUrl.Trim(),
-                appendV1,
-                models);
-
-            _ = result.Protocol;
-            // Gemini 的版本根是 /v1beta，不叠加 Minis 的 /v1 后缀（否则会拼成 …/v1beta/v1 或 …/v1）。
-            if (result.AppendV1Suffix && result.Protocol == ModelProtocolKind.GoogleGemini)
-                result = result with { AppendV1Suffix = false };
-            _ = result.EffectiveBaseUrl;
-            return result;
+            return ParseObject(root);
         }
         catch (JsonException ex)
         {
             throw new FormatException("Minis 配置不是有效 JSON。", ex);
         }
+    }
+
+    /// <summary>
+    /// 解析单个 Minis 提供商对象、对象数组 <c>[{...}, ...]</c>，或包装对象 <c>{ "providers": [{...}, ...] }</c>。
+    /// </summary>
+    public static IReadOnlyList<MinisProviderConfig> ParseMany(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+            throw new FormatException("Minis 配置为空。");
+        if (System.Text.Encoding.UTF8.GetByteCount(json) > MaxConfigBytes)
+            throw new FormatException("Minis 配置超过 2 MB，已拒绝导入。");
+
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            var root = document.RootElement;
+            if (root.ValueKind == JsonValueKind.Array)
+                return ParseArray(root);
+            if (root.ValueKind == JsonValueKind.Object)
+            {
+                if (root.TryGetProperty("providers", out var list) && list.ValueKind == JsonValueKind.Array
+                    && !root.TryGetProperty("providerType", out _))
+                    return ParseArray(list);
+                return [ParseObject(root)];
+            }
+            throw new FormatException("Minis 配置根节点必须是 JSON 对象或数组。");
+        }
+        catch (JsonException ex)
+        {
+            throw new FormatException("Minis 配置不是有效 JSON。", ex);
+        }
+    }
+
+    private static IReadOnlyList<MinisProviderConfig> ParseArray(JsonElement array)
+    {
+        var count = array.GetArrayLength();
+        if (count == 0)
+            throw new FormatException("Minis 配置不包含任何提供商。");
+        if (count > MaxProviders)
+            throw new FormatException($"Minis 配置提供商数量超过 {MaxProviders}。");
+        var results = new List<MinisProviderConfig>(count);
+        foreach (var item in array.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object)
+                throw new FormatException("Minis 配置数组中的每一项都必须是对象。");
+            results.Add(ParseObject(item));
+        }
+        return results;
+    }
+
+    private static MinisProviderConfig ParseObject(JsonElement root)
+    {
+        var providerType = RequiredString(root, "providerType");
+        var label = OptionalString(root, "label") ?? providerType;
+        var credentialType = OptionalString(root, "credentialType") ?? "apiKey";
+        if (!credentialType.Equals("apiKey", StringComparison.OrdinalIgnoreCase))
+            throw new FormatException("此导入入口支持使用 API 密钥的 Minis 提供商。");
+
+        var appendV1 = OptionalBool(root, "appendV1Suffix") ?? true;
+        var apiKey = OptionalString(root, "apiKey");
+        var customBaseUrl = OptionalString(root, "customBaseURL");
+        var models = ReadModels(root);
+
+        var result = new MinisProviderConfig(
+            label.Trim(),
+            providerType.Trim(),
+            credentialType.Trim(),
+            string.IsNullOrWhiteSpace(apiKey) ? null : apiKey.Trim(),
+            string.IsNullOrWhiteSpace(customBaseUrl) ? null : customBaseUrl.Trim(),
+            appendV1,
+            models);
+
+        _ = result.Protocol;
+        // Gemini 的版本根是 /v1beta，不叠加 Minis 的 /v1 后缀（否则会拼成 …/v1beta/v1 或 …/v1）。
+        if (result.AppendV1Suffix && result.Protocol == ModelProtocolKind.GoogleGemini)
+            result = result with { AppendV1Suffix = false };
+        _ = result.EffectiveBaseUrl;
+        return result;
     }
 
     private static IReadOnlyList<MinisModelEntry> ReadModels(JsonElement root)

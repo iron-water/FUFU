@@ -111,10 +111,13 @@ internal sealed class AndroidTailscaleNode(Context context) : IDisposable
             ? ips.EnumerateArray().Select(ip => ip.GetString()!).ToArray()
             : [];
         Uri? login = null;
-        if (Uri.TryCreate(ReadString(root, "AuthURL"), UriKind.Absolute, out var uri)
+        var rawAuthUrl = ReadString(root, "AuthURL");
+        if (Uri.TryCreate(rawAuthUrl, UriKind.Absolute, out var uri)
             && uri.Scheme == Uri.UriSchemeHttps && uri.IsDefaultPort && uri.UserInfo.Length == 0
             && uri.IdnHost == "login.tailscale.com" && state == "NeedsLogin")
             login = uri;
+        else if (!string.IsNullOrWhiteSpace(rawAuthUrl) && state == "NeedsLogin")
+            global::Android.Util.Log.Warn("NetworkNode", "AuthURL rejected by policy filter");
 
         return new TailscaleStatus(state, dns, addresses, login);
     }

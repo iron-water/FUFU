@@ -25,6 +25,33 @@ internal sealed record StoredModelConnection(
     bool Active,
     IReadOnlyList<MinisModelEntry> Models);
 
+internal sealed record StoredModelProvider(
+    string Id,
+    string Label,
+    string Endpoint,
+    ModelProtocolKind Protocol,
+    bool AppendV1Suffix,
+    bool RouteThroughTailscale,
+    bool RequiresKey,
+    IReadOnlyList<MinisModelEntry> Models)
+{
+    public IReadOnlyList<MinisModelEntry> VisibleModels =>
+        Models.Where(model => !model.IsHidden).ToArray();
+}
+
+internal sealed record StoredModelCatalog(
+    IReadOnlyList<StoredModelProvider> Providers,
+    string? ActiveProviderId,
+    string? ActiveModelId)
+{
+    public static StoredModelCatalog Empty { get; } = new([], null, null);
+
+    public StoredModelProvider? FindProvider(string? id) =>
+        string.IsNullOrWhiteSpace(id)
+            ? null
+            : Providers.FirstOrDefault(p => string.Equals(p.Id, id, StringComparison.Ordinal));
+}
+
 internal sealed class AndroidKeyValueStore(ISharedPreferences prefs) : IKeyValueStore
 {
     public bool ContainsKey(string key) => prefs.Contains(key);
@@ -79,6 +106,8 @@ internal sealed class AndroidSecretStore : ISecretStore
     private const string KeyAlias = "fufujiii_agent_secret_aes_gcm_v1";
     private const string EntryApiKey = "agentApiKey";
     private const string EntryConnection = "modelConnection";
+    private const string EntryCatalog = "modelCatalog";
+    private const string EntryProviderKeyPrefix = "providerKey/";
     private const string Transformation = "AES/GCM/NoPadding";
     private const int IvLength = 12;
     private const int TagBits = 128;
@@ -91,7 +120,216 @@ internal sealed class AndroidSecretStore : ISecretStore
         _prefs = context.GetSharedPreferences(PrefsName, FileCreationMode.Private)!;
     }
 
-    public bool HasApiKey() => !string.IsNullOrWhiteSpace(_prefs.GetString(EntryApiKey, null));
+    public bool HasApiKey() =>
+        !string.IsNullOrWhiteSpace(_prefs.GetString(EntryApiKey, null)) || CountSavedProviderKeys() > 0;
+
+    public int CountSavedProviderKeys()
+    {
+        var count = 0;
+        var catalog = ReadCatalog();
+        foreach (var provider in catalog.Providers)
+        {
+            if (HasProviderApiKey(provider.Id))
+                count++;
+        }
+        return count;
+    }
+
+    public bool HasProviderApiKey(string providerId) =>
+        IsValidProviderId(providerId) && !string.IsNullOrWhiteSpace(_prefs.GetString(ProviderKeyName(providerId), null));
+
+    public StoredModelCatalog ReadCatalog()
+    {
+        var encoded = _prefs.GetString(EntryCatalog, null);
+        if (!string.IsNullOrWhiteSpace(encoded))
+        {
+            try
+            {
+                var parsed = JsonSerializer.Deserialize<StoredModelCatalog>(encoded);
+                if (parsed is not null)
+                    return parsed with { Providers = parsed.Providers ?? [] };
+            }
+            catch (JsonException)
+            {
+                // Corrupt catalog entry; fall through to empty / legacy migration.
+            }
+        }
+
+        // One-shot migration from the legacy single-connection record.
+        var legacy = ReadConnection();
+        if (legacy is null)
+            return StoredModelCatalog.Empty;
+
+        var id = NewProviderId();
+        var models = legacy.Models is { Count: > 0 } ? legacy.Models : [new MinisModelEntry(legacy.ModelId, legacy.ModelId, false)];
+        if (!models.Any(m => string.Equals(m.ModelId, legacy.ModelId, StringComparison.Ordinal)))
+            models = [.. models, new MinisModelEntry(legacy.ModelId, legacy.ModelId, false)];
+        var provider = new StoredModelProvider(
+            id,
+            string.IsNullOrWhiteSpace(legacy.ProviderLabel) ? "默认提供商" : legacy.ProviderLabel,
+            legacy.Endpoint,
+            legacy.Protocol,
+            legacy.AppendV1Suffix,
+            legacy.RouteThroughTailscale,
+            legacy.RequiresKey,
+            models);
+        var migrated = new StoredModelCatalog(
+            [provider],
+            legacy.Active ? id : null,
+            legacy.Active ? legacy.ModelId : null);
+
+        using var editor = _prefs.Edit()!;
+        editor.PutString(EntryCatalog, JsonSerializer.Serialize(migrated));
+        var legacyCipher = _prefs.GetString(EntryApiKey, null);
+        if (!string.IsNullOrWhiteSpace(legacyCipher))
+            editor.PutString(ProviderKeyName(id), legacyCipher);
+        editor.Commit();
+        return migrated;
+    }
+
+    public StoredModelProvider SaveProvider(
+        StoredModelProvider provider,
+        string? newKeyToRemember,
+        bool preserveExistingKey,
+        string? activateModelId = null)
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+        var id = IsValidProviderId(provider.Id) ? provider.Id : NewProviderId();
+        var clean = provider with
+        {
+            Id = id,
+            Label = string.IsNullOrWhiteSpace(provider.Label) ? "未命名提供商" : provider.Label.Trim(),
+            Models = (provider.Models ?? []).GroupBy(m => m.ModelId, StringComparer.Ordinal).Select(g => g.First()).ToArray(),
+        };
+
+        var existingCipher = preserveExistingKey ? _prefs.GetString(ProviderKeyName(id), null) : null;
+        string? cipherToStore;
+        if (!string.IsNullOrEmpty(newKeyToRemember))
+            cipherToStore = EncryptApiKey(newKeyToRemember);
+        else if (preserveExistingKey && !string.IsNullOrWhiteSpace(existingCipher))
+            cipherToStore = existingCipher;
+        else
+            cipherToStore = null;
+
+        var catalog = ReadCatalog();
+        var list = catalog.Providers.ToList();
+        var index = list.FindIndex(p => string.Equals(p.Id, id, StringComparison.Ordinal));
+        if (index >= 0) list[index] = clean;
+        else list.Add(clean);
+
+        var nextActiveProvider = activateModelId is not null ? id : catalog.ActiveProviderId;
+        var nextActiveModel = activateModelId ?? catalog.ActiveModelId;
+        if (activateModelId is null && string.Equals(catalog.ActiveProviderId, id, StringComparison.Ordinal)
+            && !string.IsNullOrWhiteSpace(catalog.ActiveModelId)
+            && !clean.Models.Any(m => string.Equals(m.ModelId, catalog.ActiveModelId, StringComparison.Ordinal)))
+        {
+            nextActiveProvider = null;
+            nextActiveModel = null;
+        }
+
+        var nextCatalog = new StoredModelCatalog(list, nextActiveProvider, nextActiveModel);
+        using var editor = _prefs.Edit()!;
+        editor.PutString(EntryCatalog, JsonSerializer.Serialize(nextCatalog));
+        if (cipherToStore is null)
+            editor.Remove(ProviderKeyName(id));
+        else
+            editor.PutString(ProviderKeyName(id), cipherToStore);
+
+        if (nextActiveProvider == id && !string.IsNullOrWhiteSpace(nextActiveModel))
+        {
+            var conn = ToConnection(clean, nextActiveModel, active: true);
+            editor.PutString(EntryConnection, JsonSerializer.Serialize(conn));
+            if (cipherToStore is null) editor.Remove(EntryApiKey);
+            else editor.PutString(EntryApiKey, cipherToStore);
+        }
+        else if (nextActiveProvider is null)
+        {
+            if (ReadConnection() is { Active: true } legacyConn)
+                editor.PutString(EntryConnection, JsonSerializer.Serialize(legacyConn with { Active = false }));
+        }
+
+        if (!editor.Commit())
+            throw new IOException("无法保存提供商与模型组配置。");
+        return clean;
+    }
+
+    public void DeleteProvider(string providerId)
+    {
+        if (!IsValidProviderId(providerId)) return;
+        var catalog = ReadCatalog();
+        var list = catalog.Providers.Where(p => !string.Equals(p.Id, providerId, StringComparison.Ordinal)).ToArray();
+        var removedActive = string.Equals(catalog.ActiveProviderId, providerId, StringComparison.Ordinal);
+        var nextCatalog = new StoredModelCatalog(
+            list,
+            removedActive ? null : catalog.ActiveProviderId,
+            removedActive ? null : catalog.ActiveModelId);
+        using var editor = _prefs.Edit()!;
+        editor.PutString(EntryCatalog, JsonSerializer.Serialize(nextCatalog));
+        editor.Remove(ProviderKeyName(providerId));
+        if (removedActive)
+        {
+            editor.Remove(EntryApiKey);
+            if (ReadConnection() is { Active: true } legacyConn)
+                editor.PutString(EntryConnection, JsonSerializer.Serialize(legacyConn with { Active = false }));
+        }
+        if (!editor.Commit())
+            throw new IOException("无法删除提供商配置。");
+    }
+
+    public void SetActiveSelection(string? providerId, string? modelId)
+    {
+        var catalog = ReadCatalog();
+        StoredModelProvider? provider = null;
+        if (!string.IsNullOrWhiteSpace(providerId) && !string.IsNullOrWhiteSpace(modelId))
+            provider = catalog.FindProvider(providerId);
+
+        var nextCatalog = new StoredModelCatalog(
+            catalog.Providers,
+            provider?.Id,
+            provider is not null ? modelId : null);
+        using var editor = _prefs.Edit()!;
+        editor.PutString(EntryCatalog, JsonSerializer.Serialize(nextCatalog));
+        if (provider is not null && modelId is not null)
+        {
+            var conn = ToConnection(provider, modelId, active: true);
+            editor.PutString(EntryConnection, JsonSerializer.Serialize(conn));
+            var cipher = _prefs.GetString(ProviderKeyName(provider.Id), null);
+            if (string.IsNullOrWhiteSpace(cipher)) editor.Remove(EntryApiKey);
+            else editor.PutString(EntryApiKey, cipher);
+        }
+        else if (ReadConnection() is { Active: true } legacyConn)
+        {
+            editor.PutString(EntryConnection, JsonSerializer.Serialize(legacyConn with { Active = false }));
+        }
+        if (!editor.Commit())
+            throw new IOException("无法保存当前选中的模型。");
+    }
+
+    public string? ReadProviderApiKey(string providerId)
+    {
+        if (!IsValidProviderId(providerId)) return null;
+        return ReadEncryptedEntry(ProviderKeyName(providerId));
+    }
+
+    public void ForgetProviderApiKey(string providerId)
+    {
+        if (!IsValidProviderId(providerId)) return;
+        using var editor = _prefs.Edit();
+        editor?.Remove(ProviderKeyName(providerId));
+        if (ReadCatalog().ActiveProviderId == providerId)
+            editor?.Remove(EntryApiKey);
+        editor?.Commit();
+    }
+
+    public void ForgetAllApiKeys()
+    {
+        var catalog = ReadCatalog();
+        using var editor = _prefs.Edit();
+        editor?.Remove(EntryApiKey);
+        foreach (var provider in catalog.Providers)
+            editor?.Remove(ProviderKeyName(provider.Id));
+        editor?.Commit();
+    }
 
     public StoredModelConnection? ReadConnection()
     {
@@ -123,17 +361,21 @@ internal sealed class AndroidSecretStore : ISecretStore
 
     public void DeactivateConnection()
     {
-        if (ReadConnection() is not { Active: true } connection)
-            return;
+        var catalog = ReadCatalog();
         using var editor = _prefs.Edit()!;
-        editor.PutString(EntryConnection, JsonSerializer.Serialize(connection with { Active = false }));
+        if (catalog.ActiveProviderId is not null || catalog.ActiveModelId is not null)
+            editor.PutString(EntryCatalog, JsonSerializer.Serialize(catalog with { ActiveProviderId = null, ActiveModelId = null }));
+        if (ReadConnection() is { Active: true } connection)
+            editor.PutString(EntryConnection, JsonSerializer.Serialize(connection with { Active = false }));
         if (!editor.Commit())
             throw new IOException("无法保存离线模式。");
     }
 
-    public string? ReadApiKey()
+    public string? ReadApiKey() => ReadEncryptedEntry(EntryApiKey);
+
+    private string? ReadEncryptedEntry(string entryName)
     {
-        var encoded = _prefs.GetString(EntryApiKey, null);
+        var encoded = _prefs.GetString(entryName, null);
         if (string.IsNullOrWhiteSpace(encoded))
             return null;
         try
@@ -141,7 +383,7 @@ internal sealed class AndroidSecretStore : ISecretStore
             var raw = Base64.Decode(encoded, Base64Flags.NoWrap);
             if (raw is null || raw.Length <= IvLength + 16)
             {
-                ForgetApiKey();
+                RemoveEntry(entryName);
                 return null;
             }
             var iv = new byte[IvLength];
@@ -152,7 +394,7 @@ internal sealed class AndroidSecretStore : ISecretStore
             var key = GetOrCreateSecretKey(createIfMissing: false);
             if (key is null)
             {
-                ForgetApiKey();
+                RemoveEntry(entryName);
                 return null;
             }
 
@@ -166,10 +408,29 @@ internal sealed class AndroidSecretStore : ISecretStore
         }
         catch
         {
-            ForgetApiKey();
+            RemoveEntry(entryName);
             return null;
         }
     }
+
+    private void RemoveEntry(string entryName)
+    {
+        using var editor = _prefs.Edit();
+        editor?.Remove(entryName);
+        editor?.Commit();
+    }
+
+    public static StoredModelConnection ToConnection(StoredModelProvider provider, string modelId, bool active) =>
+        new(provider.Endpoint, modelId, provider.Protocol, provider.Label,
+            provider.AppendV1Suffix, provider.RouteThroughTailscale, provider.RequiresKey, active, provider.Models);
+
+    public static string NewProviderId() => Guid.NewGuid().ToString("N");
+
+    private static bool IsValidProviderId(string? id) =>
+        !string.IsNullOrWhiteSpace(id) && id.Length <= 64
+        && id.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
+
+    private static string ProviderKeyName(string id) => EntryProviderKeyPrefix + id;
 
     public void RememberApiKey(string apiKey)
     {
