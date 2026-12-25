@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>$(FuFuCodeTargetFramework)</TargetFramework>
+    <AssemblyName>FuFuCode.Extensions.Chrix</AssemblyName>
+    <RootNamespace>FuFuCode.Extensions.Chrix</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <ChrixRoot Condition="'$(ChrixRoot)' == ''">$(MSBuildThisFileDirectory)../../../Chrix</ChrixRoot>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/FuFuCode.Core/FuFuCode.Core.csproj" Private="false" ExcludeAssets="runtime" />
+    <ProjectReference Include="$(ChrixRoot)/sdk/dotnet/Chrix.Sdk.csproj" />
+    <None Update="manifest.json" CopyToOutputDirectory="PreserveNewest" />
+    <Compile Remove="tests/**;App/**" />
+    <InternalsVisibleTo Include="FuFuCode.Extensions.Chrix.Tests" />
+    <InternalsVisibleTo Include="FuFuCode.Extensions.Chrix.App" />
+    <InternalsVisibleTo Include="FuFuCode.Extensions.Chrix.App.Tests" />
+  </ItemGroup>
+  <Target Name="RequireChrixSdk" BeforeTargets="PrepareForBuild" Condition="!Exists('$(ChrixRoot)/sdk/dotnet/Chrix.Sdk.csproj')">
+    <Error Text="Chrix Machine API SDK not found. Set -p:ChrixRoot=&lt;path to the Chrix checkout&gt;." />
+  </Target>
+</Project>

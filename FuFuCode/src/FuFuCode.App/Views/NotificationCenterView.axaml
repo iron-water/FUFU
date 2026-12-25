@@ -1,0 +1,178 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:FuFuCode.App.ViewModels"
+             xmlns:infra="using:FuFuCode.App.Infrastructure"
+             x:Class="FuFuCode.App.Views.NotificationCenterView"
+             x:DataType="vm:NotificationCenterViewModel"
+             AutomationProperties.Name="通知功能页">
+  <Border Classes="overlayPanel">
+    <Grid RowDefinitions="Auto,Auto,*,Auto">
+      <!-- 关闭由停靠区的页签 × 负责：页内不再放第二个关闭按钮。 -->
+      <Grid Margin="24,16,24,12">
+        <TextBlock Classes="subtitle" Text="收件箱与通知" VerticalAlignment="Center"/>
+      </Grid>
+      <StackPanel Grid.Row="1" Spacing="8" Margin="0,0,0,8">
+        <StackPanel Orientation="Horizontal" Spacing="6" Margin="16,0,16,0" AutomationProperties.Name="通知过滤">
+          <Button Classes="subtle notificationFilter" Classes.selected="{Binding IsAllFilter}" Content="全部"
+                  MinHeight="28" Padding="10,2" Command="{Binding SetFilterCommand}" CommandParameter="all"/>
+          <Button Classes="subtle notificationFilter" Classes.selected="{Binding IsUnreadFilter}" Content="未读"
+                  MinHeight="28" Padding="10,2" Command="{Binding SetFilterCommand}" CommandParameter="unread"/>
+          <Button Classes="subtle notificationFilter" Classes.selected="{Binding IsActionableFilter}" Content="失败与待处理"
+                  MinHeight="28" Padding="10,2" Command="{Binding SetFilterCommand}" CommandParameter="actionable"/>
+        </StackPanel>
+        <Border x:Name="ChannelPrompt" IsVisible="False" Margin="12,0,12,0" Padding="10"
+                Classes="card" Background="{DynamicResource AppSubtleBackground}" AutomationProperties.Name="通知页提醒">
+          <TextBlock x:Name="ChannelPromptText" Classes="caption" TextWrapping="Wrap"/>
+        </Border>
+      </StackPanel>
+      <Grid Grid.Row="2" MinHeight="80">
+        <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+          <StackPanel Margin="16,0,16,8" Spacing="8">
+            <!-- 概览卡：一行交代未读 / 待处理 / 总数，没有通知时不占位。 -->
+            <Border Classes="card" Padding="12,10" IsVisible="{Binding HasItems}">
+              <Grid ColumnDefinitions="*,*,*" ColumnSpacing="8" AutomationProperties.Name="通知概览">
+                <StackPanel Spacing="2">
+                  <TextBlock Classes="bodyStrong" FontSize="20" Text="{Binding UnreadCount}"/>
+                  <TextBlock Classes="caption" Text="未读"/>
+                </StackPanel>
+                <StackPanel Grid.Column="1" Spacing="2">
+                  <TextBlock Classes="bodyStrong" FontSize="20" Text="{Binding PendingActionCount}"/>
+                  <TextBlock Classes="caption" Text="待处理"/>
+                </StackPanel>
+                <StackPanel Grid.Column="2" Spacing="2">
+                  <TextBlock Classes="bodyStrong" FontSize="20" Text="{Binding TotalCount}"/>
+                  <TextBlock Classes="caption" Text="全部"/>
+                </StackPanel>
+              </Grid>
+            </Border>
+            <ItemsControl ItemsSource="{Binding FilteredItems}">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <StackPanel Spacing="8"/>
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:NotificationItemViewModel">
+                  <Border Classes="card notificationCard" AutomationProperties.Name="{Binding Title}"
+                          AttachedToVisualTree="Card_Attached">
+                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                      <Border Classes="notificationGlyph">
+                        <TextBlock Classes="bodyStrong" Classes.notificationCompleted="{Binding IsCompleted}"
+                                   Classes.notificationFailed="{Binding IsFailed}" Classes.notificationApproval="{Binding IsApproval}"
+                                   Text="{Binding Glyph}"/>
+                      </Border>
+                      <StackPanel Grid.Column="1" Spacing="6">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                          <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <Ellipse Classes="unreadDot" IsVisible="{Binding !IsRead}"/>
+                            <TextBlock Classes="bodyStrong" Text="{Binding Title}" TextWrapping="Wrap"/>
+                          </StackPanel>
+                          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <TextBlock Classes="caption" Text="{Binding TimeText}" VerticalAlignment="Center"/>
+                            <Button Classes="iconButton toolButton" Width="24" Height="24" Click="Dismiss_Click"
+                                    AutomationProperties.HelpText="移除这条通知" AutomationProperties.Name="移除这条通知">
+                              <PathIcon Data="{StaticResource Icon.Dismiss}" Width="12" Height="12"/>
+                            </Button>
+                          </StackPanel>
+                        </Grid>
+                        <TextBlock Classes="caption" Text="{Binding Message}" TextWrapping="Wrap"/>
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                          <TextBlock Classes="caption mono" Text="{Binding SessionId}" TextTrimming="CharacterEllipsis"
+                                     VerticalAlignment="Center"/>
+                          <Border Grid.Column="1" Classes="badge attention" IsVisible="{Binding RequiresAction}"
+                                  VerticalAlignment="Center">
+                            <TextBlock Text="需操作"/>
+                          </Border>
+                        </Grid>
+                        <!-- 团队收件箱内联操作：答复提问、审批、发布核验确认与解除冲突提示均直接在侧栏完成。 -->
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6" IsVisible="{Binding CanReplyToTeam}">
+                          <TextBox PlaceholderText="在此答复" Text="{Binding ReplyDraft, Mode=TwoWay}"
+                                   IsEnabled="{Binding CanAct}" KeyDown="ReplyDraft_KeyDown"/>
+                          <Button Grid.Column="1" Classes="accent" Content="回复" MinHeight="30"
+                                  IsEnabled="{Binding CanAct}" Click="ReplyTeam_Click"/>
+                        </Grid>
+                        <StackPanel Orientation="Horizontal" Spacing="6" IsVisible="{Binding CanApproveTeam}">
+                          <Button Classes="accent" Content="允许一次" MinHeight="30"
+                                  IsEnabled="{Binding CanAct}" Click="ApproveTeam_Click"/>
+                          <Button Content="拒绝" MinHeight="30"
+                                  IsEnabled="{Binding CanAct}" Click="DenyTeam_Click"/>
+                        </StackPanel>
+                        <Button Classes="textLink" Content="核对封存版本" HorizontalAlignment="Left" MinHeight="28"
+                                IsVisible="{Binding CanReviewPublish}" IsEnabled="{Binding CanAct}"
+                                Click="ReviewPublish_Click"/>
+                        <Border Classes="card" Padding="8" BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="1"
+                                IsVisible="{Binding CanConfirmPublish}">
+                          <StackPanel Spacing="6">
+                            <TextBlock Classes="caption" TextWrapping="Wrap"
+                                       Text="仅授权此版本发布到团队分支，不会导出或推送。"/>
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                              <Button Content="取消" MinHeight="28"
+                                      IsEnabled="{Binding CanAct}" Click="CancelPublish_Click"/>
+                              <Button Classes="accent" Content="确认核验并发布" MinHeight="28"
+                                      IsEnabled="{Binding CanAct}" Click="ConfirmPublish_Click"/>
+                            </StackPanel>
+                          </StackPanel>
+                        </Border>
+                        <Button Content="解除冲突提示" HorizontalAlignment="Left" MinHeight="30"
+                                ToolTip.Tip="仅确认解除这条提示，不会合并文件或更改工作区。"
+                                IsVisible="{Binding CanResolveConflict}" IsEnabled="{Binding CanAct}"
+                                Click="ResolveConflict_Click"/>
+                        <TextBlock Classes="caption" Foreground="{DynamicResource AppCriticalForeground}"
+                                   Text="{Binding ActionError}" TextWrapping="Wrap"
+                                   IsVisible="{Binding HasActionError}"/>
+                        <Button Classes="textLink" Content="{Binding RouteLabel}" Click="Activate_Click"
+                                HorizontalAlignment="Left" MinHeight="28"/>
+                      </StackPanel>
+                    </Grid>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <!-- 活动记录：应用级反馈只在这里可查，不再往对话时间线里塞提示卡。 -->
+            <Border Classes="card" Padding="12,10" Margin="0,4,0,0" AutomationProperties.Name="活动记录">
+              <StackPanel Spacing="8">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Classes="bodyStrong" Text="活动记录"/>
+                  <Button Grid.Column="1" Content="清空" MinHeight="26" Padding="8,0"
+                          Command="{Binding ClearActivityCommand}" IsVisible="{Binding HasActivity}"/>
+                </Grid>
+                <TextBlock Classes="caption" Text="应用反馈只记在这里，不打断对话。"
+                           IsVisible="{Binding !HasActivity}"/>
+                <ItemsControl ItemsSource="{Binding Activity}" IsVisible="{Binding HasActivity}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="infra:Notice">
+                      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" Margin="0,2">
+                        <TextBlock Classes="caption" Text="{Binding Text}" TextWrapping="Wrap"/>
+                        <TextBlock Grid.Column="1" Classes="caption" Text="{Binding TimeText}"
+                                   VerticalAlignment="Top"/>
+                      </Grid>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </StackPanel>
+            </Border>
+            <!-- 空状态也放在卡片里，保持“通知区 = 卡片区”的层级。 -->
+            <Border Classes="card notificationEmptyCard" IsVisible="{Binding !HasVisibleItems}"
+                    AutomationProperties.Name="通知空状态">
+              <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="6">
+                <TextBlock Classes="bodyStrong" Text="{Binding FilteredEmptyText}" HorizontalAlignment="Center"/>
+                <TextBlock Classes="caption" Text="完成、失败与待审批会逐条出现在这里。" HorizontalAlignment="Center"
+                           TextWrapping="Wrap" TextAlignment="Center" MaxWidth="280"/>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+        </ScrollViewer>
+      </Grid>
+      <Border Grid.Row="3" Background="{DynamicResource AppDialogFooterBackground}"
+              BorderBrush="{DynamicResource AppDividerSubtle}" BorderThickness="0,1,0,0" Padding="20,12">
+        <StackPanel Spacing="8">
+          <TextBlock Classes="caption" Text="{Binding DroppedNoticeText}" IsVisible="{Binding HasDroppedNotices}" TextWrapping="Wrap"/>
+          <TextBlock Classes="caption" Text="提示位置可在设置中分别开关。关闭页签保留通知记录。" TextWrapping="Wrap"/>
+          <Button Content="清除已结束通知" Command="{Binding ClearCompletedCommand}"
+                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                  Height="32" Padding="16,0"/>
+        </StackPanel>
+      </Border>
+    </Grid>
+  </Border>
+</UserControl>

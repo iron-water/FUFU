@@ -1,0 +1,14 @@
+{
+  "sdk": 2,
+  "id": "backend.pi",
+  "version": "1.0.0",
+  "name": "Pi 后端",
+  "description": "Pi RPC 协议扩展后端，支持官方插件体系与 TypeScript 扩展生态。",
+  "category": "backend",
+  "author": "Earendil Works",
+  "permissions": [
+    "Node.js 运行时",
+    "RPC 管道通信"
+  ],
+  "fumo": "FuFuCode.Extensions.Pi.dll"
+}

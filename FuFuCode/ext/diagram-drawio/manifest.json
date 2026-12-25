@@ -1,0 +1,14 @@
+{
+  "sdk": 2,
+  "id": "diagram.drawio",
+  "version": "1.0.0",
+  "name": "Draw.io 图表渲染",
+  "description": "为 FUI 提供 ```drawio / ```mxgraph 围栏与 .drawio 系列文件的架构图渲染（支持压缩 mxfile 解码）。",
+  "category": "tool",
+  "author": "FuFuCode Team",
+  "permissions": [
+    "读取消息内 Draw.io XML 围栏或项目内 .drawio 文件"
+  ],
+  "enabledByDefault": true,
+  "fumo": "FuFuCode.Extensions.DiagramDrawio.dll"
+}

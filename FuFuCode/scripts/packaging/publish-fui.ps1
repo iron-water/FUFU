@@ -1,0 +1,76 @@
+<#
+Publish the standalone terminal host (FUI) only. No GUI, CLI, installer or optional backend is built or updated.
+By default publishes a portable single-file executable; pass -SharedRuntime to publish a lean
+framework-dependent FUI that shares the CLI layer's .NET 11 runtime (<InstallRoot>\cli\dotnet).
+#>
+[CmdletBinding()]
+param(
+    [string]$RuntimeIdentifier = 'win-x64',
+    [ValidateSet('Debug','Release')][string]$Configuration = 'Release',
+    [string]$OutputDirectory,
+    [string]$ArtifactsPath,
+    [string]$AppVersion = '',
+    [switch]$SharedRuntime,
+    [switch]$NoRestore,
+    [switch]$NoBuild,
+    [switch]$NoReadyToRun,
+    [switch]$IncrementalLibraries
+)
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
+if (!$OutputDirectory) { $OutputDirectory = Join-Path $root "out/fui/$RuntimeIdentifier" }
+$output = [IO.Path]::GetFullPath($OutputDirectory)
+$isWindowsTarget = $RuntimeIdentifier -like 'win-*'
+
+$publishArgs = @('publish', (Join-Path $root 'src/FuFuCode.Fui/FuFuCode.Fui.csproj'),
+    '-c', $Configuration, '-r', $RuntimeIdentifier, '-p:PublishTrimmed=false',
+    '-o', $output, '--nologo', '-warnaserror')
+if ($NoReadyToRun) {
+    $publishArgs += '-p:PublishReadyToRun=false'
+} elseif ($Configuration -eq 'Release') {
+    $publishArgs += '-p:PublishReadyToRun=true'
+}
+if ($SharedRuntime) {
+    $publishArgs += @('--self-contained', 'false', '-p:PublishSingleFile=false')
+} else {
+    $publishArgs += @('--self-contained', 'true', '-p:PublishSingleFile=true', '-p:IncludeNativeLibrariesForSelfExtract=true')
+}
+if (![string]::IsNullOrWhiteSpace($AppVersion)) {
+    $publishArgs += "-p:Version=$AppVersion"
+}
+if ($ArtifactsPath) { $publishArgs += @('--artifacts-path', $ArtifactsPath) }
+if ($NoRestore) { $publishArgs += '--no-restore' }
+if ($NoBuild) { $publishArgs += '--no-build' }
+if ($IncrementalLibraries) { $publishArgs += '-p:FuFuCodeIncrementalLibraries=true' }
+$channel = if ([string]::IsNullOrWhiteSpace($env:FUFUCODE_BUILD_CHANNEL)) { 'local' } else { $env:FUFUCODE_BUILD_CHANNEL }
+if ($channel -eq 'local') {
+    $publishArgs += @('-p:EnableSourceLink=false', '-p:EmbedUntrackedSources=false')
+}
+& dotnet @publishArgs
+if ($LASTEXITCODE -ne 0) { throw 'FUI publish failed.' }
+
+$name = if ($isWindowsTarget) { 'fui.exe' } else { 'fui' }
+$exePath = Join-Path $output $name
+if ($SharedRuntime -and $isWindowsTarget) {
+    $resolvedVersion = if (![string]::IsNullOrWhiteSpace($AppVersion)) { $AppVersion } else {
+        (Get-Item -LiteralPath (Join-Path $output 'fui.dll')).VersionInfo.ProductVersion.Split('+')[0]
+    }
+    $buildHostArgs = @{
+        Role = 'fui'
+        Destination = $exePath
+        ProductName = 'FUI'
+        InternalName = 'fui.exe'
+    }
+    if (![string]::IsNullOrWhiteSpace($resolvedVersion)) { $buildHostArgs.AppVersion = $resolvedVersion }
+    & (Join-Path $PSScriptRoot 'build-native-host.ps1') @buildHostArgs
+    if ($LASTEXITCODE -ne 0) { throw 'FUI native host build failed.' }
+}
+
+# Remove third-party PDBs to keep the FUI payload lean.
+Get-ChildItem -LiteralPath $output -Recurse -File -Filter '*.pdb' -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -notlike 'FuFuCode.*.pdb' -and $_.Name -ne 'fui.pdb' } |
+    Remove-Item -Force -ErrorAction SilentlyContinue
+
+$exe = Get-Item -LiteralPath $exePath -ErrorAction Stop
+Write-Host "FUI: candidate $($exe.FullName) (mode=$(if ($SharedRuntime) { 'shared-runtime' } else { 'single-file' }))"
+Write-Host "FUI SHA-256: $((Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash)"

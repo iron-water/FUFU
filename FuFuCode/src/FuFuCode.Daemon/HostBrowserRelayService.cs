@@ -1,0 +1,364 @@
+using System.Net;
+using System.Security.Cryptography;
+using System.Text.Json;
+using FuFuCode.Core;
+using FuFuCode.Core.BrowserRelay;
+using FuFuCode.Core.Extensions;
+using FuFuCode.Core.Hosting;
+
+namespace FuFuCode.Daemon;
+
+/// <summary>
+/// H7：FumoHost 托管的唯一浏览器网关服务。
+/// 单固定端口（默认 54321，冲突时可回退随机端口）接入多个浏览器扩展；
+/// 支持单代理独占单浏览器并发操控、6 位配对 / 兼容 4 位 PIN，以及把「发送到 FuFuCode」
+/// 路由到显式目标会话或最近聚焦的会话（<see cref="SessionHub.FocusedSessionId"/>）。
+/// </summary>
+internal sealed class HostBrowserRelayService : IAsyncDisposable
+{
+    public const int DefaultPort = 54321;
+
+    private readonly AppDataLayout _layout;
+    private readonly SessionHub _hub;
+    private readonly ExtensionRuntime _extensions;
+    private readonly HostLog _log;
+    private readonly BrowserRelayDeviceStore _devices;
+    private readonly BrowserRelaySessionService _sessions;
+    private readonly BrowserRelayServer _server;
+    private readonly MobileRelayHooks _mobileHooks;
+    private readonly string _hostToken;
+    private readonly IPAddress _bindAddress;
+    private readonly bool _autoApprove;
+    private IAsyncDisposable? _bridgeRegistration;
+    private string? _endpointPath;
+    private string? _lastStartError;
+    private int _disposed;
+
+    private HostBrowserRelayService(
+        AppDataLayout layout,
+        SessionHub hub,
+        ExtensionRuntime extensions,
+        HostLog log,
+        IPAddress bindAddress,
+        bool autoApprove)
+    {
+        _layout = layout;
+        _hub = hub;
+        _extensions = extensions;
+        _log = log;
+        _bindAddress = bindAddress;
+        _autoApprove = autoApprove;
+        _devices = new BrowserRelayDeviceStore(layout);
+        var legacy = ReadLegacySettings(layout);
+        _hostToken = !string.IsNullOrWhiteSpace(legacy.Token)
+            ? legacy.Token!
+            : Convert.ToHexString(RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();
+        if (IPAddress.IsLoopback(bindAddress)) _devices.ConfigureLegacyCredentials(legacy.Pin, _hostToken);
+        _mobileHooks = new MobileRelayHooks(hub.Teams.Hooks, TimeProvider.System);
+
+        _sessions = new BrowserRelaySessionService(
+            layout,
+            hub.Manager,
+            activeSessionIdAccessor: () => hub.FocusedSessionId,
+            hostSessionResolver: id => hub.FindLive(id)?.Session,
+            activeProjectPathAccessor: () => extensions.Project.Path)
+        {
+            Host = hub,
+            ShouldDeliverUiToExtension = sessionId =>
+            {
+                var onlineOwner = hub.FindLive(sessionId)?.OnlineTurnOwner;
+                return onlineOwner is null ||
+                       string.Equals(onlineOwner, HubSession.BrowserExtensionClient, StringComparison.Ordinal);
+            },
+        };
+
+        _server = new BrowserRelayServer(layout, _devices, _sessions)
+        {
+            MobileTeamOverview = () => hub.Teams.SnapshotOverview(hub.FindLive).Teams
+                .Select(team => (object)new { id = team.Id, name = team.Goal, state = team.StateLabel,
+                    memberCount = team.TotalMembers, active = team.ActiveSlots, pending = team.PendingActions }).ToArray(),
+            MobileSubscriptionChanged = async (deviceId, connectionId, sessionId, disconnected) =>
+                await _mobileHooks.ChangeAsync(deviceId, connectionId, sessionId, disconnected).ConfigureAwait(false),
+            MobileDeviceRevoked = async deviceId => await _mobileHooks.RevokeAsync(deviceId).ConfigureAwait(false),
+            IsExternalBrowserEnabled = () => ReadLegacySettings(layout).Enabled ?? true,
+            AllowEvaluate = () => ReadLegacySettings(layout).AllowEvaluate ?? true,
+            ScreenshotPolicy = () => ReadLegacySettings(layout).ScreenshotMode ?? "allow",
+            SitePermissionEvaluator = _ => "allow",
+            ApprovalOwnerResolver = () => ResolveApprovalOwner(null),
+            ApprovalOwnerForAgentResolver = ResolveApprovalOwner,
+            ExecutionModeResolver = () => ResolveLiveSession(null)?.State.ExecutionMode,
+            ExecutionModeForAgentResolver = agentId => ResolveLiveSession(agentId)?.State.ExecutionMode,
+            ApprovalHandler = HandleApprovalAsync,
+            CollectHandler = HandleCollectAsync,
+            ExpectedExtensionBuildResolver = () => BrowserRelayInstaller.ReadExtensionBuild(BrowserRelayInstaller.InstalledExtensionDirectory(layout)),
+        };
+    }
+
+    internal BrowserRelayServer Server => _server;
+
+    internal string HostToken => _hostToken;
+
+    private HubSession? ResolveLiveSession(string? agentId) =>
+        string.IsNullOrWhiteSpace(agentId) ? _hub.FindActiveLive() : _hub.FindLive(agentId);
+
+    private string ResolveApprovalOwner(string? agentId)
+    {
+        var owner = ResolveLiveSession(agentId)?.OnlineTurnOwner;
+        return string.Equals(owner, HubSession.BrowserExtensionClient, StringComparison.Ordinal)
+            ? HubSession.BrowserExtensionClient
+            : "host-ui";
+    }
+
+    public static async Task<HostBrowserRelayService> StartAsync(
+        AppDataLayout layout,
+        SessionHub hub,
+        ExtensionRuntime extensions,
+        HostLog log,
+        HostRuntimeOptions options,
+        CancellationToken cancellationToken)
+    {
+        var legacy = ReadLegacySettings(layout);
+        var bind = ResolveBind(options.BrowserRelayBind, legacy.Bind);
+        var service = new HostBrowserRelayService(layout, hub, extensions, log, bind, options.BrowserRelayAutoApprove);
+        var port = options.BrowserRelayPort ?? legacy.Port ?? DefaultPort;
+        var fallbackRandom = options.BrowserRelayPort is null || port == DefaultPort;
+
+        service._bridgeRegistration = await extensions.ProvideAsync<ExternalBrowserBridge>(service._server, cancellationToken)
+            .ConfigureAwait(false);
+
+        var started = await service._server.StartAsync(port, bind, fallbackRandomPort: fallbackRandom)
+            .ConfigureAwait(false);
+        if (started)
+        {
+            var projectPath = extensions.Project.Path ?? Environment.CurrentDirectory;
+            var projectName = Path.GetFileName(projectPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            service._endpointPath = BrowserRelayEndpointRegistry.Register(layout, new BrowserRelayEndpoint(
+                Environment.ProcessId,
+                service._server.HostId,
+                "host",
+                projectPath,
+                string.IsNullOrWhiteSpace(projectName) ? projectPath : projectName,
+                hub.FocusedSessionId,
+                null,
+                service._server.Port,
+                service._hostToken,
+                ["remote", "reverse-browser", "collect", "git-diff", "multi-browser", "fufucode.mobile.v1"],
+                DateTimeOffset.UtcNow));
+            log.Write($"browser-relay listening on {bind}:{service._server.Port}");
+        }
+        else
+        {
+            service._lastStartError = service._server.Status.LastError ?? $"无法绑定浏览器网关 {bind}:{port}";
+            log.Write($"browser-relay failed: {service._lastStartError}");
+        }
+
+        return service;
+    }
+
+    public HostBrowserRelayStatus Status()
+    {
+        var snap = _server.Status;
+        return new HostBrowserRelayStatus(
+            snap.Running,
+            snap.Port,
+            _bindAddress.ToString(),
+            snap.Connected,
+            snap.HandshakeComplete,
+            snap.WebSocketConnected,
+            snap.LastError ?? _lastStartError,
+            _hub.FocusedSessionId,
+            _server.ConnectedBrowsers);
+    }
+
+    public HostBrowserRelayPairResult GeneratePairingCode()
+    {
+        if (!_server.Running)
+            throw new InvalidOperationException(_lastStartError ?? "浏览器网关未启动。");
+        var configured = ReadLegacySettings(_layout).MobileScopes;
+        var (code, expires) = configured is null ? _devices.GeneratePairingCode() : _devices.GenerateHostPairingCode(configured);
+        return new HostBrowserRelayPairResult(code, expires, _server.Port);
+    }
+
+    public IReadOnlyList<BrowserRelayDeviceRecord> ListDevices() => _devices.ListDevices();
+
+    public HostBrowserRelayRevokeResult RevokeDevice(string deviceId)
+    {
+        if (string.IsNullOrWhiteSpace(deviceId))
+            throw new ArgumentException("缺少 deviceId。");
+        return new HostBrowserRelayRevokeResult(_devices.RevokeDevice(deviceId.Trim()), deviceId.Trim());
+    }
+
+    public HostBrowserRelayClaimResult ClaimBrowser(string agentId, string? browserId)
+    {
+        if (string.IsNullOrWhiteSpace(agentId))
+            throw new ArgumentException("缺少 agentId。");
+        var claimed = _server.ClaimBrowser(agentId, browserId);
+        if (claimed is null)
+        {
+            var reason = string.IsNullOrWhiteSpace(browserId)
+                ? "没有空闲的已连接浏览器。"
+                : $"浏览器 {browserId} 未连接或已被其他代理占用。";
+            return new HostBrowserRelayClaimResult(false, null, reason);
+        }
+        return new HostBrowserRelayClaimResult(true, claimed);
+    }
+
+    public HostBrowserRelayReleaseResult ReleaseBrowser(string agentId) =>
+        new(_server.ReleaseBrowser(agentId));
+
+    private async Task<bool> HandleApprovalAsync(BrowserRelayApprovalRequest request, CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested) return false;
+        if (_autoApprove) return true;
+
+        var live = ResolveLiveSession(request.AgentId);
+        if (live is null) return false;
+
+        var owner = live.OnlineTurnOwner;
+        if (string.Equals(owner, HubSession.BrowserExtensionClient, StringComparison.Ordinal))
+        {
+            // 上一轮由浏览器扩展接管：确认由扩展端自己收口，不在宿主侧或桌面端重复弹窗。
+            return true;
+        }
+
+        var mode = live.State.ExecutionMode;
+        if (string.Equals(mode, "full", StringComparison.OrdinalIgnoreCase))
+        {
+            // Full 全自动授权档位：无需逐次请求人类确认，包括扩展上报的二次确认升级。
+            return true;
+        }
+
+        if (!request.IsExtensionEscalation)
+        {
+            // manual 模式下 SharedApprovalGate 已向宿主活跃客户端弹过工具审批；
+            // auto 模式仅在 evaluate/cdp/upload/cookies/dialog 或 ask 策略截图时请求宿主确认。
+            if (string.Equals(mode, "manual", StringComparison.OrdinalIgnoreCase))
+                return true;
+            var isProtected =
+                string.Equals(request.Action, ExternalBrowserActions.Evaluate, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(request.Action, ExternalBrowserActions.Cdp, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(request.Action, ExternalBrowserActions.Upload, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(request.Action, "file_upload", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(request.Action, ExternalBrowserActions.Cookies, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(request.Action, ExternalBrowserActions.Dialog, StringComparison.OrdinalIgnoreCase) ||
+                request.Action.StartsWith("screenshot", StringComparison.OrdinalIgnoreCase);
+            if (string.Equals(mode, "auto", StringComparison.OrdinalIgnoreCase) && !isProtected)
+                return true;
+        }
+
+        var title = request.IsExtensionEscalation ? "敏感网页操作确认" : "外部浏览器操作确认";
+        var target = string.IsNullOrWhiteSpace(request.Address) ? request.Host : request.Address;
+        var message = $"{request.Action} → {request.Host}\n{target}\n\n允许继续执行？";
+        return await live.RequestRelayConfirmAsync(title, message, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<string> HandleCollectAsync(BrowserRelayCollectRequest request)
+    {
+        var targetId = !string.IsNullOrWhiteSpace(request.TargetSessionId)
+            ? request.TargetSessionId.Trim()
+            : _hub.FocusedSessionId;
+
+        if (string.IsNullOrWhiteSpace(targetId))
+            throw new InvalidOperationException("未找到接收网页引用的会话，请先打开会话。");
+
+        try
+        {
+            var (session, pin) = await _hub.AcquireAsync(targetId, CancellationToken.None).ConfigureAwait(false);
+            using (pin)
+            {
+                var (formattedText, savedImages) = BrowserRelayCaptureStore.SaveAndFormat(_layout, request);
+                session.AddContextNote(formattedText);
+                session.EmitNotice("browser-collect", formattedText);
+                return savedImages.Count > 0
+                    ? $"已投递到会话 {targetId}（含 {savedImages.Count} 张截图）。"
+                    : $"已投递到会话 {targetId}。";
+            }
+        }
+        catch (Exception ex)
+        {
+            _log.Write($"browser-relay collect route failed ({targetId}): {ex.Message}");
+            throw new InvalidOperationException($"网页引用未能投递到会话 {targetId}，请检查会话状态。", ex);
+        }
+    }
+
+    private readonly record struct LegacyBrowserSettings(
+        bool? Enabled,
+        int? Port,
+        string? Pin,
+        string? Token,
+        bool? AllowEvaluate,
+        string? ScreenshotMode,
+        string? Bind,
+        string[]? MobileScopes);
+
+    internal static IPAddress ResolveBind(string? commandLine, string? persisted)
+    {
+        // Only an explicit CLI flag may select a wildcard listener. Never widen on parse errors.
+        var fromCli = !string.IsNullOrWhiteSpace(commandLine);
+        if (!IPAddress.TryParse((fromCli ? commandLine : persisted)?.Trim(), out var address)) return IPAddress.Loopback;
+        if (!fromCli && (address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any))) return IPAddress.Loopback;
+        return address;
+    }
+
+    private static LegacyBrowserSettings ReadLegacySettings(AppDataLayout layout)
+    {
+        var path = Path.Combine(layout.Root, "browser-settings.json");
+        if (!File.Exists(path)) return default;
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(path));
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return default;
+            static bool? ReadBool(JsonElement o, string name) =>
+                TryGetProp(o, name, out var e) && e.ValueKind is JsonValueKind.True or JsonValueKind.False
+                    ? e.GetBoolean()
+                    : null;
+            static int? ReadInt(JsonElement o, string name) =>
+                TryGetProp(o, name, out var e) && e.TryGetInt32(out var v) && v is >= 1024 and <= 65535
+                    ? v
+                    : null;
+            static string? ReadStr(JsonElement o, string name) =>
+                TryGetProp(o, name, out var e) && e.ValueKind == JsonValueKind.String
+                    ? e.GetString()
+                    : null;
+            return new LegacyBrowserSettings(
+                ReadBool(root, "externalBrowserEnabled"),
+                ReadInt(root, "externalBrowserPort"),
+                ReadStr(root, "externalBrowserPin"),
+                ReadStr(root, "externalBrowserToken"),
+                ReadBool(root, "enableFullCdpAccess"),
+                ReadStr(root, "screenshotMode"),
+                ReadStr(root, "browserRelayBind"),
+                TryGetProp(root, "mobileScopes", out var scopes)
+                    ? scopes.ValueKind == JsonValueKind.Array && scopes.EnumerateArray().All(s => s.ValueKind == JsonValueKind.String)
+                        ? scopes.EnumerateArray().Select(s => s.GetString()!).ToArray() : ["read"]
+                    : null);
+        }
+        catch
+        {
+            return default;
+        }
+    }
+
+    private static bool TryGetProp(JsonElement obj, string camelName, out JsonElement value)
+    {
+        if (obj.TryGetProperty(camelName, out value)) return true;
+        var pascal = char.ToUpperInvariant(camelName[0]) + camelName[1..];
+        return obj.TryGetProperty(pascal, out value);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        BrowserRelayEndpointRegistry.Unregister(_endpointPath);
+        _endpointPath = null;
+        if (_bridgeRegistration is not null)
+        {
+            try { await _bridgeRegistration.DisposeAsync().ConfigureAwait(false); } catch { }
+            _bridgeRegistration = null;
+        }
+        await _server.DisposeAsync().ConfigureAwait(false);
+        await _mobileHooks.DisposeAsync().ConfigureAwait(false);
+        await _sessions.DisposeAsync().ConfigureAwait(false);
+    }
+}

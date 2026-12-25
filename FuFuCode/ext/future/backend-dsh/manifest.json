@@ -1,0 +1,14 @@
+{
+  "sdk": 2,
+  "id": "backend.dsh",
+  "version": "1.0.0",
+  "name": "DeepSeek Harness 后端",
+  "description": "DeepSeek Harness 官方 CLI 的 headless JSON 协议适配后端。",
+  "category": "backend",
+  "author": "Community",
+  "permissions": [
+    "外部 CLI 进程",
+    "网络访问"
+  ],
+  "fumo": "FuFuCode.Extensions.Dsh.dll"
+}

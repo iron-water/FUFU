@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>$(FuFuCodeTargetFramework)</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/FuFuCode.Fui/FuFuCode.Fui.csproj" />
+    <Using Include="FuFuCode.Imaging" />
+    <ProjectReference Include="../../src/FuFuCode.Daemon/FuFuCode.Daemon.csproj" />
+    <!-- Loaded from their own output directories by the plugin integration fixtures. -->
+    <ProjectReference Include="../../ext/diagram-plantuml/FuFuCode.Extensions.DiagramPlantUml.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../../ext/diagram-drawio/FuFuCode.Extensions.DiagramDrawio.csproj" ReferenceOutputAssembly="false" />
+    <!-- Pure-core sidebar plugins exercised end-to-end by FUI sidebar integration suites. -->
+    <ProjectReference Include="../../ext/sidebar-info/FuFuCode.Extensions.SidebarInfo.csproj" />
+    <ProjectReference Include="../../ext/sidebar-context/FuFuCode.Extensions.SidebarContext.csproj" />
+    <ProjectReference Include="../../ext/sidebar-plan/FuFuCode.Extensions.SidebarPlan.csproj" />
+    <ProjectReference Include="../../ext/sidebar-sessions/Core/FuFuCode.Extensions.SidebarSessions.csproj" />
+  </ItemGroup>
+</Project>

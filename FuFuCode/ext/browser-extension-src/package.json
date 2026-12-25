@@ -1,0 +1,20 @@
+{
+  "name": "fufucode-browser-extension",
+  "version": "2.2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "gifenc": "^1.0.3",
+    "preact": "^10.26.4"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.0.318",
+    "esbuild": "^0.25.2",
+    "typescript": "^5.8.3"
+  }
+}

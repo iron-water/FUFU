@@ -1,0 +1,14 @@
+{
+  "sdk": 2,
+  "id": "backend.claude",
+  "version": "1.0.0",
+  "name": "Claude Code 后端",
+  "description": "Claude Code CLI 的 stream-json 协议适配后端；审批沿用统一权限流程。",
+  "category": "backend",
+  "author": "Anthropic",
+  "permissions": [
+    "官方 CLI 进程",
+    "网络访问"
+  ],
+  "fumo": "FuFuCode.Extensions.Claude.dll"
+}

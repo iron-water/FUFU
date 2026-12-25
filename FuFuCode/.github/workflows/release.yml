@@ -1,0 +1,398 @@
+name: Release
+
+# 触发原则（避免 pre-commit 自动递进 Patch 导致普通推送空跑或误发版）：
+#   - 仅通过显式推送 vX.Y.Z 标签，或手动 workflow_dispatch 触发；
+#   - Minor（X.Y.0）：仅构建 Windows x64 并发布 Release；
+#   - Major（X.0.0）：先跑 Linux 离线回归（含 bun 前端门禁），全部通过后再并行构建 Windows + Linux 双端并发布 Release。
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+  workflow_dispatch:
+    inputs:
+      release_kind:
+        description: '发布级别（auto=按 Version.props 对比历史标签自动判定；minor=仅 Windows；major=Linux 检查通过后再双端打包）'
+        required: false
+        default: 'auto'
+        type: choice
+        options:
+          - auto
+          - minor
+          - major
+      draft_only:
+        description: '仅创建 Draft 草稿（核对资产后手动点公开）'
+        required: false
+        default: false
+        type: boolean
+      release_title:
+        description: '可选：自定义 Release 标题（留空则默认为 FuFuCode <tag>）'
+        required: false
+        default: ''
+        type: string
+      release_notes_path:
+        description: '可选：仓库内 Release 说明 Markdown 文件路径（留空则自动生成概要 + Generate notes）'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      should_release: ${{ steps.check.outputs.should_release }}
+      release_kind: ${{ steps.check.outputs.release_kind }}
+      version: ${{ steps.check.outputs.version }}
+      tag: ${{ steps.check.outputs.tag }}
+      previous_tag: ${{ steps.check.outputs.previous_tag }}
+      run_linux: ${{ steps.check.outputs.run_linux }}
+      reason: ${{ steps.check.outputs.reason }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          fetch-tags: true
+
+      - name: Detect version bump
+        id: check
+        shell: pwsh
+        run: |
+          $force = '${{ github.event_name == 'workflow_dispatch' && inputs.release_kind || 'auto' }}'
+          $isTag = '${{ github.event_name }}' -eq 'push' -and '${{ github.ref_type }}' -eq 'tag'
+          $decision = if ($isTag) {
+            & scripts/ci/detect-release.ps1 -ForceKind $force -FromTagPush -GithubOutput $env:GITHUB_OUTPUT
+          } else {
+            & scripts/ci/detect-release.ps1 -ForceKind $force -GithubOutput $env:GITHUB_OUTPUT
+          }
+          $decision | Format-List
+          if ($isTag -and $decision.tag -ne '${{ github.ref_name }}') {
+            throw "Tag '${{ github.ref_name }}' does not match build/Version.props '$($decision.tag)'."
+          }
+          @(
+            "### Release Detection"
+            "- **Version**: ``$($decision.version)`` (previous: ``$($decision.previous_tag)``)"
+            "- **Release kind**: ``$($decision.release_kind)`` (``should_release=$($decision.should_release)``, ``run_linux=$($decision.run_linux)``)"
+            "- **Reason**: $($decision.reason)"
+          ) | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+
+  linux-tests:
+    needs: detect
+    if: needs.detect.outputs.should_release == 'true' && needs.detect.outputs.run_linux == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '11.0.x'
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-linux-${{ hashFiles('global.json', 'Directory.Packages.props', 'Directory.Build.props', '**/*.csproj') }}
+          restore-keys: nuget-linux-
+
+      - name: Install fontconfig runtime for FUI rendering tests
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfontconfig1 fonts-dejavu-core
+
+      - name: Configure Git identity
+        run: |
+          git config --global user.name 'fufucode-ci'
+          git config --global user.email 'fufucode-ci@example.invalid'
+
+      - name: Run Linux offline regression suites (Release)
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/test-offline.ps1 -Configuration Release -OutputDirectory "$env:RUNNER_TEMP/offline-tests"
+
+      - name: Upload Linux test evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: offline-tests-linux-${{ needs.detect.outputs.version }}
+          path: ${{ runner.temp }}/offline-tests
+          retention-days: 7
+
+  # Major 发版等待 linux-tests 通过后再并行启动双端打包，避免 Linux 测试失败白烧 Windows runner。
+  package-windows:
+    needs: [detect, linux-tests]
+    if: >-
+      always() &&
+      needs.detect.outputs.should_release == 'true' &&
+      (needs.detect.outputs.run_linux != 'true' || needs.linux-tests.result == 'success')
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+      FUFUCODE_BUILD_CHANNEL: 'github'
+      FUFUCODE_GITHUB_REPOSITORY: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '11.0.x'
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-win-${{ hashFiles('global.json', 'Directory.Packages.props', 'Directory.Build.props', '**/*.csproj') }}
+          restore-keys: nuget-win-
+
+      - name: Ensure Inno Setup 6
+        shell: pwsh
+        run: |
+          . scripts/packaging/resolve-iscc.ps1
+          try {
+            $iscc = Resolve-InnoCompiler
+            Write-Host "Using preinstalled ISCC: $iscc"
+          } catch {
+            Write-Host "Installing Inno Setup 6 via Chocolatey..."
+            choco install innosetup --no-progress -y
+            $iscc = Resolve-InnoCompiler
+            Write-Host "Installed ISCC: $iscc"
+          }
+
+      - name: Ensure native C toolchain
+        shell: pwsh
+        run: |
+          . scripts/packaging/native-build-cache.ps1
+          $tc = Resolve-NativeToolchain
+          if ($tc) {
+            Write-Host "Using preinstalled native toolchain: $($tc.Kind) ($($tc.Identity))"
+          } else {
+            Write-Host "Installing MinGW via Chocolatey..."
+            choco install mingw --no-progress -y
+            foreach ($dir in @('C:\ProgramData\chocolatey\bin', 'C:\ProgramData\mingw64\mingw64\bin', 'C:\tools\mingw64\bin')) {
+              if (Test-Path (Join-Path $dir 'gcc.exe')) {
+                $dir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+                $env:PATH = "$dir;$env:PATH"
+                break
+              }
+            }
+            $tc = Resolve-NativeToolchain
+            if (-not $tc) { throw 'No native C toolchain available after installing MinGW.' }
+            Write-Host "Installed native toolchain: $($tc.Kind)"
+          }
+
+      - name: Package Windows x64 release
+        shell: pwsh
+        run: |
+          $ver = '${{ needs.detect.outputs.version }}'
+          pwsh -NoProfile -File scripts/packaging/package-native.ps1 -AppVersion $ver -RuntimeIdentifier win-x64
+
+      - name: Collect Windows release assets
+        shell: pwsh
+        run: |
+          $ver = '${{ needs.detect.outputs.version }}'
+          $stage = New-Item -ItemType Directory -Force out/release
+          Copy-Item -LiteralPath out/FuFuCode-Native-Setup.exe -Destination $stage -Force
+          Copy-Item -LiteralPath out/FuFuCodeNative.zip -Destination $stage -Force
+          Copy-Item -LiteralPath out/FuFuCodeNative-Symbols.zip -Destination $stage -Force
+          Copy-Item -LiteralPath out/feed.json -Destination $stage -Force
+          $pluginZips = @(Get-ChildItem -LiteralPath out/ext -Filter '*.zip' -File)
+          if ($pluginZips.Count -eq 0) { throw 'No optional plugin zips produced under out/ext.' }
+          Compress-Archive -LiteralPath $pluginZips.FullName -DestinationPath (Join-Path $stage "FuFuCode-$ver-win-x64-plugins.zip") -Force
+          Get-ChildItem -LiteralPath $stage | Sort-Object Name | ForEach-Object { "{0}  {1:N2} MB" -f $_.Name, ($_.Length / 1MB) }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-win-x64
+          path: out/release/*
+          retention-days: 7
+
+  package-linux:
+    needs: [detect, linux-tests]
+    if: needs.detect.outputs.should_release == 'true' && needs.detect.outputs.run_linux == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+      FUFUCODE_BUILD_CHANNEL: 'github'
+      FUFUCODE_GITHUB_REPOSITORY: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '11.0.x'
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-linux-${{ hashFiles('global.json', 'Directory.Packages.props', 'Directory.Build.props', '**/*.csproj') }}
+          restore-keys: nuget-linux-
+
+      - name: Package Linux x64 release
+        shell: pwsh
+        run: |
+          $ver = '${{ needs.detect.outputs.version }}'
+          pwsh -NoProfile -File scripts/packaging/package-native.ps1 -AppVersion $ver -RuntimeIdentifier linux-x64
+
+      - name: Collect Linux release assets
+        shell: pwsh
+        run: |
+          $ver = '${{ needs.detect.outputs.version }}'
+          $stage = New-Item -ItemType Directory -Force out/release
+          Copy-Item -LiteralPath "out/FuFuCode-$ver-linux-x64.tar.gz" -Destination $stage -Force
+          Copy-Item -LiteralPath out/FuFuCodeNative-Symbols.zip -Destination (Join-Path $stage "FuFuCode-$ver-linux-x64-symbols.zip") -Force
+          $pluginZips = @(Get-ChildItem -LiteralPath out/ext -Filter '*.zip' -File)
+          if ($pluginZips.Count -eq 0) { throw 'No optional Linux plugin zips produced under out/ext.' }
+          Compress-Archive -LiteralPath $pluginZips.FullName -DestinationPath (Join-Path $stage "FuFuCode-$ver-linux-x64-plugins.zip") -Force
+          Get-ChildItem -LiteralPath $stage | Sort-Object Name | ForEach-Object { "{0}  {1:N2} MB" -f $_.Name, ($_.Length / 1MB) }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-linux-x64
+          path: out/release/*
+          retention-days: 7
+
+  publish:
+    needs: [detect, linux-tests, package-windows, package-linux]
+    if: >-
+      always() &&
+      needs.detect.outputs.should_release == 'true' &&
+      needs.package-windows.result == 'success' &&
+      (needs.detect.outputs.run_linux != 'true' || (needs.linux-tests.result == 'success' && needs.package-linux.result == 'success'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.release_notes_path != '' }}
+        with:
+          fetch-depth: 1
+
+      - name: Download Windows assets
+        uses: actions/download-artifact@v8
+        with:
+          name: release-win-x64
+          path: release-assets
+
+      - name: Download Linux assets (Major release only)
+        if: needs.detect.outputs.run_linux == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: release-linux-x64
+          path: release-assets
+
+      - name: Generate SHA256SUMS.txt and publish verified release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TITLE: ${{ inputs.release_title }}
+          INPUT_NOTES_PATH: ${{ inputs.release_notes_path }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = '${{ needs.detect.outputs.version }}'
+          $tag = '${{ needs.detect.outputs.tag }}'
+          $kind = '${{ needs.detect.outputs.release_kind }}'
+          $runLinux = '${{ needs.detect.outputs.run_linux }}' -eq 'true'
+          $draftOnly = '${{ github.event_name == 'workflow_dispatch' && inputs.draft_only || false }}' -eq 'true'
+          $repo = '${{ github.repository }}'
+          $sha = '${{ github.sha }}'
+
+          $assetDir = (Resolve-Path 'release-assets').Path
+          $files = @(Get-ChildItem -LiteralPath $assetDir -File | Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | Sort-Object Name)
+          if ($files.Count -eq 0) { throw 'No release assets downloaded.' }
+
+          $expected = [ordered]@{}
+          $sumLines = [System.Collections.Generic.List[string]]::new()
+          foreach ($f in $files) {
+            $hash = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $expected[$f.Name] = $hash
+            $sumLines.Add("$hash  $($f.Name)")
+          }
+          $sumsPath = Join-Path $assetDir 'SHA256SUMS.txt'
+          [IO.File]::WriteAllText($sumsPath, ($sumLines -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
+          $expected['SHA256SUMS.txt'] = (Get-FileHash -LiteralPath $sumsPath -Algorithm SHA256).Hash.ToLowerInvariant()
+
+          # Refuse to overwrite an already-published release; replace stale draft if one exists.
+          $existingJson = & gh release view $tag --repo $repo --json isDraft 2>$null
+          if ($LASTEXITCODE -eq 0 -and $existingJson) {
+            $existing = $existingJson | ConvertFrom-Json
+            if (-not $existing.isDraft) {
+              throw "Release $tag is already published; refusing to overwrite."
+            }
+            Write-Host "Replacing stale draft release $tag..."
+            & gh release delete $tag --repo $repo --yes
+            if ($LASTEXITCODE -ne 0) { throw "Failed to remove stale draft $tag." }
+          }
+
+          $notesPath = Join-Path $env:RUNNER_TEMP 'release-notes.md'
+          if (![string]::IsNullOrWhiteSpace($env:INPUT_NOTES_PATH)) {
+            $resolvedNotes = (Resolve-Path -LiteralPath $env:INPUT_NOTES_PATH).Path
+            Copy-Item -LiteralPath $resolvedNotes -Destination $notesPath -Force
+          } else {
+            $platformLine = if ($runLinux) {
+              '包含 **Windows x64** 与 **Linux x64** 双端资产（已通过 Linux 离线回归与 bun 前端检查）。'
+            } else {
+              '本次为小版本功能更新，仅包含 **Windows x64** 资产（Linux 包仅在大版本更新时同步构建与验证）。'
+            }
+            $notes = @(
+              "FuFuCode $tag（$kind release）"
+              ''
+              $platformLine
+              '安装包未签名，请使用 `SHA256SUMS.txt` 核对文件完整性。'
+            ) -join "`n"
+            [IO.File]::WriteAllText($notesPath, $notes + "`n", [Text.UTF8Encoding]::new($false))
+          }
+
+          $title = if (![string]::IsNullOrWhiteSpace($env:INPUT_TITLE)) { $env:INPUT_TITLE } else { "FuFuCode $tag" }
+          $allFiles = @(Get-ChildItem -LiteralPath $assetDir -File | Sort-Object Name | ForEach-Object { $_.FullName })
+          $createArgs = @('release', 'create', $tag) + $allFiles + @(
+            '--repo', $repo,
+            '--target', $sha,
+            '--title', $title,
+            '--notes-file', $notesPath,
+            '--generate-notes',
+            '--draft'
+          )
+          & gh @createArgs
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed for $tag." }
+
+          # Read back GitHub asset SHA-256 digests before publishing.
+          $remote = (& gh release view $tag --repo $repo --json assets | ConvertFrom-Json).assets
+          if ($remote.Count -ne $expected.Count) {
+            throw "Asset count mismatch: local=$($expected.Count), remote=$($remote.Count)."
+          }
+          foreach ($asset in $remote) {
+            $want = $expected[$asset.name]
+            if (-not $want) { throw "Unexpected remote asset: $($asset.name)" }
+            $got = ([string]$asset.digest) -replace '^sha256:', ''
+            if ($got.ToLowerInvariant() -ne $want) {
+              throw "SHA-256 mismatch for $($asset.name): expected $want, remote reported '$($asset.digest)'."
+            }
+          }
+          Write-Host "Verified SHA-256 digest readback for all $($remote.Count) draft assets."
+
+          if (-not $draftOnly) {
+            & gh release edit $tag --repo $repo --draft=false --latest
+            if ($LASTEXITCODE -ne 0) { throw "Failed to publish draft release $tag." }
+            Write-Host "Published release $tag as Latest."
+          } else {
+            Write-Host "Draft release $tag created (draft_only=true)."
+          }

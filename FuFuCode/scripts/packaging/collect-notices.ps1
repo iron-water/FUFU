@@ -1,0 +1,100 @@
+param(
+    [Parameter(Mandatory = $true)][string]$Destination,
+    [string[]]$AssetsFiles,
+    [string]$RuntimeIdentifier = 'win-x64'
+)
+$ErrorActionPreference = 'Stop'
+$repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
+if (-not $AssetsFiles) {
+    $AssetsFiles = @('src/FuFuCode.App/obj/project.assets.json', 'src/FuFuCode.Cli/obj/project.assets.json') |
+        ForEach-Object { Join-Path $repo $_ }
+}
+$destinationPath = [IO.Path]::GetFullPath($Destination)
+$packages = @{}
+$excluded = [Collections.Generic.List[string]]::new()
+$report = [Collections.Generic.List[object]]::new()
+function Is-Notice([string]$Path) {
+    return [IO.Path]::GetFileName($Path) -match '^(LICENSE|LICENCE|COPYING|NOTICE|THIRD[-_ ]PARTY(?:[-_ ]NOTICES)?)(?:[._-].*)?$'
+}
+function Inside-Path([string]$Root, [string]$Relative) {
+    $base = [IO.Path]::GetFullPath($Root).TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
+    $path = [IO.Path]::GetFullPath((Join-Path $Root $Relative))
+    if (-not $path.StartsWith($base, [StringComparison]::OrdinalIgnoreCase)) { throw 'Dependency file escapes its package directory.' }
+    return $path
+}
+function Assert-ReadOnlySource([string]$Root) {
+    $sourceRoot = [IO.Path]::GetFullPath($Root).TrimEnd('\','/')
+    if ($destinationPath.Equals($sourceRoot, [StringComparison]::OrdinalIgnoreCase) -or
+        $destinationPath.StartsWith($sourceRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Destination cannot be inside a read-only dependency source.'
+    }
+}
+$allowedRids = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+[void]$allowedRids.Add($RuntimeIdentifier)
+if ($RuntimeIdentifier -like 'win-*') {
+    [void]$allowedRids.Add('win')
+} elseif ($RuntimeIdentifier -like 'linux-*') {
+    [void]$allowedRids.Add('linux')
+    [void]$allowedRids.Add('unix')
+} elseif ($RuntimeIdentifier -like 'osx-*') {
+    [void]$allowedRids.Add('osx')
+    [void]$allowedRids.Add('unix')
+}
+foreach ($assetsPath in $AssetsFiles) {
+    $assets = Get-Content -LiteralPath $assetsPath -Raw | ConvertFrom-Json
+    foreach ($folder in $assets.packageFolders.PSObject.Properties) { Assert-ReadOnlySource $folder.Name }
+    $runtimeKeys = @{}
+    $specific = @($assets.targets.PSObject.Properties | Where-Object { $_.Name.EndsWith('/' + $RuntimeIdentifier) })
+    $targets = if ($specific.Count) { $specific } else { @($assets.targets.PSObject.Properties | Where-Object { $_.Name -notmatch '/' }) }
+    foreach ($target in $targets) {
+        foreach ($dependency in $target.Value.PSObject.Properties) {
+            $entry = $dependency.Value
+            $hasRuntime = $null -ne $entry.runtime -and @($entry.runtime.PSObject.Properties | Where-Object { $_.Name -notmatch '(^|/)_\._$' }).Count -gt 0
+            $hasNative = $null -ne $entry.native -and @($entry.native.PSObject.Properties | Where-Object { $_.Name -notmatch '(^|/)_\._$' }).Count -gt 0
+            $hasRuntimeTarget = $null -ne $entry.runtimeTargets -and @($entry.runtimeTargets.PSObject.Properties | Where-Object {
+                $_.Name -notmatch '/_\._$' -and $allowedRids.Contains([string]$_.Value.rid)
+            }).Count -gt 0
+            if ($hasRuntime -or $hasNative -or $hasRuntimeTarget) { $runtimeKeys[$dependency.Name] = $true }
+        }
+    }
+    foreach ($library in $assets.libraries.PSObject.Properties) {
+        if ($library.Value.type -ne 'package') { continue }
+        if (-not $runtimeKeys.ContainsKey($library.Name) -or $library.Name -match '^Avalonia\.BuildServices/') {
+            if (-not $excluded.Contains($library.Name)) { $excluded.Add($library.Name) }
+            continue
+        }
+        if ($packages.ContainsKey($library.Name)) { continue }
+        $packagePath = $null
+        foreach ($folder in $assets.packageFolders.PSObject.Properties) {
+            $candidate = Inside-Path $folder.Name $library.Value.path
+            if (Test-Path -LiteralPath $candidate -PathType Container) { $packagePath = $candidate; break }
+        }
+        $packages[$library.Name] = @{ library = $library.Value; path = $packagePath }
+    }
+}
+New-Item -ItemType Directory -Force -Path $destinationPath | Out-Null
+foreach ($key in @($packages.Keys | Sort-Object)) {
+    $package = $packages[$key]
+    $copied = [Collections.Generic.List[object]]::new()
+    foreach ($relative in $package.library.files) {
+        if (-not (Is-Notice $relative) -or -not $package.path) { continue }
+        $source = Inside-Path $package.path $relative
+        if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { continue }
+        $targetRelative = Join-Path ('nuget/' + $key) $relative
+        $target = Inside-Path $destinationPath $targetRelative
+        New-Item -ItemType Directory -Force -Path (Split-Path $target -Parent) | Out-Null
+        Copy-Item -LiteralPath $source -Destination $target
+        $copied.Add([pscustomobject]@{path=$targetRelative.Replace('\','/');sha256=(Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash})
+    }
+    $report.Add([pscustomobject]@{ecosystem='nuget';package=$key;texts=@($copied.ToArray());missingText=($copied.Count -eq 0);cacheMissing=(-not $package.path)})
+}
+$summary = [pscustomobject]@{
+    runtimeIdentifier=$RuntimeIdentifier
+    nugetPackages=$packages.Count
+    copiedTexts=@($report | Where-Object {$_.ecosystem -eq 'nuget'} | ForEach-Object {$_.texts}).Count
+    missingTextPackages=@($report | Where-Object {$_.missingText}).Count
+    excludedBuildOrOtherRuntime=@($excluded.ToArray() | Sort-Object)
+    packages=@($report.ToArray())
+}
+$summary | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $destinationPath 'report.json') -Encoding UTF8
+Write-Output "Collected $($summary.copiedTexts) texts from $($summary.nugetPackages) runtime NuGet packages; $($summary.missingTextPackages) packages lack root/license-listed texts."

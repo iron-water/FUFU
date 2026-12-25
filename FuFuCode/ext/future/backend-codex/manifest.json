@@ -1,0 +1,14 @@
+{
+  "sdk": 2,
+  "id": "backend.codex",
+  "version": "1.0.0",
+  "name": "Codex 后端",
+  "description": "Codex 官方 CLI 的 codex exec --json 协议适配后端。",
+  "category": "backend",
+  "author": "Codex",
+  "permissions": [
+    "官方 CLI 进程",
+    "网络访问"
+  ],
+  "fumo": "FuFuCode.Extensions.Codex.dll"
+}

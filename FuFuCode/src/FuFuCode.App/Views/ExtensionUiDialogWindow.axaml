@@ -1,0 +1,26 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="FuFuCode.App.ExtensionUiDialogWindow"
+        Title="FuFuCode 审批"
+        Width="560" MinHeight="180" SizeToContent="Height"
+        WindowStartupLocation="CenterOwner"
+        Topmost="True"
+        Background="{DynamicResource AppDialogBackground}">
+  <!-- 非模态弹窗：审批期间主窗口时间线保持可滚动（计划 §11 A02）。
+       内容由代码后置按 method（confirm/select/input/editor）装配，不使用数据绑定。
+       WinUI ContentDialog 观感：标题 / 正文 / 实色底条按钮区。 -->
+  <Grid RowDefinitions="Auto,*,Auto">
+    <TextBlock x:Name="DialogTitle" Classes="subtitle"
+               TextWrapping="Wrap" Margin="24,20,24,16" />
+
+    <ScrollViewer Grid.Row="1" MaxHeight="440" VerticalScrollBarVisibility="Auto">
+      <StackPanel x:Name="DialogBody" Spacing="12" Margin="24,0,24,20" />
+    </ScrollViewer>
+
+    <Border Grid.Row="2" Background="{DynamicResource AppDialogFooterBackground}"
+            BorderBrush="{DynamicResource AppDividerSubtle}" BorderThickness="0,1,0,0"
+            Padding="24,16">
+      <Grid x:Name="DialogButtons" ColumnSpacing="8" HorizontalAlignment="Stretch" />
+    </Border>
+  </Grid>
+</Window>

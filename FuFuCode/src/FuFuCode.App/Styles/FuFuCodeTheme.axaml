@@ -1,0 +1,602 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:avaprimitives="using:Avalonia.Controls.Primitives">
+    <!-- FuFuCode 主题：在 WinUI Fluent v2 令牌（FluentTokens.axaml，移植自 UniGetUI/MIT）
+         之上派生 App* 语义键并提供组件样式。App* 键名为既有契约，外部代码按名引用。 -->
+    <Styles.Resources>
+        <ResourceDictionary>
+            <x:Boolean x:Key="AppSkinIconMonochrome">False</x:Boolean>
+            <SolidColorBrush x:Key="AppTerminalSelection" Color="#5A61AFEF"/>
+            <!-- 对话主页彩色图标：红与蓝使用固定的 Windows 标准色；
+                 绿色跟随主题强调色（AppAccent），黄色跟随强调文字色（AppEmphasis），不再单独定义。 -->
+            <SolidColorBrush x:Key="MsRed" Color="#E81123"/>
+            <SolidColorBrush x:Key="MsBlue" Color="#0078D4"/>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceInclude Source="avares://FuFuCode.App/Styles/FluentTokens.axaml"/>
+                <ResourceInclude Source="avares://FuFuCode.App/Styles/DesignTokens.axaml"/>
+                <ResourceInclude Source="avares://FuFuCode.App/Styles/Icons.axaml"/>
+            </ResourceDictionary.MergedDictionaries>
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Light">
+                    <!-- App* 语义键：值统一派生自 Fluent v2 令牌；
+                         浅色侧栏用纯白浮于页面底(#F3F3F3)之上（Win11 浅色设置的 NavigationView 面）。 -->
+                    <SolidColorBrush x:Key="AppEmphasis" Color="#8A570F"/>
+                    <StaticResource x:Key="AppCardHover" ResourceKey="ControlFillColorSecondaryBrush"/>
+                    <!-- 一般栏（标题栏、侧栏、停靠区、启动卡）浅色基准；深色分支有自己的 #2C2C2C。 -->
+                    <SolidColorBrush x:Key="AppBaseBar" Color="#FFFFFF"/>
+                    <LinearGradientBrush x:Key="AppStartupBackground" StartPoint="0%,0%" EndPoint="0%,100%">
+                        <GradientStop Offset="0" Color="#FFF3F3F3"/>
+                        <GradientStop Offset="1" Color="#FFFAFAFA"/>
+                    </LinearGradientBrush>
+                    <StaticResource x:Key="AppWindowBackground"   ResourceKey="SolidBackgroundFillColorBaseBrush"/>
+                    <StaticResource x:Key="AppTitleBarBackground" ResourceKey="SolidBackgroundFillColorQuaternaryBrush"/>
+                    <StaticResource x:Key="AppSidebarBackground"  ResourceKey="SolidBackgroundFillColorBaseBrush"/>
+                    <StaticResource x:Key="AppSurfaceBackground"  ResourceKey="LayerFillColorDefaultBrush"/>
+                    <StaticResource x:Key="AppContentBackground"  ResourceKey="SolidBackgroundFillColorTertiaryBrush"/>
+                    <StaticResource x:Key="AppCardBackground"     ResourceKey="CardBackgroundFillColorDefaultBrush"/>
+                    <SolidColorBrush x:Key="AppCardStroke" Color="#24000000"/>
+                    <!-- 浮条悬停单一外描边（仅 pointerover 显出，替代暗色外轮廓，避免黑白双框）。 -->
+                    <SolidColorBrush x:Key="AppJumpHoverStroke" Color="#29000000"/>
+                    <SolidColorBrush x:Key="AppJumpHoverInnerStroke" Color="#29000000"/>
+                    <LinearGradientBrush x:Key="AppCardStrokeHover" StartPoint="0%,0%" EndPoint="0%,100%">
+                        <GradientStop Offset="0" Color="#CCFFFFFF"/>
+                        <GradientStop Offset="0.5" Color="#66000000"/>
+                        <GradientStop Offset="1" Color="#30000000"/>
+                    </LinearGradientBrush>
+                    <!-- 输入卡浮在聊天正文之上：浅色下用近不透明底，避免底下文字透上来。 -->
+                    <SolidColorBrush x:Key="AppComposerBackground" Color="#FAFFFFFF"/>
+                    <SolidColorBrush x:Key="AppComposerStroke" Color="#24000000"/>
+                    <SolidColorBrush x:Key="AppComposerStrokeHover" Color="#38000000"/>
+                    <SolidColorBrush x:Key="AppComposerStrokeFocused" Color="#58000000"/>
+                    <StaticResource x:Key="AppBorderBrush"        ResourceKey="DividerStrokeColorDefaultBrush"/>
+                    <!-- UI-1 单闭合边框原则：容器内结构划分只用单向 1px 发丝细线。
+                         浅色 = 6% 黑，深色 = 6% 白（见 Dark 分支），比 AppBorderBrush 更轻，
+                         用于已带闭合卡片边框的容器内部，避免边框套娃的粗糙感。 -->
+                    <SolidColorBrush x:Key="AppDividerSubtle" Color="#0F000000"/>
+                    <SolidColorBrush x:Key="AppTextBody" Color="#343434"/>
+                    <StaticResource x:Key="AppInlineCodeBackground" ResourceKey="AppWindowBackground"/>
+                    <StaticResource x:Key="AppTextPrimary"        ResourceKey="TextFillColorPrimaryBrush"/>
+                    <StaticResource x:Key="AppTextSecondary"      ResourceKey="TextFillColorSecondaryBrush"/>
+                    <StaticResource x:Key="AppTextDim"            ResourceKey="TextFillColorTertiaryBrush"/>
+                    <StaticResource x:Key="AppAccent"             ResourceKey="AccentFillColorDefaultBrush"/>
+                    <StaticResource x:Key="AppAccentForeground"   ResourceKey="TextOnAccentFillColorPrimaryBrush"/>
+                    <StaticResource x:Key="AppAccentText"         ResourceKey="AccentTextFillColorPrimaryBrush"/>
+                    <StaticResource x:Key="AppAccentSubtle"       ResourceKey="AccentTextFillColorPrimaryBrush"/>
+                    <!-- 工具卡/卡片描边：运行时由强调色派生为半透明线，这里给静态兜底。 -->
+                    <StaticResource x:Key="AppAccentBorder"       ResourceKey="CardStrokeColorDefaultBrush"/>
+                    <StaticResource x:Key="AppHover"              ResourceKey="SubtleFillColorSecondaryBrush"/>
+                    <StaticResource x:Key="AppPressed"            ResourceKey="SubtleFillColorTertiaryBrush"/>
+                    <StaticResource x:Key="AppListHover"          ResourceKey="SubtleFillColorSecondaryBrush"/>
+                    <SolidColorBrush x:Key="AppListSelected" Color="#12000000"/>
+                    <!-- 加载骨架：骨块为半透明灰，扫光为半透明白；不新增不透明底色。 -->
+                    <SolidColorBrush x:Key="AppSkeletonBone" Color="#0F000000"/>
+                    <SolidColorBrush x:Key="AppSkeletonShimmer" Color="#B3FFFFFF"/>
+                    <SolidColorBrush x:Key="AppNavAccentBrush" Color="{DynamicResource SystemAccentColorDark2}"/>
+                    <!-- Win11 设置侧栏面（浅色）：白底浮起。 -->
+                    <SolidColorBrush x:Key="AppSettingsNavBackground" Color="#FAFAFA"/>
+                    <SolidColorBrush x:Key="AppUserBubble" Color="#0D000000"/>
+                    <StaticResource x:Key="AppToolCardBackground" ResourceKey="CardBackgroundFillColorDefaultBrush"/>
+                    <StaticResource x:Key="AppInnerWell"          ResourceKey="CardBackgroundFillColorSecondaryBrush"/>
+                    <StaticResource x:Key="AppCodeBackground"     ResourceKey="SolidBackgroundFillColorSecondaryBrush"/>
+                    <StaticResource x:Key="AppCodeBorder"         ResourceKey="CardStrokeColorDefaultBrush"/>
+                    <StaticResource x:Key="AppErrorBackground"    ResourceKey="SystemFillColorCriticalBackgroundBrush"/>
+                    <StaticResource x:Key="AppErrorBorder"        ResourceKey="SystemFillColorCriticalBrush"/>
+                    <StaticResource x:Key="AppInfoBackground"     ResourceKey="SystemFillColorAttentionBackgroundBrush"/>
+                    <StaticResource x:Key="AppInfoForeground"     ResourceKey="SystemFillColorAttentionBrush"/>
+                    <StaticResource x:Key="AppSuccessForeground"  ResourceKey="SystemFillColorSuccessBrush"/>
+                    <StaticResource x:Key="AppCautionForeground"  ResourceKey="SystemFillColorCautionBrush"/>
+                    <StaticResource x:Key="AppCriticalForeground" ResourceKey="SystemFillColorCriticalBrush"/>
+                    <!-- 变更 diff：整行色块 + 行内强调。色块是半透明叠加，不是第四种不透明底色；
+                         其余皮肤用自己的令牌覆盖同一组键。 -->
+                    <SolidColorBrush x:Key="AppDiffAddedBackground"    Color="#1A107C41"/>
+                    <SolidColorBrush x:Key="AppDiffAddedStrong"        Color="#3D107C41"/>
+                    <SolidColorBrush x:Key="AppDiffAddedForeground"    Color="#FF107C41"/>
+                    <SolidColorBrush x:Key="AppDiffRemovedBackground"  Color="#1AE81123"/>
+                    <SolidColorBrush x:Key="AppDiffRemovedStrong"      Color="#3DE81123"/>
+                    <SolidColorBrush x:Key="AppDiffRemovedForeground"  Color="#FFE81123"/>
+                    <SolidColorBrush x:Key="AppDiffLineNumber"         Color="#66000000"/>
+                    <StaticResource x:Key="AppDialogBackground"   ResourceKey="SolidBackgroundFillColorQuaternaryBrush"/>
+                    <StaticResource x:Key="AppDialogFooterBackground" ResourceKey="SolidBackgroundFillColorTertiaryBrush"/>
+                    <StaticResource x:Key="AppSmokeBackground"    ResourceKey="SmokeFillColorDefaultBrush"/>
+                    <SolidColorBrush x:Key="AppScrimBackground" Color="#33000000"/>
+                    <StaticResource x:Key="AppChromeBackground"   ResourceKey="SolidBackgroundFillColorBaseBrush"/>
+                    <StaticResource x:Key="AppDockBackground"     ResourceKey="SolidBackgroundFillColorBaseBrush"/>
+                    <StaticResource x:Key="AppDockHeaderBackground" ResourceKey="SolidBackgroundFillColorBaseBrush"/>
+                    <StaticResource x:Key="AppTabSelectedBackground" ResourceKey="SolidBackgroundFillColorQuaternaryBrush"/>
+                    <!-- 轻质填充块：徽章底、内联说明区，弱于卡片底、不带边框。 -->
+                    <StaticResource x:Key="AppSubtleBackground"   ResourceKey="CardBackgroundFillColorSecondaryBrush"/>
+                    <SolidColorBrush x:Key="AppTerminalBackground" Color="#FF14171D"/>
+                    <SolidColorBrush x:Key="AppTerminalForeground" Color="#FFDEE3EC"/>
+                    <!-- ANSI / 工具输出着色令牌（Light）：例外色登记于 design-system.md §2.6 -->
+                    <SolidColorBrush x:Key="AppAnsiGray"    Color="#6E7781"/>
+                    <SolidColorBrush x:Key="AppAnsiYellow"  Color="#9A6700"/>
+                    <SolidColorBrush x:Key="AppAnsiMagenta" Color="#8250DF"/>
+                    <SolidColorBrush x:Key="AppAnsiCyan"    Color="#0E7490"/>
+                    <SolidColorBrush x:Key="AppAnsiWhite"   Color="#24292F"/>
+                    <SolidColorBrush x:Key="AppLightboxBackground" Color="#FF000000"/>
+                    <SolidColorBrush x:Key="AppLightboxForeground" Color="#FFFFFFFF"/>
+                    <SolidColorBrush x:Key="AppLightboxError"      Color="#FFFFA07A"/>
+                    <LinearGradientBrush x:Key="AppDraftFadeMask" StartPoint="0%,0%" EndPoint="0%,100%">
+                        <GradientStop Color="Transparent" Offset="0.55"/>
+                        <GradientStop Color="#99FFFFFF" Offset="0.78"/>
+                        <GradientStop Color="Transparent" Offset="1"/>
+                    </LinearGradientBrush>
+                    <!-- Mica 激活时被窗口层覆盖为透明 -->
+                    <StaticResource x:Key="AppMicaPageBackground" ResourceKey="AppWindowBackground"/>
+                    <StaticResource x:Key="AppMicaSidebarBackground" ResourceKey="AppSidebarBackground"/>
+                    <!-- ListBoxItem 模板内部按这些键取色：选中态改为 subtle 底 + 主文字色（accent 指示条由模板内 navPill 提供） -->
+                    <StaticResource x:Key="ListBoxItemBackgroundSelected" ResourceKey="SubtleFillColorSecondaryBrush"/>
+                    <StaticResource x:Key="ListBoxItemBackgroundPointerOver" ResourceKey="SubtleFillColorSecondaryBrush"/>
+                    <StaticResource x:Key="ListBoxItemBackgroundPressed"     ResourceKey="SubtleFillColorTertiaryBrush"/>
+                    <StaticResource x:Key="ListBoxItemBackgroundSelectedPointerOver" ResourceKey="SubtleFillColorTertiaryBrush"/>
+                    <StaticResource x:Key="ListBoxItemBackgroundSelectedPressed"     ResourceKey="SubtleFillColorTertiaryBrush"/>
+                    <StaticResource x:Key="ListBoxItemBackgroundSelectedDisabled"    ResourceKey="SubtleFillColorDisabledBrush"/>
+                    <StaticResource x:Key="ListBoxItemForegroundSelected"            ResourceKey="TextFillColorPrimaryBrush"/>
+                    <!-- ComboBox 下拉项底色统一交给模板内 Border#ItemFill，禁止 Fluent 模板再叠一层矩形底色。 -->
+                    <StaticResource x:Key="ComboBoxItemBackgroundSelected"            ResourceKey="SubtleFillColorTransparentBrush"/>
+                    <StaticResource x:Key="ComboBoxItemBackgroundSelectedPointerOver" ResourceKey="SubtleFillColorTransparentBrush"/>
+                    <StaticResource x:Key="ComboBoxItemBackgroundSelectedPressed"     ResourceKey="SubtleFillColorTransparentBrush"/>
+                    <StaticResource x:Key="ComboBoxItemBackgroundPointerOver"         ResourceKey="SubtleFillColorTransparentBrush"/>
+                    <StaticResource x:Key="ComboBoxItemBackgroundPressed"             ResourceKey="SubtleFillColorTransparentBrush"/>
+                    <StaticResource x:Key="ComboBoxItemForegroundSelected"            ResourceKey="TextFillColorPrimaryBrush"/>
+                    <!-- 闭合态 ComboBox 全状态中性填充，覆盖 Fluent 默认聚焦主题色高亮。 -->
+                    <StaticResource x:Key="ComboBoxBackground"                     ResourceKey="CardBackgroundFillColorDefaultBrush"/>
+                    <StaticResource x:Key="ComboBoxBackgroundUnfocused"            ResourceKey="CardBackgroundFillColorDefaultBrush"/>
+                    <StaticResource x:Key="ComboBoxBackgroundFocused"              ResourceKey="CardBackgroundFillColorDefaultBrush"/>
+                    <StaticResource x:Key="ComboBoxBackgroundFocusedPointerOver"   ResourceKey="CardBackgroundFillColorSecondaryBrush"/>
+                    <StaticResource x:Key="ComboBoxBackgroundFocusedPressed"       ResourceKey="SubtleFillColorTertiaryBrush"/>
+                    <StaticResource x:Key="ComboBoxBackgroundPointerOver"          ResourceKey="CardBackgroundFillColorSecondaryBrush"/>
+                    <StaticResource x:Key="ComboBoxBackgroundPressed"              ResourceKey="SubtleFillColorTertiaryBrush"/>
+                    <StaticResource x:Key="ComboBoxBorderBrush"                    ResourceKey="CardStrokeColorDefaultSolidBrush"/>
+                    <StaticResource x:Key="ComboBoxBorderBrushPointerOver"         ResourceKey="CardStrokeColorDefaultSolidBrush"/>
+                    <StaticResource x:Key="ComboBoxBorderBrushPressed"             ResourceKey="CardStrokeColorDefaultSolidBrush"/>
+                    <StaticResource x:Key="ComboBoxBorderBrushFocused"             ResourceKey="CardStrokeColorDefaultSolidBrush"/>
+                    <StaticResource x:Key="ComboBoxBackgroundBorderBrushUnfocused" ResourceKey="CardStrokeColorDefaultSolidBrush"/>
+                    <StaticResource x:Key="ComboBoxBackgroundBorderBrushFocused"   ResourceKey="CardStrokeColorDefaultSolidBrush"/>
+                    <StaticResource x:Key="ComboBoxForeground"                     ResourceKey="TextFillColorPrimaryBrush"/>
+                    <StaticResource x:Key="ComboBoxForegroundFocused"              ResourceKey="TextFillColorPrimaryBrush"/>
+                    <StaticResource x:Key="ComboBoxDropDownGlyphForeground"        ResourceKey="TextFillColorSecondaryBrush"/>
+                    <StaticResource x:Key="ComboBoxDropDownGlyphForegroundFocused" ResourceKey="TextFillColorSecondaryBrush"/>
+                    <StaticResource x:Key="ComboBoxDropDownGlyphForegroundPointerOver" ResourceKey="TextFillColorPrimaryBrush"/>
+                    <StaticResource x:Key="ComboBoxDropDownGlyphForegroundPressed" ResourceKey="TextFillColorSecondaryBrush"/>
+                    <!-- TreeViewItem 同样改为中性填充，防止回落到 Fluent 默认主题色实心块。 -->
+                    <StaticResource x:Key="TreeViewItemBackgroundSelected"            ResourceKey="SubtleFillColorSecondaryBrush"/>
+                    <StaticResource x:Key="TreeViewItemBackgroundPointerOver"         ResourceKey="SubtleFillColorSecondaryBrush"/>
+                    <StaticResource x:Key="TreeViewItemBackgroundPressed"             ResourceKey="SubtleFillColorTertiaryBrush"/>
+                    <StaticResource x:Key="TreeViewItemBackgroundSelectedPointerOver" ResourceKey="SubtleFillColorTertiaryBrush"/>
+                    <StaticResource x:Key="TreeViewItemBackgroundSelectedPressed"     ResourceKey="SubtleFillColorTertiaryBrush"/>
+                    <StaticResource x:Key="TreeViewItemForegroundSelected"            ResourceKey="TextFillColorPrimaryBrush"/>
+                    <StaticResource x:Key="TreeViewItemForegroundSelectedPointerOver" ResourceKey="TextFillColorPrimaryBrush"/>
+                    <StaticResource x:Key="ListBoxItemForegroundSelectedPointerOver" ResourceKey="TextFillColorPrimaryBrush"/>
+                    <StaticResource x:Key="ListBoxItemForegroundSelectedDisabled"    ResourceKey="TextFillColorDisabledBrush"/>
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Dark">
+                    <!-- 2026-12-19：废除暗色三档不透明旧规，采用完整 Windows 11 Settings / WinUI 3 灰阶与半透明叠层。 -->
+                    <SolidColorBrush x:Key="AppBaseDeep" Color="#202020"/>
+                    <SolidColorBrush x:Key="AppBaseBar" Color="#2C2C2C"/>
+                    <LinearGradientBrush x:Key="AppStartupBackground" StartPoint="0%,0%" EndPoint="0%,100%">
+                        <GradientStop Offset="0" Color="#FF202020"/>
+                        <GradientStop Offset="1" Color="#FF1C1C1C"/>
+                    </LinearGradientBrush>
+                    <SolidColorBrush x:Key="AppBaseHighlight" Color="#383838"/>
+                    <StaticResource x:Key="AppCardHover" ResourceKey="ControlFillColorSecondaryBrush"/>
+                    <SolidColorBrush x:Key="AppEmphasis" Color="#E8B86A"/>
+                    <StaticResource x:Key="AppWindowBackground"   ResourceKey="SolidBackgroundFillColorBaseBrush"/>
+                    <StaticResource x:Key="AppTitleBarBackground" ResourceKey="SolidBackgroundFillColorSecondaryBrush"/>
+                    <StaticResource x:Key="AppSidebarBackground"  ResourceKey="SolidBackgroundFillColorBaseBrush"/>
+                    <StaticResource x:Key="AppSurfaceBackground"  ResourceKey="LayerFillColorDefaultBrush"/>
+                    <StaticResource x:Key="AppCardBackground"     ResourceKey="CardBackgroundFillColorDefaultBrush"/>
+                    <StaticResource x:Key="AppCardStroke"         ResourceKey="CardStrokeColorDefaultBrush"/>
+                    <!-- 浮条悬停单一外描边（仅 pointerover 显出，替代暗色外轮廓，避免黑白双框）。 -->
+                    <SolidColorBrush x:Key="AppJumpHoverStroke" Color="#24FFFFFF"/>
+                    <SolidColorBrush x:Key="AppJumpHoverInnerStroke" Color="#24FFFFFF"/>
+                    <LinearGradientBrush x:Key="AppCardStrokeHover" StartPoint="0,0" EndPoint="0,3">
+                        <GradientStop Offset="0.33" Color="#26FFFFFF"/>
+                        <GradientStop Offset="1.0" Color="#14FFFFFF"/>
+                    </LinearGradientBrush>
+                    <!-- 输入卡浮在聊天正文之上：保留不透明深灰底防止正文透字。 -->
+                    <StaticResource x:Key="AppComposerBackground" ResourceKey="SolidBackgroundFillColorQuaternaryBrush"/>
+                    <SolidColorBrush x:Key="AppComposerStroke" Color="#1AFFFFFF"/>
+                    <SolidColorBrush x:Key="AppComposerStrokeHover" Color="#28FFFFFF"/>
+                    <SolidColorBrush x:Key="AppComposerStrokeFocused" Color="#44FFFFFF"/>
+                    <StaticResource x:Key="AppBorderBrush"        ResourceKey="DividerStrokeColorDefaultBrush"/>
+                    <!-- 容器内结构划分单向 1px 发丝细线（深色 = 6% 白）。 -->
+                    <SolidColorBrush x:Key="AppDividerSubtle" Color="#0FFFFFFF"/>
+                    <SolidColorBrush x:Key="AppTextBody" Color="#E4E4E4"/>
+                    <StaticResource x:Key="AppInlineCodeBackground" ResourceKey="ControlFillColorDefaultBrush"/>
+                    <StaticResource x:Key="AppTextPrimary"          ResourceKey="TextFillColorPrimaryBrush"/>
+                    <StaticResource x:Key="AppTextSecondary"        ResourceKey="TextFillColorSecondaryBrush"/>
+                    <StaticResource x:Key="AppTextDim"              ResourceKey="TextFillColorTertiaryBrush"/>
+                    <StaticResource x:Key="AppAccent"               ResourceKey="AccentFillColorDefaultBrush"/>
+                    <StaticResource x:Key="AppAccentForeground"     ResourceKey="TextOnAccentFillColorPrimaryBrush"/>
+                    <StaticResource x:Key="AppAccentText"           ResourceKey="AccentTextFillColorPrimaryBrush"/>
+                    <StaticResource x:Key="AppAccentSubtle"         ResourceKey="AccentTextFillColorPrimaryBrush"/>
+                    <StaticResource x:Key="AppAccentBorder"         ResourceKey="CardStrokeColorDefaultBrush"/>
+                    <StaticResource x:Key="AppHover"                ResourceKey="SubtleFillColorSecondaryBrush"/>
+                    <StaticResource x:Key="AppPressed"              ResourceKey="SubtleFillColorTertiaryBrush"/>
+                    <StaticResource x:Key="AppListHover"            ResourceKey="SubtleFillColorSecondaryBrush"/>
+                    <SolidColorBrush x:Key="AppListSelected"        Color="#15FFFFFF"/>
+                    <!-- 加载骨架：半透明白叠层。 -->
+                    <SolidColorBrush x:Key="AppSkeletonBone"        Color="#0FFFFFFF"/>
+                    <SolidColorBrush x:Key="AppSkeletonShimmer"     Color="#1FFFFFFF"/>
+                    <SolidColorBrush x:Key="AppNavAccentBrush" Color="{DynamicResource SystemAccentColorLight2}"/>
+                    <StaticResource x:Key="AppSettingsNavBackground" ResourceKey="SolidBackgroundFillColorBaseBrush"/>
+                    <SolidColorBrush x:Key="AppUserBubble" Color="#14FFFFFF"/>
+                    <StaticResource x:Key="AppToolCardBackground" ResourceKey="CardBackgroundFillColorDefaultBrush"/>
+                    <StaticResource x:Key="AppInnerWell"          ResourceKey="CardBackgroundFillColorSecondaryBrush"/>
+                    <StaticResource x:Key="AppCodeBackground"     ResourceKey="SolidBackgroundFillColorSecondaryBrush"/>
+                    <StaticResource x:Key="AppCodeBorder"         ResourceKey="CardStrokeColorDefaultBrush"/>
+                    <StaticResource x:Key="AppErrorBackground"    ResourceKey="SystemFillColorCriticalBackgroundBrush"/>
+                    <StaticResource x:Key="AppErrorBorder"        ResourceKey="SystemFillColorCriticalBrush"/>
+                    <StaticResource x:Key="AppInfoBackground"     ResourceKey="SystemFillColorAttentionBackgroundBrush"/>
+                    <StaticResource x:Key="AppInfoForeground"     ResourceKey="SystemFillColorAttentionBrush"/>
+                    <StaticResource x:Key="AppSuccessForeground"  ResourceKey="SystemFillColorSuccessBrush"/>
+                    <StaticResource x:Key="AppCautionForeground"  ResourceKey="SystemFillColorCautionBrush"/>
+                    <StaticResource x:Key="AppCriticalForeground" ResourceKey="SystemFillColorCriticalBrush"/>
+                    <SolidColorBrush x:Key="AppDiffAddedBackground"    Color="#2232D74B"/>
+                    <SolidColorBrush x:Key="AppDiffAddedStrong"        Color="#4A32D74B"/>
+                    <SolidColorBrush x:Key="AppDiffAddedForeground"    Color="#FF6FD68A"/>
+                    <SolidColorBrush x:Key="AppDiffRemovedBackground"  Color="#22E81123"/>
+                    <SolidColorBrush x:Key="AppDiffRemovedStrong"      Color="#4AE81123"/>
+                    <SolidColorBrush x:Key="AppDiffRemovedForeground"  Color="#FFE81123"/>
+                    <SolidColorBrush x:Key="AppDiffLineNumber"         Color="#66FFFFFF"/>
+                    <StaticResource x:Key="AppDialogBackground"   ResourceKey="SolidBackgroundFillColorQuaternaryBrush"/>
+                    <StaticResource x:Key="AppDialogFooterBackground" ResourceKey="SolidBackgroundFillColorSecondaryBrush"/>
+                    <StaticResource x:Key="AppSmokeBackground"    ResourceKey="SmokeFillColorDefaultBrush"/>
+                    <SolidColorBrush x:Key="AppScrimBackground" Color="#4D000000"/>
+                    <StaticResource x:Key="AppChromeBackground"   ResourceKey="SolidBackgroundFillColorBaseBrush"/>
+                    <StaticResource x:Key="AppContentBackground"  ResourceKey="SolidBackgroundFillColorBaseBrush"/>
+                    <StaticResource x:Key="AppDockBackground"     ResourceKey="SolidBackgroundFillColorBaseBrush"/>
+                    <StaticResource x:Key="AppDockHeaderBackground" ResourceKey="SolidBackgroundFillColorSecondaryBrush"/>
+                    <StaticResource x:Key="AppTabSelectedBackground" ResourceKey="ControlFillColorSecondaryBrush"/>
+                    <StaticResource x:Key="AppSubtleBackground"   ResourceKey="CardBackgroundFillColorSecondaryBrush"/>
+                    <SolidColorBrush x:Key="AppTerminalBackground" Color="#FF14171D"/>
+                    <SolidColorBrush x:Key="AppTerminalForeground" Color="#FFDEE3EC"/>
+                    <!-- ANSI / 工具输出着色令牌（Dark）：例外色登记于 design-system.md §2.6 -->
+                    <SolidColorBrush x:Key="AppAnsiGray"    Color="#9E9E9E"/>
+                    <SolidColorBrush x:Key="AppAnsiYellow"  Color="#E0B252"/>
+                    <SolidColorBrush x:Key="AppAnsiMagenta" Color="#C792EA"/>
+                    <SolidColorBrush x:Key="AppAnsiCyan"    Color="#4DD0E1"/>
+                    <SolidColorBrush x:Key="AppAnsiWhite"   Color="#FFFFFFFF"/>
+                    <SolidColorBrush x:Key="AppLightboxBackground" Color="#FF000000"/>
+                    <SolidColorBrush x:Key="AppLightboxForeground" Color="#FFFFFFFF"/>
+                    <SolidColorBrush x:Key="AppLightboxError"      Color="#FFFFA07A"/>
+                    <LinearGradientBrush x:Key="AppDraftFadeMask" StartPoint="0%,0%" EndPoint="0%,100%">
+                        <GradientStop Color="Transparent" Offset="0.55"/>
+                        <GradientStop Color="#99FFFFFF" Offset="0.78"/>
+                        <GradientStop Color="Transparent" Offset="1"/>
+                    </LinearGradientBrush>
+                    <StaticResource x:Key="AppMicaPageBackground" ResourceKey="AppWindowBackground"/>
+                    <StaticResource x:Key="AppMicaSidebarBackground" ResourceKey="AppSidebarBackground"/>
+                    <StaticResource x:Key="ListBoxItemBackgroundSelected" ResourceKey="SubtleFillColorSecondaryBrush"/>
+                    <StaticResource x:Key="ListBoxItemBackgroundPointerOver" ResourceKey="SubtleFillColorSecondaryBrush"/>
+                    <StaticResource x:Key="ListBoxItemBackgroundPressed"     ResourceKey="SubtleFillColorTertiaryBrush"/>
+                    <StaticResource x:Key="ListBoxItemBackgroundSelectedPointerOver" ResourceKey="SubtleFillColorTertiaryBrush"/>
+                    <StaticResource x:Key="ListBoxItemBackgroundSelectedPressed"     ResourceKey="SubtleFillColorTertiaryBrush"/>
+                    <StaticResource x:Key="ComboBoxItemBackgroundSelected"            ResourceKey="SubtleFillColorTransparentBrush"/>
+                    <StaticResource x:Key="ComboBoxItemBackgroundSelectedPointerOver" ResourceKey="SubtleFillColorTransparentBrush"/>
+                    <StaticResource x:Key="ComboBoxItemBackgroundSelectedPressed"     ResourceKey="SubtleFillColorTransparentBrush"/>
+                    <StaticResource x:Key="ComboBoxItemBackgroundPointerOver"         ResourceKey="SubtleFillColorTransparentBrush"/>
+                    <StaticResource x:Key="ComboBoxItemBackgroundPressed"             ResourceKey="SubtleFillColorTransparentBrush"/>
+                    <StaticResource x:Key="ComboBoxItemForegroundSelected"            ResourceKey="TextFillColorPrimaryBrush"/>
+                    <StaticResource x:Key="ComboBoxBackground"                     ResourceKey="ControlFillColorDefaultBrush"/>
+                    <StaticResource x:Key="ComboBoxBackgroundUnfocused"            ResourceKey="ControlFillColorDefaultBrush"/>
+                    <StaticResource x:Key="ComboBoxBackgroundFocused"              ResourceKey="ControlFillColorDefaultBrush"/>
+                    <StaticResource x:Key="ComboBoxBackgroundFocusedPointerOver"   ResourceKey="ControlFillColorSecondaryBrush"/>
+                    <StaticResource x:Key="ComboBoxBackgroundFocusedPressed"       ResourceKey="ControlFillColorTertiaryBrush"/>
+                    <StaticResource x:Key="ComboBoxBackgroundPointerOver"          ResourceKey="ControlFillColorSecondaryBrush"/>
+                    <StaticResource x:Key="ComboBoxBackgroundPressed"              ResourceKey="ControlFillColorTertiaryBrush"/>
+                    <StaticResource x:Key="ComboBoxBorderBrush"                    ResourceKey="ControlElevationBorderBrush"/>
+                    <StaticResource x:Key="ComboBoxBorderBrushPointerOver"         ResourceKey="ControlElevationBorderBrush"/>
+                    <StaticResource x:Key="ComboBoxBorderBrushPressed"             ResourceKey="ControlElevationBorderBrush"/>
+                    <StaticResource x:Key="ComboBoxBorderBrushFocused"             ResourceKey="ControlElevationBorderBrush"/>
+                    <StaticResource x:Key="ComboBoxBackgroundBorderBrushUnfocused" ResourceKey="ControlElevationBorderBrush"/>
+                    <StaticResource x:Key="ComboBoxBackgroundBorderBrushFocused"   ResourceKey="ControlElevationBorderBrush"/>
+                    <StaticResource x:Key="ComboBoxForeground"                     ResourceKey="TextFillColorPrimaryBrush"/>
+                    <StaticResource x:Key="ComboBoxForegroundFocused"              ResourceKey="TextFillColorPrimaryBrush"/>
+                    <StaticResource x:Key="ComboBoxDropDownGlyphForeground"        ResourceKey="TextFillColorSecondaryBrush"/>
+                    <StaticResource x:Key="ComboBoxDropDownGlyphForegroundFocused" ResourceKey="TextFillColorSecondaryBrush"/>
+                    <StaticResource x:Key="ComboBoxDropDownGlyphForegroundPointerOver" ResourceKey="TextFillColorPrimaryBrush"/>
+                    <StaticResource x:Key="ComboBoxDropDownGlyphForegroundPressed" ResourceKey="TextFillColorSecondaryBrush"/>
+                    <StaticResource x:Key="ListBoxItemBackgroundSelectedDisabled"    ResourceKey="SubtleFillColorDisabledBrush"/>
+                    <StaticResource x:Key="ListBoxItemForegroundSelected"            ResourceKey="TextFillColorPrimaryBrush"/>
+                    <!-- TreeViewItem 同样改为中性填充，防止回落到 Fluent 默认主题色实心块。 -->
+                    <StaticResource x:Key="TreeViewItemBackgroundSelected"            ResourceKey="SubtleFillColorSecondaryBrush"/>
+                    <StaticResource x:Key="TreeViewItemBackgroundPointerOver"         ResourceKey="SubtleFillColorSecondaryBrush"/>
+                    <StaticResource x:Key="TreeViewItemBackgroundPressed"             ResourceKey="SubtleFillColorTertiaryBrush"/>
+                    <StaticResource x:Key="TreeViewItemBackgroundSelectedPointerOver" ResourceKey="SubtleFillColorTertiaryBrush"/>
+                    <StaticResource x:Key="TreeViewItemBackgroundSelectedPressed"     ResourceKey="SubtleFillColorTertiaryBrush"/>
+                    <StaticResource x:Key="TreeViewItemForegroundSelected"            ResourceKey="TextFillColorPrimaryBrush"/>
+                    <StaticResource x:Key="TreeViewItemForegroundSelectedPointerOver" ResourceKey="TextFillColorPrimaryBrush"/>
+                    <StaticResource x:Key="ListBoxItemForegroundSelectedPointerOver" ResourceKey="TextFillColorPrimaryBrush"/>
+                    <StaticResource x:Key="ListBoxItemForegroundSelectedDisabled"    ResourceKey="TextFillColorDisabledBrush"/>
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
+
+            <FontFamily x:Key="AppFontFamily">fonts:FuFuCodeLatin#Segoe UI, fonts:FuFuCodeLatin#Inter, fonts:FuFuCodeLatin#Microsoft YaHei UI</FontFamily>
+            <FontFamily x:Key="AppMonoFont">Cascadia Mono, Consolas, monospace</FontFamily>
+        </ResourceDictionary>
+    </Styles.Resources>
+
+    <!-- ================= 全局基线 ================= -->
+    <Style Selector="Window">
+        <Setter Property="FontFamily" Value="{DynamicResource AppFontFamily}"/>
+        <Setter Property="FontSize" Value="{DynamicResource AppFontSizeBody}"/>
+        <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
+    </Style>
+    <Style Selector="TextBlock">
+        <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+    </Style>
+    <Style Selector="PathIcon">
+        <Setter Property="Width" Value="16"/>
+        <Setter Property="Height" Value="16"/>
+        <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
+    </Style>
+    <Style Selector="ToolTip">
+        <Setter Property="Background" Value="{DynamicResource MenuSurfaceBrush}"/>
+        <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}"/>
+    </Style>
+
+    <!-- WinUI 3 双层键盘焦点框已迁入 Styles/ControlStyles.axaml（唯一真源）。 -->
+
+    <!-- ================= 字阶 ================= -->
+    <Style Selector="TextBlock.caption">
+        <Setter Property="FontSize" Value="{DynamicResource AppFontSizeCaption}"/>
+        <Setter Property="Foreground" Value="{DynamicResource AppTextSecondary}"/>
+    </Style>
+    <Style Selector="TextBlock.body">
+        <Setter Property="FontSize" Value="{DynamicResource AppFontSizeBody}"/>
+        <Setter Property="LineHeight" Value="{DynamicResource AppLineHeightBody}"/>
+    </Style>
+    <Style Selector="SelectableTextBlock.body">
+        <Setter Property="FontSize" Value="{DynamicResource AppFontSizeBody}"/>
+        <Setter Property="LineHeight" Value="{DynamicResource AppLineHeightBody}"/>
+    </Style>
+    <Style Selector="TextBlock.bodyStrong">
+        <Setter Property="FontSize" Value="{DynamicResource AppFontSizeBody}"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+    </Style>
+    <Style Selector="TextBlock.subtitle">
+        <Setter Property="FontSize" Value="{DynamicResource AppFontSizeSubtitle}"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+    </Style>
+    <Style Selector="TextBlock.title">
+        <Setter Property="FontSize" Value="{DynamicResource AppFontSizeTitle}"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+    </Style>
+    <Style Selector="TextBlock.secondary">
+        <Setter Property="Foreground" Value="{DynamicResource AppTextSecondary}"/>
+    </Style>
+    <Style Selector="TextBlock.mono">
+        <Setter Property="FontFamily" Value="{DynamicResource AppMonoFont}"/>
+        <!-- UI-1 排版微调：等宽字体同样锁定 tabular 数字，杜绝代码/计数数字列错位。 -->
+        <Setter Property="FontFeatures" Value="{StaticResource AppTabularNumericFeatures}"/>
+    </Style>
+    <!-- UI-1 排版微调·等宽数字：时间戳、指标计数、审计/日志、Token 用量等场景显式套用，
+         避免数字逐位变化（如 9→10）时整行水平抖动。 -->
+    <Style Selector="TextBlock.numeric">
+        <Setter Property="FontFeatures" Value="{StaticResource AppTabularNumericFeatures}"/>
+    </Style>
+
+    <!-- ================= Layer 2：基础控件原语（单一事实源） ================= -->
+    <StyleInclude Source="avares://FuFuCode.App/Styles/ControlStyles.axaml"/>
+
+    <!-- ================= 侧栏 ================= -->
+    <Style Selector="Border.sidebar">
+        <Setter Property="Background" Value="{DynamicResource AppMicaSidebarBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource AppBorderBrush}"/>
+        <Setter Property="BorderThickness" Value="0,0,1,0"/>
+    </Style>
+
+    <!-- 二级面（卡片/顶栏/停靠区/设置行/输入卡）上的图标：悬停/按压使用 WinUI subtle 叠层自动抬亮。 -->
+    <Style Selector="Border.chromeBar Button.iconButton:pointerover /template/ ContentPresenter#PART_ContentPresenter,
+                     Border.dockHost Button.iconButton:pointerover /template/ ContentPresenter#PART_ContentPresenter,
+                     Border.settingsRow Button.iconButton:pointerover /template/ ContentPresenter#PART_ContentPresenter,
+                     Border.card Button.iconButton:pointerover /template/ ContentPresenter#PART_ContentPresenter,
+                     Border.toolCard Button.iconButton:pointerover /template/ ContentPresenter#PART_ContentPresenter,
+                     Border.composerCard Button.iconButton:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource AppHover}"/>
+    </Style>
+
+    <!-- 页头状态 chip -->
+    <Style Selector="Border.chip">
+        <Setter Property="Background" Value="{DynamicResource AppCardBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="CornerRadius" Value="12"/>
+        <Setter Property="Padding" Value="10,4"/>
+        <Setter Property="MinHeight" Value="24"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
+    <Style Selector="Border.chip.success PathIcon">
+        <Setter Property="Foreground" Value="{DynamicResource AppSuccessForeground}"/>
+    </Style>
+    <Style Selector="Border.chip.critical PathIcon">
+        <Setter Property="Foreground" Value="{DynamicResource AppCriticalForeground}"/>
+    </Style>
+
+    <!-- 工具状态徽章 pill -->
+    <Style Selector="Border.badge">
+        <Setter Property="CornerRadius" Value="10"/>
+        <Setter Property="Padding" Value="8,2"/>
+        <Setter Property="MinHeight" Value="20"/>
+        <Setter Property="Background" Value="{DynamicResource SystemFillColorNeutralBackgroundBrush}"/>
+    </Style>
+    <Style Selector="Border.badge TextBlock">
+        <Setter Property="FontSize" Value="12"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
+    <Style Selector="Border.badge.attention">
+        <Setter Property="Background" Value="{DynamicResource SystemFillColorAttentionBackgroundBrush}"/>
+    </Style>
+    <Style Selector="Border.badge.attention TextBlock">
+        <Setter Property="Foreground" Value="{DynamicResource SystemFillColorAttentionBrush}"/>
+    </Style>
+    <Style Selector="Border.badge.success">
+        <Setter Property="Background" Value="{DynamicResource SystemFillColorSuccessBackgroundBrush}"/>
+    </Style>
+    <Style Selector="Border.badge.success TextBlock">
+        <Setter Property="Foreground" Value="{DynamicResource SystemFillColorSuccessBrush}"/>
+    </Style>
+    <Style Selector="Border.badge.critical">
+        <Setter Property="Background" Value="{DynamicResource SystemFillColorCriticalBackgroundBrush}"/>
+    </Style>
+    <Style Selector="Border.badge.critical TextBlock">
+        <Setter Property="Foreground" Value="{DynamicResource SystemFillColorCriticalBrush}"/>
+    </Style>
+
+    <!-- ================= 时间线 ================= -->
+    <!-- 发送状态由文字表达，回执前后不切换整条气泡亮度。失败描边不改变布局。 -->
+    <Style Selector="Border.userBubble.failed">
+      <Setter Property="BorderBrush" Value="{DynamicResource AppCriticalForeground}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+    </Style>
+    <Style Selector="Border.userBubble">
+        <Setter Property="Background" Value="{DynamicResource AppUserBubble}"/>
+        <Setter Property="CornerRadius" Value="{DynamicResource AppCornerCard}"/>
+        <Setter Property="Padding" Value="12,8"/>
+        <Setter Property="MaxWidth" Value="560"/>
+        <Setter Property="HorizontalAlignment" Value="Right"/>
+    </Style>
+
+    <!-- 代码块卡片 -->
+    <Style Selector="Border.codeCard">
+        <Setter Property="Background" Value="{DynamicResource AppCodeBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource AppCodeBorder}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="CornerRadius" Value="{DynamicResource AppCornerCard}"/>
+    </Style>
+
+    <!-- 思考块（轻量展开器） -->
+    <Style Selector="Border.thinkingBlock">
+        <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="CornerRadius" Value="{DynamicResource AppCornerCard}"/>
+    </Style>
+
+    <!-- 错误 / 提示卡（InfoBar 风格；H1 严重性类保留） -->
+    <Style Selector="Border.errorCard">
+        <Setter Property="Background" Value="{DynamicResource AppErrorBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource AppErrorBorder}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="CornerRadius" Value="{DynamicResource AppCornerCard}"/>
+        <Setter Property="Padding" Value="12,8"/>
+    </Style>
+    <Style Selector="Border.errorCard PathIcon">
+        <Setter Property="Foreground" Value="{DynamicResource MsRed}"/>
+    </Style>
+    <Style Selector="Border.errorCard.neutral">
+        <Setter Property="Background" Value="{DynamicResource AppCardBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
+    </Style>
+    <Style Selector="Border.errorCard.neutral PathIcon">
+        <Setter Property="Foreground" Value="{DynamicResource AppEmphasis}"/>
+    </Style>
+    <Style Selector="Border.errorCard.info">
+        <Setter Property="Background" Value="{DynamicResource AppInfoBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource AppInfoForeground}"/>
+    </Style>
+    <Style Selector="Border.errorCard.info PathIcon">
+        <Setter Property="Foreground" Value="{DynamicResource MsBlue}"/>
+    </Style>
+
+    <!-- ================= 输入区（composer） ================= -->
+    <!-- Windows Fluent 卡片：AppCardBackground 底 + 1px 描边 + 轻阴影，圆角 8（Fluent 2 卡片标准）。
+         不再做背景模糊——BackdropBlurBand 已移除（2026-10-27 实测该滤镜链不出模糊）。 -->
+    <Style Selector="Border.composerCard">
+        <!-- 必须不透明：AppCardBackground 是 Fluent 卡片填充（带 alpha），时间线文字会透出来。 -->
+        <Setter Property="Background" Value="{DynamicResource AppComposerBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource AppComposerStroke}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="CornerRadius" Value="{DynamicResource AppCornerCard}"/>
+        <Setter Property="Padding" Value="{DynamicResource AppInsetCard}"/>
+        <Setter Property="BoxShadow" Value="{DynamicResource FluentPillShadow}"/>
+        <Setter Property="Transitions">
+            <Transitions>
+                <BrushTransition Property="BorderBrush" Duration="0:0:0.083" Easing="LinearEasing"/>
+            </Transitions>
+        </Setter>
+    </Style>
+    <Style Selector="Border.composerCard:pointerover">
+        <Setter Property="BorderBrush" Value="{DynamicResource AppComposerStrokeHover}"/>
+    </Style>
+    <Style Selector="Border.composerCard:focus-within">
+        <Setter Property="BorderBrush" Value="{DynamicResource AppComposerStrokeFocused}"/>
+    </Style>
+    <Style Selector="TextBox.composerInput">
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="BorderThickness" Value="0"/>
+        <Setter Property="Padding" Value="0,4"/>
+        <Setter Property="FontSize" Value="{DynamicResource AppFontSizeBody}"/>
+        <Setter Property="LineHeight" Value="{DynamicResource AppLineHeightBody}"/>
+    </Style>
+    <!-- UI-1 单闭合边框原则：composerCard 已闭合，工具栏内的模型/思考选择器降级为无框轻质填充，
+         仅靠悬停底色传达可交互性，避免"容器内再套闭合框"。 -->
+    <Style Selector="Border.composerCard ComboBox">
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="BorderThickness" Value="0"/>
+    </Style>
+    <Style Selector="Border.composerCard ComboBox /template/ Border#Background">
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="BorderThickness" Value="0"/>
+    </Style>
+    <Style Selector="Border.composerCard ComboBox:pointerover /template/ Border#Background">
+        <Setter Property="Background" Value="{DynamicResource AppHover}"/>
+        <Setter Property="BorderThickness" Value="0"/>
+    </Style>
+    <Style Selector="Border.composerCard ComboBox:pressed /template/ Border#Background,
+                     Border.composerCard ComboBox:focus /template/ Border#Background,
+                     Border.composerCard ComboBox:focus-visible /template/ Border#Background,
+                     Border.composerCard ComboBox:dropdownopen /template/ Border#Background">
+        <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
+        <Setter Property="BorderThickness" Value="0"/>
+    </Style>
+
+    <!-- 排队条：卡片内顶部 subtle 列表 -->
+    <Style Selector="Border.queueStrip">
+        <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
+        <!-- UI-1 单闭合边框原则：外层 composerCard 已闭合，内部条只保留轻质填充，不再加闭合框。 -->
+        <Setter Property="BorderThickness" Value="0"/>
+        <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
+        <Setter Property="Padding" Value="12,6"/>
+    </Style>
+    <!-- 恢复草稿提示（subtle InfoBar） -->
+    <Style Selector="Border.restoreInfo">
+        <Setter Property="Background" Value="{DynamicResource AppInfoBackground}"/>
+        <!-- UI-1 单闭合边框原则：同上，仅靠表面色差分传达层级。 -->
+        <Setter Property="BorderThickness" Value="0"/>
+        <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
+        <Setter Property="Padding" Value="12,6"/>
+    </Style>
+    <!-- 同心圆角：输入卡外圆角 8、内缩 16，内部提示条已无外角可对齐，圆角钳到 0。 -->
+    <Style Selector="Border.composerCard Border.queueStrip, Border.composerCard Border.restoreInfo">
+        <Setter Property="CornerRadius" Value="0"/>
+    </Style>
+
+    <!-- “回到最新”浮动 pill -->
+    <Style Selector="Button.backToLatest">
+        <Setter Property="CornerRadius" Value="16"/>
+        <Setter Property="Padding" Value="12,6"/>
+        <Setter Property="Background" Value="{DynamicResource AppDialogBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="Transitions">
+            <Transitions>
+                <BrushTransition Property="Background" Duration="0:0:0.083" Easing="LinearEasing"/>
+            </Transitions>
+        </Setter>
+    </Style>
+    <Style Selector="Button.backToLatest:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource AppHover}"/>
+    </Style>
+    <Style Selector="Button.backToLatest:pressed /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
+    </Style>
+
+    <!-- 启动遮罩 -->
+    <Style Selector="Border.startupOverlay">
+        <Setter Property="Background" Value="{DynamicResource AppStartupBackground}"/>
+    </Style>
+</Styles>

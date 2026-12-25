@@ -1,0 +1,36 @@
+**/bin/
+**/obj/
+# 依赖树（含各插件 runtime/ 下 npm ci 生成的 node_modules）。
+node_modules/
+# Python helper/test bytecode is generated locally.
+__pycache__/
+*.py[cod]
+*.user
+/logs/
+/tmp/
+/.dotnet/
+.vs/
+
+# 第三方参考仓库（仅锚定根目录，避免误屏蔽 assets/reference/）
+/reference/
+
+# F 轨道打包产物
+out/
+
+# 工具与会话数据（不入库）
+.claude/
+.fufucode/
+output/
+.playwright-mcp/
+
+# 本地构建开关（不提交）
+local.dev.props
+
+# 本地可选实现（不上传远端）
+# 约定：任何以 .local.cs 结尾的文件都由本地维护，仓库保持纯净
+**/*.local.cs
+# 整个工程只在本机维护时，目录以 .local 结尾（例如依赖本机授权组件的扩展预览插件）
+**/*.local/
+
+# 测试证据截图（运行皮肤测试即重新生成，属产物不上传）
+tests/**/evidence/

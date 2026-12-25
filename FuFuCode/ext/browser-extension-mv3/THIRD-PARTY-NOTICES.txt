@@ -1,0 +1,5 @@
+FuFuCode Browser Extension MV3 - Third-Party Notices
+
+Bundled runtime dependencies:
+- gifenc (^1.0.3)
+- preact (^10.26.4)

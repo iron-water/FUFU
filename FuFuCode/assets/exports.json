@@ -1,0 +1,413 @@
+[
+  {
+    "path": "icon/fufucode.ico",
+    "sizes": [
+      16,
+      20,
+      24,
+      32,
+      48,
+      64,
+      128,
+      256
+    ],
+    "kind": "ico",
+    "origin": "original"
+  },
+  {
+    "path": "icon/icon-128.png",
+    "size": [
+      128,
+      128
+    ],
+    "kind": "png",
+    "origin": "original"
+  },
+  {
+    "path": "icon/icon-16.png",
+    "size": [
+      16,
+      16
+    ],
+    "kind": "png",
+    "origin": "original"
+  },
+  {
+    "path": "icon/icon-256.png",
+    "size": [
+      256,
+      256
+    ],
+    "kind": "png",
+    "origin": "original"
+  },
+  {
+    "path": "icon/icon-32.png",
+    "size": [
+      32,
+      32
+    ],
+    "kind": "png",
+    "origin": "original"
+  },
+  {
+    "path": "icon/icon-48.png",
+    "size": [
+      48,
+      48
+    ],
+    "kind": "png",
+    "origin": "original"
+  },
+  {
+    "path": "icon/icon-dark.svg",
+    "size": [
+      96,
+      96
+    ],
+    "kind": "svg",
+    "origin": "original"
+  },
+  {
+    "path": "icon/icon-light.svg",
+    "size": [
+      96,
+      96
+    ],
+    "kind": "svg",
+    "origin": "original"
+  },
+  {
+    "path": "icon/icon-small-32.png",
+    "size": [
+      32,
+      32
+    ],
+    "kind": "png",
+    "origin": "original"
+  },
+  {
+    "path": "icon/icon-small.svg",
+    "size": [
+      32,
+      32
+    ],
+    "kind": "svg",
+    "origin": "original"
+  },
+  {
+    "path": "icon/icon.svg",
+    "size": [
+      96,
+      96
+    ],
+    "kind": "svg",
+    "origin": "original"
+  },
+  {
+    "path": "empty/interrupted-dark@2x.png",
+    "size": [
+      640,
+      400
+    ],
+    "kind": "png",
+    "origin": "original"
+  },
+  {
+    "path": "empty/interrupted-light@2x.png",
+    "size": [
+      640,
+      400
+    ],
+    "kind": "png",
+    "origin": "original"
+  },
+  {
+    "path": "titlebar/dark/close-disabled@2x.png",
+    "size": [
+      92,
+      64
+    ],
+    "kind": "png",
+    "origin": "original"
+  },
+  {
+    "path": "titlebar/dark/close-hover@2x.png",
+    "size": [
+      92,
+      64
+    ],
+    "kind": "png",
+    "origin": "original"
+  },
+  {
+    "path": "titlebar/dark/close-normal@2x.png",
+    "size": [
+      92,
+      64
+    ],
+    "kind": "png",
+    "origin": "original"
+  },
+  {
+    "path": "titlebar/dark/close-pressed@2x.png",
+    "size": [
+      92,
+      64
+    ],
+    "kind": "png",
+    "origin": "original"
+  },
+  {
+    "path": "titlebar/dark/maximize-disabled@2x.png",
+    "size": [
+      92,
+      64
+    ],
+    "kind": "png",
+    "origin": "original"
+  },
+  {
+    "path": "titlebar/dark/maximize-hover@2x.png",
+    "size": [
+      92,
+      64
+    ],
+    "kind": "png",
+    "origin": "original"
+  },
+  {
+    "path": "titlebar/dark/maximize-normal@2x.png",
+    "size": [
+      92,
+      64
+    ],
+    "kind": "png",
+    "origin": "original"
+  },
+  {
+    "path": "titlebar/dark/maximize-pressed@2x.png",
+    "size": [
+      92,
+      64
+    ],
+    "kind": "png",
+    "origin": "original"
+  },
+  {
+    "path": "titlebar/dark/minimize-disabled@2x.png",
+    "size": [
+      92,
+      64
+    ],
+    "kind": "png",
+    "origin": "original"
+  },
+  {
+    "path": "titlebar/dark/minimize-hover@2x.png",
+    "size": [
+      92,
+      64
+    ],
+    "kind": "png",
+    "origin": "original"
+  },
+  {
+    "path": "titlebar/dark/minimize-normal@2x.png",
+    "size": [
+      92,
+      64
+    ],
+    "kind": "png",
+    "origin": "original"
+  },
+  {
+    "path": "titlebar/dark/minimize-pressed@2x.png",
+    "size": [
+      92,
+      64
+    ],
+    "kind": "png",
+    "origin": "original"
+  },
+  {
+    "path": "titlebar/dark/restore-disabled@2x.png",
+    "size": [
+      92,
+      64
+    ],
+    "kind": "png",
+    "origin": "original"
+  },
+  {
+    "path": "titlebar/dark/restore-hover@2x.png",
+    "size": [
+      92,
+      64
+    ],
+    "kind": "png",
+    "origin": "original"
+  },
+  {
+    "path": "titlebar/dark/restore-normal@2x.png",
+    "size": [
+      92,
+      64
+    ],
+    "kind": "png",
+    "origin": "original"
+  },
+  {
+    "path": "titlebar/dark/restore-pressed@2x.png",
+    "size": [
+      92,
+      64
+    ],
+    "kind": "png",
+    "origin": "original"
+  },
+  {
+    "path": "titlebar/light/close-disabled@2x.png",
+    "size": [
+      92,
+      64
+    ],
+    "kind": "png",
+    "origin": "original"
+  },
+  {
+    "path": "titlebar/light/close-hover@2x.png",
+    "size": [
+      92,
+      64
+    ],
+    "kind": "png",
+    "origin": "original"
+  },
+  {
+    "path": "titlebar/light/close-normal@2x.png",
+    "size": [
+      92,
+      64
+    ],
+    "kind": "png",
+    "origin": "original"
+  },
+  {
+    "path": "titlebar/light/close-pressed@2x.png",
+    "size": [
+      92,
+      64
+    ],
+    "kind": "png",
+    "origin": "original"
+  },
+  {
+    "path": "titlebar/light/maximize-disabled@2x.png",
+    "size": [
+      92,
+      64
+    ],
+    "kind": "png",
+    "origin": "original"
+  },
+  {
+    "path": "titlebar/light/maximize-hover@2x.png",
+    "size": [
+      92,
+      64
+    ],
+    "kind": "png",
+    "origin": "original"
+  },
+  {
+    "path": "titlebar/light/maximize-normal@2x.png",
+    "size": [
+      92,
+      64
+    ],
+    "kind": "png",
+    "origin": "original"
+  },
+  {
+    "path": "titlebar/light/maximize-pressed@2x.png",
+    "size": [
+      92,
+      64
+    ],
+    "kind": "png",
+    "origin": "original"
+  },
+  {
+    "path": "titlebar/light/minimize-disabled@2x.png",
+    "size": [
+      92,
+      64
+    ],
+    "kind": "png",
+    "origin": "original"
+  },
+  {
+    "path": "titlebar/light/minimize-hover@2x.png",
+    "size": [
+      92,
+      64
+    ],
+    "kind": "png",
+    "origin": "original"
+  },
+  {
+    "path": "titlebar/light/minimize-normal@2x.png",
+    "size": [
+      92,
+      64
+    ],
+    "kind": "png",
+    "origin": "original"
+  },
+  {
+    "path": "titlebar/light/minimize-pressed@2x.png",
+    "size": [
+      92,
+      64
+    ],
+    "kind": "png",
+    "origin": "original"
+  },
+  {
+    "path": "titlebar/light/restore-disabled@2x.png",
+    "size": [
+      92,
+      64
+    ],
+    "kind": "png",
+    "origin": "original"
+  },
+  {
+    "path": "titlebar/light/restore-hover@2x.png",
+    "size": [
+      92,
+      64
+    ],
+    "kind": "png",
+    "origin": "original"
+  },
+  {
+    "path": "titlebar/light/restore-normal@2x.png",
+    "size": [
+      92,
+      64
+    ],
+    "kind": "png",
+    "origin": "original"
+  },
+  {
+    "path": "titlebar/light/restore-pressed@2x.png",
+    "size": [
+      92,
+      64
+    ],
+    "kind": "png",
+    "origin": "original"
+  }
+]

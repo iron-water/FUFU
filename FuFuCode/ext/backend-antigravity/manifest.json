@@ -1,0 +1,16 @@
+{
+  "sdk": 2,
+  "id": "backend.antigravity",
+  "version": "1.0.0",
+  "name": "Antigravity CLI 后端",
+  "description": "通过官方未修改的 agy acp --stdio（主通道）与 agy -p stream-json（单轮兜底）将 Google Antigravity CLI 接入 FuFuCode 与 Labmen 协作。不读取或提取 OAuth 凭据，不执行账号切换，仅使用本机 agy 自身登录态。",
+  "category": "backend",
+  "author": "FuFuCode",
+  "enabledByDefault": false,
+  "permissions": [
+    "启动官方未修改的本地 agy CLI 子进程",
+    "按会话向 agy 注入受限 MCP 工具通道",
+    "网络访问（由 agy 自身运行时发起）"
+  ],
+  "fumo": "FuFuCode.Extensions.Antigravity.dll"
+}

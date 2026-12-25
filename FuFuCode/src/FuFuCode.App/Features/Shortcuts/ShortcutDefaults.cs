@@ -1,0 +1,58 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Avalonia.Input;
+
+namespace FuFuCode.App.Features.Shortcuts;
+
+/// <summary>
+/// 默认绑定表与范围分类：把当前产品里实际生效的按键行为固化成可配置文件。
+/// 保守默认——这里列出的绑定与既有行为一致，用户不配置时行为不变。
+/// 未列出的动作没有默认绑定（可在界面里自行指定）。
+/// </summary>
+public static class ShortcutDefaults
+{
+    /// <summary>动作 ID → 作用范围。未列出的动作先匹配命名空间，其余默认全局。</summary>
+    private static readonly Dictionary<string, ShortcutScope> Scopes = new(StringComparer.Ordinal)
+    {
+        ["commands"] = ShortcutScope.Global,
+        ["toggle.bottom"] = ShortcutScope.Global,
+        ["navigate.back"] = ShortcutScope.Global,
+        ["browser"] = ShortcutScope.Browser,
+        ["edit.undo"] = ShortcutScope.Editor,
+        ["edit.redo"] = ShortcutScope.Editor,
+        ["edit.cut"] = ShortcutScope.Editor,
+        ["edit.copy"] = ShortcutScope.Editor,
+        ["edit.paste"] = ShortcutScope.Editor,
+        ["edit.delete"] = ShortcutScope.Editor,
+        ["edit.selectAll"] = ShortcutScope.Editor,
+    };
+
+    /// <summary>
+    /// 动作 ID → 默认绑定。与当前源码中的硬编码行为一致：
+    /// 命令面板 Ctrl+K / Ctrl+Shift+P、底部面板 Ctrl+J、返回 Alt+左。
+    /// </summary>
+    private static readonly Dictionary<string, string[]> Bindings = new(StringComparer.Ordinal)
+    {
+        ["commands"] = ["Ctrl+K", "Ctrl+Shift+P"],
+        ["toggle.bottom"] = ["Ctrl+J"],
+        ["navigate.back"] = ["Alt+Left"],
+    };
+
+    public static ShortcutScope ScopeOf(string id) =>
+        id.StartsWith("browser.", StringComparison.Ordinal) ? ShortcutScope.Browser :
+        id.StartsWith("session.", StringComparison.Ordinal) ? ShortcutScope.Chat :
+        Scopes.TryGetValue(id, out var scope) ? scope : ShortcutScope.Global;
+
+    public static IReadOnlyList<ShortcutGesture> DefaultGestures(string id, string? declaredShortcut = null)
+    {
+        if (Bindings.TryGetValue(id, out var texts))
+            return texts.Select(ShortcutGesture.Parse).OfType<ShortcutGesture>().ToArray();
+        if (!string.IsNullOrWhiteSpace(declaredShortcut) &&
+            ShortcutGesture.Parse(declaredShortcut) is { IsNone: false } gesture)
+            return [gesture];
+        return [];
+    }
+
+    public static bool TargetsTerminalInput(string id) => false;
+}

@@ -1,0 +1,36 @@
+<Project>
+  <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.targets', '$(MSBuildThisFileDirectory)../'))" />
+
+  <!--
+    扩展原地加载：构建后把载荷连同清单放进 <仓库>/out/ext/<扩展目录名>，
+    开发态的 App / FUI / CLI 与测试按 ExtensionCatalog 默认根找到它们。部署时同一布局装进 <安装根>/ext。
+  -->
+  <PropertyGroup>
+    <!-- future 是冷归档，手动打开其中的工程也不能向运行期 out/ext 登记载荷。 -->
+    <_ArchivedExtensionsRoot>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', 'future'))</_ArchivedExtensionsRoot>
+    <ExtensionManifestDirectory Condition="!$(MSBuildProjectDirectory.StartsWith('$(_ArchivedExtensionsRoot)'))">$([MSBuild]::GetDirectoryNameOfFileAbove('$(MSBuildProjectDirectory)', 'manifest.json'))</ExtensionManifestDirectory>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(ExtensionManifestDirectory)' != ''">
+    <ExtensionSlug>$([System.IO.Path]::GetFileName('$(ExtensionManifestDirectory)'))</ExtensionSlug>
+    <ExtensionStageDirectory>$(MSBuildThisFileDirectory)../out/ext/$(ExtensionSlug)/</ExtensionStageDirectory>
+  </PropertyGroup>
+
+  <Target Name="StageExtensionPayload" AfterTargets="Build" Condition="'$(ExtensionManifestDirectory)' != '' and '$(DesignTimeBuild)' != 'true'">
+    <ItemGroup Condition="'$(ExtensionHostProgram)' != 'true'">
+      <!-- 宿主程序集由宿主提供（加载上下文先取默认上下文），不进载荷。 -->
+      <_ExtensionPayload Include="$(OutDir)**/*"
+                         Exclude="$(OutDir)**/*.pdb;$(OutDir)**/*.deps.json;$(OutDir)**/*.runtimeconfig.json;$(OutDir)FuFuCode.Fumo*.dll;$(OutDir)FuFuCode.Core.dll;$(OutDir)FuFuCode.App.*.dll;$(OutDir)FuFuReFS.dll;$(OutDir)FuFuReFS.Store.dll;$(OutDir)licenses/FuFuReFS-LICENSE.txt;$(OutDir)skills/**" />
+    </ItemGroup>
+    <ItemGroup Condition="'$(ExtensionHostProgram)' == 'true'">
+      <!-- 独立宿主程序（清单 bin）：只带程序本身、runtimeconfig 与桌面端不提供的依赖（ExtensionHostDependency）；
+           不带 deps.json，其余依赖由程序启动时从桌面端安装目录解析。 -->
+      <_ExtensionPayload Include="$(OutDir)$(AssemblyName).dll;$(OutDir)$(AssemblyName)$(_NativeExecutableExtension);$(OutDir)$(AssemblyName).runtimeconfig.json" />
+      <_ExtensionPayload Include="@(ExtensionHostDependency->'$(OutDir)%(Identity)')" />
+    </ItemGroup>
+    <ItemGroup>
+      <_ExtensionPayload Include="$(ExtensionManifestDirectory)/manifest.json" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_ExtensionPayload)" DestinationFiles="@(_ExtensionPayload->'$(ExtensionStageDirectory)%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true" Retries="3" RetryDelayMilliseconds="200" />
+  </Target>
+</Project>

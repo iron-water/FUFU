@@ -1,0 +1,13 @@
+{
+  "sdk": 2,
+  "id": "automation.cron",
+  "version": "1.0.0",
+  "name": "定时任务",
+  "description": "定时与周期性执行用户自定义任务，支持 Heartbeat、Cron 与后台状态监听。",
+  "category": "automation",
+  "author": "FuFuCode Team",
+  "permissions": [
+    "后台计时调度器"
+  ],
+  "fumo": "FuFuCode.Extensions.CronSchedules.dll"
+}

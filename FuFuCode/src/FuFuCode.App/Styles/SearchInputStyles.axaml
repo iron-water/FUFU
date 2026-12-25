@@ -1,0 +1,36 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <!-- 搜索框对齐 Windows 11 AutoSuggestBox：微抬升底色 + 低对比 1px 立体外框 + 聚焦主题色底线。 -->
+  <Style Selector="TextBox.searchInput">
+    <Setter Property="Background" Value="{DynamicResource ControlFillColorDefaultBrush}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource ControlElevationBorderBrush}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
+    <Setter Property="Padding" Value="{DynamicResource AppInsetControl}"/>
+    <Setter Property="MinHeight" Value="{DynamicResource AppSizeMedium}"/>
+    <Setter Property="VerticalContentAlignment" Value="Center"/>
+    <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
+  </Style>
+  <Style Selector="TextBox.searchInput /template/ Border#PART_BorderElement">
+    <Setter Property="Background" Value="{DynamicResource ControlFillColorDefaultBrush}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource ControlElevationBorderBrush}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+  </Style>
+  <Style Selector="TextBox.searchInput:pointerover /template/ Border#PART_BorderElement">
+    <Setter Property="Background" Value="{DynamicResource ControlFillColorSecondaryBrush}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource ControlElevationBorderBrush}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+  </Style>
+  <!-- 搜索框对齐 Windows 11 AutoSuggestBox：微抬升底色 + 低对比 1px 立体外框；
+       聚焦态 2px 主题色底线由 FocusVisualSupport 仅在底边叠画，保持上/左/右 1px 中性边。 -->
+  <Style Selector="TextBox.searchInput:focus /template/ Border#PART_BorderElement, TextBox.searchInput:focus-within /template/ Border#PART_BorderElement">
+    <Setter Property="Background" Value="{DynamicResource ControlFillColorInputActiveBrush}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource ControlElevationBorderBrush}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+  </Style>
+  <Style Selector="TextBox.searchInput:disabled /template/ Border#PART_BorderElement">
+    <Setter Property="Background" Value="{DynamicResource ControlFillColorDisabledBrush}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource ControlStrokeColorDefaultBrush}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+  </Style>
+</Styles>

@@ -1,0 +1,155 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="using:FuFuCode.Extensions.SidebarSessions.Avalonia"
+             x:Class="FuFuCode.Extensions.SidebarSessions.Avalonia.SidebarSessionsView"
+             x:DataType="local:SidebarSessionsView"
+             AutomationProperties.Name="会话"
+             AutomationProperties.AutomationId="sidebar-sessions-view">
+  <Grid Background="{DynamicResource AppMicaSidebarBackground}" RowDefinitions="Auto,*">
+    <Grid.Styles>
+      <!-- Fluent 2 NavigationViewItem 观感：常态透明，悬停/选中通过固定底色 + Opacity 83ms 淡入避免闪白；
+           外框统一交给键盘焦点 Adorner（白色双层框），不再常驻主题色边框。 -->
+      <Style Selector="Button.sessionRow">
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="BorderThickness" Value="0"/>
+        <Setter Property="Padding" Value="0"/>
+        <Setter Property="HorizontalAlignment" Value="Stretch"/>
+        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="Template">
+          <ControlTemplate>
+            <Panel Background="Transparent">
+              <Border x:Name="SessionRowHoverFill"
+                      Background="{DynamicResource ControlFillColorSecondaryBrush}"
+                      BorderBrush="{DynamicResource ControlElevationBorderBrush}"
+                      BorderThickness="1"
+                      CornerRadius="{DynamicResource ControlCornerRadius}"
+                      Opacity="0">
+                <Border.Transitions>
+                  <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.083" Easing="LinearEasing"/>
+                  </Transitions>
+                </Border.Transitions>
+              </Border>
+              <Border x:Name="SessionRowSelectedFill"
+                      Background="{DynamicResource ControlFillColorDefaultBrush}"
+                      BorderBrush="{DynamicResource ControlElevationBorderBrush}"
+                      BorderThickness="1"
+                      CornerRadius="{DynamicResource ControlCornerRadius}"
+                      Opacity="0">
+                <Border.Transitions>
+                  <Transitions>
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.083" Easing="LinearEasing"/>
+                  </Transitions>
+                </Border.Transitions>
+              </Border>
+              <Border Padding="10,8" CornerRadius="{DynamicResource ControlCornerRadius}">
+                <ContentPresenter Content="{TemplateBinding Content}"
+                                  ContentTemplate="{TemplateBinding ContentTemplate}"
+                                  HorizontalContentAlignment="Stretch"
+                                  VerticalContentAlignment="Center"/>
+              </Border>
+            </Panel>
+          </ControlTemplate>
+        </Setter>
+      </Style>
+      <Style Selector="Button.sessionRow:pointerover /template/ Border#SessionRowHoverFill">
+        <Setter Property="Opacity" Value="1"/>
+      </Style>
+      <Style Selector="Button.sessionRow.active /template/ Border#SessionRowSelectedFill">
+        <Setter Property="Opacity" Value="1"/>
+      </Style>
+      <Style Selector="Button.sessionRow.active:pointerover /template/ Border#SessionRowSelectedFill">
+        <Setter Property="Opacity" Value="0"/>
+      </Style>
+      <Style Selector="Button.sessionRow:pressed /template/ Border#SessionRowHoverFill">
+        <Setter Property="Opacity" Value="0.72"/>
+      </Style>
+
+      <!-- 行内操作：常态隐藏（不占位干扰阅读），悬停或聚焦行时平滑显现并淡出相对时间。 -->
+      <Style Selector="StackPanel.sessionRowActions">
+        <Setter Property="Opacity" Value="0"/>
+        <Setter Property="IsHitTestVisible" Value="False"/>
+        <Setter Property="Transitions">
+          <Transitions>
+            <DoubleTransition Property="Opacity" Duration="0:0:0.083" Easing="LinearEasing"/>
+          </Transitions>
+        </Setter>
+      </Style>
+      <Style Selector="Button.sessionRow:pointerover StackPanel.sessionRowActions,
+                       Button.sessionRow:focus-within StackPanel.sessionRowActions,
+                       StackPanel.sessionRowActions.confirming">
+        <Setter Property="Opacity" Value="1"/>
+        <Setter Property="IsHitTestVisible" Value="True"/>
+      </Style>
+      <Style Selector="TextBlock.sessionRowTime">
+        <Setter Property="Opacity" Value="1"/>
+        <Setter Property="Transitions">
+          <Transitions>
+            <DoubleTransition Property="Opacity" Duration="0:0:0.083" Easing="LinearEasing"/>
+          </Transitions>
+        </Setter>
+      </Style>
+      <Style Selector="Button.sessionRow:pointerover TextBlock.sessionRowTime,
+                       Button.sessionRow:focus-within TextBlock.sessionRowTime,
+                       Button.sessionRow.confirming TextBlock.sessionRowTime">
+        <Setter Property="Opacity" Value="0"/>
+      </Style>
+
+      <!-- 侧栏会话滚动条贴右缘、细滑块无重轨道，与其他 Fluent 2 列表保持一致。 -->
+      <Style Selector="ScrollViewer.sessionScroller /template/ ScrollContentPresenter#PART_ContentPresenter">
+        <Setter Property="Padding" Value="8,4,4,8"/>
+      </Style>
+    </Grid.Styles>
+
+    <!-- 顶栏操作区：标题 + 新建 / 分叉 / 刷新 + 搜索过滤 -->
+    <StackPanel Grid.Row="0" Spacing="8" Margin="12,10,8,8">
+      <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="2">
+        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+          <TextBlock Classes="bodyStrong" Text="会话" VerticalAlignment="Center"/>
+          <TextBlock x:Name="CountBadge" Classes="caption numeric" Text="" Foreground="{DynamicResource AppTextDim}" VerticalAlignment="Center"/>
+        </StackPanel>
+        <Button Grid.Column="1" x:Name="NewButton" Classes="iconButton" Width="28" Height="28" Click="OnNewClick"
+                ToolTip.Tip="新建空白会话" AutomationProperties.Name="新建会话" AutomationProperties.AutomationId="sessions-new">
+          <PathIcon Data="{DynamicResource Icon.Add}" Width="14" Height="14"/>
+        </Button>
+        <Button Grid.Column="2" x:Name="ForkButton" Classes="iconButton" Width="28" Height="28" Click="OnForkClick"
+                ToolTip.Tip="从当前会话分叉" AutomationProperties.Name="分叉会话" AutomationProperties.AutomationId="sessions-fork">
+          <PathIcon Data="{DynamicResource Icon.Branch}" Width="14" Height="14"/>
+        </Button>
+        <Button Grid.Column="3" x:Name="RefreshButton" Classes="iconButton" Width="28" Height="28" Click="OnRefreshClick"
+                ToolTip.Tip="刷新会话列表" AutomationProperties.Name="刷新会话" AutomationProperties.AutomationId="sessions-refresh">
+          <PathIcon Data="{DynamicResource Icon.ArrowClockwise}" Width="14" Height="14"/>
+        </Button>
+      </Grid>
+
+      <TextBox x:Name="SearchBox"
+               Classes="searchInput"
+               PlaceholderText="搜索当前项目会话"
+               TextChanged="OnSearchChanged"
+               AutomationProperties.Name="搜索会话"
+               AutomationProperties.AutomationId="sessions-search">
+        <TextBox.InnerLeftContent>
+          <PathIcon Data="{DynamicResource Icon.Search}" Width="14" Height="14" Margin="8,0,2,0"
+                    Foreground="{DynamicResource AppTextSecondary}"/>
+        </TextBox.InnerLeftContent>
+      </TextBox>
+
+      <TextBlock x:Name="NoticeText"
+                 Classes="caption"
+                 IsVisible="False"
+                 TextWrapping="Wrap"
+                 Foreground="{DynamicResource AppTextSecondary}"/>
+    </StackPanel>
+
+    <!-- 列表主体：独立滚动槽避免滑条压住会话行，内部列表留足行距 -->
+    <ScrollViewer Grid.Row="1"
+                  Classes="sessionScroller"
+                  AllowAutoHide="False"
+                  HorizontalScrollBarVisibility="Disabled"
+                  VerticalScrollBarVisibility="Auto"
+                  Margin="0,0,0,4">
+      <StackPanel x:Name="ListHost" Spacing="2"/>
+    </ScrollViewer>
+  </Grid>
+</UserControl>

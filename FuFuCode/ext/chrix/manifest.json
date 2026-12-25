@@ -1,0 +1,508 @@
+{
+  "sdk": 2,
+  "id": "chrix",
+  "name": "Chrix",
+  "version": "1.0.0",
+  "category": "workspace",
+  "description": "Chrix workspaces and session execution through the local Machine API.",
+  "enabledByDefault": false,
+  "fumo": "FuFuCode.Extensions.Chrix.dll",
+  "faces": {
+    "app": "FuFuCode.Extensions.Chrix.App.dll"
+  },
+  "permissionKeys": [
+    {
+      "key": "chrix.machine.arch",
+      "title": "Guest architecture",
+      "schema": {
+        "enum": [
+          "amd64",
+          "arm64"
+        ]
+      },
+      "defaultValue": "amd64",
+      "boundMode": "valueEnum",
+      "feature": "machine",
+      "valueScopes": [
+        "newMachine"
+      ],
+      "modelExposed": true,
+      "promptVisible": false,
+      "description": "arm64 guest requires arch.arm64; never switch the ISA silently."
+    },
+    {
+      "key": "chrix.machine.image",
+      "title": "Guest image",
+      "schema": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}(?![\\s\\S])"
+      },
+      "defaultValue": "default",
+      "boundMode": "valueEnum",
+      "feature": "machine",
+      "valueScopes": [
+        "newMachine"
+      ],
+      "modelExposed": true,
+      "promptVisible": false,
+      "description": "Catalog IDs only, not host paths, image URLs or credential-bearing locators. Caller aliases such as default resolve via matching architecture/runtime before accepting a bounded create."
+    },
+    {
+      "key": "chrix.machine.cpus",
+      "title": "Guest CPUs",
+      "schema": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 8
+      },
+      "defaultValue": 1,
+      "boundMode": "range",
+      "feature": "machine",
+      "valueScopes": [
+        "newMachine",
+        "stoppedMachine"
+      ],
+      "modelExposed": true,
+      "promptVisible": false
+    },
+    {
+      "key": "chrix.machine.ramMiB",
+      "title": "Guest RAM (MiB)",
+      "schema": {
+        "type": "integer",
+        "minimum": 48,
+        "maximum": 8192
+      },
+      "defaultValue": 512,
+      "boundMode": "range",
+      "feature": "machine",
+      "valueScopes": [
+        "newMachine",
+        "stoppedMachine"
+      ],
+      "modelExposed": true,
+      "promptVisible": false,
+      "description": "512 is the regular workspace default (64 for separately selected lightweight profile); conjunct with actual backend/arch admission. Baseline arm64 max 1536, not a promise for P8. Never clamp a rejected request."
+    },
+    {
+      "key": "chrix.machine.live",
+      "title": "Live machine",
+      "schema": {
+        "type": "boolean"
+      },
+      "defaultValue": false,
+      "boundMode": "valueEnum",
+      "feature": "machine",
+      "valueScopes": [
+        "newMachine",
+        "stoppedMachine"
+      ],
+      "modelExposed": true,
+      "promptVisible": false,
+      "description": "true requires liveFork; an adaptive workspace fork may choose cold only before an effect and after lock/capability recheck, not for an explicit live requirement."
+    },
+    {
+      "key": "chrix.network.egress",
+      "title": "Egress policy",
+      "schema": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}(?![\\s\\S])",
+          "not": {
+            "const": "00000000000000000000000000000000"
+          },
+          "description": "Immutable, owner-scoped, non-secret reference; never an environment variable, host path, secret locator or bearer capability."
+        },
+        "uniqueItems": true,
+        "maxItems": 1
+      },
+      "defaultValue": [],
+      "boundMode": "itemEnum",
+      "feature": "egress",
+      "valueScopes": [
+        "newMachine",
+        "machine"
+      ],
+      "modelExposed": true,
+      "promptVisible": false,
+      "description": "No ref => offline. One eligible strict egress-policy ref (direct egress blocked); raw policy bodies, secret material and host config paths are not agent knobs."
+    },
+    {
+      "key": "chrix.hostCommands",
+      "title": "Host commands",
+      "schema": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}(?![\\s\\S])",
+          "not": {
+            "const": "00000000000000000000000000000000"
+          },
+          "description": "Immutable, owner-scoped, non-secret reference; never an environment variable, host path, secret locator or bearer capability."
+        },
+        "uniqueItems": true,
+        "maxItems": 32
+      },
+      "defaultValue": [],
+      "boundMode": "itemEnum",
+      "feature": "hostCommands",
+      "valueScopes": [
+        "newMachine",
+        "machine"
+      ],
+      "modelExposed": true,
+      "promptVisible": false,
+      "description": "Refs authorize exact broker-validated entries, never arbitrary command text or host executable/callback registration."
+    },
+    {
+      "key": "chrix.shares",
+      "title": "Host shares",
+      "schema": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}(?![\\s\\S])",
+          "not": {
+            "const": "00000000000000000000000000000000"
+          },
+          "description": "Immutable, owner-scoped, non-secret reference; never an environment variable, host path, secret locator or bearer capability."
+        },
+        "uniqueItems": true,
+        "maxItems": 16
+      },
+      "defaultValue": [],
+      "boundMode": "itemEnum",
+      "feature": "hostShares",
+      "valueScopes": [
+        "newMachine",
+        "machine"
+      ],
+      "modelExposed": true,
+      "promptVisible": false,
+      "description": "Each ref fixes root identity, owner, guest path and maximum ro/rw access. Guest-to-host projection is distinct from a host directory grant; if a plan also grants a host directory to the guest, it must pass this lock."
+    },
+    {
+      "key": "chrix.ports",
+      "title": "Port publications",
+      "schema": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "protocol",
+            "hostIp",
+            "hostPort",
+            "guestPort"
+          ],
+          "properties": {
+            "protocol": {
+              "enum": [
+                "tcp",
+                "udp"
+              ]
+            },
+            "hostIp": {
+              "const": "127.0.0.1"
+            },
+            "hostPort": {
+              "type": "integer",
+              "minimum": 1024,
+              "maximum": 65535
+            },
+            "guestPort": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            }
+          },
+          "description": "Exact match including both ports and protocol; admin/non-loopback are not agent settings in provider v1."
+        },
+        "maxItems": 256,
+        "uniqueItems": true
+      },
+      "defaultValue": [],
+      "boundMode": "itemEnum",
+      "feature": "portForward",
+      "valueScopes": [
+        "newMachine",
+        "machine"
+      ],
+      "modelExposed": true,
+      "promptVisible": false,
+      "description": "No listener by default. Changing a host port, address, guest port or protocol is a different value. Child does not inherit listeners."
+    },
+    {
+      "key": "chrix.sharedMemory",
+      "title": "Shared memory",
+      "schema": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}(?![\\s\\S])",
+          "not": {
+            "const": "00000000000000000000000000000000"
+          },
+          "description": "Immutable, owner-scoped, non-secret reference; never an environment variable, host path, secret locator or bearer capability."
+        },
+        "uniqueItems": true,
+        "maxItems": 1
+      },
+      "defaultValue": [],
+      "boundMode": "itemEnum",
+      "feature": "sharedMemory",
+      "valueScopes": [
+        "newMachine",
+        "machine"
+      ],
+      "modelExposed": true,
+      "promptVisible": false,
+      "description": "Grant must bind regions, scope and rights; an inference bridge cannot implicitly enable it to avoid this key."
+    },
+    {
+      "key": "chrix.computeBridge",
+      "title": "Compute bridge",
+      "schema": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}(?![\\s\\S])",
+          "not": {
+            "const": "00000000000000000000000000000000"
+          },
+          "description": "Immutable, owner-scoped, non-secret reference; never an environment variable, host path, secret locator or bearer capability."
+        },
+        "uniqueItems": true,
+        "maxItems": 1
+      },
+      "defaultValue": [],
+      "boundMode": "itemEnum",
+      "feature": "compute",
+      "valueScopes": [
+        "newMachine",
+        "machine"
+      ],
+      "modelExposed": true,
+      "promptVisible": false,
+      "description": "One broker-validated ref for exact named local endpoints and existing quotas, not arbitrary URLs or host bytes."
+    },
+    {
+      "key": "chrix.events.enabled",
+      "title": "Capture kernel events",
+      "schema": {
+        "type": "boolean"
+      },
+      "defaultValue": false,
+      "boundMode": "valueEnum",
+      "feature": "kernelEvents",
+      "valueScopes": [
+        "machine"
+      ],
+      "modelExposed": true,
+      "promptVisible": false
+    },
+    {
+      "key": "chrix.events.writePrefixes",
+      "title": "File-write capture prefixes",
+      "schema": {
+        "type": "array",
+        "items": {
+          "anyOf": [
+            {
+              "const": "/"
+            },
+            {
+              "type": "string",
+              "description": "Canonical absolute guest directory beneath /, not a host path.",
+              "pattern": "^/(?!\\.{1,2}(?:/|$))[^/\\\\\\u0000-\\u001f\\u007f]+(?:/(?!\\.{1,2}(?:/|$))[^/\\\\\\u0000-\\u001f\\u007f]+)*(?![\\s\\S])",
+              "maxLength": 4096,
+              "x-maxUtf8Bytes": 4095
+            }
+          ],
+          "maxLength": 256,
+          "x-maxUtf8Bytes": 256
+        },
+        "maxItems": 8,
+        "uniqueItems": true
+      },
+      "defaultValue": [],
+      "boundMode": "itemEnum",
+      "feature": "kernelEvents",
+      "valueScopes": [
+        "machine"
+      ],
+      "modelExposed": true,
+      "promptVisible": false,
+      "description": "Canonical absolute guest prefixes, checked ordinally at segment boundaries. Empty collects no fileWrite events; / is explicit all-path capture and must itself be permitted."
+    },
+    {
+      "key": "chrix.events.retentionSeconds",
+      "title": "Event retention (seconds)",
+      "schema": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 86400
+      },
+      "defaultValue": 3600,
+      "boundMode": "range",
+      "feature": "kernelEvents",
+      "valueScopes": [
+        "machine"
+      ],
+      "modelExposed": true,
+      "promptVisible": false
+    },
+    {
+      "key": "chrix.budget.cpuTimeNs",
+      "title": "CPU time budget (ns)",
+      "schema": {
+        "type": [
+          "integer",
+          "null"
+        ],
+        "minimum": 1,
+        "maximum": 9007199254740991,
+        "description": "null means no limit for this dimension. Positive integers denote ceilings; zero is never unbounded. A numeric bound rejects null."
+      },
+      "defaultValue": null,
+      "boundMode": "range",
+      "feature": "budgets",
+      "valueScopes": [
+        "machine",
+        "task"
+      ],
+      "modelExposed": true,
+      "promptVisible": false
+    },
+    {
+      "key": "chrix.budget.retiredInstructions",
+      "title": "Retired instruction budget",
+      "schema": {
+        "type": [
+          "integer",
+          "null"
+        ],
+        "minimum": 1,
+        "maximum": 9007199254740991,
+        "description": "null means no limit for this dimension. Positive integers denote ceilings; zero is never unbounded. A numeric bound rejects null."
+      },
+      "defaultValue": null,
+      "boundMode": "range",
+      "feature": "budgets",
+      "valueScopes": [
+        "machine",
+        "task"
+      ],
+      "modelExposed": true,
+      "promptVisible": false
+    },
+    {
+      "key": "chrix.budget.memoryBytes",
+      "title": "Memory budget (bytes)",
+      "schema": {
+        "type": [
+          "integer",
+          "null"
+        ],
+        "minimum": 1,
+        "maximum": 9007199254740991,
+        "description": "null means no limit for this dimension. Positive integers denote ceilings; zero is never unbounded. A numeric bound rejects null."
+      },
+      "defaultValue": null,
+      "boundMode": "range",
+      "feature": "budgets",
+      "valueScopes": [
+        "machine",
+        "task"
+      ],
+      "modelExposed": true,
+      "promptVisible": false
+    },
+    {
+      "key": "chrix.budget.diskWriteBytes",
+      "title": "Disk writes budget (bytes)",
+      "schema": {
+        "type": [
+          "integer",
+          "null"
+        ],
+        "minimum": 1,
+        "maximum": 9007199254740991,
+        "description": "null means no limit for this dimension. Positive integers denote ceilings; zero is never unbounded. A numeric bound rejects null."
+      },
+      "defaultValue": null,
+      "boundMode": "range",
+      "feature": "budgets",
+      "valueScopes": [
+        "machine",
+        "task"
+      ],
+      "modelExposed": true,
+      "promptVisible": false
+    },
+    {
+      "key": "chrix.budget.networkRxBytes",
+      "title": "Network RX budget (bytes)",
+      "schema": {
+        "type": [
+          "integer",
+          "null"
+        ],
+        "minimum": 1,
+        "maximum": 9007199254740991,
+        "description": "null means no limit for this dimension. Positive integers denote ceilings; zero is never unbounded. A numeric bound rejects null."
+      },
+      "defaultValue": null,
+      "boundMode": "range",
+      "feature": "budgets",
+      "valueScopes": [
+        "machine",
+        "task"
+      ],
+      "modelExposed": true,
+      "promptVisible": false
+    },
+    {
+      "key": "chrix.budget.networkTxBytes",
+      "title": "Network TX budget (bytes)",
+      "schema": {
+        "type": [
+          "integer",
+          "null"
+        ],
+        "minimum": 1,
+        "maximum": 9007199254740991,
+        "description": "null means no limit for this dimension. Positive integers denote ceilings; zero is never unbounded. A numeric bound rejects null."
+      },
+      "defaultValue": null,
+      "boundMode": "range",
+      "feature": "budgets",
+      "valueScopes": [
+        "machine",
+        "task"
+      ],
+      "modelExposed": true,
+      "promptVisible": false
+    },
+    {
+      "key": "chrix.budget.onExceed",
+      "title": "On budget exhaustion",
+      "schema": {
+        "enum": [
+          "pause",
+          "terminate"
+        ]
+      },
+      "defaultValue": "pause",
+      "boundMode": "valueEnum",
+      "feature": "budgets",
+      "valueScopes": [
+        "machine",
+        "task"
+      ],
+      "modelExposed": true,
+      "promptVisible": false
+    }
+  ]
+}

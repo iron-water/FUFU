@@ -1,0 +1,212 @@
+using Avalonia.Animation.Easings;
+using Avalonia.Animation;
+using Avalonia.Automation;
+using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Controls.Presenters;
+using Avalonia.Controls.Primitives;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Layout;
+using Avalonia.Markup.Xaml.MarkupExtensions;
+using Avalonia.Media;
+using Avalonia.Platform.Storage;
+using Avalonia.Platform;
+using Avalonia.Styling;
+using Avalonia.Themes.Fluent;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using Avalonia;
+using FuFuCode.App.Abstractions;
+using FuFuCode.App.Features.Extensions;
+using FuFuCode.App.Features.ExternalBrowser;
+using FuFuCode.App.Features.Plugins;
+using FuFuCode.App.Features.SettingsExperience;
+using FuFuCode.App.Features.Shortcuts;
+using FuFuCode.App.Features.Storage;
+using FuFuCode.App.Infrastructure.Browser;
+using FuFuCode.App.Infrastructure;
+using FuFuCode.App.Integration;
+using FuFuCode.App.ViewModels;
+using FuFuCode.App.Views;
+using FuFuCode.Core.Backend;
+using FuFuCode.Core.BrowserRelay;
+using FuFuCode.Core.Diagnostics.Perf;
+using FuFuCode.Core.Extensions;
+using FuFuCode.Core.Hosting;
+using FuFuCode.Core.Updates;
+using FuFuCode.Core;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Text;
+using System.Threading.Tasks;
+using System.Threading;
+using System.Windows.Input;
+using System;
+using TextBlock = Avalonia.Controls.TextBlock;
+
+namespace FuFuCode.App.Views;
+
+/// <summary>从主窗抽出的子部件向主窗要的状态与操作。</summary>
+internal interface IMainWindowShell
+{
+    AppActionRegistry Actions { get; }
+    string? ActiveScheduledId { get; }
+    bool AnimateNextLayout { get; set; }
+    CustomizationModule Appearance { get; }
+    void ApplyWorkspaceLayout(bool snap = false);
+    Task<ProjectTrustDecision?> AskTrustAsync(ProjectTrustStatus status);
+    Task AttachRealSessionLoadedAsync(bool preservePage = false);
+    void AttachWorkspaceContext(MainViewModel vm);
+    List<RealSessionHost> BackgroundHosts { get; }
+    CancellationTokenSource BootstrapCts { get; }
+    Task BootstrapRealAsync();
+    DockRegionView BottomDock { get; }
+    string BranchLabel { get; }
+    BrowserControl Browser { get; }
+    string? FullViewPageId { get; }
+    void BuildActionSurfaces(WorkbenchAppearance settings);
+    void BuildSessionIsland();
+    bool CanOpenDockPage(string id);
+    Views.ChatPage ChatPage { get; }
+    void CheckSchedules(object? sender, EventArgs e);
+    Grid ChromeRoot { get; }
+    void CloseDockPage(string id);
+    WorkbenchCommands Commands { get; }
+    Task<bool> ConfirmLeaveSettingsAsync();
+    Border CornerNotice { get; }
+    PathIcon CornerNoticeIcon { get; }
+    TextBlock CornerNoticeText { get; }
+    string? CurrentSessionId { get; }
+    Border CustomStatusBar { get; }
+    StackPanel CustomStatusLeft { get; }
+    StackPanel CustomStatusRight { get; }
+    StackPanel CustomTopCenter { get; }
+    StackPanel CustomTopLeft { get; }
+    StackPanel CustomTopRight { get; }
+    WorkbenchCustomizationViewModel Customization { get; set; }
+    ExtensionUiDialogHost? DialogHost { get; }
+    DockWorkspace Dock { get; }
+    int DockContentFreezeGeneration { get; set; }
+    WorkbenchLayoutState DockLayout { get; set; }
+    DockZone? DockTargetAtScreen(PixelPoint screen);
+    DockRegionView[] Docks();
+    DispatcherTimer? DraftDebounce { get; }
+    Control? DrawerReturnFocus { get; set; }
+    bool DrawerWasVisible { get; set; }
+    void DropDockPageAtScreen(string id, PixelPoint screen);
+    AppSettingsStore EffectiveSettingsStore { get; }
+    AppExtensionHost? ExtensionHostState { get; set; }
+    FloatingDocks FloatingDock { get; }
+    SessionFork Fork { get; }
+    Task ForkIntoWorktreeAsync();
+    Grid GlobalOverlay { get; }
+    ContentControl GlobalOverlayHost { get; }
+    PropertyChangedEventHandler? GlobalVmPropertyChanged { get; set; }
+    void HideStartupOverlay();
+    RealSessionHost? Host { get; set; }
+    string? IdleReal();
+    bool IsClosed { get; }
+    bool IsRightDrawerForTesting { get; set; }
+    bool IsShortcutCompositionActive();
+    bool IsShortcutCompositionActive(Control? focused);
+    string? LayoutContext { get; }
+    string LayoutPreferenceKey();
+    TextBlock LayoutStateText { get; }
+    DockRegionView LeftDock { get; }
+    bool LeftDrawerOpen { get; set; }
+    DeadZoneGridSplitter LeftPanelSplitter { get; }
+    void MoveDockPage(string id, DockZone target);
+    Task OpenTeamInboxAsync(string teamId, string memberId);
+    Task NameSessionAfterFirstTurnAsync(MainViewModel vm);
+    Task NavigateWorkspaceAsync(AppPage page);
+    bool NavigationPending { get; }
+    void SetStartupProgressVisible(bool visible);
+    string? NavigationReady();
+    Task NewChatAsync();
+    NotificationDeliveryModule NoticeDelivery { get; }
+    Border NotificationPrompt { get; }
+    NotificationCenterViewModel Notifications { get; }
+    Views.NotificationCenterView NotificationsView { get; }
+    void OnCustomizedTurnSettled(MainViewModel vm);
+    void OpenDockPage(string id, DockZone target);
+    Task OpenSettingsCategoryAsync(string categoryId);
+    Task OpenExtensionMarketAsync();
+    Task OpenProjectAsync();
+    AppOptions Options { get; set; }
+    GlobalOverlays Overlays { get; }
+    MainWindow Owner { get; }
+    TransitioningContentControl PageHost { get; }
+    Grid ParkedPages { get; }
+    Features.Plugins.PluginWorkspacePageHost? PluginPageHost { get; set; }
+    PluginPagesModule PluginPages { get; }
+    void PruneDockLayout();
+    string? Ready();
+    void RecordNavigation();
+    void RefreshIsland();
+    void RefreshNotificationFocus();
+    void Register(string id, string title, string group, string shortcut, string description,
+        Func<Task> action, Func<string?>? disabled = null, bool hideWhenUnavailable = false);
+    void RegisterWorkbenchActions();
+    void RenderDockPages();
+    void ResetDockLayout();
+    bool ResizingDock { get; set; }
+    bool Restarting { get; }
+    void RestoreFocus(Control? control);
+    DockRegionView RightDock { get; }
+    bool RightDrawerOpen { get; set; }
+    Button RightDrawerScrim { get; }
+    Border RightPanelBorder { get; }
+    DeadZoneGridSplitter RightPanelSplitter { get; }
+    bool RouteConfiguredShortcut(KeyEventArgs e, Control? focused);
+    void SaveWorkspaceDimensions();
+    ScheduleCenter Schedules { get; }
+    void SetFullView(string pageId, bool full);
+    void SetBrowserOcclusion(bool value);
+    void SetNotificationPromptVisible(bool visible);
+    Views.SettingsPage SettingsPage { get; }
+    AppPage SettingsReturnPage { get; set; }
+    Grid ShellGrid { get; }
+    ShortcutAction[] ShortcutActions { get; }
+    ShortcutRouting Shortcuts { get; }
+    ShortcutsPage ShortcutsPage { get; }
+    Task ShowAuthenticationAsync();
+    Task ShowKernelTimelineAsync();
+    Task ShowSchedulesAsync();
+    Task ShowTextAsync(string title, string text);
+    SideChatModule SideChat { get; }
+    ExtensionUiDialogHost? SideDialogHost { get; }
+    Border SidebarBorder { get; }
+    StartupScreen Startup { get; }
+    Image StartupArt { get; }
+    Border StartupCard { get; }
+    Button StartupOpenOtherButton { get; }
+    Border StartupOverlay { get; }
+    StackPanel StartupPickProject { get; }
+    ItemsControl StartupRecentProjects { get; }
+    Button StartupRetryButton { get; }
+    Border StartupSkeletonHost { get; }
+    TextBlock StartupText { get; }
+    Task SwitchProjectAsync(string path);
+    Task SwitchSessionAsync(string? sessionId);
+    Task RenameSessionAsync(string name);
+    bool Switching { get; set; }
+    void SynchronizeAuxiliaryPageVisibility();
+    bool SyncingDockState { get; set; }
+    Border TerminalBorder { get; }
+    DeadZoneGridSplitter TerminalSplitter { get; }
+    void ToggleDock(DockZone zone);
+    TrayIntegration Tray { get; }
+    void UpdateDockDropTargetFromScreen(PixelPoint? screen);
+    void UpdatePageHost();
+    void UpdateShortcutLabels();
+    MainViewModel? ViewModel { get; }
+    Window Window { get; }
+    WorkbenchPageRegistry WorkbenchPages { get; }
+    Grid WorkspaceShell { get; }
+}
