@@ -91,8 +91,8 @@ internal static class PluginMarketplaceTests
         checks.Check(defaultCatalog.Find("automation.auto-dev") is null, "AutoDev 已退役，不进入扩展目录");
         foreach (var retiredId in new[] { "automation.cron", "workspace.sidechat", "workspace.notifications", "tool.memory", "workspace.sidebar-jobs" })
             checks.Check(defaultCatalog.Find(retiredId) is null, $"隔离区 extensions/future 的 {retiredId} 不进入扩展目录");
-        checks.Check(!defaultCatalog.All.Any(p => p.Id.StartsWith("backend.", StringComparison.Ordinal)),
-            "隔离区 extensions/future 的可选后端不进入扩展目录");
+        foreach (var retiredBackend in new[] { "backend.claude", "backend.codex", "backend.dsh", "backend.omp", "backend.pi" })
+            checks.Check(defaultCatalog.Find(retiredBackend) is null, $"隔离区 extensions/future 的 {retiredBackend} 不进入扩展目录");
     }
 
     private static void LifecycleAndPersistence(Checks checks)

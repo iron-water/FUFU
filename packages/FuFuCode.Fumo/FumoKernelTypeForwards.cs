@@ -195,3 +195,6 @@ using System.Runtime.CompilerServices;
 [assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Backend.InboundDelivery))]
 [assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Backend.KernelInbound))]
 [assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.Backend.ToolSuspension))]
+[assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.SessionDirectoryAccess))]
+[assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.SessionDirectoryBinding))]
+[assembly: TypeForwardedTo(typeof(global::FuFuCode.Core.SessionDirectorySet))]

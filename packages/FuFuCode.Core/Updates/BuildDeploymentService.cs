@@ -318,7 +318,9 @@ public sealed class BuildDeploymentService
         if (Directory.Exists(userLocal)) yield return userLocal;
 
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        for (var depth = 0; directory is not null && depth < 6; depth++, directory = directory.Parent)
+        // 从 AppContext.BaseDirectory 向上找仓库根（新布局：apps/FuFuCode/src/<Project>/bin/<Cfg>/<TFM>
+        // 到仓库根为 7 层，旧布局为 5 层；留出余量取 depth < 8）。
+        for (var depth = 0; directory is not null && depth < 8; depth++, directory = directory.Parent)
         {
             foreach (var relative in new[]
             {
