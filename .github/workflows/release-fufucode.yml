@@ -106,7 +106,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.nuget/packages
-          key: nuget-linux-${{ hashFiles('global.json', 'Directory.Packages.props', 'Directory.Build.props', '**/*.csproj') }}
+          key: nuget-linux-${{ hashFiles('global.json', 'Directory.Packages.props', 'Directory.Build.props', 'build/*.props', '**/*.csproj') }}
           restore-keys: nuget-linux-
 
       - name: Install fontconfig runtime for FUI rendering tests
@@ -155,7 +155,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.nuget/packages
-          key: nuget-win-${{ hashFiles('global.json', 'Directory.Packages.props', 'Directory.Build.props', '**/*.csproj') }}
+          key: nuget-win-${{ hashFiles('global.json', 'Directory.Packages.props', 'Directory.Build.props', 'build/*.props', '**/*.csproj') }}
           restore-keys: nuget-win-
 
       - name: Ensure Inno Setup 6
@@ -242,7 +242,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.nuget/packages
-          key: nuget-linux-${{ hashFiles('global.json', 'Directory.Packages.props', 'Directory.Build.props', '**/*.csproj') }}
+          key: nuget-linux-${{ hashFiles('global.json', 'Directory.Packages.props', 'Directory.Build.props', 'build/*.props', '**/*.csproj') }}
           restore-keys: nuget-linux-
 
       - name: Package Linux x64 release

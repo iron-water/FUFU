@@ -39,4 +39,8 @@
     <Project Path="extensions/sidebar-sessions/Avalonia/FuFuCode.Extensions.SidebarSessions.Avalonia.csproj" />
     <Project Path="extensions/sidebar-sessions/Core/FuFuCode.Extensions.SidebarSessions.csproj" />
   </Folder>
+  <Folder Name="/third_party/">
+    <Project Path="third_party/FuFuReFS/src/FuFuReFS/FuFuReFS.csproj" />
+    <Project Path="third_party/FuFuReFS/src/FuFuReFS.Store/FuFuReFS.Store.csproj" />
+  </Folder>
 </Solution>

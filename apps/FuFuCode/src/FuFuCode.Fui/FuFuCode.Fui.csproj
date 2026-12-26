@@ -21,6 +21,6 @@
     <InternalsVisibleTo Include="FuFuCode.Fui.Tests" />
   </ItemGroup>
   <ItemGroup>
-    <EmbeddedResource Include="RENDERER.md" LogicalName="FuFuCode.Fui.RENDERER.md" />
+    <EmbeddedResource Include="RENDERER.txt" LogicalName="FuFuCode.Fui.RENDERER.txt" />
   </ItemGroup>
 </Project>

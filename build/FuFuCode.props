@@ -6,7 +6,7 @@
   -->
   
   <Import Project="$(FufuRoot)build/Version.props"
-          Condition="!$([System.String]::Copy('$(MSBuildProjectFullPath)').StartsWith('$(_FuFuCodeReferencePrefix)'))" />
+          Condition="!$(_FufuProjectPathSlash.StartsWith('$(_FuFuCodeReferencePrefix)'))" />
   <!-- 本机叠加层仅供本地构建；公开发布不得嵌入开发机的许可票据和配置。 -->
   <PropertyGroup>
     <_FuFuCodeUserHome Condition="'$(USERPROFILE)' != ''">$(USERPROFILE)</_FuFuCodeUserHome>
@@ -31,7 +31,7 @@
     四个宿主入口（App / Cli / Fui / Daemon）与 build-info.json 仍保留完整提交版本，
     从而在每次 commit 自动递进 Patch 版本号时保持底层公共库与插件的 MSBuild/Roslyn 增量缓存命中。
   -->
-  <PropertyGroup Condition="'$(FuFuCodeIncrementalLibraries)' == 'true' And '$(FUFUCODE_BUILD_CHANNEL)' != 'github' And !$([System.String]::Copy('$(MSBuildProjectFullPath)').StartsWith('$(_FuFuCodeReferencePrefix)')) And '$(MSBuildProjectName)' != 'FuFuCode.App' And '$(MSBuildProjectName)' != 'FuFuCode.Cli' And '$(MSBuildProjectName)' != 'FuFuCode.Fui' And '$(MSBuildProjectName)' != 'FuFuCode.Daemon'">
+  <PropertyGroup Condition="'$(FuFuCodeIncrementalLibraries)' == 'true' And '$(FUFUCODE_BUILD_CHANNEL)' != 'github' And !$(_FufuProjectPathSlash.StartsWith('$(_FuFuCodeReferencePrefix)')) And '$(MSBuildProjectName)' != 'FuFuCode.App' And '$(MSBuildProjectName)' != 'FuFuCode.Cli' And '$(MSBuildProjectName)' != 'FuFuCode.Fui' And '$(MSBuildProjectName)' != 'FuFuCode.Daemon'">
     <_FuFuCodeStableMinorVersion>$([System.Text.RegularExpressions.Regex]::Replace('$(Version)', '^(\d+\.\d+)\.\d+.*$', '$1.0'))</_FuFuCodeStableMinorVersion>
     <Version Condition="'$(_FuFuCodeStableMinorVersion)' != ''">$(_FuFuCodeStableMinorVersion)</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>

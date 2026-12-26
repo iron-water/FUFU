@@ -53,6 +53,7 @@ function Invoke-UnifiedRestore {
         [switch]$Force
     )
     if ($Projects.Count -eq 0) { return $false }
+    $normProjects = @($Projects | ForEach-Object { $_.Replace('\', '/') })
 
     $tmpDir = Join-Path $RepoRoot 'tmp'
     New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
@@ -65,10 +66,10 @@ function Invoke-UnifiedRestore {
             $stamp = Get-Content -LiteralPath $StampPath -Raw | ConvertFrom-Json
             $stampedSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
             foreach ($p in ($stamp.projects -split ';')) {
-                if (![string]::IsNullOrWhiteSpace($p)) { [void]$stampedSet.Add($p) }
+                if (![string]::IsNullOrWhiteSpace($p)) { [void]$stampedSet.Add($p.Replace('\', '/')) }
             }
             $allRequestedStamped = $true
-            foreach ($req in $Projects) {
+            foreach ($req in $normProjects) {
                 if (!$stampedSet.Contains($req)) { $allRequestedStamped = $false; break }
             }
             $ridMatch = ([string]$stamp.rid -eq $RuntimeIdentifier) -or ([string]::IsNullOrWhiteSpace([string]$stamp.rid) -and $RuntimeIdentifier -eq 'win-x64')
@@ -101,7 +102,7 @@ function Invoke-UnifiedRestore {
     if (!$needRestore) { return $false }
 
     $restoreProj = Join-Path $tmpDir 'UnifiedRestore.csproj'
-    $refs = ($Projects | ForEach-Object { "    <ProjectReference Include=`"$_`" />" }) -join "`r`n"
+    $refs = ($normProjects | ForEach-Object { "    <ProjectReference Include=`"$_`" />" }) -join "`r`n"
     $restoreXml = @"
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
@@ -127,7 +128,7 @@ $refs
             sha        = $CommitSha
             rid        = $RuntimeIdentifier
             overlaySig = $OverlaySignature
-            projects   = ($Projects -join ';')
+            projects   = ($normProjects -join ';')
         } | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath $StampPath -Encoding UTF8
     }
     return $true
@@ -148,13 +149,14 @@ function Invoke-UnifiedBuild {
         [switch]$TreatWarningsAsErrors
     )
     if ($Projects.Count -eq 0) { return }
+    $normProjects = @($Projects | ForEach-Object { $_.Replace('\', '/') })
 
     $tmpDir = Join-Path $RepoRoot 'tmp'
     New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
     $buildAllProj = Join-Path $tmpDir 'UnifiedBuildAll.proj'
 
-    $ridProjItems = ($Projects | Where-Object { $_ -notmatch 'Plugins\.Build\.csproj$' } | ForEach-Object { "    <RidProj Include=`"$_`" />" }) -join "`r`n"
-    $pluginsProj = $Projects | Where-Object { $_ -match 'Plugins\.Build\.csproj$' } | Select-Object -First 1
+    $ridProjItems = ($normProjects | Where-Object { $_ -notmatch 'Plugins\.Build\.csproj$' } | ForEach-Object { "    <RidProj Include=`"$_`" />" }) -join "`r`n"
+    $pluginsProj = $normProjects | Where-Object { $_ -match 'Plugins\.Build\.csproj$' } | Select-Object -First 1
     $pluginsStepXml = if ($pluginsProj) {
         "    <MSBuild Projects=`"$pluginsProj`" Targets=`"Build`" RemoveProperties=`"RuntimeIdentifier;SelfContained;PublishSingleFile;PublishReadyToRun;PublishTrimmed`" />`r`n"
     } else { '' }
@@ -178,6 +180,7 @@ $pluginsStepXml  </Target>
         '-p:PublishSingleFile=false',
         '-p:PublishTrimmed=false',
         "-p:PublishReadyToRun=$r2rValue",
+        '-p:UseArtifactsOutput=true',
         "-p:ArtifactsPath=$ArtifactsPath"
     )
     if ($TreatWarningsAsErrors) { $buildArgs += '-warnaserror' }

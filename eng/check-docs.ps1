@@ -32,20 +32,26 @@
 .PARAMETER Detailed
     打印每条 warn 与放行原因。
 
+.PARAMETER All
+    同时检查总仓根级指令文档、FuFuBot 文档相对链接，并联动运行 apps/FuFuJiii/scripts/check-docs.ps1。
+
 .EXAMPLE
     pwsh eng/check-docs.ps1
     pwsh eng/check-docs.ps1 -Detailed
+    pwsh eng/check-docs.ps1 -All -Detailed
 #>
 [CmdletBinding()]
 param(
     [string]$Root,
     [switch]$UpdateBaseline,
-    [switch]$Detailed
+    [switch]$Detailed,
+    [switch]$All
 )
 
 $ErrorActionPreference = 'Stop'
 # eng/ 在总仓根：FuFuCode 的文档树在 apps/FuFuCode/docs，守卫的根仍应是“带 docs/ 的那一层”。
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$explicitRoot = -not [string]::IsNullOrWhiteSpace($Root)
 if (-not $Root) {
     $appDocs = Join-Path $repoRoot 'apps/FuFuCode/docs'
     $Root = if (Test-Path -LiteralPath (Join-Path $repoRoot 'docs') -PathType Container) { $repoRoot }
@@ -53,6 +59,16 @@ if (-not $Root) {
             else { $repoRoot }
 }
 $Root = (Resolve-Path $Root).Path
+$repoRootNorm = $repoRoot.TrimEnd('\', '/')
+$rootNorm = $Root.TrimEnd('\', '/')
+$repoPrefix = $repoRootNorm + [IO.Path]::DirectorySeparatorChar
+$boundaryRoot = if ($rootNorm.Equals($repoRootNorm, [StringComparison]::OrdinalIgnoreCase) -or
+                    $rootNorm.StartsWith($repoPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+    $repoRootNorm
+} else {
+    $rootNorm
+}
+$boundaryPrefix = $boundaryRoot + [IO.Path]::DirectorySeparatorChar
 $baselinePath = Join-Path $Root 'docs/.docs-check-baseline.json'
 
 # ---------------------------------------------------------------- 分类规则
@@ -157,13 +173,28 @@ foreach ($f in $allMd) {
     $isEvidence = @($evidenceSurface | Where-Object { $rel.StartsWith($_ + '/') }).Count -gt 0
     if ($isEvidence -and ($archiveEntryLinks -notcontains $rel)) { continue }
     $lineNo = 0
+    $inFence = $false
+    $fenceChar = ''
+    $fenceLen = 0
     foreach ($line in ([IO.File]::ReadAllText($f.FullName) -split "`r?`n")) {
         $lineNo++
-        if ($line -notmatch '\]\(') { continue }
+        if ($line -match '^\s*(`{3,}|~{3,})') {
+            $token = $Matches[1]
+            if (-not $inFence) {
+                $inFence = $true; $fenceChar = $token[0]; $fenceLen = $token.Length
+            } elseif ($token[0] -eq $fenceChar -and $token.Length -ge $fenceLen -and $line -match '^\s*[`~]+\s*$') {
+                $inFence = $false
+            }
+            continue
+        }
+        if ($inFence) { continue }
+        if ($line -notmatch '\]\(' -and $line -notmatch '^\s{0,3}\[[^\]]+\]:\s*') { continue }
         foreach ($link in (Get-MarkdownLinks $line)) {
             $resolved = Resolve-DocLink -BaseDir $f.DirectoryName -Target $link
             if (-not $resolved) { continue }
-            if ($resolved -notlike "$Root*") {
+            $inBoundary = $resolved.Equals($boundaryRoot, [StringComparison]::OrdinalIgnoreCase) -or
+                          $resolved.StartsWith($boundaryPrefix, [StringComparison]::OrdinalIgnoreCase)
+            if (-not $inBoundary) {
                 [void]$warns.Add([pscustomobject]@{ Check='links'; File=$rel; Line=$lineNo; Detail="仓库外目标 $link" })
                 continue
             }
@@ -350,9 +381,67 @@ foreach ($w in ($warnToShow | Select-Object -First 40)) {
     Write-Host ("    (warn) [{0}] {1}:{2} {3}" -f $w.Check, $w.File, $w.Line, $w.Detail) -ForegroundColor DarkGray
 }
 
+$extraFailed = $false
+if ($All -and -not $explicitRoot) {
+    $extraFiles = [System.Collections.Generic.List[IO.FileInfo]]::new()
+    foreach ($rootMd in @('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'README.md')) {
+        $p = Join-Path $repoRoot $rootMd
+        if (Test-Path -LiteralPath $p -PathType Leaf) { $extraFiles.Add([IO.FileInfo]::new($p)) }
+    }
+    $botDocs = Join-Path $repoRoot 'apps/FuFuBot/docs'
+    if (Test-Path -LiteralPath $botDocs -PathType Container) {
+        foreach ($bf in Get-ChildItem -LiteralPath $botDocs -Recurse -File -Filter '*.md' -ErrorAction SilentlyContinue) {
+            if ($bf.FullName -notmatch $skipDirs) { $extraFiles.Add($bf) }
+        }
+    }
+    $extraErrors = [System.Collections.Generic.List[object]]::new()
+    foreach ($ef in $extraFiles) {
+        $erel = ([IO.Path]::GetRelativePath($repoRoot, $ef.FullName)) -replace '\\', '/'
+        $ln = 0; $inFence = $false; $fenceChar = ''; $fenceLen = 0
+        foreach ($line in ([IO.File]::ReadAllText($ef.FullName) -split "`r?`n")) {
+            $ln++
+            if ($line -match '^\s*(`{3,}|~{3,})') {
+                $tok = $Matches[1]
+                if (-not $inFence) { $inFence = $true; $fenceChar = $tok[0]; $fenceLen = $tok.Length }
+                elseif ($tok[0] -eq $fenceChar -and $tok.Length -ge $fenceLen -and $line -match '^\s*[`~]+\s*$') { $inFence = $false }
+                continue
+            }
+            if ($inFence) { continue }
+            if ($line -notmatch '\]\(' -and $line -notmatch '^\s{0,3}\[[^\]]+\]:\s*') { continue }
+            foreach ($link in (Get-MarkdownLinks $line)) {
+                $resolved = Resolve-DocLink -BaseDir $ef.DirectoryName -Target $link
+                if (-not $resolved) { continue }
+                $inRepo = $resolved.Equals($repoRootNorm, [StringComparison]::OrdinalIgnoreCase) -or
+                          $resolved.StartsWith($repoPrefix, [StringComparison]::OrdinalIgnoreCase)
+                if (-not $inRepo) { continue }
+                if (-not (Test-PathCached $resolved)) {
+                    $extraErrors.Add([pscustomobject]@{ File=$erel; Line=$ln; Detail="失效链接 $link" })
+                }
+            }
+        }
+    }
+    Write-Host ("总仓补充链接检查（根指令 + FuFuBot）：{0} 个文件，error {1}" -f $extraFiles.Count, $extraErrors.Count) -ForegroundColor $(if ($extraErrors.Count -gt 0) { 'Red' } else { 'Green' })
+    foreach ($ee in $extraErrors) {
+        Write-Host ("    [links] {0}:{1} {2}" -f $ee.File, $ee.Line, $ee.Detail) -ForegroundColor Red
+    }
+    if ($extraErrors.Count -gt 0) { $extraFailed = $true }
+
+    $jiiiCheck = Join-Path $repoRoot 'apps/FuFuJiii/scripts/check-docs.ps1'
+    if (Test-Path -LiteralPath $jiiiCheck -PathType Leaf) {
+        Write-Host ''
+        Write-Host '==> 联动检查：apps/FuFuJiii/scripts/check-docs.ps1' -ForegroundColor Cyan
+        & pwsh -NoProfile -File $jiiiCheck
+        if ($LASTEXITCODE -ne 0) { $extraFailed = $true }
+    }
+}
+
 Write-Host ''
 if ($newErrors.Count -gt 0) {
     Write-Host ("失败：{0} 条新增违规（基线存量 {1} 条）" -f $newErrors.Count, ($errors.Count - $newErrors.Count)) -ForegroundColor Red
+    exit 1
+}
+if ($extraFailed) {
+    Write-Host '失败：总仓补充文档检查或 FuFuJiii 文档检查存在违规' -ForegroundColor Red
     exit 1
 }
 if (-not (Test-Path -LiteralPath $baselinePath)) {

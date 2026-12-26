@@ -1,14 +1,15 @@
 ﻿<#
-Default Test-Impact-Analysis (TIA) runner for FuFuCode.
-  T0 (default): changed files -> minimal fast targeted cases (target <= 15s)
-  T1 (-Impact): changed files -> broader impacted & heavy cases (escalates core contracts to T2)
-  T2 (-Full):   full offline regression via eng/test-offline.ps1 -MaxParallel 6 (target <= 60s -NoBuild)
+Default Test-Impact-Analysis (TIA) runner for the FUFU monorepo (FuFuCode + FuFuJiii .NET + scripts).
+  T0 (default): changed files -> minimal fast targeted cases (parallel incremental build + parallel execution)
+  T1 (-Impact): changed files -> broader impacted & cross-product cases (escalates core contracts to T2)
+  T2 (-Full):   full offline regression via eng/test-offline.ps1 (target <= 60s -NoBuild)
 Docs-only changes run eng/check-docs.ps1 with 0 .NET builds or tests.
 Examples:
   pwsh eng/test.ps1
   pwsh eng/test.ps1 -Impact -Files apps/FuFuCode/src/FuFuCode.Daemon/Labmen/TeamHooks.cs
   pwsh eng/test.ps1 -Full -NoBuild -ArtifactsPath tmp/artifacts-my-session
   pwsh eng/test.ps1 -Suite FuFuCode.Fumo.Tests -Case elevation,permission-locks
+  pwsh eng/test.ps1 -Suite FuFuJiii.Core.Tests
   pwsh eng/test.ps1 -List
 #>
 param(
@@ -28,13 +29,15 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$Files = @($Files | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+$Suite = @($Suite | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+$Case = @($Case | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-# 总仓布局：应用壳在 apps/FuFuCode（src/、tests/），共享库在 packages/，扩展在 extensions/。
 $appRoot = Join-Path $root 'apps/FuFuCode'
-$suiteRoot = Join-Path $appRoot 'tests'
 $appSrcRoot = Join-Path $appRoot 'src'
 $map = Import-PowerShellDataFile -Path (Join-Path $PSScriptRoot 'test-map.psd1')
 $wallClock = [Diagnostics.Stopwatch]::StartNew()
+$isCi = [string]::Equals($env:CI, 'true', [StringComparison]::OrdinalIgnoreCase)
 
 function ConvertTo-GlobRegex([string]$glob) {
     $norm = $glob.Replace('\', '/')
@@ -93,6 +96,103 @@ function Get-ChangedFiles {
     return @($set | Sort-Object)
 }
 
+function Get-SuiteSpec([string]$projectName) {
+    if ($map.TestProjects -and $map.TestProjects.Contains($projectName)) {
+        $entry = $map.TestProjects[$projectName]
+        return [pscustomobject]@{
+            Name         = $projectName
+            ProjectPath  = Join-Path $root ($entry.Path -replace '/', [IO.Path]::DirectorySeparatorChar)
+            RelPath      = $entry.Path
+            Runner       = if ($entry.Runner) { [string]$entry.Runner } else { 'console' }
+            ForceColor   = [bool]$entry.ForceColor
+            HasWorkspace = [bool]$entry.HasWorkspace
+        }
+    }
+    $fallback = Join-Path $appRoot "tests/$projectName/$projectName.csproj"
+    if (Test-Path -LiteralPath $fallback -PathType Leaf) {
+        return [pscustomobject]@{
+            Name         = $projectName
+            ProjectPath  = $fallback
+            RelPath      = "apps/FuFuCode/tests/$projectName/$projectName.csproj"
+            Runner       = 'console'
+            ForceColor   = ($projectName -eq 'FuFuCode.Fui.Tests')
+            HasWorkspace = ($projectName -eq 'FuFuCode.Host.Tests')
+        }
+    }
+    throw "Unknown test suite: $projectName"
+}
+
+function Get-ProjectMetadata([string]$projPath) {
+    [xml]$def = Get-Content -LiteralPath $projPath -Raw
+    $assembly = @($def.Project.PropertyGroup.AssemblyName | Where-Object { $_ }) | Select-Object -First 1
+    if (!$assembly) { $assembly = [IO.Path]::GetFileNameWithoutExtension($projPath) }
+    $tfm = @($def.Project.PropertyGroup.TargetFramework | Where-Object { $_ }) | Select-Object -First 1
+    if (!$tfm -or $tfm -match '\$\(') { $tfm = 'net11.0' }
+    return [pscustomobject]@{ Assembly = $assembly; Tfm = $tfm }
+}
+
+function Get-SuiteExe([object]$spec) {
+    $meta = Get-ProjectMetadata $spec.ProjectPath
+    $ext = if ($spec.Runner -eq 'xunit') { '.dll' } elseif ($IsWindows) { '.exe' } else { '' }
+    if ($ArtifactsPath) {
+        return Join-Path ([IO.Path]::GetFullPath($ArtifactsPath)) "bin/$($spec.Name)/$($Configuration.ToLowerInvariant())/$($meta.Assembly)$ext"
+    }
+    return Join-Path (Split-Path $spec.ProjectPath -Parent) "bin/$Configuration/$($meta.Tfm)/$($meta.Assembly)$ext"
+}
+
+function Get-HostExe {
+    $name = "FumoHost$(if ($IsWindows) { '.exe' })"
+    if ($ArtifactsPath) {
+        return Join-Path ([IO.Path]::GetFullPath($ArtifactsPath)) "bin/FuFuCode.Daemon/$($Configuration.ToLowerInvariant())/$name"
+    }
+    return Join-Path $appSrcRoot "FuFuCode.Daemon/bin/$Configuration/net11.0/$name"
+}
+
+function Test-NeedsRestore([string]$projectPath, [string[]]$changed) {
+    foreach ($f in $changed) {
+        if ($f -like '*.csproj' -or $f -eq 'Directory.Packages.props' -or $f -eq 'Directory.Build.props' -or $f -eq 'Directory.Build.targets' -or $f -eq 'build/FuFuCode.props' -or $f -eq 'global.json') {
+            return $true
+        }
+    }
+    $projName = [IO.Path]::GetFileNameWithoutExtension($projectPath)
+    $assets = if ($ArtifactsPath) {
+        Join-Path ([IO.Path]::GetFullPath($ArtifactsPath)) "obj/$projName/project.assets.json"
+    } else {
+        Join-Path (Split-Path $projectPath -Parent) 'obj/project.assets.json'
+    }
+    return !(Test-Path -LiteralPath $assets -PathType Leaf)
+}
+
+function Test-ScriptToolReady([string]$ToolName) {
+    $cmd = Get-Command $ToolName -ErrorAction SilentlyContinue
+    if (!$cmd) {
+        return [pscustomobject]@{ Ready = $false; Source = ''; Reason = "$ToolName not installed on PATH" }
+    }
+    try {
+        $psi = [Diagnostics.ProcessStartInfo]::new($cmd.Source)
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.ArgumentList.Add('--version')
+        $proc = [Diagnostics.Process]::Start($psi)
+        try {
+            if (!$proc.WaitForExit(5000)) {
+                try { $proc.Kill($true) } catch {}
+                return [pscustomobject]@{ Ready = $false; Source = $cmd.Source; Reason = "$ToolName --version timed out" }
+            }
+            if ($proc.ExitCode -ne 0) {
+                return [pscustomobject]@{ Ready = $false; Source = $cmd.Source; Reason = "$ToolName --version exited $($proc.ExitCode)" }
+            }
+            return [pscustomobject]@{ Ready = $true; Source = $cmd.Source; Reason = '' }
+        } finally {
+            $proc.Dispose()
+        }
+    } catch {
+        return [pscustomobject]@{ Ready = $false; Source = $cmd.Source; Reason = "$ToolName launcher unusable ($($_.Exception.Message))" }
+    }
+}
+
 function Invoke-FullSuite([string]$reason) {
     Write-Host "Tier: T2 (Full) — $reason"
     $argsList = @(
@@ -111,52 +211,24 @@ function Invoke-FullSuite([string]$reason) {
     exit $LASTEXITCODE
 }
 
-function Get-SuiteExe([string]$projectName) {
-    $proj = Join-Path $suiteRoot "$projectName/$projectName.csproj"
-    [xml]$def = Get-Content -LiteralPath $proj -Raw
-    $assembly = @($def.Project.PropertyGroup.AssemblyName | Where-Object { $_ }) | Select-Object -First 1
-    if (!$assembly) { $assembly = $projectName }
-    $ext = if ($IsWindows) { '.exe' } else { '' }
-    if ($ArtifactsPath) {
-        return Join-Path ([IO.Path]::GetFullPath($ArtifactsPath)) "bin/$projectName/$($Configuration.ToLowerInvariant())/$assembly$ext"
-    }
-    return Join-Path $suiteRoot "$projectName/bin/$Configuration/net11.0/$assembly$ext"
-}
-
-function Get-HostExe {
-    $name = "FumoHost$(if ($IsWindows) { '.exe' })"
-    if ($ArtifactsPath) {
-        return Join-Path ([IO.Path]::GetFullPath($ArtifactsPath)) "bin/FuFuCode.Daemon/$($Configuration.ToLowerInvariant())/$name"
-    }
-    return Join-Path $appSrcRoot "FuFuCode.Daemon/bin/$Configuration/net11.0/$name"
-}
-
-function Test-NeedsRestore([string]$projectPath, [string[]]$changed) {
-    foreach ($f in $changed) {
-        if ($f -like '*.csproj' -or $f -eq 'Directory.Packages.props' -or $f -eq 'Directory.Build.props' -or $f -eq 'global.json') {
-            return $true
-        }
-    }
-    $projName = [IO.Path]::GetFileNameWithoutExtension($projectPath)
-    $assets = if ($ArtifactsPath) {
-        Join-Path ([IO.Path]::GetFullPath($ArtifactsPath)) "obj/$projName/project.assets.json"
-    } else {
-        Join-Path (Split-Path $projectPath) 'obj/project.assets.json'
-    }
-    return !(Test-Path -LiteralPath $assets -PathType Leaf)
-}
-
 if ($List) {
-    $allSuites = @('FuFuCode.Fumo.Tests', 'FuFuCode.Host.Tests', 'FuFuCode.Fui.Tests', 'FuFuCode.App.Tests', 'FuFuCode.Extensions.Tests')
+    $allSuites = if ($map.TestProjects) { @($map.TestProjects.Keys) } else { @('FuFuCode.Fumo.Tests', 'FuFuCode.Host.Tests', 'FuFuCode.Fui.Tests', 'FuFuCode.App.Tests', 'FuFuCode.Extensions.Tests') }
     $targets = if ($Suite.Count -gt 0) { $Suite } else { $allSuites }
     foreach ($s in $targets) {
-        $exe = Get-SuiteExe $s
+        $spec = Get-SuiteSpec $s
+        $exe = Get-SuiteExe $spec
         if (!(Test-Path -LiteralPath $exe)) {
-            Write-Host "=== $s (not built: $exe) ==="
+            Write-Host "=== $s ($($spec.Runner), not built: $exe) ==="
             continue
         }
-        Write-Host "=== $s ==="
-        & $exe --list
+        Write-Host "=== $s ($($spec.Runner)) ==="
+        if ($spec.Runner -eq 'xunit') {
+            $listArgs = @('test', $spec.ProjectPath, '-c', $Configuration, '--no-build', '--no-restore', '--list-tests', '--nologo')
+            if ($ArtifactsPath) { $listArgs += @('--artifacts-path', ([IO.Path]::GetFullPath($ArtifactsPath))) }
+            & dotnet @listArgs
+        } else {
+            & $exe --list
+        }
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
     exit 0
@@ -184,6 +256,7 @@ function Ensure-SuitePlan([string]$project) {
 
 if ($Suite.Count -gt 0) {
     foreach ($s in $Suite) {
+        $null = Get-SuiteSpec $s
         $p = Ensure-SuitePlan $s
         if ($Case.Count -gt 0) {
             foreach ($c in $Case) { [void]$p.Cases.Add($c) }
@@ -240,6 +313,7 @@ if ($Suite.Count -gt 0) {
                 }
                 if ($rule.Suites) {
                     foreach ($entry in $rule.Suites) {
+                        if ($entry.Tier -eq 'impact' -and !$Impact) { continue }
                         $p = Ensure-SuitePlan $entry.Project
                         $selectedCases = if ($Impact -and $entry.ImpactCases) { $entry.ImpactCases } elseif ($entry.FastCases) { $entry.FastCases } else { @() }
                         $selectedTags = if ($Impact -and $entry.ImpactTags) { $entry.ImpactTags } elseif ($entry.FastTags) { $entry.FastTags } else { @() }
@@ -284,125 +358,144 @@ $tierLabel = if ($Impact) { 'T1 (Impact)' } else { 'T0 (Fast)' }
 Write-Host ("Tier: $tierLabel — {0} suite(s), {1} script(s){2}" -f $planSuites.Count, $planScripts.Count, $(if ($runWorkspace) { ' + workspace' } else { '' }))
 foreach ($k in $planSuites.Keys) {
     $entry = $planSuites[$k]
+    $spec = Get-SuiteSpec $k
     $desc = if ($entry.RunAll) { 'all' } else {
         $parts = @()
         if ($entry.Cases.Count -gt 0) { $parts += 'cases=[' + (($entry.Cases | Sort-Object) -join ',') + ']' }
         if ($entry.Tags.Count -gt 0) { $parts += 'tags=[' + (($entry.Tags | Sort-Object) -join ',') + ']' }
         $parts -join ' '
     }
-    Write-Host "  - $k : $desc"
+    $runnerTag = if ($spec.Runner -ne 'console') { " ($($spec.Runner))" } else { '' }
+    Write-Host "  - $k$runnerTag : $desc"
 }
 foreach ($sc in ($planScripts | Sort-Object)) { Write-Host "  - script:$sc" }
 if ($DryRun) { exit 0 }
 
 $dotnetRoot = & dotnet msbuild (Join-Path $appSrcRoot 'FuFuCode.Cli/FuFuCode.Cli.csproj') -nologo -getProperty:NetCoreRoot
 if ($LASTEXITCODE -ne 0 -or !$dotnetRoot) { throw 'Cannot locate the selected .NET SDK.' }
+$dotnetExe = (Get-Command dotnet -ErrorAction Stop).Source
 $arch = [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString().ToUpperInvariant()
+
+function Get-SafeFixtureBaseDir {
+    $sysTemp = [IO.Path]::GetTempPath()
+    $winDir = $env:SystemRoot
+    if ($IsWindows -and $winDir -and $sysTemp.StartsWith($winDir.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
+        $localAppData = [Environment]::GetFolderPath('LocalApplicationData')
+        if (![string]::IsNullOrWhiteSpace($localAppData)) {
+            $candidate = Join-Path $localAppData 'Temp'
+            try {
+                [void][IO.Directory]::CreateDirectory($candidate)
+                return $candidate
+            } catch {}
+        }
+    }
+    return $sysTemp
+}
 
 if (!$OutputDirectory) {
     $OutputDirectory = Join-Path $root ('tmp/tia-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 }
 $output = [IO.Directory]::CreateDirectory([IO.Path]::GetFullPath($OutputDirectory)).FullName
-$fixtures = [IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ('fufu-tia-' + [guid]::NewGuid().ToString('N').Substring(0, 8)))).FullName
+$fixtures = [IO.Directory]::CreateDirectory((Join-Path (Get-SafeFixtureBaseDir) ('fufu-tia-' + [guid]::NewGuid().ToString('N').Substring(0, 8)))).FullName
 $failed = [System.Collections.Generic.List[string]]::new()
+$cpu = [Math]::Max(1, [Environment]::ProcessorCount)
+$fullArtifactsPath = if ($ArtifactsPath) { [IO.Path]::GetFullPath($ArtifactsPath) } else { '' }
 
 try {
-    # Incremental single-project builds only for targeted suites.
+    # Parallel incremental build across targeted suites in a single MSBuild invocation.
     if (!$NoBuild -and $planSuites.Count -gt 0) {
         $buildSw = [Diagnostics.Stopwatch]::StartNew()
-        foreach ($projName in $planSuites.Keys) {
-            $projPath = Join-Path $suiteRoot "$projName/$projName.csproj"
-            $bArgs = @('build', $projPath, '-c', $Configuration, '--nologo', '-v:q')
-            if ($ArtifactsPath) { $bArgs += @('--artifacts-path', $ArtifactsPath) }
-            if (!(Test-NeedsRestore $projPath $changed)) { $bArgs += '--no-restore' }
+        $buildPar = [Math]::Clamp($cpu, 1, 4)
+        $targetSpecs = @($planSuites.Keys | ForEach-Object { Get-SuiteSpec $_ })
+        if ($targetSpecs.Count -eq 1) {
+            $spec = $targetSpecs[0]
+            $bArgs = @('build', $spec.ProjectPath, '-c', $Configuration, '--nologo', '-v:q', "-m:$buildPar")
+            if ($fullArtifactsPath) { $bArgs += @('--artifacts-path', $fullArtifactsPath) }
+            if (!(Test-NeedsRestore $spec.ProjectPath $changed)) { $bArgs += '--no-restore' }
             & dotnet @bArgs
-            if ($LASTEXITCODE -ne 0) { throw "Build failed for $projName" }
+            if ($LASTEXITCODE -ne 0) { throw "Build failed for $($spec.Name)" }
+        } else {
+            foreach ($spec in $targetSpecs) {
+                if (Test-NeedsRestore $spec.ProjectPath $changed) {
+                    $rArgs = @('restore', $spec.ProjectPath, '--nologo', '-v:q')
+                    if ($fullArtifactsPath) { $rArgs += @('--artifacts-path', $fullArtifactsPath) }
+                    & dotnet @rArgs
+                    if ($LASTEXITCODE -ne 0) { throw "Restore failed for $($spec.Name)" }
+                }
+            }
+            $tiaBuildProj = Join-Path $output 'tia-build.proj'
+            $projItems = ($targetSpecs | ForEach-Object { "    <TiaProj Include=`"$($_.ProjectPath)`" />" }) -join "`r`n"
+            $tiaBuildXml = @"
+<Project>
+  <ItemGroup>
+$projItems
+  </ItemGroup>
+  <Target Name="Build">
+    <MSBuild Projects="@(TiaProj)" Targets="Build" BuildInParallel="true" />
+  </Target>
+</Project>
+"@
+            Set-Content -LiteralPath $tiaBuildProj -Value $tiaBuildXml -Encoding UTF8
+            $mArgs = @('msbuild', $tiaBuildProj, '/t:Build', "-m:$buildPar", '--nologo', '-v:q', "-p:Configuration=$Configuration")
+            if ($fullArtifactsPath) {
+                $mArgs += @('-p:UseArtifactsOutput=true', "-p:ArtifactsPath=$fullArtifactsPath")
+            }
+            & dotnet @mArgs
+            if ($LASTEXITCODE -ne 0) { throw "Parallel incremental build failed for: $(($targetSpecs.Name) -join ', ')" }
         }
-        Write-Host ("Incremental build: {0}s" -f [math]::Round($buildSw.Elapsed.TotalSeconds, 2))
+        Write-Host ("Incremental build ({0} suite(s), -m:{1}): {2}s" -f $targetSpecs.Count, $buildPar, [math]::Round($buildSw.Elapsed.TotalSeconds, 2))
     }
 
     $hostExePath = Get-HostExe
-    $defaultPar = if ($Parallel -gt 0) { $Parallel } else { 6 }
 
+    # Build unified job list (.NET console suites, xUnit suites, optional workspace pass, and script suites).
+    $jobs = [System.Collections.Generic.List[object]]::new()
     foreach ($projName in $planSuites.Keys) {
         $entry = $planSuites[$projName]
-        $exe = Get-SuiteExe $projName
-        if (!(Test-Path -LiteralPath $exe)) { throw "Missing apphost: $exe (build first or omit -NoBuild)." }
-
-        $cliArgs = [System.Collections.Generic.List[string]]::new()
-        $cliArgs.Add('--parallel')
-        $cliArgs.Add($defaultPar.ToString())
-        if ($entry.Cases.Count -gt 0) {
-            foreach ($c in ($entry.Cases | Sort-Object)) {
-                $cliArgs.Add('--case')
-                $cliArgs.Add($c)
+        $spec = Get-SuiteSpec $projName
+        $artifact = Get-SuiteExe $spec
+        if (!(Test-Path -LiteralPath $artifact -PathType Leaf)) {
+            throw "Missing test binary: $artifact (build first or omit -NoBuild)."
+        }
+        if ($spec.Runner -eq 'xunit') {
+            $xArgs = [System.Collections.Generic.List[string]]::new()
+            $xArgs.Add('test')
+            $xArgs.Add($spec.ProjectPath)
+            $xArgs.Add('-c'); $xArgs.Add($Configuration)
+            $xArgs.Add('--no-build')
+            $xArgs.Add('--no-restore')
+            $xArgs.Add('--nologo')
+            $xArgs.Add('--verbosity'); $xArgs.Add('minimal')
+            if ($fullArtifactsPath) { $xArgs.Add('--artifacts-path'); $xArgs.Add($fullArtifactsPath) }
+            if ($entry.Cases.Count -gt 0) {
+                $filter = (@($entry.Cases | Sort-Object | ForEach-Object { "FullyQualifiedName~$_" })) -join '|'
+                $xArgs.Add('--filter'); $xArgs.Add($filter)
             }
-        }
-        if ($entry.Tags.Count -eq 1) {
-            $cliArgs.Add('--tag')
-            $cliArgs.Add(@($entry.Tags)[0])
-        }
-
-        $prev = @{}
-        $overrides = @{
-            DOTNET_ROOT = $dotnetRoot
-            "DOTNET_ROOT_$arch" = $dotnetRoot
-            FUFUCODE_DATA_ROOT = (Join-Path $output "data/$projName")
-            FUFUCODE_TEST_ROOT = (Join-Path $fixtures $projName)
-            FUFUCODE_GIT_TEST_ROOT = (Join-Path $fixtures $projName)
-            FUFUCODE_SKIP_UI_GROUP = '1'
-            FUFUCODE_TEST_PARALLEL = $defaultPar.ToString()
-        }
-        if (Test-Path -LiteralPath $hostExePath -PathType Leaf) { $overrides['FUFUCODE_HOST_EXE'] = $hostExePath }
-        if ($projName -eq 'FuFuCode.Fui.Tests') { $overrides['TERM'] = 'xterm-256color' }
-        [void][IO.Directory]::CreateDirectory($overrides['FUFUCODE_TEST_ROOT'])
-        foreach ($k in $overrides.Keys) {
-            $prev[$k] = [Environment]::GetEnvironmentVariable($k)
-            [Environment]::SetEnvironmentVariable($k, $overrides[$k])
-        }
-        foreach ($rk in @('FUFUCODE_REAL_MODEL_TEST', 'FUFUCODE_REAL_PERSISTENCE_MODEL_TEST', 'FUFUCODE_TEST_SHUSHENG_API_KEY', 'NO_COLOR')) {
-            $prev[$rk] = [Environment]::GetEnvironmentVariable($rk)
-            [Environment]::SetEnvironmentVariable($rk, $null)
-        }
-        $sw = [Diagnostics.Stopwatch]::StartNew()
-        try {
-            & $exe @($cliArgs.ToArray())
-            $ec = $LASTEXITCODE
-        } finally {
-            foreach ($k in $prev.Keys) { [Environment]::SetEnvironmentVariable($k, $prev[$k]) }
-        }
-        $elapsed = [math]::Round($sw.Elapsed.TotalSeconds, 2)
-        if ($ec -ne 0) {
-            $failed.Add("$projName (exit $ec)")
-            Write-Host "$projName : Failed (exit $ec, ${elapsed}s)"
+            $jobs.Add([pscustomobject]@{
+                Label = $projName; Slug = $projName; Exe = $dotnetExe; Args = @($xArgs.ToArray())
+                WorkDir = $root; Kind = 'xunit'; ForceColor = $false; NeedsHostExe = $false
+            })
         } else {
-            Write-Host "$projName : Passed (${elapsed}s)"
-        }
-
-        if ($runWorkspace -and $projName -eq 'FuFuCode.Host.Tests') {
-            $wRoot = Join-Path $fixtures 'Host.Workspace'
-            [void][IO.Directory]::CreateDirectory($wRoot)
-            $prevData = [Environment]::GetEnvironmentVariable('FUFUCODE_DATA_ROOT')
-            $prevTest = [Environment]::GetEnvironmentVariable('FUFUCODE_TEST_ROOT')
-            $prevGit = [Environment]::GetEnvironmentVariable('FUFUCODE_GIT_TEST_ROOT')
-            [Environment]::SetEnvironmentVariable('FUFUCODE_DATA_ROOT', (Join-Path $output 'data/Host.Workspace'))
-            [Environment]::SetEnvironmentVariable('FUFUCODE_TEST_ROOT', $wRoot)
-            [Environment]::SetEnvironmentVariable('FUFUCODE_GIT_TEST_ROOT', $wRoot)
-            $wsw = [Diagnostics.Stopwatch]::StartNew()
-            try {
-                & $exe --workspace
-                $wec = $LASTEXITCODE
-            } finally {
-                [Environment]::SetEnvironmentVariable('FUFUCODE_DATA_ROOT', $prevData)
-                [Environment]::SetEnvironmentVariable('FUFUCODE_TEST_ROOT', $prevTest)
-                [Environment]::SetEnvironmentVariable('FUFUCODE_GIT_TEST_ROOT', $prevGit)
+            $cliArgs = [System.Collections.Generic.List[string]]::new()
+            if ($entry.Cases.Count -gt 0) {
+                foreach ($c in ($entry.Cases | Sort-Object)) {
+                    $cliArgs.Add('--case')
+                    $cliArgs.Add($c)
+                }
             }
-            $wel = [math]::Round($wsw.Elapsed.TotalSeconds, 2)
-            if ($wec -ne 0) {
-                $failed.Add("FuFuCode.Host.Tests (--workspace) (exit $wec)")
-                Write-Host "FuFuCode.Host.Tests (--workspace) : Failed (exit $wec, ${wel}s)"
-            } else {
-                Write-Host "FuFuCode.Host.Tests (--workspace) : Passed (${wel}s)"
+            if ($entry.Tags.Count -eq 1) {
+                $cliArgs.Add('--tag')
+                $cliArgs.Add(@($entry.Tags)[0])
+            }
+            $jobs.Add([pscustomobject]@{
+                Label = $projName; Slug = $projName; Exe = $artifact; Args = @($cliArgs.ToArray())
+                WorkDir = $root; Kind = 'console'; ForceColor = $spec.ForceColor; NeedsHostExe = $true
+            })
+            if ($runWorkspace -and $spec.HasWorkspace) {
+                $jobs.Add([pscustomobject]@{
+                    Label = "$projName (--workspace)"; Slug = "$projName.Workspace"; Exe = $artifact
+                    Args = @('--workspace'); WorkDir = $root; Kind = 'console'; ForceColor = $false; NeedsHostExe = $false
+                })
             }
         }
     }
@@ -418,25 +511,181 @@ try {
     foreach ($sc in ($planScripts | Sort-Object)) {
         $def = $scriptDefs[$sc]
         if (!$def -or !(Test-Path -LiteralPath $def.WorkDir)) { continue }
-        $cmd = Get-Command $def.Tool -ErrorAction SilentlyContinue
-        if (!$cmd) {
-            Write-Host "script:$sc : Skipped ($($def.Tool) not installed)"
+        $probe = Test-ScriptToolReady -ToolName $def.Tool
+        if (!$probe.Ready) {
+            if ($isCi) {
+                $failed.Add("script:$sc ($($probe.Reason))")
+                Write-Host "script:$sc : Failed ($($probe.Reason))" -ForegroundColor Red
+            } else {
+                Write-Host "script:$sc : Skipped ($($probe.Reason))" -ForegroundColor Yellow
+            }
             continue
         }
+        $jobs.Add([pscustomobject]@{
+            Label = "script:$sc"; Slug = "script-$sc"; Exe = $probe.Source; Args = @($def.Args)
+            WorkDir = $def.WorkDir; Kind = 'script'; ForceColor = $false; NeedsHostExe = $false
+        })
+    }
+
+    $maxOuter = if ($Parallel -gt 0) { $Parallel } else { [Math]::Clamp([int][Math]::Floor($cpu / 2), 1, 6) }
+    $outerPar = [Math]::Max(1, [Math]::Min($jobs.Count, $maxOuter))
+    $innerPar = if ($Parallel -gt 0 -and $jobs.Count -eq 1) { $Parallel } else { [Math]::Clamp([int][Math]::Ceiling($cpu / [double]$outerPar), 1, 6) }
+
+    if ($jobs.Count -eq 1) {
+        # Single job: stream output directly to console with zero overhead.
+        $job = $jobs[0]
+        $runArgs = [System.Collections.Generic.List[string]]::new()
+        if ($job.Kind -eq 'console' -and $job.Args -notcontains '--workspace') {
+            $runArgs.Add('--parallel'); $runArgs.Add($innerPar.ToString())
+        }
+        foreach ($a in $job.Args) { $runArgs.Add($a) }
+
+        $prev = @{}
+        $fRoot = [IO.Directory]::CreateDirectory((Join-Path $fixtures $job.Slug)).FullName
+        $fTmp = [IO.Directory]::CreateDirectory((Join-Path $fRoot '_tmp')).FullName
+        $overrides = @{}
+        if ($job.Kind -in @('console', 'xunit')) {
+            $overrides['DOTNET_ROOT'] = $dotnetRoot
+            $overrides["DOTNET_ROOT_$arch"] = $dotnetRoot
+            $overrides['TEMP'] = $fTmp
+            $overrides['TMP'] = $fTmp
+            if (!$IsWindows) { $overrides['TMPDIR'] = $fTmp }
+            $overrides['FUFUCODE_DATA_ROOT'] = (Join-Path $output "data/$($job.Slug)")
+            $overrides['FUFUCODE_TEST_ROOT'] = $fRoot
+            $overrides['FUFUCODE_GIT_TEST_ROOT'] = $fRoot
+            $overrides['FUFUCODE_SKIP_UI_GROUP'] = '1'
+            $overrides['FUFUCODE_TEST_PARALLEL'] = $innerPar.ToString()
+            if ($job.NeedsHostExe -and (Test-Path -LiteralPath $hostExePath -PathType Leaf)) { $overrides['FUFUCODE_HOST_EXE'] = $hostExePath }
+            if ($job.ForceColor) { $overrides['TERM'] = 'xterm-256color' }
+        }
+        foreach ($k in $overrides.Keys) {
+            $prev[$k] = [Environment]::GetEnvironmentVariable($k)
+            [Environment]::SetEnvironmentVariable($k, $overrides[$k])
+        }
+        foreach ($rk in @('FUFUCODE_REAL_MODEL_TEST', 'FUFUCODE_REAL_PERSISTENCE_MODEL_TEST', 'FUFUCODE_TEST_SHUSHENG_API_KEY', 'NO_COLOR')) {
+            $prev[$rk] = [Environment]::GetEnvironmentVariable($rk)
+            [Environment]::SetEnvironmentVariable($rk, $null)
+        }
         $sw = [Diagnostics.Stopwatch]::StartNew()
-        Push-Location $def.WorkDir
+        Push-Location $job.WorkDir
         try {
-            & $cmd.Source @($def.Args)
+            & $job.Exe @($runArgs.ToArray())
             $ec = $LASTEXITCODE
         } finally {
             Pop-Location
+            foreach ($k in $prev.Keys) { [Environment]::SetEnvironmentVariable($k, $prev[$k]) }
         }
         $elapsed = [math]::Round($sw.Elapsed.TotalSeconds, 2)
         if ($ec -ne 0) {
-            $failed.Add("script:$sc (exit $ec)")
-            Write-Host "script:$sc : Failed (exit $ec, ${elapsed}s)"
+            $failed.Add("$($job.Label) (exit $ec)")
+            Write-Host "$($job.Label) : Failed (exit $ec, ${elapsed}s)" -ForegroundColor Red
         } else {
-            Write-Host "script:$sc : Passed (${elapsed}s)"
+            Write-Host "$($job.Label) : Passed (${elapsed}s)"
+        }
+    } elseif ($jobs.Count -gt 1) {
+        Write-Host ("Executing {0} jobs in parallel (outer={1}, inner={2})..." -f $jobs.Count, $outerPar, $innerPar)
+        if (!('FuFuCodeTiaPipeCapture' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System.Diagnostics;
+using System.Text;
+
+public sealed class FuFuCodeTiaPipeCapture
+{
+    private readonly StringBuilder _buffer = new();
+
+    public void Attach(Process process)
+    {
+        process.OutputDataReceived += (_, e) => { if (e.Data != null) { lock (_buffer) _buffer.AppendLine(e.Data); } };
+        process.ErrorDataReceived += (_, e) => { if (e.Data != null) { lock (_buffer) _buffer.AppendLine(e.Data); } };
+        process.BeginOutputReadLine();
+        process.BeginErrorReadLine();
+    }
+
+    public string Drain()
+    {
+        lock (_buffer) return _buffer.ToString();
+    }
+}
+'@
+        }
+        $queue = [System.Collections.Generic.Queue[object]]::new()
+        foreach ($j in $jobs) { $queue.Enqueue($j) }
+        $active = [System.Collections.Generic.List[object]]::new()
+
+        while ($queue.Count -gt 0 -or $active.Count -gt 0) {
+            while ($queue.Count -gt 0 -and $active.Count -lt $outerPar) {
+                $job = $queue.Dequeue()
+                $log = Join-Path $output "$($job.Slug).log"
+                $fRoot = [IO.Directory]::CreateDirectory((Join-Path $fixtures $job.Slug)).FullName
+                $fTmp = [IO.Directory]::CreateDirectory((Join-Path $fRoot '_tmp')).FullName
+                $psi = [Diagnostics.ProcessStartInfo]::new($job.Exe)
+                $psi.WorkingDirectory = $job.WorkDir
+                $psi.UseShellExecute = $false
+                $psi.CreateNoWindow = $true
+                $psi.RedirectStandardInput = ($job.Kind -in @('console', 'xunit'))
+                $psi.RedirectStandardOutput = $true
+                $psi.RedirectStandardError = $true
+                if ($job.Kind -eq 'console' -and $job.Args -notcontains '--workspace') {
+                    $psi.ArgumentList.Add('--parallel')
+                    $psi.ArgumentList.Add($innerPar.ToString())
+                }
+                foreach ($a in $job.Args) { $psi.ArgumentList.Add($a) }
+                if ($job.Kind -in @('console', 'xunit')) {
+                    $psi.Environment['DOTNET_ROOT'] = $dotnetRoot
+                    $psi.Environment["DOTNET_ROOT_$arch"] = $dotnetRoot
+                    $psi.Environment['PATH'] = $dotnetRoot + [IO.Path]::PathSeparator + $env:PATH
+                    $psi.Environment['TEMP'] = $fTmp
+                    $psi.Environment['TMP'] = $fTmp
+                    if (!$IsWindows) { $psi.Environment['TMPDIR'] = $fTmp }
+                    $psi.Environment['FUFUCODE_DATA_ROOT'] = Join-Path $output "data/$($job.Slug)"
+                    $psi.Environment['FUFUCODE_TEST_ROOT'] = $fRoot
+                    $psi.Environment['FUFUCODE_GIT_TEST_ROOT'] = $fRoot
+                    $psi.Environment['FUFUCODE_SKIP_UI_GROUP'] = '1'
+                    $psi.Environment['FUFUCODE_TEST_PARALLEL'] = $innerPar.ToString()
+                    if ($job.NeedsHostExe -and (Test-Path -LiteralPath $hostExePath -PathType Leaf)) {
+                        $psi.Environment['FUFUCODE_HOST_EXE'] = $hostExePath
+                    }
+                    if ($job.ForceColor) {
+                        $psi.Environment.Remove('NO_COLOR') | Out-Null
+                        $psi.Environment['TERM'] = 'xterm-256color'
+                    }
+                    foreach ($rk in @('FUFUCODE_REAL_MODEL_TEST', 'FUFUCODE_REAL_PERSISTENCE_MODEL_TEST', 'FUFUCODE_TEST_SHUSHENG_API_KEY')) {
+                        $psi.Environment.Remove($rk) | Out-Null
+                    }
+                }
+                $capture = [FuFuCodeTiaPipeCapture]::new()
+                $sw = [Diagnostics.Stopwatch]::StartNew()
+                $proc = [Diagnostics.Process]::Start($psi)
+                $capture.Attach($proc)
+                if ($psi.RedirectStandardInput) { $proc.StandardInput.Close() }
+                $active.Add([pscustomobject]@{ Job = $job; Log = $log; Timer = $sw; Process = $proc; Capture = $capture })
+            }
+            if ($active.Count -eq 0) { break }
+            Start-Sleep -Milliseconds 100
+            for ($i = $active.Count - 1; $i -ge 0; $i--) {
+                $item = $active[$i]
+                if (!$item.Process.HasExited) { continue }
+                try {
+                    $item.Process.WaitForExit(1000) | Out-Null
+                    try { $item.Process.CancelOutputRead() } catch {}
+                    try { $item.Process.CancelErrorRead() } catch {}
+                    $ec = $item.Process.ExitCode
+                    $text = $item.Capture.Drain()
+                    [IO.File]::WriteAllText($item.Log, $text)
+                } finally {
+                    $item.Process.Dispose()
+                }
+                $elapsed = [math]::Round($item.Timer.Elapsed.TotalSeconds, 2)
+                if ($ec -ne 0) {
+                    $failed.Add("$($item.Job.Label) (exit $ec)")
+                    Write-Host "$($item.Job.Label) : Failed (exit $ec, ${elapsed}s)" -ForegroundColor Red
+                    $lines = $text -split "`r?`n" | Where-Object { $_ -ne '' }
+                    foreach ($l in ($lines | Select-Object -Last 20)) { Write-Host "  $l" }
+                } else {
+                    Write-Host "$($item.Job.Label) : Passed (${elapsed}s)"
+                }
+                $active.RemoveAt($i)
+            }
         }
     }
 } finally {

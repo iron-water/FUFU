@@ -59,11 +59,11 @@ if ($isWindowsTarget) {
 Write-Host "Running unified restore + parallel build graph ($RuntimeIdentifier, v$AppVersion)..."
 . (Join-Path $PSScriptRoot 'build-graph.ps1')
 $buildProjects = [Collections.Generic.List[string]]::new()
-$buildProjects.Add('..\apps\FuFuCode\src\FuFuCode.Cli\FuFuCode.Cli.csproj')
-if ($isWindowsTarget) { $buildProjects.Add('..\apps\FuFuCode\src\FuFuCode.App\FuFuCode.App.csproj') }
-$buildProjects.Add('..\apps\FuFuCode\src\FuFuCode.Fui\FuFuCode.Fui.csproj')
-$buildProjects.Add('..\apps\FuFuCode\src\FuFuCode.Daemon\FuFuCode.Daemon.csproj')
-$buildProjects.Add('..\build\Plugins.Build.csproj')
+$buildProjects.Add('../apps/FuFuCode/src/FuFuCode.Cli/FuFuCode.Cli.csproj')
+if ($isWindowsTarget) { $buildProjects.Add('../apps/FuFuCode/src/FuFuCode.App/FuFuCode.App.csproj') }
+$buildProjects.Add('../apps/FuFuCode/src/FuFuCode.Fui/FuFuCode.Fui.csproj')
+$buildProjects.Add('../apps/FuFuCode/src/FuFuCode.Daemon/FuFuCode.Daemon.csproj')
+$buildProjects.Add('../build/Plugins.Build.csproj')
 
 $pluginMap = Join-Path $ArtifactsPath 'native-plugins.txt'
 Invoke-UnifiedRestore -RepoRoot $root -ArtifactsPath $ArtifactsPath -RuntimeIdentifier $RuntimeIdentifier `
@@ -434,7 +434,7 @@ $buildInfo | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $fuiP
 $buildInfo | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $hostPayload 'build-info.json') -Encoding Utf8
 Write-Host "Build marker: channel=$buildChannel version=$AppVersion"
 
-Copy-Item -LiteralPath (Join-Path $root 'apps/FuFuCode/LICENSE'), (Join-Path $root 'apps/FuFuCode/THIRD-PARTY-NOTICES.md') -Destination $packageRoot
+Copy-Item -LiteralPath (Join-Path $root 'apps/FuFuCode/LICENSE'), (Join-Path $root 'apps/FuFuCode/THIRD-PARTY-NOTICES.txt') -Destination $packageRoot
 $noticeRoot = Join-Path $packageRoot 'licenses'
 $noticeProjects = if ($isWindowsTarget) { @('FuFuCode.App','FuFuCode.Cli','FuFuCode.Fui','FuFuCode.Daemon') } else { @('FuFuCode.Cli','FuFuCode.Fui','FuFuCode.Daemon') }
 $assetFiles = $noticeProjects | ForEach-Object { Join-Path $ArtifactsPath "obj/$_/project.assets.json" }

@@ -778,7 +778,7 @@ public static class SelfUpdateInstaller
         var rootFiles = new[]
         {
             "FuFuCode.exe", "FuFuCode.cmd", "FuFuCode.ps1", "README.txt",
-            "LICENSE", "THIRD-PARTY-NOTICES.md", IntegrityManifestName, "install.sh"
+            "LICENSE", "THIRD-PARTY-NOTICES.txt", "THIRD-PARTY-NOTICES.md", IntegrityManifestName, "install.sh"
         };
         foreach (var file in rootFiles)
         {

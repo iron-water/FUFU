@@ -6,7 +6,8 @@
         'apps/*/*.md',
         '.gitignore',
         '.gitattributes',
-        'apps/*/LICENSE*'
+        'apps/*/LICENSE*',
+        'apps/*/THIRD-PARTY-NOTICES*'
     )
 
     # Repo-wide build/dependency changes: T0 runs a fast smoke set, T1 (-Impact) escalates to T2 (-Full).
@@ -24,6 +25,16 @@
         '.github/workflows/release-fufucode.yml'
     )
 
+    # Single source of truth for monorepo .NET test projects (consumed by eng/test.ps1 & eng/test-offline.ps1).
+    TestProjects = @{
+        'FuFuCode.Fumo.Tests'       = @{ Path = 'apps/FuFuCode/tests/FuFuCode.Fumo.Tests/FuFuCode.Fumo.Tests.csproj'; Runner = 'console'; AllArgs = @('--all'); Priority = 1 }
+        'FuFuCode.Host.Tests'       = @{ Path = 'apps/FuFuCode/tests/FuFuCode.Host.Tests/FuFuCode.Host.Tests.csproj'; Runner = 'console'; HasWorkspace = $true; Priority = 5 }
+        'FuFuCode.App.Tests'        = @{ Path = 'apps/FuFuCode/tests/FuFuCode.App.Tests/FuFuCode.App.Tests.csproj'; Runner = 'console'; Priority = 3 }
+        'FuFuCode.Fui.Tests'        = @{ Path = 'apps/FuFuCode/tests/FuFuCode.Fui.Tests/FuFuCode.Fui.Tests.csproj'; Runner = 'console'; ForceColor = $true; Priority = 4 }
+        'FuFuCode.Extensions.Tests' = @{ Path = 'apps/FuFuCode/tests/FuFuCode.Extensions.Tests/FuFuCode.Extensions.Tests.csproj'; Runner = 'console'; Priority = 6 }
+        'FuFuJiii.Core.Tests'       = @{ Path = 'apps/FuFuJiii/app-dotnet/FuFuJiii.Core.Tests/FuFuJiii.Core.Tests.csproj'; Runner = 'xunit'; Priority = 4 }
+    }
+
     # Single source of truth for non-.NET script/frontend/packaging suites (consumed by test.ps1 and test-offline.ps1).
     ScriptSuites = @(
         @{ Name = 'ext.fufu-magpie'; Tool = 'node'; Args = @('--test', 'extensions/fufu-magpie/tests/fufucode.agent.test.js'); WorkDir = '.'; Probe = 'extensions/fufu-magpie/tests/fufucode.agent.test.js' }
@@ -32,9 +43,11 @@
         @{ Name = 'packaging.archive'; Tool = 'pwsh'; Args = @('-NoProfile', '-File', 'eng/packaging/test-archive.ps1'); WorkDir = '.'; Probe = 'eng/packaging/test-archive.ps1' }
         @{ Name = 'packaging.plugin-staging'; Tool = 'pwsh'; Args = @('-NoProfile', '-File', 'eng/packaging/test-plugin-staging.ps1'); WorkDir = '.'; Probe = 'eng/packaging/test-plugin-staging.ps1' }
         @{ Name = 'packaging.collect-notices'; Tool = 'pwsh'; Args = @('-NoProfile', '-File', 'eng/packaging/test-collect-notices.ps1'); WorkDir = '.'; Probe = 'eng/packaging/test-collect-notices.ps1' }
+        @{ Name = 'guard.privacy'; Tool = 'pwsh'; Args = @('-NoProfile', '-File', 'eng/ci/privacy-guard.ps1'); WorkDir = '.'; Probe = 'eng/ci/privacy-guard.ps1' }
     )
 
     # Ordered path rules; every matching rule contributes its suites/scripts (deduplicated).
+    # Optional per-suite key: Tier = 'impact' schedules that suite only on T1 (-Impact).
     Rules = @(
         @{
             Name = 'fumo-kernel-core'
@@ -43,14 +56,31 @@
             Suites = @(
                 @{ Project = 'FuFuCode.Fumo.Tests'; FastCases = @('kernel', 'microkernel', 'contracts'); ImpactTags = @('fast') }
                 @{ Project = 'FuFuCode.Host.Tests'; FastCases = @('daemon:protocol:'); ImpactCases = @('arch', 'daemon:protocol:') }
+                @{ Project = 'FuFuJiii.Core.Tests'; Tier = 'impact' }
+            )
+        }
+        @{
+            Name = 'session-directories'
+            Globs = @(
+                'packages/FuFuCode.Fumo.Kernel/**/SessionDirector*',
+                'packages/FuFuCode.Fumo/**/SessionDirector*',
+                'packages/FuFuCode.Fumo/**/DirectoryAccess*',
+                'packages/FuFuCode.Core/**/SessionDirector*',
+                'apps/FuFuCode/src/**/SessionDirector*'
+            )
+            Suites = @(
+                @{ Project = 'FuFuCode.Fumo.Tests'; FastCases = @('session-directories'); ImpactCases = @('session-directories', 'permission-governance', 'permission-locks') }
+                @{ Project = 'FuFuCode.Host.Tests'; FastCases = @('session-directories'); ImpactCases = @('session-directories', 'daemon:protocol:') }
+                @{ Project = 'FuFuCode.Fui.Tests'; FastCases = @('session-directories'); ImpactTags = @('fast') }
+                @{ Project = 'FuFuCode.App.Tests'; FastCases = @('session-directories'); ImpactCases = @('session-directories', 'labmen') }
             )
         }
         @{
             Name = 'fumo-permissions-elevation'
             Globs = @('packages/FuFuCode.Fumo.Kernel/Kernel/Permission*', 'packages/FuFuCode.Fumo.Kernel/Kernel/ModelAuthority*', 'packages/FuFuCode.Fumo/Security/**', 'packages/FuFuCode.Fumo/Primitives/AskUser*', 'packages/FuFuCode.Core/Approvals/**', 'packages/FuFuCode.Core/Backend/Permission*', 'packages/FuFuCode.Core/Backend/CapabilityRegistry*')
             Suites = @(
-                @{ Project = 'FuFuCode.Fumo.Tests'; FastCases = @('permission-governance', 'permission-locks', 'elevation', 'kernel-locks', 'team-grants'); ImpactCases = @('permission-governance', 'permission-locks', 'elevation', 'kernel-locks', 'team-grants', 'security') }
-                @{ Project = 'FuFuCode.Host.Tests'; FastCases = @('daemon:elevation:', 'daemon:surface: ui.*'); ImpactCases = @('daemon:elevation:', 'daemon:surface: ui.*', 'daemon:approval:') }
+                @{ Project = 'FuFuCode.Fumo.Tests'; FastCases = @('permission-governance', 'permission-locks', 'elevation', 'kernel-locks', 'team-grants'); ImpactCases = @('permission-governance', 'permission-locks', 'elevation', 'kernel-locks', 'team-grants', 'security', 'session-directories') }
+                @{ Project = 'FuFuCode.Host.Tests'; FastCases = @('daemon:elevation:', 'daemon:surface: ui.*'); ImpactCases = @('daemon:elevation:', 'daemon:surface: ui.*', 'daemon:approval:', 'session-directories') }
             )
         }
         @{
@@ -58,6 +88,7 @@
             Globs = @('packages/FuFuCode.Fumo.Kernel/**')
             Suites = @(
                 @{ Project = 'FuFuCode.Fumo.Tests'; FastCases = @('kernel', 'microkernel', 'kernel-events', 'kernel-inbound', 'inbound-wake', 'scheduler', 'services'); ImpactTags = @('fast') }
+                @{ Project = 'FuFuJiii.Core.Tests'; Tier = 'impact' }
             )
         }
         @{
@@ -65,6 +96,15 @@
             Globs = @('packages/FuFuCode.Fumo.Protocols/**')
             Suites = @(
                 @{ Project = 'FuFuCode.Fumo.Tests'; FastCases = @('protocols', 'sse', 'contracts', 'catalog'); ImpactCases = @('protocols', 'sse', 'contracts', 'catalog', 'streaming', 'loop', '12', '16') }
+                @{ Project = 'FuFuJiii.Core.Tests'; Tier = 'impact' }
+            )
+        }
+        @{
+            Name = 'fumo-coding'
+            Globs = @('packages/FuFuCode.Fumo.Coding/**')
+            Suites = @(
+                @{ Project = 'FuFuCode.Fumo.Tests'; FastCases = @('coding'); ImpactCases = @('coding', 'grep', 'output', 'shell', 'contracts') }
+                @{ Project = 'FuFuJiii.Core.Tests'; Tier = 'impact' }
             )
         }
         @{
@@ -86,14 +126,21 @@
             Name = 'fumo-library'
             Globs = @('packages/FuFuCode.Fumo/**')
             Suites = @(
-                @{ Project = 'FuFuCode.Fumo.Tests'; FastTags = @('fast'); ImpactCases = @('grep', 'output', '19', 'shell', 'context', 'sandbox', 'gitsnapshot', 'checkpoint-backend', 'security') }
+                @{ Project = 'FuFuCode.Fumo.Tests'; FastTags = @('fast'); ImpactCases = @('grep', 'output', '19', 'shell', 'context', 'sandbox', 'gitsnapshot', 'checkpoint-backend', 'security', 'session-directories') }
+            )
+        }
+        @{
+            Name = 'fufujiii-dotnet'
+            Globs = @('apps/FuFuJiii/app-dotnet/**')
+            Suites = @(
+                @{ Project = 'FuFuJiii.Core.Tests' }
             )
         }
         @{
             Name = 'labmen-daemon'
             Globs = @('apps/FuFuCode/src/FuFuCode.Daemon/Labmen/**')
             Suites = @(
-                @{ Project = 'FuFuCode.Host.Tests'; FastCases = @('daemon:labmen: deterministic simulation', 'daemon:labmen: store and tools', 'daemon:labmen: conversation hooks', 'daemon:labmen: shared topology', 'daemon:labmen: team frame wire'); ImpactCases = @('daemon:labmen:') }
+                @{ Project = 'FuFuCode.Host.Tests'; FastCases = @('daemon:labmen: deterministic simulation', 'daemon:labmen: store and tools', 'daemon:labmen: conversation hooks', 'daemon:labmen: shared topology', 'daemon:labmen: team frame wire'); ImpactCases = @('daemon:labmen:', 'session-directories') }
             )
         }
         @{
@@ -108,21 +155,21 @@
             Name = 'daemon-general'
             Globs = @('apps/FuFuCode/src/FuFuCode.Daemon/**')
             Suites = @(
-                @{ Project = 'FuFuCode.Host.Tests'; FastCases = @('daemon:protocol:', 'daemon:endpoint:', 'daemon:handshake:', 'daemon:labmen: deterministic simulation'); ImpactCases = @('arch', 'daemon') }
+                @{ Project = 'FuFuCode.Host.Tests'; FastCases = @('daemon:protocol:', 'daemon:endpoint:', 'daemon:handshake:', 'daemon:labmen: deterministic simulation'); ImpactCases = @('arch', 'daemon', 'session-directories') }
             )
         }
         @{
             Name = 'core-general'
             Globs = @('packages/FuFuCode.Core/**')
             Suites = @(
-                @{ Project = 'FuFuCode.Host.Tests'; FastCases = @('history', 'attention', 'review-fixes', 'arch', 'daemon:protocol:', 'daemon:surface: ui.*'); ImpactCases = @('history', 'claude-import', 'adoption', 'attention', 'review-fixes', 'a13', 'settings', 'arch', 'daemon:protocol:', 'daemon:remote:', 'daemon:surface:') }
+                @{ Project = 'FuFuCode.Host.Tests'; FastCases = @('history', 'attention', 'review-fixes', 'arch', 'daemon:protocol:', 'daemon:surface: ui.*'); ImpactCases = @('history', 'claude-import', 'adoption', 'attention', 'review-fixes', 'a13', 'settings', 'arch', 'daemon:protocol:', 'daemon:remote:', 'daemon:surface:', 'session-directories') }
             )
         }
         @{
             Name = 'cli'
             Globs = @('apps/FuFuCode/src/FuFuCode.Cli/**')
             Suites = @(
-                @{ Project = 'FuFuCode.Host.Tests'; FastCases = @('cli-update', 'daemon:closure-cli:'); ImpactCases = @('cli', 'cli-update', 'daemon:closure-cli:', 'daemon:labmen: CLI and MCP') }
+                @{ Project = 'FuFuCode.Host.Tests'; FastCases = @('cli-update', 'daemon:closure-cli:'); ImpactCases = @('cli', 'cli-update', 'daemon:closure-cli:', 'daemon:labmen: CLI and MCP', 'session-directories') }
             )
         }
         @{
@@ -136,7 +183,7 @@
             Name = 'app'
             Globs = @('apps/FuFuCode/src/FuFuCode.App/**', 'packages/FuFuCode.App.ExtensionUi/**')
             Suites = @(
-                @{ Project = 'FuFuCode.App.Tests'; FastCases = @('labmen', 'streaming-rebuilder', 'dock-interaction', 'timeline-history'); ImpactTags = @('fast', 'heavy') }
+                @{ Project = 'FuFuCode.App.Tests'; FastCases = @('labmen', 'streaming-rebuilder', 'dock-interaction', 'timeline-history', 'session-directories'); ImpactTags = @('fast', 'heavy') }
             )
         }
         @{
@@ -166,6 +213,11 @@
             Globs = @('eng/packaging/**')
             Scripts = @('packaging.archive', 'packaging.plugin-staging', 'packaging.collect-notices')
         }
+        @{
+            Name = 'eng-guards'
+            Globs = @('eng/ci/**', 'eng/git/**', 'eng/check-docs.ps1', 'eng/sync-fufurefs.ps1')
+            Scripts = @('guard.privacy')
+        }
         # Direct test edits run that suite cleanly.
         @{
             Name = 'tests-fumo'
@@ -185,7 +237,7 @@
             Name = 'tests-host-general'
             Globs = @('apps/FuFuCode/tests/FuFuCode.Host.Tests/**')
             Suites = @(
-                @{ Project = 'FuFuCode.Host.Tests'; FastCases = @('daemon:labmen: deterministic simulation', 'daemon:protocol:', 'arch'); ImpactCases = @('daemon', 'arch', 'history', 'attention', 'review-fixes', 'settings', 'browser-relay') }
+                @{ Project = 'FuFuCode.Host.Tests'; FastCases = @('daemon:labmen: deterministic simulation', 'daemon:protocol:', 'arch'); ImpactCases = @('daemon', 'arch', 'history', 'attention', 'review-fixes', 'settings', 'browser-relay', 'session-directories') }
             )
         }
         @{

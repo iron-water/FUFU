@@ -36,7 +36,7 @@ public static class AntiFuFuAssets
     public static readonly string McpServerRelativePath = Path.Combine("Tool", "mcp", "antifufu_mcp_server.py");
 
     /// <summary>打包时随扩展内嵌的设计原则资源文件名。</summary>
-    private const string PersonaAssetFileName = "antifufu-principles.md";
+    private const string PersonaAssetFileName = "antifufu-principles.txt";
 
     /// <summary>内嵌的设计原则（<c>PRINCIPLES.md</c> 逐字副本）；激活期间作为 System 段注入会话。</summary>
     public static string SystemPromptFragment => PersonaHolder.Value.Text;

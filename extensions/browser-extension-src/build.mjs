@@ -9,7 +9,7 @@ const srcRoot = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(srcRoot, "..", "..");
 const outDir = path.resolve(srcRoot, "..", "browser-extension-mv3");
 const publicDir = path.join(srcRoot, "public");
-const iconsSrcDir = path.join(repoRoot, "assets", "icon");
+const iconsSrcDir = path.join(repoRoot, "apps", "FuFuCode", "assets", "icon");
 
 if (existsSync(outDir)) {
   for (const entry of readdirSync(outDir)) rmSync(path.join(outDir, entry), { recursive: true, force: true });

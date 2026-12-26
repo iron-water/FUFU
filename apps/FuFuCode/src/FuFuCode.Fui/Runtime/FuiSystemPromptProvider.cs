@@ -10,7 +10,7 @@ namespace FuFuCode.Fui;
 /// </summary>
 internal sealed class FuiSystemPromptProvider(Func<string?>? extensionPrompt)
 {
-    private const string ResourceName = "FuFuCode.Fui.RENDERER.md";
+    private const string ResourceName = "FuFuCode.Fui.RENDERER.txt";
     private static readonly Lazy<string> Guide = new(LoadGuide);
 
     /// <summary>Local documentation reference only; never injected into model prompts.</summary>
