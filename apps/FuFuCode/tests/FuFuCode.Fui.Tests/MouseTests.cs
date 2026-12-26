@@ -17,6 +17,7 @@ internal static class MouseTests
         FullSurfaceMouseClicksAndKeyDecode();
         ApprovalSafety();
         SessionGrantApproval();
+        DoubleClickAndDragSelection();
         LifecycleAndBounds();
     }
 
@@ -376,12 +377,17 @@ internal static class MouseTests
         Require(toolRows is { Length: > 0 }, "tool rows are painted");
         var toolRow = toolRows![0];
         var toolHit = new MouseHit(MouseHitKind.Tool);
-        toolUi.Mouse(new MouseEvent(0, 0, toolRow, false, MouseWheel.None, false, true), 10, 30, 5, toolHit);
+        var toolDown = new MouseEvent(0, 0, toolRow, false, MouseWheel.None, false, true);
+        var toolUp = new MouseEvent(0, 0, toolRow, true, MouseWheel.None, false, false);
+        toolUi.Mouse(toolDown, 10, 30, 5, toolHit);
+        toolUi.Mouse(toolUp, 10, 30, 5, MouseHit.None);
         Eq(true, toolUi.View().ExpandTools, "tool click enters compact");
         Eq(false, toolUi.View().DetailedTools, "first tool click is compact, not detailed");
-        toolUi.Mouse(new MouseEvent(0, 0, toolRow, false, MouseWheel.None, false, true), 10, 30, 5, toolHit);
+        toolUi.Mouse(toolDown, 10, 30, 5, toolHit);
+        toolUi.Mouse(toolUp, 10, 30, 5, MouseHit.None);
         Eq(true, toolUi.View().DetailedTools, "second tool click enters detailed");
-        toolUi.Mouse(new MouseEvent(0, 0, toolRow, false, MouseWheel.None, false, true), 10, 30, 5, toolHit);
+        toolUi.Mouse(toolDown, 10, 30, 5, toolHit);
+        toolUi.Mouse(toolUp, 10, 30, 5, MouseHit.None);
         Eq(false, toolUi.View().ExpandTools, "third tool click returns to collapsed");
 
         var statusSession = new TestSession();
@@ -665,6 +671,138 @@ internal static class MouseTests
             if (action == "model-effort") LastModelEffort = argument;
             return Task.FromResult(new FuiActionResult($"ok:{action}={argument}"));
         }
+    }
+
+    private static void DoubleClickAndDragSelection()
+    {
+        var session = new TestSession();
+        var store = FuiSettingsStore.CreateEphemeral();
+        store.Update(s => s with { CopyOnSelect = true });
+        var copied = "";
+        var ui = new TuiController(session, CancellationToken.None, settings: store,
+            clipboard: new CaptureClipboard(text => copied = text));
+        var layout = new TerminalLayout();
+
+        session.Channel.Writer.TryWrite(new TuiEvent.Message("sel-1", "assistant", "alpha beta gamma delta\nsecond third fourth"));
+        ui.Update();
+        var frame = layout.Arrange(ui.View(), 80, 20);
+        ui.UpdateLayoutMetrics(80, 0, 0, 0, 0, frame);
+        var row1 = Array.FindIndex(frame.Rows, r => r.Text.Contains("alpha beta gamma delta", StringComparison.Ordinal));
+        var row2 = Array.FindIndex(frame.Rows, r => r.Text.Contains("second third fourth", StringComparison.Ordinal));
+        Require(row1 >= 0 && row2 >= 0, "selection rows painted");
+
+        int ColOf(int row, string token) =>
+            frame.Mouse!.ChatOffsetX + TerminalText.Width(frame.Rows[row].Text.AsSpan(0,
+                frame.Rows[row].Text.IndexOf(token, StringComparison.Ordinal)));
+
+        var gammaCol = ColOf(row1, "gamma") + 1;
+        var betaCol = ColOf(row1, "beta") + 1;
+        var deltaCol = ColOf(row1, "delta") + 1;
+
+        // Double-click "gamma" and drag LEFT across "beta": anchor word "gamma" must remain selected and snap word-by-word.
+        var down1 = new MouseEvent(0, gammaCol, row1, false, MouseWheel.None, false, true);
+        ui.Mouse(down1, frame.ViewportRows, frame.MaxScroll, frame.PickerRows, MouseInput.HitTest(frame.Mouse, down1));
+        ui.Mouse(new MouseEvent(0, gammaCol, row1, true, MouseWheel.None, false, false), frame.ViewportRows, frame.MaxScroll, frame.PickerRows, MouseHit.None);
+        var down2 = new MouseEvent(0, gammaCol + 1, row1, false, MouseWheel.None, false, true); // +1 col trackpad jitter
+        ui.Mouse(down2, frame.ViewportRows, frame.MaxScroll, frame.PickerRows, MouseInput.HitTest(frame.Mouse, down2));
+        ui.Mouse(new MouseEvent(32, betaCol, row1, false, MouseWheel.None, true, false), frame.ViewportRows, frame.MaxScroll, frame.PickerRows, MouseHit.None);
+        ui.Mouse(new MouseEvent(0, betaCol, row1, true, MouseWheel.None, false, false), frame.ViewportRows, frame.MaxScroll, frame.PickerRows, MouseHit.None);
+        Eq("beta gamma", copied, "double-click and backward drag preserves anchor word and snaps word bounds");
+
+        // Double-click "gamma" and drag RIGHT onto "delta" with copyOnSelect=true.
+        copied = "";
+        Thread.Sleep(700); // reset multi-click streak
+        ui.Mouse(down1, frame.ViewportRows, frame.MaxScroll, frame.PickerRows, MouseInput.HitTest(frame.Mouse, down1));
+        ui.Mouse(new MouseEvent(0, gammaCol, row1, true, MouseWheel.None, false, false), frame.ViewportRows, frame.MaxScroll, frame.PickerRows, MouseHit.None);
+        var down2Forward = new MouseEvent(0, gammaCol + 2, row1, false, MouseWheel.None, false, true); // +2 col jitter
+        ui.Mouse(down2Forward, frame.ViewportRows, frame.MaxScroll, frame.PickerRows, MouseInput.HitTest(frame.Mouse, down2Forward));
+        ui.Mouse(new MouseEvent(32, deltaCol, row1, false, MouseWheel.None, true, false), frame.ViewportRows, frame.MaxScroll, frame.PickerRows, MouseHit.None);
+        ui.Mouse(new MouseEvent(0, deltaCol, row1, true, MouseWheel.None, false, false), frame.ViewportRows, frame.MaxScroll, frame.PickerRows, MouseHit.None);
+        Eq("gamma delta", copied, "double-click (+2 col jitter) and forward drag snaps to full end word and copies on release");
+
+        // Triple-click row1 and drag DOWN to row2 selects both full lines.
+        copied = "";
+        Thread.Sleep(700);
+        ui.Mouse(down1, frame.ViewportRows, frame.MaxScroll, frame.PickerRows, MouseInput.HitTest(frame.Mouse, down1));
+        ui.Mouse(new MouseEvent(0, gammaCol, row1, true, MouseWheel.None, false, false), frame.ViewportRows, frame.MaxScroll, frame.PickerRows, MouseHit.None);
+        ui.Mouse(down1, frame.ViewportRows, frame.MaxScroll, frame.PickerRows, MouseInput.HitTest(frame.Mouse, down1));
+        ui.Mouse(new MouseEvent(0, gammaCol, row1, true, MouseWheel.None, false, false), frame.ViewportRows, frame.MaxScroll, frame.PickerRows, MouseHit.None);
+        ui.Mouse(down1, frame.ViewportRows, frame.MaxScroll, frame.PickerRows, MouseInput.HitTest(frame.Mouse, down1));
+        ui.Mouse(new MouseEvent(32, ColOf(row2, "second") + 1, row2, false, MouseWheel.None, true, false), frame.ViewportRows, frame.MaxScroll, frame.PickerRows, MouseHit.None);
+        ui.Mouse(new MouseEvent(0, ColOf(row2, "second") + 1, row2, true, MouseWheel.None, false, false), frame.ViewportRows, frame.MaxScroll, frame.PickerRows, MouseHit.None);
+        Require(copied.Contains("alpha beta gamma delta", StringComparison.Ordinal) &&
+                copied.Contains("second third fourth", StringComparison.Ordinal),
+            $"triple-click drag copies full lines, got [{copied}]");
+
+        // Drag starting on a Tool card selects text without toggling ExpandTools.
+        copied = "";
+        var toolSession = new TestSession();
+        var toolUi = new TuiController(toolSession, CancellationToken.None, settings: store,
+            clipboard: new CaptureClipboard(text => copied = text));
+        toolSession.Channel.Writer.TryWrite(new TuiEvent.Message("tool-sel", "tool", "read_file [完成] {}"));
+        toolUi.Update();
+        var toolFrame = layout.Arrange(toolUi.View(), 80, 20);
+        toolUi.UpdateLayoutMetrics(80, 0, 0, 0, 0, toolFrame);
+        var toolRow = toolFrame.Mouse!.ToolRows![0];
+        var toolDown = new MouseEvent(0, toolFrame.Mouse.ChatOffsetX + 2, toolRow, false, MouseWheel.None, false, true);
+        toolUi.Mouse(toolDown, toolFrame.ViewportRows, toolFrame.MaxScroll, toolFrame.PickerRows, MouseInput.HitTest(toolFrame.Mouse, toolDown));
+        toolUi.Mouse(new MouseEvent(32, toolFrame.Mouse.ChatOffsetX + 20, toolRow, false, MouseWheel.None, true, false),
+            toolFrame.ViewportRows, toolFrame.MaxScroll, toolFrame.PickerRows, MouseHit.None);
+        toolUi.Mouse(new MouseEvent(0, toolFrame.Mouse.ChatOffsetX + 20, toolRow, true, MouseWheel.None, false, false),
+            toolFrame.ViewportRows, toolFrame.MaxScroll, toolFrame.PickerRows, MouseHit.None);
+        Eq(false, toolUi.View().ExpandTools, "dragging across tool card must not toggle ExpandTools");
+        Require(copied.Length > 0, "dragging across tool card selects and copies card text");
+
+        // Double-click word + backward drag inside Composer selects full words and copies cleanly.
+        copied = "";
+        Type(toolUi, "one two three");
+        var compFrame = layout.Arrange(toolUi.View(), 80, 20);
+        toolUi.UpdateLayoutMetrics(80, 0, 0, 0, 0, compFrame);
+        var compRow = compFrame.Mouse!.ComposerTop;
+        var baseCol = compFrame.Mouse.ChatOffsetX + compFrame.Mouse.ComposerPromptWidth;
+        var threeCol = baseCol + "one two th".Length;
+        var twoCol = baseCol + "one t".Length;
+        Thread.Sleep(700);
+        var cDown1 = new MouseEvent(0, threeCol, compRow, false, MouseWheel.None, false, true);
+        toolUi.Mouse(cDown1, compFrame.ViewportRows, compFrame.MaxScroll, compFrame.PickerRows, MouseInput.HitTest(compFrame.Mouse, cDown1));
+        toolUi.Mouse(new MouseEvent(0, threeCol, compRow, true, MouseWheel.None, false, false), compFrame.ViewportRows, compFrame.MaxScroll, compFrame.PickerRows, MouseHit.None);
+        var cDown2 = new MouseEvent(0, threeCol, compRow, false, MouseWheel.None, false, true);
+        toolUi.Mouse(cDown2, compFrame.ViewportRows, compFrame.MaxScroll, compFrame.PickerRows, MouseInput.HitTest(compFrame.Mouse, cDown2));
+        toolUi.Mouse(new MouseEvent(32, twoCol, compRow, false, MouseWheel.None, true, false), compFrame.ViewportRows, compFrame.MaxScroll, compFrame.PickerRows, MouseHit.None);
+        toolUi.Mouse(new MouseEvent(0, twoCol, compRow, true, MouseWheel.None, false, false), compFrame.ViewportRows, compFrame.MaxScroll, compFrame.PickerRows, MouseHit.None);
+        Eq("two three", copied, "composer double-click backward drag selects whole words and copies on release");
+
+        // When copyOnSelect=false, double-click release retains highlight and sets status hint without overwriting clipboard.
+        var noCopySession = new TestSession();
+        var noCopyStore = FuiSettingsStore.CreateEphemeral();
+        var noCopyClip = "";
+        var noCopyUi = new TuiController(noCopySession, CancellationToken.None, settings: noCopyStore,
+            clipboard: new CaptureClipboard(text => noCopyClip = text));
+        noCopySession.Channel.Writer.TryWrite(new TuiEvent.Message("sel-nc", "assistant", "alpha beta gamma delta\nsecond third fourth"));
+        noCopyUi.Update();
+        var ncFrame = layout.Arrange(noCopyUi.View(), 80, 20);
+        noCopyUi.UpdateLayoutMetrics(80, 0, 0, 0, 0, ncFrame);
+        var ncRow = Array.FindIndex(ncFrame.Rows, r => r.Text.Contains("alpha beta gamma delta", StringComparison.Ordinal));
+        var ncGammaCol = ncFrame.Mouse!.ChatOffsetX + TerminalText.Width(ncFrame.Rows[ncRow].Text.AsSpan(0,
+            ncFrame.Rows[ncRow].Text.IndexOf("gamma", StringComparison.Ordinal))) + 1;
+        var ncDown = new MouseEvent(0, ncGammaCol, ncRow, false, MouseWheel.None, false, true);
+        noCopyUi.Mouse(ncDown, ncFrame.ViewportRows, ncFrame.MaxScroll, ncFrame.PickerRows, MouseInput.HitTest(ncFrame.Mouse, ncDown));
+        noCopyUi.Mouse(new MouseEvent(0, ncGammaCol, ncRow, true, MouseWheel.None, false, false), ncFrame.ViewportRows, ncFrame.MaxScroll, ncFrame.PickerRows, MouseHit.None);
+        noCopyUi.Mouse(ncDown, ncFrame.ViewportRows, ncFrame.MaxScroll, ncFrame.PickerRows, MouseInput.HitTest(ncFrame.Mouse, ncDown));
+        noCopyUi.Mouse(new MouseEvent(0, ncGammaCol, ncRow, true, MouseWheel.None, false, false), ncFrame.ViewportRows, ncFrame.MaxScroll, ncFrame.PickerRows, MouseHit.None);
+        Eq("", noCopyClip, "copyOnSelect=false does not auto-copy on release");
+        Require(noCopyUi.TranscriptSelection is { } retained && !TranscriptSelectionHelper.IsEmpty(retained),
+            "copyOnSelect=false keeps double-click word highlighted");
+        Require(noCopyUi.View().Status.Contains("Ctrl+C", StringComparison.Ordinal),
+            "copyOnSelect=false guides user to Ctrl+C / right-click");
+    }
+
+    private sealed class CaptureClipboard(Action<string> onCopy) : IFuiClipboard
+    {
+        public FuiClipboardResult CopyText(string text) { onCopy(text); return new(true, text.Length, Encoding.UTF8.GetByteCount(text), null); }
+        public bool TryReadText(out string text, out string? error) { text = ""; error = null; return false; }
+        public bool TryReadImage(out byte[] bytes, out string mediaType, out string? error) { bytes = []; mediaType = ""; error = null; return false; }
+        public bool TryReadFiles(out string[] paths, out string? error) { paths = []; error = null; return false; }
     }
 
     private static void LifecycleAndBounds()

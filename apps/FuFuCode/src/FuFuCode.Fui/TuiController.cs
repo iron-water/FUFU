@@ -61,8 +61,23 @@ internal sealed partial class TuiController
     private bool _scrollAnchorRequested;
     private int? _scrollAnchorRow;
     private bool _userScrollChanged;
+    private enum SelectionGranularity { Character, Word, Line }
+    private sealed record PendingTranscriptPress(MouseHit Hit, int Row, int ChatCol, bool Ctrl, int Streak);
+
+    private const double MultiClickWindowMs = 650.0;
+    private const int MultiClickColumnTolerance = 2;
+
     private FuiTranscriptSelection? _transcriptSelection;
     private bool _selectingTranscript;
+    private SelectionGranularity _transcriptSelectionMode;
+    private int _transcriptAnchorRow = -1;
+    private int _transcriptAnchorStartCol;
+    private int _transcriptAnchorEndCol;
+    private PendingTranscriptPress? _pendingTranscriptPress;
+    private bool _selectingComposer;
+    private SelectionGranularity _composerSelectionMode;
+    private int _composerAnchorStart;
+    private int _composerAnchorEnd;
     private bool _composerMarkdownPreview;
     private int _composerPreviewScroll;
     private int _composerScroll;
@@ -1258,6 +1273,8 @@ internal sealed partial class TuiController
         {
             _transcriptSelection = null;
             _selectingTranscript = false;
+            _pendingTranscriptPress = null;
+            _selectingComposer = false;
             if (_settings.MouseWheel)
             {
                 if (mouse.Wheel == MouseWheel.None && mouse.HorizontalWheel != 0)
@@ -1382,6 +1399,8 @@ internal sealed partial class TuiController
             _draggingDivider = 0;
             _draggingLabmenCanvas = false;
             _labmenCanvasDragged = false;
+            _pendingTranscriptPress = null;
+            _selectingComposer = false;
         }
 
         // Handle active dragging: sliders, scrollbars, sidebar dividers, composer resize, and transcript selection.
@@ -1430,14 +1449,35 @@ internal sealed partial class TuiController
                 UpdateDraggedDivider(mouse.Column);
                 return;
             }
-            if (_selectingTranscript && _transcriptSelection is { } sel)
+            if (_pendingTranscriptPress is { } pending)
             {
                 var chatWidth = _lastFrame?.Mouse?.ChatWidth ?? Math.Max(1, (_lastFrame?.Width ?? 80) - chatOffsetX);
                 var topRow = _lastFrame?.Mouse?.TranscriptTopRow ?? 0;
                 var bottomRow = _lastFrame?.Mouse?.TranscriptBottomRow ?? Math.Max(0, (_lastFrame?.Rows.Length ?? 24) - 1);
                 var headRow = Math.Clamp(mouse.Row, topRow, Math.Max(topRow, bottomRow));
                 var headCol = Math.Clamp(chatCol, 0, chatWidth);
-                _transcriptSelection = sel with { HeadRow = headRow, HeadCol = headCol };
+                if (headRow != pending.Row || headCol != pending.ChatCol)
+                {
+                    _pendingTranscriptPress = null;
+                    BeginTranscriptSelection(pending.Row, pending.ChatCol, chatOffsetX, chatWidth, pending.Streak);
+                    UpdateTranscriptSelectionDrag(headRow, headCol, chatOffsetX, chatWidth);
+                }
+                return;
+            }
+            if (_selectingTranscript && _transcriptSelection is not null)
+            {
+                var chatWidth = _lastFrame?.Mouse?.ChatWidth ?? Math.Max(1, (_lastFrame?.Width ?? 80) - chatOffsetX);
+                var topRow = _lastFrame?.Mouse?.TranscriptTopRow ?? 0;
+                var bottomRow = _lastFrame?.Mouse?.TranscriptBottomRow ?? Math.Max(0, (_lastFrame?.Rows.Length ?? 24) - 1);
+                var headRow = Math.Clamp(mouse.Row, topRow, Math.Max(topRow, bottomRow));
+                var headCol = Math.Clamp(chatCol, 0, chatWidth);
+                UpdateTranscriptSelectionDrag(headRow, headCol, chatOffsetX, chatWidth);
+                return;
+            }
+            if (_selectingComposer)
+            {
+                if (TryResolveComposerIndexAt(mouse.Row, mouse.Column, out var composerPos))
+                    UpdateComposerSelectionDrag(composerPos);
                 return;
             }
             if (VisibleLabmen is not null)
@@ -1480,6 +1520,12 @@ internal sealed partial class TuiController
                 FinishDividerDrag();
                 return;
             }
+            if (_pendingTranscriptPress is { } pendingRelease)
+            {
+                _pendingTranscriptPress = null;
+                ActivateTranscriptPress(pendingRelease);
+                return;
+            }
             if (_selectingTranscript)
             {
                 _selectingTranscript = false;
@@ -1499,7 +1545,17 @@ internal sealed partial class TuiController
                     }
                 }
                 else
+                {
                     _transcriptSelection = null;
+                    _transcriptSelectionMode = SelectionGranularity.Character;
+                }
+                return;
+            }
+            if (_selectingComposer)
+            {
+                _selectingComposer = false;
+                if (_settings.CopyOnSelect && _composer.HasSelection)
+                    CopyComposerSelection();
                 return;
             }
             if (VisibleLabmen is not null)
@@ -1565,8 +1621,8 @@ internal sealed partial class TuiController
         // Track click streak for double-click word select & triple-click line select.
         var nowTicks = Stopwatch.GetTimestamp();
         if (_lastClickTicks != 0 &&
-            Stopwatch.GetElapsedTime(_lastClickTicks, nowTicks).TotalMilliseconds <= 450 &&
-            mouse.Row == _lastClickRow && Math.Abs(mouse.Column - _lastClickCol) <= 1)
+            Stopwatch.GetElapsedTime(_lastClickTicks, nowTicks).TotalMilliseconds <= MultiClickWindowMs &&
+            mouse.Row == _lastClickRow && Math.Abs(mouse.Column - _lastClickCol) <= MultiClickColumnTolerance)
         {
             _clickStreak = Math.Min(3, _clickStreak + 1);
         }
@@ -1711,24 +1767,7 @@ internal sealed partial class TuiController
             var chatOffsetX = _lastFrame?.Mouse?.ChatOffsetX ?? 0;
             var chatWidth = _lastFrame?.Mouse?.ChatWidth ?? Math.Max(1, (_lastFrame?.Width ?? 80) - chatOffsetX);
             var chatCol = Math.Clamp(mouse.Column - chatOffsetX, 0, chatWidth);
-            if (_clickStreak >= 3)
-            {
-                _transcriptSelection = new(mouse.Row, 0, mouse.Row, chatWidth);
-                _selectingTranscript = true;
-            }
-            else if (_clickStreak == 2 && _lastFrame is not null && mouse.Row >= 0 && mouse.Row < _lastFrame.Rows.Length)
-            {
-                var chatSlice = TranscriptSelectionHelper.SliceByDisplayColumns(
-                    _lastFrame.Rows[mouse.Row].Text, chatOffsetX, chatOffsetX + chatWidth);
-                var (wordStart, wordEnd) = TranscriptSelectionHelper.WordBoundsAt(chatSlice, chatCol);
-                _transcriptSelection = new(mouse.Row, wordStart, mouse.Row, wordEnd);
-                _selectingTranscript = true;
-            }
-            else
-            {
-                _transcriptSelection = new(mouse.Row, chatCol, mouse.Row, chatCol);
-                _selectingTranscript = true;
-            }
+            BeginTranscriptSelection(mouse.Row, chatCol, chatOffsetX, chatWidth, _clickStreak);
             return;
         }
 
@@ -1843,24 +1882,108 @@ internal sealed partial class TuiController
         }
         else if (hit.Kind == MouseHitKind.StatusAction)
             ActivateStatusAction(hit.Action, priorTranscriptSelection);
-        else if (hit.Kind == MouseHitKind.Tool)
+        else if (hit.Kind == MouseHitKind.Tool || hit.Kind == MouseHitKind.ThinkingBlock ||
+                 (hit.Kind == MouseHitKind.TranscriptLink && !string.IsNullOrWhiteSpace(hit.Action)))
+        {
+            var chatOffsetX = _lastFrame?.Mouse?.ChatOffsetX ?? 0;
+            var chatWidth = _lastFrame?.Mouse?.ChatWidth ?? Math.Max(1, (_lastFrame?.Width ?? 80) - chatOffsetX);
+            var chatCol = Math.Clamp(mouse.Column - chatOffsetX, 0, chatWidth);
+            _pendingTranscriptPress = new(hit, mouse.Row, chatCol, mouse.Ctrl, _clickStreak);
+        }
+        else if (hit.Kind == MouseHitKind.Composer)
+        {
+            BeginComposerSelection(hit.Index, _clickStreak);
+            CloseCompletion();
+            Dirty = true;
+        }
+    }
+
+    private void BeginTranscriptSelection(int row, int chatCol, int chatOffsetX, int chatWidth, int streak)
+    {
+        _transcriptAnchorRow = row;
+        if (streak >= 3)
+        {
+            _transcriptSelectionMode = SelectionGranularity.Line;
+            _transcriptAnchorStartCol = 0;
+            _transcriptAnchorEndCol = chatWidth;
+        }
+        else if (streak == 2 && _lastFrame is not null && row >= 0 && row < _lastFrame.Rows.Length)
+        {
+            var chatSlice = TranscriptSelectionHelper.SliceByDisplayColumns(
+                _lastFrame.Rows[row].Text, chatOffsetX, chatOffsetX + chatWidth);
+            var (wordStart, wordEnd) = TranscriptSelectionHelper.WordBoundsAt(chatSlice, chatCol);
+            _transcriptSelectionMode = SelectionGranularity.Word;
+            _transcriptAnchorStartCol = Math.Clamp(wordStart, 0, chatWidth);
+            _transcriptAnchorEndCol = Math.Clamp(wordEnd, 0, chatWidth);
+        }
+        else
+        {
+            _transcriptSelectionMode = SelectionGranularity.Character;
+            _transcriptAnchorStartCol = chatCol;
+            _transcriptAnchorEndCol = chatCol;
+        }
+        _transcriptSelection = new(row, _transcriptAnchorStartCol, row, _transcriptAnchorEndCol);
+        _selectingTranscript = true;
+    }
+
+    private void UpdateTranscriptSelectionDrag(int headRow, int headCol, int chatOffsetX, int chatWidth)
+    {
+        if (_transcriptSelectionMode == SelectionGranularity.Line)
+        {
+            _transcriptSelection = headRow >= _transcriptAnchorRow
+                ? new(_transcriptAnchorRow, 0, headRow, chatWidth)
+                : new(_transcriptAnchorRow, chatWidth, headRow, 0);
+            return;
+        }
+        if (_transcriptSelectionMode == SelectionGranularity.Word &&
+            _lastFrame is not null && headRow >= 0 && headRow < _lastFrame.Rows.Length)
+        {
+            var chatSlice = TranscriptSelectionHelper.SliceByDisplayColumns(
+                _lastFrame.Rows[headRow].Text, chatOffsetX, chatOffsetX + chatWidth);
+            var (hwStartRaw, hwEndRaw) = TranscriptSelectionHelper.WordBoundsAt(chatSlice, headCol);
+            var hwStart = Math.Clamp(hwStartRaw, 0, chatWidth);
+            var hwEnd = Math.Clamp(hwEndRaw, 0, chatWidth);
+            if (headRow > _transcriptAnchorRow ||
+                (headRow == _transcriptAnchorRow && hwEnd > _transcriptAnchorEndCol))
+            {
+                _transcriptSelection = new(_transcriptAnchorRow, _transcriptAnchorStartCol, headRow, hwEnd);
+            }
+            else if (headRow < _transcriptAnchorRow ||
+                (headRow == _transcriptAnchorRow && hwStart < _transcriptAnchorStartCol))
+            {
+                _transcriptSelection = new(_transcriptAnchorRow, _transcriptAnchorEndCol, headRow, hwStart);
+            }
+            else
+            {
+                _transcriptSelection = new(_transcriptAnchorRow, _transcriptAnchorStartCol,
+                    _transcriptAnchorRow, _transcriptAnchorEndCol);
+            }
+            return;
+        }
+        _transcriptSelection = new(_transcriptAnchorRow, _transcriptAnchorStartCol, headRow, headCol);
+    }
+
+    private void ActivateTranscriptPress(PendingTranscriptPress pending)
+    {
+        var hit = pending.Hit;
+        if (hit.Kind == MouseHitKind.Tool)
         {
             if (_job is null)
             {
                 if (hit.Index >= 0 && hit.Index < _lines.Count && _lines[hit.Index].Kind == "tool")
-                    ToggleSingleToolCard(hit.Index, mouse.Row);
+                    ToggleSingleToolCard(hit.Index, pending.Row);
                 else
-                    ToggleSetting("expand-tools", preserveScroll: true, anchorRow: mouse.Row);
+                    ToggleSetting("expand-tools", preserveScroll: true, anchorRow: pending.Row);
             }
         }
         else if (hit.Kind == MouseHitKind.ThinkingBlock)
         {
             if (_job is null)
-                ToggleSetting("show-thinking", preserveScroll: true, anchorRow: mouse.Row);
+                ToggleSetting("show-thinking", preserveScroll: true, anchorRow: pending.Row);
         }
         else if (hit.Kind == MouseHitKind.TranscriptLink && !string.IsNullOrWhiteSpace(hit.Action))
         {
-            if (FuiFileLinks.IsLocalFileUri(hit.Action) || (mouse.Ctrl && TuiHyperlinkPolicy.IsSafeUrl(hit.Action)))
+            if (FuiFileLinks.IsLocalFileUri(hit.Action) || (pending.Ctrl && TuiHyperlinkPolicy.IsSafeUrl(hit.Action)))
             {
                 var opened = _openLink(hit.Action);
                 _status = opened.Message;
@@ -1874,12 +1997,98 @@ internal sealed partial class TuiController
                     : "复制链接失败：" + (result.Error ?? "未知原因");
             }
         }
-        else if (hit.Kind == MouseHitKind.Composer)
+    }
+
+    private void BeginComposerSelection(int index, int streak)
+    {
+        var text = _composer.Text;
+        if (streak >= 3)
         {
-            _composer.SetCursor(hit.Index);
-            CloseCompletion();
-            Dirty = true;
+            var (start, end) = TranscriptSelectionHelper.LineBoundsAtIndex(text, index);
+            _composerSelectionMode = SelectionGranularity.Line;
+            _composerAnchorStart = start;
+            _composerAnchorEnd = end;
+            _composer.SetCursor(start);
+            _composer.SetCursor(end, extend: true);
         }
+        else if (streak == 2)
+        {
+            var (start, end) = TranscriptSelectionHelper.WordBoundsAtIndex(text, index);
+            _composerSelectionMode = SelectionGranularity.Word;
+            _composerAnchorStart = start;
+            _composerAnchorEnd = end;
+            _composer.SetCursor(start);
+            _composer.SetCursor(end, extend: true);
+        }
+        else
+        {
+            _composerSelectionMode = SelectionGranularity.Character;
+            _composerAnchorStart = index;
+            _composerAnchorEnd = index;
+            _composer.SetCursor(index);
+        }
+        _selectingComposer = true;
+    }
+
+    private void UpdateComposerSelectionDrag(int index)
+    {
+        var text = _composer.Text;
+        if (_composerSelectionMode == SelectionGranularity.Line)
+        {
+            var (hlStart, hlEnd) = TranscriptSelectionHelper.LineBoundsAtIndex(text, index);
+            if (hlEnd > _composerAnchorEnd)
+            {
+                _composer.SetCursor(_composerAnchorStart);
+                _composer.SetCursor(hlEnd, extend: true);
+            }
+            else if (hlStart < _composerAnchorStart)
+            {
+                _composer.SetCursor(_composerAnchorEnd);
+                _composer.SetCursor(hlStart, extend: true);
+            }
+            else
+            {
+                _composer.SetCursor(_composerAnchorStart);
+                _composer.SetCursor(_composerAnchorEnd, extend: true);
+            }
+            return;
+        }
+        if (_composerSelectionMode == SelectionGranularity.Word)
+        {
+            var (hwStart, hwEnd) = TranscriptSelectionHelper.WordBoundsAtIndex(text, index);
+            if (hwEnd > _composerAnchorEnd)
+            {
+                _composer.SetCursor(_composerAnchorStart);
+                _composer.SetCursor(hwEnd, extend: true);
+            }
+            else if (hwStart < _composerAnchorStart)
+            {
+                _composer.SetCursor(_composerAnchorEnd);
+                _composer.SetCursor(hwStart, extend: true);
+            }
+            else
+            {
+                _composer.SetCursor(_composerAnchorStart);
+                _composer.SetCursor(_composerAnchorEnd, extend: true);
+            }
+            return;
+        }
+        _composer.SetCursor(_composerAnchorStart);
+        _composer.SetCursor(index, extend: true);
+    }
+
+    private bool TryResolveComposerIndexAt(int row, int column, out int index)
+    {
+        index = 0;
+        if (_lastFrame?.Mouse is not { ComposerTop: >= 0, ComposerRows: > 0, ComposerLines: { } lines, ComposerStarts: { } starts } regions)
+            return false;
+        var clampedRow = Math.Clamp(row, regions.ComposerTop, regions.ComposerTop + regions.ComposerRows - 1);
+        var line = clampedRow - regions.ComposerTop;
+        if (line < 0 || line >= lines.Length || line >= starts.Length) return false;
+        var chatCol = column - regions.ChatOffsetX - regions.ComposerPromptWidth;
+        var offset = chatCol <= 0 ? 0 : TerminalText.IndexAtColumn(lines[line], chatCol);
+        index = Math.Clamp(starts[line] + offset, 0, _composer.Text.Length);
+        return true;
     }
 
     private void ScrubTranscriptScrollbar(int mouseRow, int maxScroll)

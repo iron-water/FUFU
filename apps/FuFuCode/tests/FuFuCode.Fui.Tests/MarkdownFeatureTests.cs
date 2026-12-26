@@ -383,6 +383,7 @@ internal static class MarkdownFeatureTests
                 var hitDemo = MouseInput.HitTest(frame.Mouse, clickDemo);
                 Eq(MouseHitKind.TranscriptLink, hitDemo.Kind, "plain left-click hits transcript file link");
                 ui.Mouse(clickDemo, 20, frame.MaxScroll, 10, hitDemo);
+                ui.Mouse(new MouseEvent(0, chatOffsetX + demoLink.Value.Zone.Start, demoLink.Value.Row, true, MouseWheel.None, false, false), 20, frame.MaxScroll, 10, MouseHit.None);
                 Eq(1, openedTargets.Count, "plain left-click opens local file link");
                 Eq(expectedDemoL42, openedTargets[0], "opened target preserves #L42");
 
@@ -391,6 +392,7 @@ internal static class MarkdownFeatureTests
                 var ctrlHitDemo = MouseInput.HitTest(frame.Mouse, ctrlClickDemo);
                 Eq(MouseHitKind.TranscriptLink, ctrlHitDemo.Kind, "Ctrl+left-click hits transcript file link");
                 ui.Mouse(ctrlClickDemo, 20, frame.MaxScroll, 10, ctrlHitDemo);
+                ui.Mouse(new MouseEvent(16, chatOffsetX + demoLink.Value.Zone.Start, demoLink.Value.Row, true, MouseWheel.None, false, false), 20, frame.MaxScroll, 10, MouseHit.None);
                 Eq(2, openedTargets.Count, "Ctrl+left-click also opens local file link");
 
                 // Right-click (button 2) on local file link -> copies clean local path:line without opening.
@@ -403,6 +405,7 @@ internal static class MarkdownFeatureTests
                 var clickWeb = new MouseEvent(0, chatOffsetX + webLink!.Value.Zone.Start, webLink.Value.Row, false, MouseWheel.None, false, true);
                 var hitWeb = MouseInput.HitTest(frame.Mouse, clickWeb);
                 ui.Mouse(clickWeb, 20, frame.MaxScroll, 10, hitWeb);
+                ui.Mouse(new MouseEvent(0, chatOffsetX + webLink.Value.Zone.Start, webLink.Value.Row, true, MouseWheel.None, false, false), 20, frame.MaxScroll, 10, MouseHit.None);
                 Eq(2, openedTargets.Count, "plain left-click on web URL copies instead of opening");
                 Eq("https://example.com/docs", clipboard.Text, "plain left-click copies web URL");
 
@@ -410,6 +413,7 @@ internal static class MarkdownFeatureTests
                 var ctrlClickWeb = new MouseEvent(16, chatOffsetX + webLink.Value.Zone.Start, webLink.Value.Row, false, MouseWheel.None, false, true);
                 var ctrlHitWeb = MouseInput.HitTest(frame.Mouse, ctrlClickWeb);
                 ui.Mouse(ctrlClickWeb, 20, frame.MaxScroll, 10, ctrlHitWeb);
+                ui.Mouse(new MouseEvent(16, chatOffsetX + webLink.Value.Zone.Start, webLink.Value.Row, true, MouseWheel.None, false, false), 20, frame.MaxScroll, 10, MouseHit.None);
                 Eq(3, openedTargets.Count, "Ctrl+left-click opens web URL");
                 Eq("https://example.com/docs", openedTargets[2], "Ctrl+left-click passes exact web URL");
 
@@ -418,6 +422,7 @@ internal static class MarkdownFeatureTests
                 var hitCard = MouseInput.HitTest(frame.Mouse, clickCard);
                 Eq(MouseHitKind.TranscriptLink, hitCard.Kind, "attachment card hit resolves as transcript link");
                 ui.Mouse(clickCard, 20, frame.MaxScroll, 10, hitCard);
+                ui.Mouse(new MouseEvent(0, chatOffsetX + cardLink.Value.Zone.Start, cardLink.Value.Row, true, MouseWheel.None, false, false), 20, frame.MaxScroll, 10, MouseHit.None);
                 Eq(4, openedTargets.Count, "clicking attachment card opens local file");
                 Eq(expectedDemoUri, openedTargets[3], "attachment card opens exact file URI");
             }

@@ -104,6 +104,39 @@ internal static class TranscriptSelectionHelper
         return (elements[left].StartCol, elements[right].EndCol);
     }
 
+    internal static (int Start, int End) WordBoundsAtIndex(string text, int charIndex)
+    {
+        if (string.IsNullOrEmpty(text)) return (0, 0);
+        var clamped = Math.Clamp(charIndex, 0, text.Length);
+        var elements = new List<(int Start, int End, int Kind)>();
+        var enumerator = StringInfo.GetTextElementEnumerator(text);
+        while (enumerator.MoveNext())
+        {
+            var start = enumerator.ElementIndex;
+            var el = enumerator.GetTextElement();
+            elements.Add((start, start + el.Length, ClassifyElement(el)));
+        }
+        if (elements.Count == 0) return (0, 0);
+        var idx = elements.FindIndex(e => clamped >= e.Start && clamped < e.End);
+        if (idx < 0) idx = elements.Count - 1;
+        var baseKind = elements[idx].Kind;
+        var left = idx;
+        var right = idx;
+        while (left > 0 && elements[left - 1].Kind == baseKind) left--;
+        while (right + 1 < elements.Count && elements[right + 1].Kind == baseKind) right++;
+        return (elements[left].Start, elements[right].End);
+    }
+
+    internal static (int Start, int End) LineBoundsAtIndex(string text, int charIndex)
+    {
+        if (string.IsNullOrEmpty(text)) return (0, 0);
+        var clamped = Math.Clamp(charIndex, 0, text.Length);
+        var start = clamped == 0 ? 0 : text.LastIndexOf('\n', clamped - 1) + 1;
+        var end = text.IndexOf('\n', clamped);
+        if (end < 0) end = text.Length;
+        return (start, end);
+    }
+
     internal static string ExtractText(TerminalFrame? frame, FuiTranscriptSelection sel)
     {
         if (frame is null || IsEmpty(sel)) return "";
