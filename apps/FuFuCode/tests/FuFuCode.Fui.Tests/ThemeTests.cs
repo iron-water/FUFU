@@ -127,6 +127,15 @@ internal static class ThemeTests
                 !dark.Style(Ink.Status).Contains("[2m", StringComparison.Ordinal),
             "truecolor theme drops SGR 2 dim washout on borders and status");
         Require(dark.Style(Ink.ToolWarn) != dark.Style(Ink.Tool), "amber warn accent stays distinct from cyan tool accent");
+        Require(dark.Style(Ink.Composer).Contains("38;2;227;179;65", StringComparison.Ordinal) &&
+                dark.Style(Ink.User).Contains("38;2;227;179;65", StringComparison.Ordinal),
+            "dark theme renders user input and submitted user messages in yellow (#E3B341)");
+        Require(light.Style(Ink.Composer).Contains("38;2;154;103;0", StringComparison.Ordinal) &&
+                light.Style(Ink.User).Contains("38;2;154;103;0", StringComparison.Ordinal),
+            "light theme renders user input and submitted user messages in readable amber-yellow (#9A6700)");
+        Require(TuiTheme.Resolve("dark", term: "xterm-256color").Style(Ink.Composer).Contains("38;5;221", StringComparison.Ordinal) &&
+                TuiTheme.Resolve("dark", term: "vt100").Style(Ink.Composer).Contains(";93m", StringComparison.Ordinal),
+            "user input remains yellow on 256-color and ANSI-16 terminals");
     }
 
     private static void BorderColorAndVisualSimplification()

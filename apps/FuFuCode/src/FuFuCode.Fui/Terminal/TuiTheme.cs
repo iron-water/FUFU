@@ -356,7 +356,7 @@ internal sealed class TuiTheme
         TuiPalette.Dark => semantic switch
         {
             SemanticColor.Accent => new(96, 45, 34, 211, 238),
-            SemanticColor.User => new(96, 81, 103, 232, 249),
+            SemanticColor.User => new(93, 221, 227, 179, 65),
             SemanticColor.Assistant => new(97, 255, 224, 230, 238),
             SemanticColor.Tool => new(96, 44, 38, 198, 218),
             SemanticColor.ToolSuccess => new(92, 78, 95, 184, 138),
@@ -378,7 +378,7 @@ internal sealed class TuiTheme
             SemanticColor.Error => new(91, 203, 255, 107, 107),
             SemanticColor.Status => new(90, 249, 172, 185, 200),
             SemanticColor.Approval => new(93, 221, 227, 179, 65),
-            SemanticColor.Composer => new(97, 255, 230, 237, 243),
+            SemanticColor.Composer => new(93, 221, 227, 179, 65),
             SemanticColor.PanelTitle => new(96, 51, 56, 232, 255),
             SemanticColor.GroupHeader => new(93, 223, 232, 212, 162),
             SemanticColor.Selection => new(97, 255, 240, 246, 252),
@@ -420,7 +420,7 @@ internal sealed class TuiTheme
         TuiPalette.Light => semantic switch
         {
             SemanticColor.Accent => new(36, 31, 8, 145, 178),
-            SemanticColor.User => new(36, 30, 14, 116, 144),
+            SemanticColor.User => new(33, 130, 154, 103, 0),
             SemanticColor.Assistant => new(30, 235, 36, 41, 47),
             SemanticColor.Tool => new(36, 31, 8, 145, 178),
             SemanticColor.ToolSuccess => new(32, 28, 31, 136, 61),
@@ -442,7 +442,7 @@ internal sealed class TuiTheme
             SemanticColor.Error => new(31, 124, 207, 34, 46),
             SemanticColor.Status => new(90, 240, 76, 86, 98),
             SemanticColor.Approval => new(33, 130, 154, 103, 0),
-            SemanticColor.Composer => new(30, 235, 36, 41, 47),
+            SemanticColor.Composer => new(33, 130, 154, 103, 0),
             SemanticColor.PanelTitle => new(36, 30, 8, 145, 178),
             SemanticColor.GroupHeader => new(33, 136, 138, 108, 46),
             SemanticColor.Selection => new(30, 235, 31, 35, 40),

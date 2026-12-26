@@ -153,6 +153,7 @@ internal sealed partial class TuiController
     internal int RightPanelTimelinePage => _rightPanelTimelinePage;
     internal double SidePanelRatio => _sidePanelRatio;
     internal double RightPanelRatio => _rightPanelRatio;
+    private int ComposerWrapWidth => _lastFrame?.Mouse?.ComposerDraftWidth ?? 0;
 
     internal void UpdateLayoutMetrics(int terminalWidth, int sidebarWidth, int sidebarMaxScroll,
         int rightSidebarWidth = 0, int rightSidebarMaxScroll = 0, TerminalFrame? lastFrame = null)
@@ -165,10 +166,14 @@ internal sealed partial class TuiController
         if (lastFrame is not null)
         {
             _lastFrame = lastFrame;
-            if (_pickerDetailAutoReveal && lastFrame.Mouse is { } mouseRegions)
+            if (lastFrame.Mouse is { } mouseRegions)
             {
-                _pickerDetailScroll = mouseRegions.PickerDetailScroll;
-                _pickerDetailAutoReveal = false;
+                _composerScroll = mouseRegions.ComposerScroll;
+                if (_pickerDetailAutoReveal)
+                {
+                    _pickerDetailScroll = mouseRegions.PickerDetailScroll;
+                    _pickerDetailAutoReveal = false;
+                }
             }
         }
         if (_sidePanelTimelinePreview)

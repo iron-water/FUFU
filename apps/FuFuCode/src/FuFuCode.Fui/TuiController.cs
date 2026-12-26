@@ -65,6 +65,7 @@ internal sealed partial class TuiController
     private bool _selectingTranscript;
     private bool _composerMarkdownPreview;
     private int _composerPreviewScroll;
+    private int _composerScroll;
     private PickerControlHit? _draggingPickerSlider;
     private bool _draggingPickerScrollbar;
     private bool _draggingTranscriptScrollbar;
@@ -294,7 +295,8 @@ internal sealed partial class TuiController
         ToolBadges: CurrentToolBadges(), Labmen: VisibleLabmen,
         TerminalProgress: _settings.TerminalProgress,
         KeyboardProtocol: _settings.KeyboardProtocol,
-        AdditionalDirectories: CurrentAdditionalDirectories is { Count: > 0 } extraDirs ? extraDirs : null);
+        AdditionalDirectories: CurrentAdditionalDirectories is { Count: > 0 } extraDirs ? extraDirs : null,
+        ComposerScroll: _composerScroll);
     }
 
     private double NowSeconds() => _clock() / 1000.0;
@@ -930,7 +932,7 @@ internal sealed partial class TuiController
         if (HandleEnterKey(key)) return;
         var revision = _composer.Revision;
         var cursor = _composer.Cursor;
-        _composer.Edit(key, Math.Max(1, viewportRows - 1));
+        _composer.Edit(key, Math.Max(1, viewportRows - 1), ComposerWrapWidth);
         if (_composer.Revision == revision && _composer.Cursor == cursor) return;
         SyncComposerAtomsWithAttachments();
         _pendingCompletionRefresh = 0;

@@ -35,7 +35,7 @@ internal sealed partial class Composer
     private IReadOnlyList<string>? _historyView;
     public IReadOnlyList<string> History => _historyView ??= _history.AsReadOnly();
 
-    public void Edit(ConsoleKeyInfo key, int pageRows = 8)
+    public void Edit(ConsoleKeyInfo key, int pageRows = 8, int wrapWidth = 0)
     {
         var control = key.Modifiers.HasFlag(ConsoleModifiers.Control) && !key.Modifiers.HasFlag(ConsoleModifiers.Alt);
         var alt = key.Modifiers.HasFlag(ConsoleModifiers.Alt);
@@ -62,16 +62,16 @@ internal sealed partial class Composer
                 MoveTo(control ? _buffer.Length : LineEnd(), shift);
                 return;
             case ConsoleKey.UpArrow:
-                Vertical(-1, shift);
+                Vertical(-1, shift, wrapWidth);
                 return;
             case ConsoleKey.DownArrow:
-                Vertical(1, shift);
+                Vertical(1, shift, wrapWidth);
                 return;
             case ConsoleKey.PageUp:
-                Page(-1, pageRows, shift);
+                Page(-1, pageRows, shift, wrapWidth);
                 return;
             case ConsoleKey.PageDown:
-                Page(1, pageRows, shift);
+                Page(1, pageRows, shift, wrapWidth);
                 return;
             case ConsoleKey.Backspace:
                 if (HasSelection) DeleteSelection(addToKillRing: false);
@@ -531,9 +531,39 @@ internal sealed partial class Composer
         return next < 0 ? _buffer.Length : next;
     }
 
-    private void Vertical(int direction, bool extend)
+    private void Vertical(int direction, bool extend, int wrapWidth = 0)
     {
         BreakEditGroup();
+        if (wrapWidth > 0 && TryResolveVisualLine(wrapWidth, out var clean, out var offsetMap, out var lines, out var lineIdx, out var cleanCursor))
+        {
+            if ((direction < 0 && lineIdx > 0) || (direction > 0 && lineIdx + 1 < lines.Count))
+            {
+                var hadSelection = HasSelection;
+                var origin = Cursor;
+                MoveVerticalVisual(direction, clean, offsetMap, lines, lineIdx, cleanCursor);
+                if (extend)
+                {
+                    if (!hadSelection) _selectionAnchor = origin;
+                }
+                else _selectionAnchor = Cursor;
+                return;
+            }
+            var rawLineEnd = VisualLineEndRaw(clean, offsetMap, lines, lineIdx, _buffer.Length);
+            if (direction > 0 && Cursor < _buffer.Length)
+            {
+                MoveTo(_buffer.Length, extend);
+                return;
+            }
+            if (direction < 0 && Cursor > 0 && (extend || Cursor < rawLineEnd || _historyIndex == 0))
+            {
+                MoveTo(0, extend);
+                return;
+            }
+            if (extend) return;
+            RecallHistory(direction);
+            return;
+        }
+
         var start = LineStart();
         var end = LineEnd();
         if ((direction < 0 && start > 0) || (direction > 0 && end < _buffer.Length))
@@ -559,7 +589,11 @@ internal sealed partial class Composer
             return;
         }
         if (extend) return;
+        RecallHistory(direction);
+    }
 
+    private void RecallHistory(int direction)
+    {
         var index = Math.Clamp(_historyIndex + direction, 0, _history.Count);
         if (index == _historyIndex) return;
         if (_historyIndex == _history.Count)
@@ -581,15 +615,27 @@ internal sealed partial class Composer
     }
 
     // Called by the controller only after Shift is known to be active.
-    private void Page(int direction, int pageRows, bool extend)
+    private void Page(int direction, int pageRows, bool extend, int wrapWidth = 0)
     {
         if (!extend) return;
         BreakEditGroup();
         var hadSelection = HasSelection;
         var origin = Cursor;
         if (!hadSelection) _selectionAnchor = origin;
-        _preferredColumn ??= TerminalText.Width(Text.AsSpan(LineStart(), Cursor - LineStart()));
         var remaining = Math.Clamp(pageRows, 1, 50);
+        if (wrapWidth > 0 && TryResolveVisualLine(wrapWidth, out var clean, out var offsetMap, out var lines, out var lineIdx, out var cleanCursor))
+        {
+            _preferredColumn ??= TerminalText.Width(clean.AsSpan(lines[lineIdx].Start, cleanCursor - lines[lineIdx].Start));
+            while (remaining-- > 0)
+            {
+                if (direction < 0 && lineIdx == 0 || direction > 0 && lineIdx + 1 >= lines.Count) break;
+                MoveVerticalVisual(direction, clean, offsetMap, lines, lineIdx, cleanCursor);
+                lineIdx += direction;
+                cleanCursor = offsetMap[Math.Clamp(Cursor, 0, offsetMap.Length - 1)];
+            }
+            return;
+        }
+        _preferredColumn ??= TerminalText.Width(Text.AsSpan(LineStart(), Cursor - LineStart()));
         while (remaining-- > 0)
         {
             var start = LineStart();
@@ -597,6 +643,87 @@ internal sealed partial class Composer
             if (direction < 0 && start == 0 || direction > 0 && end == _buffer.Length) break;
             MoveVerticalText(direction);
         }
+    }
+
+    private bool TryResolveVisualLine(int wrapWidth, out string clean, out int[] offsetMap,
+        out List<TerminalText.Slice> lines, out int lineIdx, out int cleanCursor)
+    {
+        clean = TerminalText.CleanMapped(Text, Cursor, out cleanCursor, out offsetMap);
+        lines = [];
+        TerminalText.Wrap(clean, wrapWidth, 0, lines);
+        if (lines.Count == 0)
+        {
+            lineIdx = 0;
+            return false;
+        }
+        var caret = cleanCursor;
+        lineIdx = lines.FindLastIndex(line => line.Start <= caret);
+        if (lineIdx < 0) lineIdx = 0;
+        return true;
+    }
+
+    private void MoveVerticalVisual(int direction, string clean, int[] offsetMap,
+        List<TerminalText.Slice> lines, int lineIdx, int cleanCursor)
+    {
+        var curStart = lines[lineIdx].Start;
+        _preferredColumn ??= TerminalText.Width(clean.AsSpan(curStart, Math.Clamp(cleanCursor - curStart, 0, clean.Length - curStart)));
+
+        var targetIdx = lineIdx + direction;
+        var targetStart = lines[targetIdx].Start;
+        var hasNextLine = targetIdx + 1 < lines.Count;
+        var nextLineStart = hasNextLine ? lines[targetIdx + 1].Start : clean.Length;
+        var isHardNewlineEnd = hasNextLine && nextLineStart > targetStart && clean[nextLineStart - 1] == '\n';
+        var rawTargetEnd = isHardNewlineEnd ? nextLineStart - 1 : nextLineStart;
+        // Soft-wrapped lines share nextLineStart with the following visual row. Clamp the maximum
+        // reachable caret strictly before nextLineStart so FindLastIndex keeps the caret on targetIdx.
+        var maxCleanOffset = hasNextLine && !isHardNewlineEnd && rawTargetEnd > targetStart
+            ? PreviousCleanGrapheme(clean, targetStart, rawTargetEnd)
+            : rawTargetEnd;
+
+        var sliceLen = Math.Max(0, maxCleanOffset - targetStart);
+        var rel = TerminalText.IndexAtColumn(clean.AsSpan(targetStart, sliceLen), _preferredColumn.Value);
+        var cleanTarget = Math.Clamp(targetStart + rel, targetStart, maxCleanOffset);
+        var rawTarget = Ceiling(CleanToRaw(cleanTarget, offsetMap, _buffer.Length));
+        if (TryFindAtomContaining(rawTarget, includeStart: false, includeEnd: false, out var atomStart, out var atomEnd))
+        {
+            var atomEndClean = offsetMap[Math.Clamp(atomEnd, 0, offsetMap.Length - 1)];
+            rawTarget = hasNextLine && !isHardNewlineEnd && atomEndClean >= nextLineStart
+                ? atomStart
+                : (rawTarget - atomStart <= atomEnd - rawTarget ? atomStart : atomEnd);
+        }
+        Cursor = rawTarget;
+    }
+
+    private static int VisualLineEndRaw(string clean, int[] offsetMap, List<TerminalText.Slice> lines, int lineIdx, int rawLength)
+    {
+        var curStart = lines[lineIdx].Start;
+        var hasNextLine = lineIdx + 1 < lines.Count;
+        var nextLineStart = hasNextLine ? lines[lineIdx + 1].Start : clean.Length;
+        var endClean = hasNextLine && nextLineStart > curStart && clean[nextLineStart - 1] == '\n'
+            ? nextLineStart - 1
+            : nextLineStart;
+        return CleanToRaw(endClean, offsetMap, rawLength);
+    }
+
+    private static int PreviousCleanGrapheme(string text, int minOffset, int position)
+    {
+        if (position <= minOffset) return minOffset;
+        var starts = StringInfo.ParseCombiningCharacters(text);
+        var idx = Array.BinarySearch(starts, position);
+        var prevIdx = (idx < 0 ? ~idx : idx) - 1;
+        return prevIdx >= 0 ? Math.Max(minOffset, starts[prevIdx]) : minOffset;
+    }
+
+    private static int CleanToRaw(int cleanOffset, int[] offsetMap, int rawLength)
+    {
+        var idx = Array.BinarySearch(offsetMap, cleanOffset);
+        if (idx >= 0)
+        {
+            while (idx > 0 && offsetMap[idx - 1] == cleanOffset) idx--;
+            return Math.Clamp(idx, 0, rawLength);
+        }
+        var next = ~idx;
+        return Math.Clamp(next > 0 ? next - 1 : 0, 0, rawLength);
     }
 
     private void MoveVerticalText(int direction)

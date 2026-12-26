@@ -20,6 +20,7 @@ internal static class TerminalTests
         VisualHierarchy();
         FormulaTests.Run();
         ModernTerminalProtocolUpgrades();
+        WrappedMultilineComposerAndStickyScroll();
     }
 
     private static void CleanAndMeasure()
@@ -897,5 +898,74 @@ internal static class TerminalTests
                 "annotated settings template documents new terminal extension settings");
         }
         finally { Directory.Delete(rootPath, true); }
+    }
+
+    private static void WrappedMultilineComposerAndStickyScroll()
+    {
+        // 1) Soft-wrapped 2-row single logical line: Up/Down moves between visual rows instead of jumping to 0/end.
+        var c = new Composer();
+        c.Replace("abcdef", 5); // wrapWidth=3 -> row 0 "abc", row 1 "def" (caret at 'f', col 2)
+        c.Edit(Key(ConsoleKey.UpArrow), wrapWidth: 3);
+        Eq(2, c.Cursor, "soft-wrapped 2-row UpArrow moves from row 1 col 2 to row 0 col 2 instead of jumping to 0");
+        c.Edit(Key(ConsoleKey.DownArrow), wrapWidth: 3);
+        Eq(5, c.Cursor, "soft-wrapped 2-row DownArrow moves from row 0 col 2 back to row 1 col 2 instead of jumping to end");
+        c.Edit(Key(ConsoleKey.UpArrow), wrapWidth: 3);
+        Eq(2, c.Cursor, "UpArrow again returns to row 0 col 2");
+        c.Edit(Key(ConsoleKey.UpArrow), wrapWidth: 3);
+        Eq(0, c.Cursor, "UpArrow from row 0 jumps to very start");
+
+        // 2) Full-width 3-row soft-wrapped paragraph: UpArrow from end of row 2 lands on row 1 (never stuck on row 2 col 0).
+        c.Replace("abcdefghi", 9); // wrapWidth=3 -> "abc" / "def" / "ghi"
+        c.Edit(Key(ConsoleKey.UpArrow), wrapWidth: 3);
+        Eq(5, c.Cursor, "UpArrow from end of soft-wrapped row 2 lands inside row 1");
+        c.Edit(Key(ConsoleKey.UpArrow), wrapWidth: 3);
+        Eq(2, c.Cursor, "second UpArrow climbs cleanly to row 0");
+        c.Edit(Key(ConsoleKey.DownArrow), wrapWidth: 3);
+        Eq(5, c.Cursor, "DownArrow descends back to row 1");
+        c.Edit(Key(ConsoleKey.DownArrow), wrapWidth: 3);
+        Eq(9, c.Cursor, "DownArrow from row 1 restores end of row 2");
+
+        // 3) CJK wide characters wrap identically to TerminalText.Wrap (width 5 -> "你好" / "啊呀").
+        c.Replace("你好啊呀", 3); // row 1 col 2
+        c.Edit(Key(ConsoleKey.UpArrow), wrapWidth: 5);
+        Eq(1, c.Cursor, "CJK soft-wrapped UpArrow lands on matching visual column");
+        c.Edit(Key(ConsoleKey.DownArrow), wrapWidth: 5);
+        Eq(3, c.Cursor, "CJK soft-wrapped DownArrow restores matching visual column");
+
+        // 4) Overflowing multiline (> MaxDraftRows=6): sticky viewport scroll keeps visible window steady until cursor exits edge.
+        var layout = new TerminalLayout();
+        var draft = string.Join('\n', Enumerable.Range(1, 10).Select(i => $"line-{i:D2}"));
+        var baseView = new TuiView("C:/work/demo", "s1", "model", "就绪", [], draft, draft.Length, 0, null, false, null,
+            false, false, MaxDraftRows: 6, ComposerShape: "box");
+        var f0 = layout.Arrange(baseView, 80, 24);
+        Eq(4, f0.Mouse!.ComposerScroll, "bottom of 10-line draft with 6 max rows scrolls to row index 4");
+        Eq(true, f0.Mouse.ComposerDraftWidth > 20, "layout publishes exact ComposerDraftWidth");
+        Eq(5, f0.CursorRow - f0.Mouse.ComposerTop, "cursor starts at bottom visible composer row (5)");
+
+        var controllerDraft = new Composer();
+        controllerDraft.Replace(draft, draft.Length);
+        controllerDraft.Edit(Key(ConsoleKey.UpArrow), wrapWidth: f0.Mouse.ComposerDraftWidth);
+        var f1 = layout.Arrange(baseView with { Cursor = controllerDraft.Cursor, ComposerScroll = f0.Mouse.ComposerScroll }, 80, 24);
+        Eq(4, f1.Mouse!.ComposerScroll, "UpArrow inside visible window keeps scroll pinned at 4");
+        Eq(4, f1.CursorRow - f1.Mouse.ComposerTop, "cursor visibly moves up from row 5 to row 4");
+
+        // Press UpArrow 4 more times to reach top visible row (line-05, index 4), then once more to scroll up to index 3.
+        for (var i = 0; i < 4; i++)
+            controllerDraft.Edit(Key(ConsoleKey.UpArrow), wrapWidth: f0.Mouse.ComposerDraftWidth);
+        var fTop = layout.Arrange(baseView with { Cursor = controllerDraft.Cursor, ComposerScroll = f1.Mouse.ComposerScroll }, 80, 24);
+        Eq(4, fTop.Mouse!.ComposerScroll, "reaching top visible row keeps scroll at 4");
+        Eq(0, fTop.CursorRow - fTop.Mouse.ComposerTop, "cursor reaches top visible row (0)");
+
+        controllerDraft.Edit(Key(ConsoleKey.UpArrow), wrapWidth: f0.Mouse.ComposerDraftWidth);
+        var fScrolledUp = layout.Arrange(baseView with { Cursor = controllerDraft.Cursor, ComposerScroll = fTop.Mouse.ComposerScroll }, 80, 24);
+        Eq(3, fScrolledUp.Mouse!.ComposerScroll, "moving past top edge scrolls viewport up by 1");
+        Eq(0, fScrolledUp.CursorRow - fScrolledUp.Mouse.ComposerTop, "cursor stays on top visible row while scrolling");
+
+        // Soft-wrapped ComposerLines slice accurately instead of running to '\n'.
+        var wrapView = baseView with { Draft = new string('a', 100), Cursor = 100, ComposerScroll = 0 };
+        var wrapFrame = layout.Arrange(wrapView, 50, 24);
+        Eq(true, wrapFrame.Mouse!.ComposerLines is { Length: >= 2 } &&
+                 wrapFrame.Mouse.ComposerLines[0].Length == wrapFrame.Mouse.ComposerDraftWidth,
+            "ComposerLines slices soft-wrapped rows strictly to their visual width");
     }
 }

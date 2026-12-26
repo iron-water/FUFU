@@ -203,7 +203,9 @@ internal sealed record MouseRegions(
     IReadOnlyDictionary<int, MouseZone[]>? LeftSidebarBodyZones = null,
     IReadOnlyDictionary<int, MouseZone[]>? RightSidebarBodyZones = null,
     int PickerDetailScroll = 0,
-    LabmenHit[]? LabmenHits = null);
+    LabmenHit[]? LabmenHits = null,
+    int ComposerDraftWidth = 0,
+    int ComposerScroll = 0);
 
 internal readonly record struct MouseZone(int Start, int End, string Action);
 

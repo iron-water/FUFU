@@ -63,7 +63,8 @@ internal sealed record TuiView(string Project, string Session, string Model, str
     LabmenView? Labmen = null,
     string TerminalProgress = "auto",
     string KeyboardProtocol = "auto",
-    IReadOnlyList<SessionDirectoryBinding>? AdditionalDirectories = null);
+    IReadOnlyList<SessionDirectoryBinding>? AdditionalDirectories = null,
+    int ComposerScroll = 0);
 
 internal abstract record TuiEvent
 {

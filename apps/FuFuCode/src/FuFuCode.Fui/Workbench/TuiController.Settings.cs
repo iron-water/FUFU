@@ -471,7 +471,7 @@ internal sealed partial class TuiController
             CutComposerSelection();
             return true;
         }
-        _composer.Edit(key, Math.Max(1, viewportRows - 1));
+        _composer.Edit(key, Math.Max(1, viewportRows - 1), ComposerWrapWidth);
         Dirty = true;
         return true;
     }

@@ -608,7 +608,11 @@ internal sealed class TerminalLayout
                 rows[row++] = trayRow;
         }
 
-        var start = Math.Clamp(caretLine - draftRows + 1, 0, Math.Max(0, draftLines.Count - draftRows));
+        var maxComposerScroll = Math.Max(0, draftLines.Count - draftRows);
+        var start = Math.Clamp(view.ComposerScroll, 0, maxComposerScroll);
+        if (caretLine < start) start = caretLine;
+        else if (caretLine >= start + draftRows) start = caretLine - draftRows + 1;
+        start = Math.Clamp(start, 0, maxComposerScroll);
         var anyPanelFocused = view.SidePanel is { Focused: true } || view.RightPanel is { Focused: true };
         var cursorRow = dialog is not null
             ? dialogCursorRow
@@ -648,10 +652,10 @@ internal sealed class TerminalLayout
                             view.ComposerAtoms, boxedComposer ? columns : 0);
                 if (composerLines is not null && composerStarts is not null)
                 {
+                    var lineEndClean = line.Start + line.Text.Length;
                     var rawStart = inverse[Math.Clamp(line.Start, 0, inverse.Length - 1)];
+                    var rawEnd = inverse[Math.Clamp(lineEndClean, 0, inverse.Length - 1)];
                     composerStarts[i] = rawStart;
-                    var rawEnd = view.Draft.IndexOf('\n', Math.Min(rawStart, view.Draft.Length));
-                    if (rawEnd < 0) rawEnd = view.Draft.Length;
                     composerLines[i] = rawStart <= rawEnd ? view.Draft[rawStart..rawEnd] : "";
                 }
             }
@@ -821,7 +825,9 @@ internal sealed class TerminalLayout
                 attachmentCards, composerToolbarRow, composerToolbarZones, tabBarRowIndex, tabBarZones,
                 pickerDetailMaxScroll, pickerDetailStartCol, pickerDetailEndCol,
                 pickerDetailScrollbarCol, pickerDetailScrollbarTop, pickerDetailScrollbarBottom,
-                composerPreviewMaxScroll, leftSidebarBodyZones, rightSidebarBodyZones, pickerDetailScroll),
+                composerPreviewMaxScroll, leftSidebarBodyZones, rightSidebarBodyZones, pickerDetailScroll,
+                ComposerDraftWidth: draftWidth,
+                ComposerScroll: start),
             panes, scrollbarSnapshot);
     }
 
@@ -943,12 +949,18 @@ internal sealed class TerminalLayout
         int[]? composerStarts = null;
         var composerBottomRow = -1;
         MouseZone[]? composerBottomZones = null;
+        var composerScroll = 0;
         if (inlineEditActive && draftRows > 0 && row < rows.Length)
         {
             if (inlineTopRuleRows > 0 && row < rows.Length)
                 rows[row++] = StatusRow(view, 0, columns, composerShape, view.InlineEditHint ?? "");
 
-            var start = Math.Clamp(caretLine - draftRows + 1, 0, Math.Max(0, draftLines.Count - draftRows));
+            var maxInlineScroll = Math.Max(0, draftLines.Count - draftRows);
+            var start = Math.Clamp(view.ComposerScroll, 0, maxInlineScroll);
+            if (caretLine < start) start = caretLine;
+            else if (caretLine >= start + draftRows) start = caretLine - draftRows + 1;
+            start = Math.Clamp(start, 0, maxInlineScroll);
+            composerScroll = start;
             var anyPanelFocused = view.SidePanel is { Focused: true } || view.RightPanel is { Focused: true };
             cursorRow = anyPanelFocused ? -1 : row + caretLine - start;
             cursorColumn = Math.Min(width - 1, chatOffsetX + promptWidth + caretCell);
@@ -971,10 +983,10 @@ internal sealed class TerminalLayout
                         ? new("", Ink.Composer)
                         : ComposerRow(prefix, line, lineIndex, draft, draftLines, -1, -1,
                             view.ComposerAtoms, boxedComposer ? columns : 0);
+                var lineEndClean = line.Start + line.Text.Length;
                 var rawStart = inverse[Math.Clamp(line.Start, 0, inverse.Length - 1)];
+                var rawEnd = inverse[Math.Clamp(lineEndClean, 0, inverse.Length - 1)];
                 composerStarts[i] = rawStart;
-                var rawEnd = view.Draft.IndexOf('\n', Math.Min(rawStart, view.Draft.Length));
-                if (rawEnd < 0) rawEnd = view.Draft.Length;
                 composerLines[i] = rawStart <= rawEnd ? view.Draft[rawStart..rawEnd] : "";
             }
             if (inlineBottomRows > 0 && row < rows.Length)
@@ -1101,7 +1113,9 @@ internal sealed class TerminalLayout
                 LeftSidebarBodyZones: leftSidebarBodyZones,
                 RightSidebarBodyZones: rightSidebarBodyZones,
                 PickerDetailScroll: pickerDetailScroll,
-                LabmenHits: labmenHits),
+                LabmenHits: labmenHits,
+                ComposerDraftWidth: draftWidth,
+                ComposerScroll: composerScroll),
             panes);
     }
 

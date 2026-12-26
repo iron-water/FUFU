@@ -370,7 +370,7 @@ internal sealed partial class TuiController
                 // the read that was prepared against the old text/caret.
                 var revision = _composer.Revision;
                 var cursorBefore = _composer.Cursor;
-                _composer.Edit(key);
+                _composer.Edit(key, wrapWidth: ComposerWrapWidth);
                 if (_composer.Revision != revision || _composer.Cursor != cursorBefore)
                 {
                     job.Lifetime.Cancel();
