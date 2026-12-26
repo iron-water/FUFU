@@ -24,7 +24,7 @@ internal static class FuiCommands
         new("host", "FumoHost 宿主权限与重启", "系统与设置", Argument: "[status|restart [force]]"),
         new("update", "检查更新并热切换 FUI", "系统与设置", Argument: "[check|apply|relaunch|--from <归档>]"),
         // 会话与内核
-        new("team", "Labmen 协作拓扑与收件箱", "会话与内核", CommandKind.Session, "[summon 目标]"),
+        new("team", "Labmem 协作拓扑与收件箱", "会话与内核", CommandKind.Session, "[summon 目标]"),
         new("new", "新建会话", "会话与内核", CommandKind.Session),
         new("resume", "恢复会话", "会话与内核", CommandKind.Session, "[ID|all]", Picker: true),
         new("fork", "从历史消息分叉", "会话与内核", CommandKind.Session, "[节点]", Picker: true),
@@ -42,6 +42,7 @@ internal static class FuiCommands
         new("steer", "向运行中的回合插话", "回合与作业", CommandKind.Session, "[文本]"),
         new("queue", "查看或追加跟进消息", "回合与作业", CommandKind.Session, "[文本]"),
         new("stop", "停止回合", "回合与作业"),
+        new("bg", "将协作等待转入后台或查看后台作业", "回合与作业"),
         new("retry", "重发上一条用户消息", "回合与作业"),
         new("jobs", "后台命令", "回合与作业", Argument: "[命令 ID]"),
         // 工作流、项目与阅读（9）

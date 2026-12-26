@@ -26,10 +26,14 @@ internal static class ModelImage
     }
 
     internal const int MaxModelImageDimension = 2048;
+    /// <summary>视觉模型总像素面积预算（等同 2048×2048 = 4.19 MP）；细长滚动截图只要总像素和长边未超限就不必被压扁。</summary>
+    internal const long MaxModelImagePixels = (long)MaxModelImageDimension * MaxModelImageDimension;
+    /// <summary>极端长图的单边安全护栏（4096 px），防止超窄长条撑爆解码或显卡纹理上限。</summary>
+    internal const int MaxModelImageLongEdge = 4096;
     internal const int MaxModelImageBytes = 4 * 1024 * 1024;
 
     /// <summary>
-    /// 规范化发送给视觉模型的图片字节：非原生格式转为 PNG；超过尺寸或体积上限时等比缩放并压缩，
+    /// 规范化发送给视觉模型的图片字节：非原生格式转为 PNG；超过像素面积预算、长边护栏或体积上限时等比缩放并压缩，
     /// 对已经满足约束的原生小图原样透传字节（保持哈希和无损测试契约）。
     /// </summary>
     internal static (byte[] Bytes, string MimeType) PrepareModelImage(string path, byte[] sourceBytes,
@@ -55,11 +59,11 @@ internal static class ModelImage
         }
         var needsDownscale = wireBytes.Length > MaxModelImageBytes ||
             (TryInspect(wireBytes, wireMime, out var w, out var h, out _, out _) &&
-             (w > MaxModelImageDimension || h > MaxModelImageDimension));
+             ((long)w * h > MaxModelImagePixels || w > MaxModelImageLongEdge || h > MaxModelImageLongEdge));
         if (needsDownscale)
         {
-            if (TryDownscale(wireBytes, wireMime, MaxModelImageDimension, Math.Min(maxBytes, MaxModelImageBytes),
-                    out var scaledBytes, out var scaledMime))
+            if (TryDownscale(wireBytes, wireMime, MaxModelImagePixels, MaxModelImageLongEdge,
+                    Math.Min(maxBytes, MaxModelImageBytes), out var scaledBytes, out var scaledMime))
             {
                 wireBytes = scaledBytes;
                 wireMime = scaledMime;
@@ -70,7 +74,7 @@ internal static class ModelImage
         return (wireBytes, wireMime);
     }
 
-    private static bool TryDownscale(byte[] bytes, string mimeType, int maxDimension, int targetMaxBytes,
+    private static bool TryDownscale(byte[] bytes, string mimeType, long maxPixels, int maxLongEdge, int targetMaxBytes,
         out byte[] resultBytes, out string resultMime)
     {
         resultBytes = bytes;
@@ -79,7 +83,10 @@ internal static class ModelImage
         {
             using var bitmap = SKBitmap.Decode(bytes);
             if (bitmap is null || bitmap.Width <= 0 || bitmap.Height <= 0) return false;
-            var scale = Math.Min(1f, Math.Min((float)maxDimension / bitmap.Width, (float)maxDimension / bitmap.Height));
+            var pixels = (double)bitmap.Width * bitmap.Height;
+            var areaScale = pixels > maxPixels ? Math.Sqrt(maxPixels / pixels) : 1.0;
+            var edgeScale = Math.Min((double)maxLongEdge / bitmap.Width, (double)maxLongEdge / bitmap.Height);
+            var scale = Math.Min(1.0, Math.Min(areaScale, edgeScale));
             var targetW = Math.Max(1, (int)Math.Round(bitmap.Width * scale));
             var targetH = Math.Max(1, (int)Math.Round(bitmap.Height * scale));
             SKBitmap? ownedResized = null;
@@ -105,11 +112,11 @@ internal static class ModelImage
                     return true;
                 }
             }
-            foreach (var quality in new[] { 85, 75, 60 })
+            foreach (var quality in new[] { 92, 85, 78, 68, 55 })
             {
                 using var jpg = image.Encode(SKEncodedImageFormat.Jpeg, quality);
                 if (jpg is null) continue;
-                if (jpg.Size <= targetMaxBytes || quality == 60)
+                if (jpg.Size <= targetMaxBytes || quality == 55)
                 {
                     resultBytes = jpg.ToArray();
                     resultMime = "image/jpeg";

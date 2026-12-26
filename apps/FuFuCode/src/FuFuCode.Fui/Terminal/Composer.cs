@@ -7,8 +7,11 @@ internal sealed partial class Composer
 {
     private const int MaxUndoDepth = 100;
     private const int MaxKillEntries = 60;
+    /// <summary>内存输入历史总字符预算（4M 字符 ≈ 8 MiB），按体积淘汰最旧条目而非写死 100 条。</summary>
+    private const long MaxHistoryChars = 4L * 1024 * 1024;
     private readonly StringBuilder _buffer = new();
     private readonly List<string> _history = [];
+    private long _historyTotalChars;
     // Snapshots are taken before a group's first edit, so one typed or pasted run undoes together.
     private readonly List<EditSnapshot> _undo = [];
     private readonly List<EditSnapshot> _redo = [];
@@ -115,17 +118,22 @@ internal sealed partial class Composer
         var raw = Text;
         var expanded = ExpandText();
         if (!string.IsNullOrWhiteSpace(expanded) && (_history.Count == 0 || _history[^1] != expanded))
-        {
-            if (_history.Count == 100)
-            {
-                _history.RemoveAt(0);
-                if (_historyEntries.Count > 0) _historyEntries.RemoveAt(0);
-            }
-            _history.Add(expanded);
-            _historyEntries.Add(new(raw, raw.Length, _atoms.Count == 0 ? null : CloneAtoms(_atoms)));
-        }
+            AppendHistoryEntry(expanded, new(raw, raw.Length, _atoms.Count == 0 ? null : CloneAtoms(_atoms)));
         Clear();
         return expanded;
+    }
+
+    private void AppendHistoryEntry(string expanded, ComposerDraftState draftState)
+    {
+        _history.Add(expanded);
+        _historyEntries.Add(draftState);
+        _historyTotalChars += expanded.Length;
+        while (_history.Count > 1 && _historyTotalChars > MaxHistoryChars)
+        {
+            _historyTotalChars -= _history[0].Length;
+            _history.RemoveAt(0);
+            if (_historyEntries.Count > 0) _historyEntries.RemoveAt(0);
+        }
     }
 
     public void InsertNewline() => Insert("\n", literal: false);

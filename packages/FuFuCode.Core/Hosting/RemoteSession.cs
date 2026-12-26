@@ -487,6 +487,11 @@ public sealed partial class RemoteSession : IAsyncDisposable
     public Task StopAsync(CancellationToken cancellationToken = default) =>
         Request(HostProtocol.Ops.Stop, new HostSessionArgs(Id), cancellationToken);
 
+    /// <summary>将当前会话的阻塞协作等待无损转入后台（不取消子成员），并按需拉起已排队消息。</summary>
+    public async Task<string> BackgroundWaitAsync(CancellationToken cancellationToken = default) =>
+        (await Request<HostTextResult>(HostProtocol.Ops.BackgroundWait, new HostSessionArgs(Id), cancellationToken)
+            .ConfigureAwait(false)).Text;
+
     /// <summary><paramref name="decision"/>：approve / approve-session / deny。</summary>
     public Task<HostApprovalClosed> ApproveAsync(string approvalId, string decision, CancellationToken cancellationToken = default) =>
         Request<HostApprovalClosed>(HostProtocol.Ops.Approve, new HostApproveArgs(Id, approvalId, decision), cancellationToken);

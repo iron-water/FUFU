@@ -304,7 +304,7 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
             var inManaged = IsManagedSource(full) && IsManagedSource(real);
             if (!inManaged)
             {
-                // 受管工作树（如 Labmen fork）允许读取显式继承的只读附加目录，但写/删仍严格锁在受管工作树内。
+                // 受管工作树（如 Labmem fork）允许读取显式继承的只读附加目录，但写/删仍严格锁在受管工作树内。
                 var allowedReadAdditional = operation == "read" &&
                     SessionDirectories is { } bound &&
                     bound.TryFindContaining(full, out var bf, out var pf) && !pf && bf is not null &&

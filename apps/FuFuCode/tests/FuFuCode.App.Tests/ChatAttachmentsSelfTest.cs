@@ -1,18 +1,42 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
+using FuFuCode.App.Abstractions;
+using FuFuCode.App.Integration;
 using FuFuCode.App.ViewModels;
 using FuFuCode.App.Views;
+using SkiaSharp;
 
 namespace FuFuCode.App.Tests;
 
 internal static class ChatAttachmentsSelfTest
 {
+    private sealed class CapturingSteer : IPromptSteering
+    {
+        public bool CanSteer => true;
+        public bool ThrowOnSteer { get; set; }
+        public List<(string Text, IReadOnlyList<ChatImage>? Images)> Calls { get; } = [];
+
+        public Task SteerAsync(string text, CancellationToken cancellationToken = default) =>
+            SteerAsync(text, null, cancellationToken);
+
+        public Task SteerAsync(string text, IReadOnlyList<ChatImage>? images, CancellationToken cancellationToken = default)
+        {
+            if (ThrowOnSteer) throw new InvalidOperationException("steer rejected");
+            Calls.Add((text, images));
+            return Task.CompletedTask;
+        }
+    }
+
     internal static void Run(Action<string> pass, Action<string> fail)
     {
         void Check(bool ok, string message) { if (ok) pass("Chat attachments: " + message); else fail("Chat attachments: " + message); }
-        var input = new InputViewModel(new ScriptedChatSession()) { DraftText = "先看[▧ 附件 01]再比较" };
+        var session = new ScriptedChatSession();
+        var input = new InputViewModel(session) { DraftText = "先看[▧ 附件 01]再比较" };
         const string context = "图片：C:\\images\\a&b.png\n正文含 </attachment> 和 </attached_files>，之后仍有内容";
         input.AddAttachment(new AttachedFile("C:\\images\\a&b.png", context), insertReference: false);
         var text = input.ComposePrompt();
@@ -37,6 +61,36 @@ internal static class ChatAttachmentsSelfTest
         Check(wallet.Children.OfType<Grid>().Sum(grid => grid.Children.Count) == 5,
             "wallet edge expands every attachment into rows below");
 
+        // Busy-turn queueing & steering with image/file attachments must NOT be blocked by artificial UI restrictions!
+        var steer = new CapturingSteer();
+        var busySession = new ScriptedChatSession { Activity = SessionActivity.Running };
+        var busyInput = new InputViewModel(busySession) { Steering = steer, DraftText = "看这张图" };
+        var imgAtt = new AttachedFile("C:\\images\\shot.png", "图片：C:\\images\\shot.png", new ChatImage("iVBORw0KGgo=", "image/png"));
+        busyInput.AddAttachment(imgAtt, insertReference: false);
+        Check(busyInput.CanSend, "InputViewModel.CanSend allows queueing with image attachments while turn is active");
+        Check(busyInput.CanSteer, "InputViewModel.CanSteer allows steering with file/image attachments");
+        TestUiHost.PumpTask(busyInput.SteerCommand.ExecuteAsync(null));
+        Check(steer.Calls.Count == 1 && steer.Calls[0].Images is { Count: 1 } &&
+              steer.Calls[0].Images![0].Data == "iVBORw0KGgo=" && busyInput.Attachments.Count == 0,
+            "SteerCommand delivers attached image + text via IPromptSteering and clears attachments");
+
+        // Failed steer restores draft + attachments faithfully.
+        steer.ThrowOnSteer = true;
+        busyInput.DraftText = "失败回填";
+        busyInput.AddAttachment(imgAtt, insertReference: false);
+        TestUiHost.PumpTask(busyInput.SteerCommand.ExecuteAsync(null));
+        Check(busyInput.DraftText == "失败回填" && busyInput.Attachments.Count == 1,
+            "failed steer restores both draft text and attachments");
+
+        // MessageReferenceExtractor no longer drops >12 links or >24 files.
+        var manyLinks = string.Join('\n', Enumerable.Range(1, 18).Select(i => $"[doc-{i}](https://example.com/p/{i})"));
+        var manyFiles = string.Join('\n', Enumerable.Range(1, 32).Select(i => $"src/mod{i}/file{i}.cs"));
+        var extractedLinks = new List<MessageLinkViewModel>();
+        var extractedFiles = new List<MessageFileViewModel>();
+        MessageReferenceExtractor.Extract(manyLinks + "\n" + manyFiles, extractedLinks, extractedFiles);
+        Check(extractedLinks.Count == 18 && extractedFiles.Count == 32,
+            $"MessageReferenceExtractor preserves all 18 links and 32 files without 12/24 truncation (got {extractedLinks.Count}/{extractedFiles.Count})");
+
         var dirTemp = System.IO.Directory.CreateTempSubdirectory("app-dir-attach");
         try
         {
@@ -46,6 +100,20 @@ internal static class ChatAttachmentsSelfTest
                   loadedDir.Name == dirTemp.Name &&
                   loadedDir.Context.Contains("hello.txt", StringComparison.Ordinal),
                 "AttachedFile.LoadAsync handles directories cleanly without FileNotFoundException");
+
+            // AttachedFile.LoadAsync uses shared ModelImage pipeline (scales large PNG cleanly).
+            var bigPngPath = System.IO.Path.Combine(dirTemp.FullName, "large.png");
+            using (var bmp = new SKBitmap(new SKImageInfo(3000, 3000, SKColorType.Bgra8888, SKAlphaType.Premul)))
+            {
+                bmp.Erase(new SKColor(40, 80, 120, 255));
+                using var skImg = SKImage.FromBitmap(bmp);
+                using var encoded = skImg.Encode(SKEncodedImageFormat.Png, 100);
+                System.IO.File.WriteAllBytes(bigPngPath, encoded.ToArray());
+            }
+            var loadedBigImg = TestUiHost.PumpTask(AttachedFile.LoadAsync(bigPngPath));
+            Check(loadedBigImg.Image is not null && loadedBigImg.ByteCount is > 0 and <= 4 * 1024 * 1024,
+                "AttachedFile.LoadAsync normalizes oversized image through ModelImage pipeline");
+
             Check(FuFuCode.Core.AppDataLayout.IsUnderDirectory(
                     System.IO.Path.Combine(System.IO.Path.GetPathRoot(dirTemp.FullName)!, "probe.txt"),
                     System.IO.Path.GetPathRoot(dirTemp.FullName)!),

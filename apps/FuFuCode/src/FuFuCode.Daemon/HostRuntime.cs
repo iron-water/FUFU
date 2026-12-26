@@ -197,7 +197,7 @@ internal sealed class HostRuntime : IAsyncDisposable
                         ? AgentIdentity.Require(now.Identity, session.Id) : baseIdentity,
                     ResolveAllowed = () => baseAllowed &
                         (CurrentMember()?.Identity?.Permissions.Dispatch.AllowedEffects ?? baseIdentity.Permissions.Dispatch.AllowedEffects),
-                    LabmenCapabilities = () => new TeamTools(teams, session.Id,
+                    LabmemCapabilities = () => new TeamTools(teams, session.Id,
                             !string.IsNullOrWhiteSpace(CurrentMember()?.Identity?.TeamId)).Capabilities,
                     ProcessEnvironment = launch?.Environment,
                     CheckpointsMode = launch?.CheckpointsMode,

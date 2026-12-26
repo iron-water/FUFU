@@ -19,7 +19,7 @@ public sealed class ChrixAppExtension : IExtension
         var context = scope.Context;
         var stopping = scope.Stopping;
         var environment = scope.Get<IExtensionHostEnvironment>();
-        // The topology hub is the P7 subscription feed other views (for example a Labmen
+        // The topology hub is the P7 subscription feed other views (for example a Labmem
         // topology view or the declarative sidebar panel) read through the existing panel
         // extension point; only the verified owning page publishes into it.
         var hub = new ChrixTopologyHub();

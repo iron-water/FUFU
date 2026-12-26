@@ -434,7 +434,7 @@ public static class KernelCapability
     private static string? ApprovalRestriction(KernelHost? host)
     {
         // 独立 SDK 可直接签发审批控制器；已绑定身份的会话每次都须重新确认，不回退到过期快照。
-        if (host is null || host is { Agent: null, ResolveAgent: null, LabmenCapabilities: null }) return null;
+        if (host is null || host is { Agent: null, ResolveAgent: null, LabmemCapabilities: null }) return null;
         const string missing = "无法确认当前成员身份，拒绝修改审批档位。";
         AgentIdentity? agent;
         try { agent = host.EffectiveAgent; }

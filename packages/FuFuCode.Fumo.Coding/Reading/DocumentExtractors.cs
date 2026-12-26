@@ -41,13 +41,10 @@ public static partial class DocumentExtractors
     public const int MaxExtractedChars = 56_000;
     /// <summary>不超过该字节数、无选区的 UTF-8 文本原样返回（保留 CRLF 与原始字节）。</summary>
     public const int VerbatimTextBytes = 64 * 1024;
-    private const long MaxZipEntryReadBytes = 4 * 1024 * 1024;
-    private const int MaxZipEntriesListed = 200;
-    private const int MaxDirectoryDepth = 4;
-    private const int MaxDirectoryEntries = 240;
-    private const int MaxSpreadsheetRowsPerSheet = 80;
-    private const int MaxSpreadsheetColsPerRow = 24;
-    private const int MaxSpreadsheetSheets = 12;
+    /// <summary>单次目录遍历的节点发现安全护栏（防止挂载整个系统盘时无界耗尽 I/O）。</summary>
+    private const int MaxDirectoryDiscoveryNodes = 50_000;
+    /// <summary>流式归档（TAR/TGZ）的条目扫描安全护栏。</summary>
+    private const int MaxArchiveScanEntries = 100_000;
 
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
@@ -90,7 +87,7 @@ public static partial class DocumentExtractors
             var office = ext switch
             {
                 ".docx" => TryExtractDocx(bytes),
-                ".xlsx" => TryExtractXlsx(bytes),
+                ".xlsx" => TryExtractXlsx(bytes, lineSelector, pageSelector),
                 ".pptx" => TryExtractPptx(bytes),
                 _ => null
             };
@@ -173,13 +170,31 @@ public static partial class DocumentExtractors
         return zip && ext is ".docx" or ".xlsx" or ".pptx" or ".zip" or ".nupkg" or ".jar" or ".whl" or ".epub" or ".apk" or ".vsix";
     }
 
+    private sealed class DirTreeNode(string name, string fullPath, bool isDirectory, long size, int depth)
+    {
+        public string Name { get; } = name;
+        public string FullPath { get; } = fullPath;
+        public bool IsDirectory { get; } = isDirectory;
+        public long Size { get; } = size;
+        public int Depth { get; } = depth;
+        public List<DirTreeNode> Children { get; } = [];
+        public Queue<DirTreeNode>? DeferredFiles { get; set; }
+        public int OmittedDirectChildren { get; set; }
+        public bool AccessDenied { get; set; }
+    }
+
+    /// <summary>
+    /// 按字符预算（<see cref="MaxExtractedChars"/>）驱动的广度优先（BFS）+ 公平水位分配目录树抽取：
+    /// 不设写死的深度上限或总条目数墙——窄而深的源码目录可自然展开至任意深度；
+    /// 含大量文件的单个扁平子目录（如 assets/）先取公平配额、把剩余文件挂入延迟队列，
+    /// 确保先发现同级与更深层目录骨架，待骨架探测完成后再将全部剩余字符预算轮询注水回填给延迟文件。
+    /// </summary>
     public static ExtractedDocumentResult ExtractDirectory(
         string displayPath,
         string fullDirPath,
         Func<string, bool> isReadable,
         CancellationToken ct)
     {
-        var sb = new StringBuilder();
         var rootName = displayPath.TrimEnd('/', '\\');
         if (rootName.Length == 0)
             rootName = Path.GetFileName(Path.TrimEndingDirectorySeparator(fullDirPath));
@@ -187,92 +202,225 @@ public static partial class DocumentExtractors
             rootName = Path.TrimEndingDirectorySeparator(fullDirPath);
         if (rootName.Length == 0)
             rootName = fullDirPath;
-        sb.Append(rootName).AppendLine("/");
 
+        var root = new DirTreeNode(rootName, fullDirPath, isDirectory: true, size: 0, depth: 0);
+        var budget = MaxExtractedChars - 512;
+        var usedChars = rootName.Length + 2;
         var fileCount = 0;
         var dirCount = 0;
         var omitted = 0;
         var linkedSkipped = 0;
-        var maxDepthSeen = 0;
+        var discoveredNodes = 0;
         long totalBytes = 0;
 
-        void Walk(string currentDir, string prefix, int depth)
+        static int EstimateLineChars(int depth, string name, bool isDir, long size) =>
+            depth * 4 + name.Length + (isDir ? 3 : FormatBytes(size).Length + 5);
+
+        // Pass 1: Breadth-first expansion. Directories (structural skeleton) take priority over bulk flat files;
+        // when sibling or deeper directories exist, bulk files are parked in DeferredFiles for Pass 2 water-filling.
+        var queue = new Queue<DirTreeNode>();
+        var deferredOwners = new List<DirTreeNode>();
+        queue.Enqueue(root);
+
+        while (queue.Count > 0 && usedChars < budget && discoveredNodes < MaxDirectoryDiscoveryNodes)
         {
-            if (depth > MaxDirectoryDepth)
+            var levelCount = queue.Count;
+            for (var li = 0; li < levelCount; li++)
             {
-                omitted++;
-                return;
+                ct.ThrowIfCancellationRequested();
+                var current = queue.Dequeue();
+                if (usedChars >= budget || discoveredNodes >= MaxDirectoryDiscoveryNodes)
+                {
+                    current.OmittedDirectChildren++;
+                    omitted++;
+                    continue;
+                }
+
+                FileSystemInfo[] entries;
+                try
+                {
+                    entries = new DirectoryInfo(current.FullPath)
+                        .EnumerateFileSystemInfos()
+                        .OrderByDescending(e => e.Attributes.HasFlag(FileAttributes.Directory))
+                        .ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase)
+                        .ToArray();
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    current.AccessDenied = true;
+                    usedChars += (current.Depth + 1) * 4 + 12;
+                    continue;
+                }
+
+                var subDirs = new List<DirectoryInfo>();
+                var files = new List<FileInfo>();
+                foreach (var entry in entries)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    try
+                    {
+                        var isDir = entry.Attributes.HasFlag(FileAttributes.Directory);
+                        if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint) &&
+                            (isDir || entry.LinkTarget is not null))
+                        {
+                            linkedSkipped++;
+                            continue;
+                        }
+                        if (isDir && HiddenDirectories.Contains(entry.Name)) continue;
+                        if (!isReadable(entry.FullName)) continue;
+                        if (isDir) subDirs.Add((DirectoryInfo)entry);
+                        else if (entry is FileInfo fi) files.Add(fi);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                }
+
+                var childDepth = current.Depth + 1;
+                foreach (var sub in subDirs)
+                {
+                    var cost = EstimateLineChars(childDepth, sub.Name, isDir: true, size: 0);
+                    if (usedChars + cost > budget || discoveredNodes >= MaxDirectoryDiscoveryNodes)
+                    {
+                        current.OmittedDirectChildren++;
+                        omitted++;
+                        continue;
+                    }
+                    var childNode = new DirTreeNode(sub.Name, sub.FullName, isDirectory: true, size: 0, childDepth);
+                    current.Children.Add(childNode);
+                    queue.Enqueue(childNode);
+                    usedChars += cost;
+                    dirCount++;
+                    discoveredNodes++;
+                }
+
+                // If there are other directories pending in the BFS frontier, cap this folder's initial inline file slice
+                // proportionally to the remaining budget so one massive flat folder cannot starve sibling/deeper subtrees.
+                var activeFrontierDirs = queue.Count + (levelCount - li - 1);
+                var initialFileAllowance = activeFrontierDirs > 0
+                    ? Math.Max(8, (budget - usedChars) / Math.Max(1, activeFrontierDirs * 4) / 36)
+                    : files.Count;
+
+                var takenFiles = 0;
+                foreach (var fi in files)
+                {
+                    long size;
+                    try { size = fi.Length; }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { size = 0; }
+                    var fileNode = new DirTreeNode(fi.Name, fi.FullName, isDirectory: false, size, childDepth);
+
+                    if (takenFiles < initialFileAllowance)
+                    {
+                        var cost = EstimateLineChars(childDepth, fi.Name, isDir: false, size);
+                        if (usedChars + cost <= budget && discoveredNodes < MaxDirectoryDiscoveryNodes)
+                        {
+                            current.Children.Add(fileNode);
+                            usedChars += cost;
+                            fileCount++;
+                            totalBytes += size;
+                            discoveredNodes++;
+                            takenFiles++;
+                            continue;
+                        }
+                    }
+
+                    current.DeferredFiles ??= new Queue<DirTreeNode>();
+                    current.DeferredFiles.Enqueue(fileNode);
+                }
+
+                if (current.DeferredFiles is { Count: > 0 })
+                    deferredOwners.Add(current);
             }
-            FileSystemInfo[] entries;
+        }
+
+        // Pass 2: Water-fill all remaining character budget round-robin back into deferred files.
+        while (usedChars < budget && discoveredNodes < MaxDirectoryDiscoveryNodes && deferredOwners.Count > 0)
+        {
+            var progressed = false;
+            for (var i = 0; i < deferredOwners.Count; i++)
+            {
+                var owner = deferredOwners[i];
+                if (owner.DeferredFiles is not { Count: > 0 } deferred) continue;
+                var nextFile = deferred.Peek();
+                var cost = EstimateLineChars(nextFile.Depth, nextFile.Name, isDir: false, nextFile.Size);
+                if (usedChars + cost > budget || discoveredNodes >= MaxDirectoryDiscoveryNodes) continue;
+                deferred.Dequeue();
+                owner.Children.Add(nextFile);
+                usedChars += cost;
+                fileCount++;
+                totalBytes += nextFile.Size;
+                discoveredNodes++;
+                progressed = true;
+            }
+            if (!progressed) break;
+        }
+
+        foreach (var owner in deferredOwners)
+        {
+            if (owner.DeferredFiles is { Count: > 0 } remaining)
+            {
+                owner.OmittedDirectChildren += remaining.Count;
+                omitted += remaining.Count;
+            }
+        }
+
+        // Count any directories left unexpanded in the queue when budget ran out.
+        while (queue.Count > 0)
+        {
+            var unexpanded = queue.Dequeue();
             try
             {
-                entries = new DirectoryInfo(currentDir)
-                    .EnumerateFileSystemInfos()
-                    .OrderByDescending(e => e.Attributes.HasFlag(FileAttributes.Directory))
-                    .ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase)
-                    .ToArray();
+                if (Directory.EnumerateFileSystemEntries(unexpanded.FullPath).Any())
+                {
+                    unexpanded.OmittedDirectChildren++;
+                    omitted++;
+                }
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+
+        var sb = new StringBuilder(Math.Min(MaxExtractedChars, usedChars + 256));
+        sb.Append(root.Name).AppendLine("/");
+
+        void Render(DirTreeNode node, string prefix)
+        {
+            if (node.AccessDenied)
             {
                 sb.Append(prefix).AppendLine("└── [无权读取]");
                 return;
             }
-
-            var visible = new List<FileSystemInfo>(entries.Length);
-            foreach (var entry in entries)
+            // Keep canonical sort order (directories first, then files alphabetically) after Pass 2 refill.
+            node.Children.Sort(static (a, b) =>
             {
-                ct.ThrowIfCancellationRequested();
-                try
-                {
-                    var isDir = entry.Attributes.HasFlag(FileAttributes.Directory);
-                    if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint) &&
-                        (isDir || entry.LinkTarget is not null))
-                    {
-                        linkedSkipped++;
-                        continue;
-                    }
-                    if (isDir && HiddenDirectories.Contains(entry.Name)) continue;
-                    if (!isReadable(entry.FullName)) continue;
-                    visible.Add(entry);
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-            }
-
-            for (var i = 0; i < visible.Count; i++)
+                var dirCmp = b.IsDirectory.CompareTo(a.IsDirectory);
+                return dirCmp != 0 ? dirCmp : StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name);
+            });
+            var hasOmittedMarker = node.OmittedDirectChildren > 0;
+            var totalLinesHere = node.Children.Count + (hasOmittedMarker ? 1 : 0);
+            for (var i = 0; i < node.Children.Count; i++)
             {
-                if (fileCount + dirCount >= MaxDirectoryEntries || sb.Length >= MaxExtractedChars - 256)
-                {
-                    omitted += visible.Count - i;
-                    break;
-                }
-                var entry = visible[i];
-                var isLast = i == visible.Count - 1;
+                var child = node.Children[i];
+                var isLast = i == totalLinesHere - 1;
                 var branch = isLast ? "└── " : "├── ";
                 var childPrefix = prefix + (isLast ? "    " : "│   ");
-                var isDir = entry.Attributes.HasFlag(FileAttributes.Directory);
-                if (depth > maxDepthSeen) maxDepthSeen = depth;
-                if (isDir)
+                if (child.IsDirectory)
                 {
-                    dirCount++;
-                    sb.Append(prefix).Append(branch).Append(entry.Name).AppendLine("/");
-                    Walk(entry.FullName, childPrefix, depth + 1);
+                    sb.Append(prefix).Append(branch).Append(child.Name).AppendLine("/");
+                    Render(child, childPrefix);
                 }
                 else
                 {
-                    fileCount++;
-                    var size = entry is FileInfo fi ? fi.Length : 0;
-                    totalBytes += size;
-                    sb.Append(prefix).Append(branch).Append(entry.Name)
-                        .Append(" (").Append(FormatBytes(size)).AppendLine(")");
+                    sb.Append(prefix).Append(branch).Append(child.Name)
+                        .Append(" (").Append(FormatBytes(child.Size)).AppendLine(")");
                 }
             }
+            if (hasOmittedMarker)
+                sb.Append(prefix).Append("└── … (+").Append(node.OmittedDirectChildren).AppendLine(" 项未展开)");
         }
 
-        Walk(fullDirPath, "", 1);
+        Render(root, "");
         var truncated = omitted > 0;
         sb.AppendLine();
         sb.Append($"统计：{fileCount} 个文件，{dirCount} 个目录，累计 {FormatBytes(totalBytes)}");
-        if (truncated) sb.Append($"（已省略其余 {omitted}+ 项，深度上限 {MaxDirectoryDepth}）");
+        if (truncated) sb.Append($"（已按字符预算广度优先折叠其余 {omitted}+ 项）");
         if (linkedSkipped > 0) sb.Append($"（已跳过 {linkedSkipped} 个符号链接/联接）");
 
         var badge = truncated ? $"{fileCount}+ 文件" : $"{fileCount} 文件";
@@ -471,21 +619,47 @@ public static partial class DocumentExtractors
         var cols = header.Length == 0 ? 0 : header.Count(c => c == delimiter) + 1;
         var sb = new StringBuilder();
         sb.AppendLine($"[{label} 预览：共 {totalLines} 行，{cols} 列，{FormatBytes(actualFileSize)}]");
-        var taken = 0;
-        for (var i = 0; i < lines.Length && taken < 120 && sb.Length < MaxExtractedChars - 2048; i++)
+
+        var contentBudget = MaxExtractedChars - sb.Length - 256;
+        var headBudget = (int)(contentBudget * 0.78);
+        var tailBudget = Math.Max(1024, contentBudget - headBudget);
+        var maxSingleRow = Math.Max(4000, headBudget / 2);
+
+        string ClipRow(string row) => row.Length > maxSingleRow ? row[..maxSingleRow] + "… [长行截断]" : row;
+
+        var headCount = 0;
+        var headChars = 0;
+        while (headCount < lines.Length)
         {
-            sb.AppendLine(lines[i].Length > 1000 ? lines[i][..1000] + "…" : lines[i]);
-            taken++;
+            var row = ClipRow(lines[headCount]);
+            if (headChars + row.Length + 1 > headBudget && headCount > 0) break;
+            sb.AppendLine(row);
+            headChars += row.Length + 1;
+            headCount++;
         }
-        if (taken < lines.Length)
+
+        var tailRows = new List<string>();
+        var tailChars = 0;
+        var tailIdx = lines.Length - 1;
+        while (tailIdx >= headCount)
         {
-            sb.AppendLine($"… [已省略其余 {lines.Length - taken} 行] …");
-            for (var i = Math.Max(taken, lines.Length - 10); i < lines.Length; i++)
-                sb.AppendLine(lines[i].Length > 1000 ? lines[i][..1000] + "…" : lines[i]);
+            var row = ClipRow(lines[tailIdx]);
+            if (tailChars + row.Length + 1 > tailBudget && tailRows.Count > 0) break;
+            tailRows.Add(row);
+            tailChars += row.Length + 1;
+            tailIdx--;
         }
+        tailRows.Reverse();
+
+        var omitted = Math.Max(0, (tailIdx + 1) - headCount);
+        if (omitted > 0)
+            sb.AppendLine($"… [已省略中间 {omitted} 行（共 {lines.Length} 行）] …");
+        foreach (var row in tailRows)
+            sb.AppendLine(row);
+
         return new(FileAttachmentKind.Document, sb.ToString().TrimEnd(), label, $"{totalLines}行·{cols}列",
             DetectedMime: label == "CSV" ? "text/csv" : "text/tab-separated-values",
-            IsTruncated: taken < lines.Length, TotalLines: totalLines);
+            IsTruncated: omitted > 0, TotalLines: totalLines);
     }
 
     private static ExtractedDocumentResult? TryExtractDocx(byte[] bytes)
@@ -496,7 +670,7 @@ public static partial class DocumentExtractors
             using var archive = new ZipArchive(ms, ZipArchiveMode.Read, leaveOpen: false);
             var docEntry = archive.GetEntry("word/document.xml");
             if (docEntry is null) return null;
-            var doc = LoadBoundedXml(docEntry);
+            var doc = LoadBoundedXml(docEntry, bytes.Length);
             if (doc?.Root is null) return null;
 
             XNamespace w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
@@ -531,13 +705,11 @@ public static partial class DocumentExtractors
                 else if (child.Name == w + "tbl")
                 {
                     tableCount++;
-                    var rows = child.Elements(w + "tr").Take(60).ToList();
                     var firstRow = true;
-                    foreach (var tr in rows)
+                    foreach (var tr in child.Elements(w + "tr"))
                     {
                         if (sb.Length >= MaxExtractedChars) { truncated = true; break; }
                         var cells = tr.Elements(w + "tc")
-                            .Take(20)
                             .Select(tc => string.Join(" ", tc.Elements(w + "p")
                                 .Select(p => ExtractWordParagraphText(p, w).Trim())
                                 .Where(s => s.Length > 0))
@@ -580,75 +752,138 @@ public static partial class DocumentExtractors
         return sb.ToString();
     }
 
-    private static ExtractedDocumentResult? TryExtractXlsx(byte[] bytes)
+    private static ExtractedDocumentResult? TryExtractXlsx(byte[] bytes, string? lineSelector, string? pageSelector)
     {
         try
         {
             using var ms = new MemoryStream(bytes, writable: false);
             using var archive = new ZipArchive(ms, ZipArchiveMode.Read, leaveOpen: false);
-            var sharedStrings = ReadXlsxSharedStrings(archive);
-            var sheetInfos = ReadXlsxSheetList(archive);
+            var sharedStrings = ReadXlsxSharedStrings(archive, bytes.Length);
+            var sheetInfos = ReadXlsxSheetList(archive, bytes.Length);
             if (sheetInfos.Count == 0) return null;
 
+            // Optional sheet selector via pageSelector (?pages=2 / ?pages=1-3 / sheet name).
+            var selectedSheets = ResolveXlsxSheetSelection(sheetInfos, pageSelector);
             XNamespace s = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
             var sb = new StringBuilder();
-            var truncated = sheetInfos.Count > MaxSpreadsheetSheets;
+            var truncated = false;
             var processed = 0;
-            foreach (var (name, entryPath) in sheetInfos.Take(MaxSpreadsheetSheets))
+
+            for (var si = 0; si < selectedSheets.Count; si++)
             {
-                if (sb.Length >= MaxExtractedChars) { truncated = true; break; }
+                var (name, entryPath) = selectedSheets[si];
+                var remainingTotal = MaxExtractedChars - sb.Length;
+                if (remainingTotal <= 128)
+                {
+                    truncated = true;
+                    sb.AppendLine($"… [其余 {selectedSheets.Count - si} 张工作表达到字符预算，已省略；可用 ?pages=A-B 指定工作表序号]");
+                    break;
+                }
                 var entry = archive.GetEntry(entryPath);
                 if (entry is null) continue;
-                var sheetDoc = LoadBoundedXml(entry);
+                var sheetDoc = LoadBoundedXml(entry, bytes.Length);
                 var sheetData = sheetDoc?.Root?.Element(s + "sheetData");
                 if (sheetData is null) continue;
                 processed++;
+
+                // Fair water-filling share across remaining sheets: unused chars from small sheets roll forward.
+                var remainingSheets = selectedSheets.Count - si;
+                var sheetBudget = Math.Max(1024, remainingTotal / remainingSheets);
+                var sheetStartLen = sb.Length;
+
                 sb.Append("## Sheet: ").AppendLine(name);
                 var allRows = sheetData.Elements(s + "row").ToList();
-                var rowLimit = Math.Min(allRows.Count, MaxSpreadsheetRowsPerSheet);
-                for (var r = 0; r < rowLimit; r++)
+                var rowIndices = ResolveXlsxRowIndices(allRows.Count, lineSelector);
+                var emittedRows = 0;
+                var sheetTruncated = false;
+
+                foreach (var rIdx in rowIndices)
                 {
-                    if (sb.Length >= MaxExtractedChars) { truncated = true; break; }
-                    var values = new List<string>();
-                    foreach (var cell in allRows[r].Elements(s + "c").Take(MaxSpreadsheetColsPerRow))
+                    var rowText = FormatXlsxRow(allRows[rIdx], s, sharedStrings, out var colCount);
+                    if (colCount == 0) continue;
+                    var sheetUsed = sb.Length - sheetStartLen;
+                    if ((sheetUsed + rowText.Length + 4 > sheetBudget || sb.Length + rowText.Length + 4 > MaxExtractedChars) && emittedRows > 0)
                     {
-                        var val = ReadXlsxCellValue(cell, s, sharedStrings)
-                            .Replace('\n', ' ')
-                            .Replace('\r', ' ')
-                            .Replace("|", "\\|", StringComparison.Ordinal);
-                        values.Add(val);
+                        sheetTruncated = true;
+                        truncated = true;
+                        break;
                     }
-                    if (values.Count == 0) continue;
-                    sb.Append("| ").Append(string.Join(" | ", values)).AppendLine(" |");
-                    if (r == 0)
+                    sb.AppendLine(rowText);
+                    if (emittedRows == 0)
                     {
                         sb.Append('|');
-                        for (var c = 0; c < values.Count; c++) sb.Append(" --- |");
+                        for (var c = 0; c < colCount; c++) sb.Append(" --- |");
                         sb.AppendLine();
                     }
+                    emittedRows++;
                 }
-                if (allRows.Count > rowLimit)
-                {
-                    truncated = true;
-                    sb.AppendLine($"… [Sheet \"{name}\" 共 {allRows.Count} 行，仅展示前 {rowLimit} 行]");
-                }
+
+                if (sheetTruncated)
+                    sb.AppendLine($"… [Sheet \"{name}\" 共 {allRows.Count} 行，按字符预算展示 {emittedRows} 行；可用 :起始行-结束行 指定行段]");
                 sb.AppendLine();
             }
+
             if (processed == 0) return null;
             var text = sb.ToString().Trim();
-            return new(FileAttachmentKind.Document, text, "XLSX", $"{sheetInfos.Count} 表",
+            var badge = selectedSheets.Count < sheetInfos.Count
+                ? $"{selectedSheets.Count}/{sheetInfos.Count} 表"
+                : $"{sheetInfos.Count} 表";
+            return new(FileAttachmentKind.Document, text, "XLSX", badge,
                 DetectedMime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 IsTruncated: truncated, TotalLines: CountLines(text));
         }
         catch { return null; }
     }
 
-    private static List<string> ReadXlsxSharedStrings(ZipArchive archive)
+    private static List<(string Name, string EntryPath)> ResolveXlsxSheetSelection(
+        List<(string Name, string EntryPath)> sheets, string? pageSelector)
+    {
+        if (string.IsNullOrWhiteSpace(pageSelector)) return sheets;
+        var spec = pageSelector;
+        var eq = spec.IndexOf('=');
+        if (eq >= 0) spec = spec[(eq + 1)..];
+        var exactByName = sheets.Where(sh => string.Equals(sh.Name, spec.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
+        if (exactByName.Count > 0) return exactByName;
+        var indices = ResolvePdfPageSelection(pageSelector, sheets.Count);
+        return indices.Select(i => sheets[i]).ToList();
+    }
+
+    private static List<int> ResolveXlsxRowIndices(int totalRows, string? lineSelector)
+    {
+        if (string.IsNullOrWhiteSpace(lineSelector) || totalRows <= 0)
+            return Enumerable.Range(0, totalRows).ToList();
+        var rawSpec = lineSelector.TrimStart(':');
+        if (rawSpec.StartsWith("#L", StringComparison.OrdinalIgnoreCase))
+            rawSpec = rawSpec[2..].Replace("-L", "-", StringComparison.OrdinalIgnoreCase);
+        var ranges = ParseLineRanges(rawSpec, totalRows);
+        if (ranges.Count == 0) return Enumerable.Range(0, totalRows).ToList();
+        var set = new SortedSet<int>();
+        foreach (var (start, end) in ranges)
+            for (var r = start; r <= end && r <= totalRows; r++) set.Add(r - 1);
+        return [.. set];
+    }
+
+    private static string FormatXlsxRow(XElement rowElement, XNamespace s, List<string> sharedStrings, out int colCount)
+    {
+        var values = new List<string>();
+        foreach (var cell in rowElement.Elements(s + "c"))
+        {
+            var val = ReadXlsxCellValue(cell, s, sharedStrings)
+                .Replace('\n', ' ')
+                .Replace('\r', ' ')
+                .Replace("|", "\\|", StringComparison.Ordinal);
+            values.Add(val);
+        }
+        colCount = values.Count;
+        return colCount == 0 ? "" : "| " + string.Join(" | ", values) + " |";
+    }
+
+    private static List<string> ReadXlsxSharedStrings(ZipArchive archive, long archiveBytes)
     {
         var list = new List<string>();
         var entry = archive.GetEntry("xl/sharedStrings.xml");
         if (entry is null) return list;
-        var doc = LoadBoundedXml(entry);
+        var doc = LoadBoundedXml(entry, archiveBytes);
         if (doc?.Root is null) return list;
         XNamespace s = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
         foreach (var si in doc.Root.Elements(s + "si"))
@@ -656,13 +891,13 @@ public static partial class DocumentExtractors
         return list;
     }
 
-    private static List<(string Name, string EntryPath)> ReadXlsxSheetList(ZipArchive archive)
+    private static List<(string Name, string EntryPath)> ReadXlsxSheetList(ZipArchive archive, long archiveBytes)
     {
         var result = new List<(string, string)>();
         var wbEntry = archive.GetEntry("xl/workbook.xml");
         var relsEntry = archive.GetEntry("xl/_rels/workbook.xml.rels");
         var relMap = new Dictionary<string, string>(StringComparer.Ordinal);
-        if (relsEntry is not null && LoadBoundedXml(relsEntry)?.Root is { } relRoot)
+        if (relsEntry is not null && LoadBoundedXml(relsEntry, archiveBytes)?.Root is { } relRoot)
         {
             foreach (var rel in relRoot.Elements())
             {
@@ -677,7 +912,7 @@ public static partial class DocumentExtractors
                 }
             }
         }
-        if (wbEntry is not null && LoadBoundedXml(wbEntry)?.Root is { } wbRoot)
+        if (wbEntry is not null && LoadBoundedXml(wbEntry, archiveBytes)?.Root is { } wbRoot)
         {
             XNamespace s = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
             XNamespace r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -738,7 +973,7 @@ public static partial class DocumentExtractors
             for (var i = 0; i < slides.Count; i++)
             {
                 if (sb.Length >= MaxExtractedChars) { truncated = true; break; }
-                var doc = LoadBoundedXml(slides[i]);
+                var doc = LoadBoundedXml(slides[i], bytes.Length);
                 if (doc?.Root is null) continue;
                 var slideNo = ExtractTrailingNumber(slides[i].FullName);
                 if (slideNo <= 0) slideNo = i + 1;
@@ -749,7 +984,7 @@ public static partial class DocumentExtractors
                     if (line.Length > 0) sb.AppendLine(line);
                 }
                 var noteEntry = archive.GetEntry($"ppt/notesSlides/notesSlide{slideNo}.xml");
-                if (noteEntry is not null && LoadBoundedXml(noteEntry)?.Root is { } noteRoot)
+                if (noteEntry is not null && LoadBoundedXml(noteEntry, bytes.Length)?.Root is { } noteRoot)
                 {
                     var notes = string.Join(" ", noteRoot.Descendants(a + "p")
                         .Select(p => string.Concat(p.Descendants(a + "t").Select(t => t.Value)).Trim())
@@ -774,6 +1009,7 @@ public static partial class DocumentExtractors
             using var doc = JsonDocument.Parse(bytes);
             if (!doc.RootElement.TryGetProperty("cells", out var cells) || cells.ValueKind != JsonValueKind.Array)
                 return null;
+            var totalCells = cells.GetArrayLength();
             var sb = new StringBuilder();
             var cellCount = 0;
             var truncated = false;
@@ -781,6 +1017,8 @@ public static partial class DocumentExtractors
             {
                 cellCount++;
                 if (sb.Length >= MaxExtractedChars) { truncated = true; continue; }
+                var remainingCells = Math.Max(1, totalCells - cellCount + 1);
+                var cellOutputBudget = Math.Max(2048, (MaxExtractedChars - sb.Length) / remainingCells);
                 var cellType = cell.TryGetProperty("cell_type", out var ct) ? ct.GetString() ?? "cell" : "cell";
                 sb.Append($"### Cell {cellCount} [{cellType}]").AppendLine();
                 if (cell.TryGetProperty("source", out var src))
@@ -795,11 +1033,13 @@ public static partial class DocumentExtractors
                 {
                     foreach (var output in outputs.EnumerateArray())
                     {
+                        var outBudget = Math.Min(cellOutputBudget, Math.Max(0, MaxExtractedChars - sb.Length));
+                        if (outBudget <= 64) { truncated = true; break; }
                         var outType = output.TryGetProperty("output_type", out var ot) ? ot.GetString() : null;
                         if (outType == "stream" && output.TryGetProperty("text", out var streamText))
                         {
                             var s = ReadJsonStringOrLines(streamText);
-                            if (s.Length > 1500) { s = s[..1500] + "\n…[输出截断]"; truncated = true; }
+                            if (s.Length > outBudget) { s = s[..outBudget] + "\n…[输出截断]"; truncated = true; }
                             sb.AppendLine("[输出] " + s.TrimEnd());
                         }
                         else if (outType == "error")
@@ -813,7 +1053,7 @@ public static partial class DocumentExtractors
                             if (data.TryGetProperty("text/plain", out var plain))
                             {
                                 var p = ReadJsonStringOrLines(plain);
-                                if (p.Length > 1200) { p = p[..1200] + "…"; truncated = true; }
+                                if (p.Length > outBudget) { p = p[..outBudget] + "…"; truncated = true; }
                                 sb.AppendLine("[结果] " + p.TrimEnd());
                             }
                             foreach (var imgKey in new[] { "image/png", "image/jpeg", "image/svg+xml" })
@@ -868,7 +1108,7 @@ public static partial class DocumentExtractors
             }
 
             // Collect streams: first harvest ToUnicode CMap mappings, then extract text streams.
-            var streams = ExtractPdfStreams(bytes, latin);
+            var streams = ExtractPdfStreams(bytes, latin, actualFileSize);
             var cmap = new Dictionary<int, string>();
             foreach (var s in streams)
             {
@@ -937,12 +1177,15 @@ public static partial class DocumentExtractors
         return [.. set];
     }
 
-    private static List<string> ExtractPdfStreams(byte[] bytes, string latin)
+    private static List<string> ExtractPdfStreams(byte[] bytes, string latin, long actualFileSize)
     {
         var results = new List<string>();
         var pos = 0;
-        long decodedBudget = 4 * 1024 * 1024;
-        while (pos < latin.Length && results.Count < 160 && decodedBudget > 0)
+        // Scale decompression budget with actual PDF size (zip-bomb defense, no arbitrary stream count wall
+        // so ?pages=300-310 on long technical books reaches later pages reliably).
+        long decodedBudget = Math.Clamp(Math.Max(actualFileSize, (long)bytes.Length) * 8L, 16L * 1024 * 1024, 128L * 1024 * 1024);
+        const int maxSingleStreamBytes = 8 * 1024 * 1024;
+        while (pos < latin.Length && decodedBudget > 0)
         {
             var streamKw = latin.IndexOf("stream", pos, StringComparison.Ordinal);
             if (streamKw < 0) break;
@@ -968,7 +1211,7 @@ public static partial class DocumentExtractors
             while (dataEnd > dataStart && bytes[dataEnd - 1] is (byte)'\r' or (byte)'\n') dataEnd--;
             var length = dataEnd - dataStart;
             pos = endKw + 9;
-            if (length is <= 0 or > 2 * 1024 * 1024) continue;
+            if (length is <= 0 or > maxSingleStreamBytes) continue;
 
             var dictStart = Math.Max(0, streamKw - 256);
             var dict = latin[dictStart..streamKw];
@@ -980,7 +1223,7 @@ public static partial class DocumentExtractors
 
             byte[]? raw = null;
             if (dict.Contains("/FlateDecode", StringComparison.Ordinal))
-                raw = TryInflatePdf(bytes, dataStart, length, (int)Math.Min(512 * 1024, decodedBudget));
+                raw = TryInflatePdf(bytes, dataStart, length, (int)Math.Min(maxSingleStreamBytes, decodedBudget));
             else if (!dict.Contains("/Filter", StringComparison.Ordinal))
                 raw = bytes[dataStart..dataEnd];
 
@@ -1029,7 +1272,7 @@ public static partial class DocumentExtractors
     private static void MergePdfCMap(string stream, Dictionary<int, string> cmap)
     {
         var idx = 0;
-        while (cmap.Count < 16384 && (idx = stream.IndexOf("beginbfchar", idx, StringComparison.Ordinal)) >= 0)
+        while (cmap.Count < 65536 && (idx = stream.IndexOf("beginbfchar", idx, StringComparison.Ordinal)) >= 0)
         {
             var end = stream.IndexOf("endbfchar", idx, StringComparison.Ordinal);
             if (end < 0) break;
@@ -1041,7 +1284,7 @@ public static partial class DocumentExtractors
             idx = end + 9;
         }
         idx = 0;
-        while (cmap.Count < 16384 && (idx = stream.IndexOf("beginbfrange", idx, StringComparison.Ordinal)) >= 0)
+        while (cmap.Count < 65536 && (idx = stream.IndexOf("beginbfrange", idx, StringComparison.Ordinal)) >= 0)
         {
             var end = stream.IndexOf("endbfrange", idx, StringComparison.Ordinal);
             if (end < 0) break;
@@ -1245,7 +1488,8 @@ public static partial class DocumentExtractors
             var shown = 0;
             foreach (var entry in entries.OrderBy(e => e.FullName, StringComparer.OrdinalIgnoreCase))
             {
-                if (shown >= MaxZipEntriesListed || sb.Length >= MaxExtractedChars - 128) break;
+                var lineCost = entry.FullName.Length + 20;
+                if (sb.Length + lineCost > MaxExtractedChars - 128 && shown > 0) break;
                 sb.Append("  ").Append(entry.FullName);
                 if (!entry.FullName.EndsWith('/'))
                     sb.Append(" (").Append(FormatBytes(entry.Length)).Append(')');
@@ -1271,13 +1515,19 @@ public static partial class DocumentExtractors
             var list = new List<(string Name, long Size, bool IsDir)>();
             long totalUncompressed = 0;
             var totalCount = 0;
+            var listChars = 0;
+            var listBudget = MaxExtractedChars - 256;
             while (reader.GetNextEntry(copyData: false) is { } entry)
             {
                 totalCount++;
                 totalUncompressed += entry.Length;
-                if (list.Count < MaxZipEntriesListed)
+                var entryCost = entry.Name.Length + 20;
+                if (listChars + entryCost <= listBudget || list.Count == 0)
+                {
                     list.Add((entry.Name, entry.Length, entry.EntryType == TarEntryType.Directory));
-                if (totalCount >= 5000) break;
+                    listChars += entryCost;
+                }
+                if (totalCount >= MaxArchiveScanEntries) break;
             }
             var label = gzip ? "TGZ" : "TAR";
             var sb = new StringBuilder();
@@ -1297,18 +1547,20 @@ public static partial class DocumentExtractors
         catch { return null; }
     }
 
-    private static XDocument? LoadBoundedXml(ZipArchiveEntry entry)
+    private static XDocument? LoadBoundedXml(ZipArchiveEntry entry, long archiveBytes)
     {
-        if (entry.Length > MaxZipEntryReadBytes) return null;
+        // Dynamic decompression ratio guard (protects against zip bombs while allowing genuine large Excel/Word XML parts).
+        var maxXmlBytes = (int)Math.Clamp(Math.Max(archiveBytes, 1L) * 16L, 16L * 1024 * 1024, 128L * 1024 * 1024);
+        if (entry.Length > maxXmlBytes) return null;
         using var stream = entry.Open();
-        var data = ReadStreamBounded(stream, (int)MaxZipEntryReadBytes);
+        var data = ReadStreamBounded(stream, maxXmlBytes);
         using var ms = new MemoryStream(data, writable: false);
         var settings = new XmlReaderSettings
         {
             DtdProcessing = DtdProcessing.Prohibit,
             XmlResolver = null,
             MaxCharactersFromEntities = 1024,
-            MaxCharactersInDocument = MaxZipEntryReadBytes
+            MaxCharactersInDocument = maxXmlBytes
         };
         using var reader = XmlReader.Create(ms, settings);
         return XDocument.Load(reader);

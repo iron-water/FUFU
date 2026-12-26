@@ -197,15 +197,15 @@ internal static partial class CliTeamCommands
             throw new ArgumentException("Start team mcp outside a session, without permission or approval overrides.");
         if (memberMcp)
         {
-            var pipeName = Environment.GetEnvironmentVariable(LabmenMemberPipe.PipeEnvVar);
-            var memberToken = Environment.GetEnvironmentVariable(LabmenMemberPipe.TokenEnvVar);
+            var pipeName = Environment.GetEnvironmentVariable(LabmemMemberPipe.PipeEnvVar);
+            var memberToken = Environment.GetEnvironmentVariable(LabmemMemberPipe.TokenEnvVar);
             if (string.IsNullOrWhiteSpace(pipeName) || string.IsNullOrWhiteSpace(memberToken))
-                throw new ArgumentException($"team mcp --member requires {LabmenMemberPipe.PipeEnvVar} and {LabmenMemberPipe.TokenEnvVar} set by FumoHost.");
+                throw new ArgumentException($"team mcp --member requires {LabmemMemberPipe.PipeEnvVar} and {LabmemMemberPipe.TokenEnvVar} set by FumoHost.");
             var memberUtf8 = new UTF8Encoding(false);
             using var memberReader = new StreamReader(Console.OpenStandardInput(), memberUtf8, leaveOpen: true);
             await using var memberWriter = new StreamWriter(Console.OpenStandardOutput(), memberUtf8, leaveOpen: true);
-            await LabmenMemberMcpServer.RunAsync(memberReader, memberWriter,
-                (tool, request, token) => LabmenMemberPipe.InvokeAsync(pipeName, memberToken, tool, request, token), ct);
+            await LabmemMemberMcpServer.RunAsync(memberReader, memberWriter,
+                (tool, request, token) => LabmemMemberPipe.InvokeAsync(pipeName, memberToken, tool, request, token), ct);
             return 0;
         }
         TeamCommand? command = null;
@@ -228,7 +228,7 @@ internal static partial class CliTeamCommands
             }
         }
         var layout = new AppDataLayout(options.AppDataRoot);
-        string clientName = mcp ? "labmen-mcp" : "cli-team";
+        string clientName = mcp ? "labmem-mcp" : "cli-team";
         await using var client = Program.StartHostForTesting
             ? await HostLauncher.ConnectOrStartAsync(layout, clientName, cancellationToken: ct)
             : await FumoHostClient.ConnectAsync(layout, clientName, ct);
@@ -257,7 +257,7 @@ internal static partial class CliTeamCommands
             using var reader = new StreamReader(Console.OpenStandardInput(), utf8, leaveOpen: true);
             await using var writer = new StreamWriter(Console.OpenStandardOutput(), utf8, leaveOpen: true);
             // The external RPC is connection-scoped. Never fall back to the human channel on error.
-            await LabmenMcpServer.RunAsync(reader, writer, async (request, token) =>
+            await LabmemMcpServer.RunAsync(reader, writer, async (request, token) =>
                 await client.TeamExternalAsync(await WithOriginAsync(request, token), token), ct);
             return 0;
         }

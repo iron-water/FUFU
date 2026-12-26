@@ -1158,7 +1158,7 @@ internal sealed partial class TuiController
             ? $"已复制{label}：{TerminalText.Clip(text, 48)}"
             : $"复制{label}失败：" + (result.Error ?? "未知原因");
         _status = msg;
-        if (_labmen is not null) _labmen = _labmen with { Message = msg };
+        if (_labmem is not null) _labmem = _labmem with { Message = msg };
         Dirty = true;
     }
 

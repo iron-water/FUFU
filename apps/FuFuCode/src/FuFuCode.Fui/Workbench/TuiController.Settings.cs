@@ -493,8 +493,8 @@ internal sealed partial class TuiController
         var raw = (_composer.HasAtoms ? _composer.ExpandText() : _composer.Text).Trim();
         switch (edit.Kind)
         {
-            case "labmen" when _labmenEdit is { } command:
-                SubmitLabmenInlineEdit(edit, raw, command);
+            case "labmem" when _labmemEdit is { } command:
+                SubmitLabmemInlineEdit(edit, raw, command);
                 return;
             case "setting" when edit.SettingKey is { } key && FuiSettingCatalog.Find(key) is { } definition:
                 try

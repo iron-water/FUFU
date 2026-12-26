@@ -315,7 +315,8 @@ internal static class MarkdownFeatureTests
                 "bare relative path with line anchor linked");
             Require(bareSpans.Any(s => s.Text == "README.md" && s.Link == expectedReadmeUri),
                 "bare root filename linked");
-            Require(bareSpans.Any(s => s.Text == demoCs && s.Link == expectedDemoUri),
+            var bareDemoText = string.Concat(bareSpans.Where(s => s.Link == expectedDemoUri).Select(s => s.Text));
+            Require(bareDemoText == demoCs,
                 "bare absolute path linked");
             Require(!bareSpans.Any(s => s.Text.Contains("Missing.cs", StringComparison.Ordinal) && s.Link is not null),
                 "bare non-existent path stays unlinked");

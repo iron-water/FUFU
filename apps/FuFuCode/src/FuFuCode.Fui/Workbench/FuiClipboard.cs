@@ -30,7 +30,7 @@ internal interface IFuiClipboard
 
     bool HasImage() => false;
 
-    string[]? ReadDropEntries(int maxEntries = ProjectFiles.MaxAttachments) => null;
+    string[]? ReadDropEntries(int? maxEntries = null) => null;
 }
 
 /// <summary>
@@ -278,7 +278,7 @@ internal sealed class WindowsTextClipboard : IFuiClipboard
 
     public bool HasImage() => OperatingSystem.IsWindows() && ProjectImage.HasWindowsClipboardImage();
 
-    public string[]? ReadDropEntries(int maxEntries = ProjectFiles.MaxAttachments) =>
+    public string[]? ReadDropEntries(int? maxEntries = null) =>
         OperatingSystem.IsWindows() ? ProjectImage.ReadWindowsClipboardEntries(maxEntries) : null;
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]

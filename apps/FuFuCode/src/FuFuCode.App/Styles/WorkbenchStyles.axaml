@@ -1117,30 +1117,30 @@
     <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
   </Style>
 
-  <!-- Labmen 拓扑命令栏（沿用旧 Graph Office 功能区布局）：分组带底部标题，组间发丝竖线；可停靠顶部或底部。 -->
-  <Style Selector="Border.labmenRibbon">
+  <!-- Labmem 拓扑命令栏（沿用旧 Graph Office 功能区布局）：分组带底部标题，组间发丝竖线；可停靠顶部或底部。 -->
+  <Style Selector="Border.labmemRibbon">
     <Setter Property="Background" Value="{DynamicResource AppCardBackground}"/>
     <Setter Property="BorderBrush" Value="{DynamicResource AppDividerSubtle}"/>
     <Setter Property="BorderThickness" Value="0,0,0,1"/>
     <Setter Property="Padding" Value="6,4,6,2"/>
   </Style>
-  <Style Selector="Border.labmenRibbon.bottom">
+  <Style Selector="Border.labmemRibbon.bottom">
     <Setter Property="BorderThickness" Value="0,1,0,0"/>
   </Style>
-  <Style Selector="Border.labmenRibbonGroup">
+  <Style Selector="Border.labmemRibbonGroup">
     <Setter Property="BorderBrush" Value="{DynamicResource AppDividerSubtle}"/>
     <Setter Property="BorderThickness" Value="0,0,1,0"/>
     <Setter Property="Padding" Value="6,0"/>
     <Setter Property="Margin" Value="0,0,4,0"/>
     <Setter Property="ClipToBounds" Value="True"/>
   </Style>
-  <Style Selector="TextBlock.labmenRibbonCaption">
+  <Style Selector="TextBlock.labmemRibbonCaption">
     <Setter Property="HorizontalAlignment" Value="Center"/>
     <Setter Property="VerticalAlignment" Value="Center"/>
     <Setter Property="FontSize" Value="12"/>
     <Setter Property="Foreground" Value="{DynamicResource AppTextDim}"/>
   </Style>
-  <Style Selector="Button.labmenSmallCommand">
+  <Style Selector="Button.labmemSmallCommand">
     <Setter Property="Height" Value="24"/>
     <Setter Property="MinWidth" Value="28"/>
     <Setter Property="Padding" Value="6,0"/>
@@ -1150,10 +1150,10 @@
     <Setter Property="HorizontalContentAlignment" Value="Left"/>
     <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
   </Style>
-  <Style Selector="Button.labmenSmallCommand TextBlock">
+  <Style Selector="Button.labmemSmallCommand TextBlock">
     <Setter Property="FontSize" Value="12"/>
   </Style>
-  <Style Selector="Button.labmenLargeCommand">
+  <Style Selector="Button.labmemLargeCommand">
     <Setter Property="MinWidth" Value="52"/>
     <Setter Property="Height" Value="52"/>
     <Setter Property="Padding" Value="6,4"/>
@@ -1163,19 +1163,19 @@
     <Setter Property="HorizontalContentAlignment" Value="Center"/>
     <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
   </Style>
-  <Style Selector="Button.labmenLargeCommand TextBlock">
+  <Style Selector="Button.labmemLargeCommand TextBlock">
     <Setter Property="FontSize" Value="12"/>
   </Style>
-  <Style Selector="Border.labmenRibbon Button.subtle:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+  <Style Selector="Border.labmemRibbon Button.subtle:pointerover /template/ ContentPresenter#PART_ContentPresenter">
     <Setter Property="Background" Value="{DynamicResource AppBaseHighlight}"/>
   </Style>
-  <Style Selector="Button.labmenSmallCommand:disabled PathIcon, Button.labmenLargeCommand:disabled PathIcon">
+  <Style Selector="Button.labmemSmallCommand:disabled PathIcon, Button.labmemLargeCommand:disabled PathIcon">
     <Setter Property="Foreground" Value="{DynamicResource TextFillColorDisabledBrush}"/>
   </Style>
-  <Style Selector="Button.labmenSmallCommand:disabled TextBlock, Button.labmenLargeCommand:disabled TextBlock">
+  <Style Selector="Button.labmemSmallCommand:disabled TextBlock, Button.labmemLargeCommand:disabled TextBlock">
     <Setter Property="Foreground" Value="{DynamicResource TextFillColorDisabledBrush}"/>
   </Style>
-  <Style Selector="TextBlock.labmenReadout">
+  <Style Selector="TextBlock.labmemReadout">
     <Setter Property="FontSize" Value="12"/>
     <Setter Property="MinWidth" Value="42"/>
     <Setter Property="TextAlignment" Value="Center"/>
@@ -1183,7 +1183,7 @@
     <Setter Property="Foreground" Value="{DynamicResource AppTextSecondary}"/>
     <Setter Property="FontFeatures" Value="{StaticResource AppTabularNumericFeatures}"/>
   </Style>
-  <Style Selector="Button.labmenNode">
+  <Style Selector="Button.labmemNode">
     <Setter Property="Background" Value="{DynamicResource AppCardBackground}"/>
     <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}"/>
     <Setter Property="BorderThickness" Value="1"/>
@@ -1193,18 +1193,18 @@
     <Setter Property="VerticalContentAlignment" Value="Center"/>
     <Setter Property="Cursor" Value="Hand"/>
   </Style>
-  <Style Selector="Button.labmenNode:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+  <Style Selector="Button.labmemNode:pointerover /template/ ContentPresenter#PART_ContentPresenter">
     <Setter Property="Background" Value="{DynamicResource AppCardHover}"/>
     <Setter Property="BorderBrush" Value="{DynamicResource AppCardStrokeHover}"/>
   </Style>
-  <Style Selector="Button.labmenNode.attention">
+  <Style Selector="Button.labmemNode.attention">
     <Setter Property="BorderBrush" Value="{DynamicResource AppCriticalForeground}"/>
   </Style>
-  <Style Selector="Button.labmenNode.selected">
+  <Style Selector="Button.labmemNode.selected">
     <Setter Property="BorderBrush" Value="{DynamicResource SystemControlFocusVisualPrimaryBrush}"/>
     <Setter Property="BorderThickness" Value="1"/>
   </Style>
-  <Style Selector="Button.labmenSubteamToggle">
+  <Style Selector="Button.labmemSubteamToggle">
     <Setter Property="Width" Value="28"/>
     <Setter Property="Height" Value="28"/>
     <Setter Property="Padding" Value="0"/>
@@ -1217,28 +1217,28 @@
     <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}"/>
     <Setter Property="BorderThickness" Value="1"/>
   </Style>
-  <Style Selector="Border.labmenFloatingCard">
+  <Style Selector="Border.labmemFloatingCard">
     <Setter Property="Background" Value="{DynamicResource AppCardBackground}"/>
     <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}"/>
     <Setter Property="BorderThickness" Value="1"/>
     <Setter Property="CornerRadius" Value="{DynamicResource AppCornerCard}"/>
     <Setter Property="Padding" Value="{DynamicResource AppInsetPanel}"/>
   </Style>
-  <Style Selector="Border.labmenStateBadge">
+  <Style Selector="Border.labmemStateBadge">
     <Setter Property="CornerRadius" Value="10"/>
     <Setter Property="MinHeight" Value="20"/>
     <Setter Property="Padding" Value="8,2"/>
     <Setter Property="Background" Value="{DynamicResource AppSubtleBackground}"/>
     <Setter Property="VerticalAlignment" Value="Center"/>
   </Style>
-  <Style Selector="Border.labmenStateBadge.running">
+  <Style Selector="Border.labmemStateBadge.running">
     <Setter Property="Background" Value="{DynamicResource ControlFillColorSecondaryBrush}"/>
   </Style>
-  <Style Selector="Border.labmenStateBadge.failed">
+  <Style Selector="Border.labmemStateBadge.failed">
     <Setter Property="BorderBrush" Value="{DynamicResource AppCriticalForeground}"/>
     <Setter Property="BorderThickness" Value="1"/>
   </Style>
-  <Style Selector="Border.labmenStateBadge.suspended">
+  <Style Selector="Border.labmemStateBadge.suspended">
     <Setter Property="BorderBrush" Value="{DynamicResource AppCautionForeground}"/>
     <Setter Property="BorderThickness" Value="1"/>
   </Style>

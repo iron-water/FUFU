@@ -154,12 +154,12 @@ internal static class CliTests
 
     private static async Task TestTeamMcpStdioAsync(string root, string dotnet)
     {
-        var layout = new AppDataLayout(Path.Combine(root, "tmp", "cli-labmen-mcp", Guid.NewGuid().ToString("N")));
+        var layout = new AppDataLayout(Path.Combine(root, "tmp", "cli-labmem-mcp", Guid.NewGuid().ToString("N")));
         var project = Directory.CreateDirectory(Path.Combine(layout.Root, "project")).FullName;
 
         var cliDll = typeof(FuFuCode.Cli.Program).Assembly.Location;
         var config = new McpServerConfig(
-            Name: "labmen",
+            Name: "labmem",
             Transport: "stdio",
             Command: dotnet,
             Args: [cliDll, "team", "mcp", "--project", project, "--app-data", layout.Root],
@@ -877,7 +877,7 @@ internal static class CliTests
             // 3. Every registered command renders clean Chinese help (including ext alias)
             foreach (var topic in new[]
             {
-                "top", "status", "commands", "chat", "sessions", "team", "approve",
+                "top", "status", "commands", "chat", "dirs", "sessions", "team", "approve",
                 "host", "update", "runtime", "diag", "models", "settings", "trust",
                 "changes", "usage", "extensions", "ext", "browser-relay", "open", "ui", "help"
             })
@@ -893,8 +893,8 @@ internal static class CliTests
             using (var doc = JsonDocument.Parse(jsonAll.Out))
             {
                 Check(doc.RootElement.GetProperty("language").GetString() == "zh" &&
-                      doc.RootElement.GetProperty("commands").GetArrayLength() == 21,
-                    "fufucode help --json returns zh language and all 21 commands");
+                      doc.RootElement.GetProperty("commands").GetArrayLength() == 22,
+                    "fufucode help --json returns zh language and all 22 commands");
             }
 
             // 5. Validation errors remain exit 2 on stderr

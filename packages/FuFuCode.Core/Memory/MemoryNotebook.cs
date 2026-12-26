@@ -23,8 +23,7 @@ public sealed record MemoryForgetResult(IReadOnlyList<MemoryEntry> Removed, IRea
 public sealed partial class MemoryNotebook
 {
     public const string ExtensionId = "tool.memory";
-    public const int MaxEntryChars = 500;
-    /// <summary>注入会话的字符预算；超出时保留最新条目，其余提示去读文件。</summary>
+    /// <summary>默认注入会话的字符预算；超出时保留最新条目，其余提示去读文件。</summary>
     public const int PromptBudgetChars = 6_000;
 
     private static readonly object Gate = new();
@@ -47,8 +46,6 @@ public sealed partial class MemoryNotebook
     {
         var normalized = Normalize(text);
         if (normalized.Length == 0) throw new ArgumentException("记忆内容为空。", nameof(text));
-        if (normalized.Length > MaxEntryChars)
-            throw new ArgumentException($"一条记忆最多 {MaxEntryChars} 个字符，请拆成多条或精简。", nameof(text));
         lock (Gate)
         {
             var lines = ReadLines();
@@ -85,17 +82,25 @@ public sealed partial class MemoryNotebook
         }
     }
 
-    /// <summary>会话 System 段；没有任何条目时返回 null，不占上下文。</summary>
-    public string? BuildPromptSection()
+    /// <summary>会话 System 段（使用默认字符预算）；没有任何条目时返回 null，不占上下文。</summary>
+    public string? BuildPromptSection() => BuildPromptSection(PromptBudgetChars);
+
+    /// <summary>会话 System 段；按字符预算保留最新条目，单条超预算时仅截断注入预览并指向文件原文。</summary>
+    public string? BuildPromptSection(int budgetChars)
     {
         var entries = Read();
         if (entries.Count == 0) return null;
+        var budget = Math.Max(256, budgetChars);
         var kept = new List<string>();
         var used = 0;
         for (var i = entries.Count - 1; i >= 0; i--)
         {
             var line = Format(entries[i]);
-            if (used + line.Length + 1 > PromptBudgetChars && kept.Count > 0) break;
+            if (used + line.Length + 1 > budget)
+            {
+                if (kept.Count > 0) break;
+                line = line[..Math.Max(1, budget - 24)] + "…（完整内容见上述文件）";
+            }
             kept.Add(line);
             used += line.Length + 1;
         }

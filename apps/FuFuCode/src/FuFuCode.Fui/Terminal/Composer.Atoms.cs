@@ -99,13 +99,7 @@ internal sealed partial class Composer
             var clean = TerminalText.Clean(raw, 0, out _, expandTabs: false);
             if (string.IsNullOrWhiteSpace(clean)) continue;
             if (_history.Count != 0 && _history[^1] == clean) continue;
-            if (_history.Count == 100)
-            {
-                _history.RemoveAt(0);
-                if (_historyEntries.Count > 0) _historyEntries.RemoveAt(0);
-            }
-            _history.Add(clean);
-            _historyEntries.Add(new(clean, clean.Length, null));
+            AppendHistoryEntry(clean, new(clean, clean.Length, null));
         }
         _historyIndex = _history.Count;
     }
@@ -117,13 +111,7 @@ internal sealed partial class Composer
             var clean = TerminalText.Clean(raw, 0, out _, expandTabs: false);
             if (string.IsNullOrWhiteSpace(clean)) continue;
             if (_history.Count != 0 && _history[^1] == clean) continue;
-            if (_history.Count == 100)
-            {
-                _history.RemoveAt(0);
-                if (_historyEntries.Count > 0) _historyEntries.RemoveAt(0);
-            }
-            _history.Add(clean);
-            _historyEntries.Add(draft is not null
+            AppendHistoryEntry(clean, draft is not null
                 ? new(draft.Text, Math.Clamp(draft.Cursor, 0, draft.Text.Length), CloneAtoms(draft.Atoms))
                 : new(clean, clean.Length, null));
             if (draft?.Atoms is { Count: > 0 } loadedAtoms)

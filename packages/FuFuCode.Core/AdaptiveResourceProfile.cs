@@ -255,6 +255,31 @@ public static class AdaptiveResourceProfile
             _ => new(2 * MiB, TimeSpan.FromMilliseconds(1800), TimeSpan.FromSeconds(25)),
         };
 
+    /// <summary>
+    /// 会话协调器中已完成工具卡片输出载荷（<c>DisplayResult</c>）的总内存预算：
+    /// 按宿主机物理内存档位与实时内存压力自动伸缩；超限时仅释放最旧卡片的载荷字符串，保留卡片元数据本身。
+    /// </summary>
+    public static long ToolCardResultBudgetBytes() =>
+        ToolCardResultBudgetBytes(AdaptiveResourceSnapshot.Capture());
+
+    public static long ToolCardResultBudgetBytes(AdaptiveResourceSnapshot snapshot)
+    {
+        var baseBytes = snapshot.HardwareTier switch
+        {
+            HardwarePerformanceTier.Constrained => 4 * MiB,
+            HardwarePerformanceTier.Standard => 8 * MiB,
+            HardwarePerformanceTier.High => 16 * MiB,
+            HardwarePerformanceTier.Workstation => 32 * MiB,
+            _ => 8 * MiB,
+        };
+        return snapshot.MemoryPressure switch
+        {
+            MemoryPressureLevel.Elevated => Math.Max(2 * MiB, baseBytes / 2),
+            MemoryPressureLevel.High => Math.Max(2 * MiB, baseBytes / 4),
+            _ => baseBytes,
+        };
+    }
+
     /// <summary>按静态物理内存与当前内存压力自适应的 Skia GPU 资源缓存上限。</summary>
     public static long SkiaGpuCacheBytes(AdaptiveResourceSnapshot snapshot, bool reducedMemory)
     {

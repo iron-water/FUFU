@@ -9,7 +9,7 @@ using FuFuCode.Core.Extensions;
 namespace FuFuCode.Extensions.IslandSessionCards;
 
 /// <summary>
-/// 封存备用：原灵动岛内置静态卡片（「上下文概览卡」与「Labmen 协作拓扑卡」），
+/// 封存备用：原灵动岛内置静态卡片（「上下文概览卡」与「Labmem 协作拓扑卡」），
 /// 3.0 起让位于仅默认启用的 <c>island.token-meter</c> 与模型驱动动态表面。
 /// </summary>
 public sealed class IslandSessionCardsExtension : IExtension
@@ -28,7 +28,7 @@ public sealed class IslandSessionCardsExtension : IExtension
 
         scope.AddIslandWidget(new ExtensionIslandWidget(
             WidgetId: "topology-shortcut",
-            Title: "Labmen 协作拓扑",
+            Title: "Labmem 协作拓扑",
             Create: () => BuildTopologyCard(provider),
             Order: 30));
 
@@ -71,7 +71,7 @@ public sealed class IslandSessionCardsExtension : IExtension
 
     private static Control BuildTopologyCard(ISidebarSessionStateProvider? provider)
     {
-        var label = new TextBlock { Text = "Labmen 协作拓扑", FontSize = 14, VerticalAlignment = VerticalAlignment.Top };
+        var label = new TextBlock { Text = "Labmem 协作拓扑", FontSize = 14, VerticalAlignment = VerticalAlignment.Top };
         label.Classes.Add("meta");
         var btn = new Button
         {
@@ -80,7 +80,7 @@ public sealed class IslandSessionCardsExtension : IExtension
             HorizontalContentAlignment = HorizontalAlignment.Left,
         };
         btn.Click += (_, _) => _ = provider?.ExecuteActionAsync("open-topology");
-        var card = new Border { Height = 64, Tag = "Labmen", Child = btn };
+        var card = new Border { Height = 64, Tag = "Labmem", Child = btn };
         card.Classes.Add("islandWidget");
         return card;
     }

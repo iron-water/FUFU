@@ -112,7 +112,7 @@ internal static class FuiTeamSettingsCatalog
             def.Key,
             $"{def.Label}  {formatted}",
             def.Detail,
-            SearchText: $"{def.Key} 团队 协作 成员 汇报 labmen team {SectionTitle} {def.Label} {formatted}")
+            SearchText: $"{def.Key} 团队 协作 成员 汇报 labmem team {SectionTitle} {def.Label} {formatted}")
         {
             Control = BuildControl(current, def)
         };

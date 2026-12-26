@@ -65,7 +65,7 @@ public partial class MainWindow
             PluginPages.DisposeBridges();
             await SideChat.CloseSideChatAsync();
             _bootstrapCts.Cancel();
-            await StopLabmenClientAsync();
+            await StopLabmemClientAsync();
             await StopSurfaceClientAsync();
 
             _dialogHost?.Detach();

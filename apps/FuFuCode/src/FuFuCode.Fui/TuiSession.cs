@@ -60,7 +60,7 @@ internal sealed record TuiView(string Project, string Session, string Model, str
     bool? HostIsElevated = null,
     double? CompactionThreshold = null,
     IReadOnlyList<FuiStatusToolBadge>? ToolBadges = null,
-    LabmenView? Labmen = null,
+    LabmemView? Labmem = null,
     string TerminalProgress = "auto",
     string KeyboardProtocol = "auto",
     IReadOnlyList<SessionDirectoryBinding>? AdditionalDirectories = null,
@@ -70,7 +70,7 @@ internal abstract record TuiEvent
 {
     public sealed record Message(string Id, string Kind, string Text, bool Append = false,
         ToolCallSnapshot? Tool = null, IReadOnlyList<TuiImage>? Images = null) : TuiEvent;
-    public sealed record Status(string Text, bool Busy, bool CanStop = false) : TuiEvent;
+    public sealed record Status(string Text, bool Busy, bool CanStop = false, string? BlockedWaitingFor = null) : TuiEvent;
     // AllowSession: an outside command start directory that may be granted for the rest of the session.
     public sealed record Approval(string Id, string Text, bool AllowSession = false) : TuiEvent;
     public sealed record ApprovalClosed(string Id) : TuiEvent;
@@ -89,6 +89,11 @@ internal abstract record TuiEvent
 internal interface IFuiDialogSession
 {
     Task RespondDialogAsync(string id, PiExtensionUiResponse response, CancellationToken ct);
+}
+
+internal interface IFuiBackgroundWaitSession
+{
+    Task<string> BackgroundWaitAsync(CancellationToken ct);
 }
 
 internal enum FuiTurnOutcome

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text;
 using FuFuCode.Core;
 using FuFuCode.Core.Backend;
+using FuFuCode.Core.Reading;
 
 namespace FuFuCode.Fui;
 
@@ -26,8 +27,8 @@ internal static class FuiStaticCapabilitiesWorkbench
     internal const string InitialGlobalMcpJson = "{\n  \"trustProjectConfig\": false,\n  \"servers\": {}\n}\n";
     internal const string InitialProjectMcpJson = "{\n  \"servers\": {}\n}\n";
 
-    private const int MaxSkillPreviewBytes = 4096;
-    private const int MaxSkillPreviewLines = 24;
+    /// <summary>与统一文档抽取预算对齐（56,000 字符），不再在 24 行 / 4 KB 处硬腰斩 SKILL.md 预览。</summary>
+    private const int MaxSkillPreviewBytes = DocumentExtractors.MaxExtractedChars;
 
     private static readonly HashSet<string> GuiEditorNames = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -153,9 +154,9 @@ internal static class FuiStaticCapabilitiesWorkbench
             choices.Add(new("action:open-dir", "▸ 打开技能目录", skill.Directory));
         }
 
-        if (!skill.IsBrokenLink && ReadSkillPreview(skill) is { Length: > 0 } preview)
+        if (!skill.IsBrokenLink && ReadSkillPreview(skill, out var previewTruncated) is { Length: > 0 } preview)
         {
-            choices.Add(FuiChoiceGroups.Header("SKILL.md 预览（已截断）"));
+            choices.Add(FuiChoiceGroups.Header(previewTruncated ? "SKILL.md 预览（已截断）" : "SKILL.md 预览"));
             var previewLines = preview.Split('\n');
             for (var i = 0; i < previewLines.Length; i++)
             {
@@ -483,8 +484,12 @@ internal static class FuiStaticCapabilitiesWorkbench
         return string.Join('\n', lines);
     }
 
-    internal static string? ReadSkillPreview(StaticSkillEntry skill)
+    internal static string? ReadSkillPreview(StaticSkillEntry skill) =>
+        ReadSkillPreview(skill, out _);
+
+    internal static string? ReadSkillPreview(StaticSkillEntry skill, out bool truncated)
     {
+        truncated = false;
         if (skill.IsBrokenLink || string.IsNullOrWhiteSpace(skill.SkillFilePath)) return null;
         try
         {
@@ -495,18 +500,17 @@ internal static class FuiStaticCapabilitiesWorkbench
             }
             if (!File.Exists(skill.SkillFilePath)) return null;
             using var stream = new FileStream(skill.SkillFilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            var buffer = new byte[Math.Min(MaxSkillPreviewBytes, (int)Math.Min(stream.Length, MaxSkillPreviewBytes))];
+            var readLen = (int)Math.Min(stream.Length, MaxSkillPreviewBytes);
+            if (readLen <= 0) return null;
+            var buffer = new byte[readLen];
             var read = stream.Read(buffer, 0, buffer.Length);
             if (read <= 0) return null;
-            var truncatedBytes = stream.Length > read;
-            var text = new UTF8Encoding(false, throwOnInvalidBytes: false).GetString(buffer, 0, read)
+            truncated = stream.Length > read;
+            var result = new UTF8Encoding(false, throwOnInvalidBytes: false).GetString(buffer, 0, read)
                 .Replace("\r\n", "\n", StringComparison.Ordinal)
-                .Replace('\r', '\n');
-            var lines = text.Split('\n');
-            var truncatedLines = lines.Length > MaxSkillPreviewLines;
-            var kept = truncatedLines ? lines.Take(MaxSkillPreviewLines) : lines;
-            var result = string.Join('\n', kept).TrimEnd('\n');
-            if (truncatedBytes || truncatedLines)
+                .Replace('\r', '\n')
+                .TrimEnd('\n');
+            if (truncated)
                 result += "\n…（预览已截断）";
             return result;
         }

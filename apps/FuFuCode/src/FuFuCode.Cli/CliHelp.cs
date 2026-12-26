@@ -98,7 +98,7 @@ internal static class CliHelp
     [
         new("control", "总控与监控", "Overview & Control", "一眼看清各端进度、在线客户端与待处理事项", "Monitor FumoHost, clients, and queues"),
         new("chat", "对话与会话", "Chat & Sessions", "直接提问、多轮对话、恢复/分叉/导出历史", "Prompt, resume, fork, export, and import sessions"),
-        new("team", "多智能体与审批", "Teams & Approvals", "Labmen 协作团队调度、问答与工具授权", "Labmen team orchestration and human approvals"),
+        new("team", "多智能体与审批", "Teams & Approvals", "Labmem 协作团队调度、问答与工具授权", "Labmem team orchestration and human approvals"),
         new("host", "宿主与运维", "Host & Maintenance", "FumoHost 启停日志、自更新、工具链与诊断包", "Daemon lifecycle, updates, runtimes, and diagnostics"),
         new("config", "配置与项目", "Config & Project", "模型、思考档位、设置、项目信任与差异用量", "Models, settings, project trust, diffs, and usage"),
         new("ext", "扩展与界面", "Extensions & UI", "扩展启停、浏览器桥接、桌面端与无头 UI 控制", "Extensions, browser relay, desktop, and UI automation"),
@@ -112,8 +112,8 @@ internal static class CliHelp
             Aliases: [],
             ZhShort: "超级总控：实时或单次查看各端与团队进度",
             EnShort: "Super-commander: live or one-shot FumoHost overview",
-            ZhSummary: "只读汇总 FumoHost 上各端（FUI / App / CLI / 浏览器 / 无头团队）的活会话进度、Labmen 团队状态、待审批/待问答和全局资源水位。不会自动拉起宿主。",
-            EnSummary: "Read-only super-commander dashboard showing live sessions across FUI, App, CLI, browser, and headless teams, pending approvals/dialogs, Labmen team status, and resource watermarks. Never auto-starts FumoHost.",
+            ZhSummary: "只读汇总 FumoHost 上各端（FUI / App / CLI / 浏览器 / 无头团队）的活会话进度、Labmem 团队状态、待审批/待问答和全局资源水位。不会自动拉起宿主。",
+            EnSummary: "Read-only super-commander dashboard showing live sessions across FUI, App, CLI, browser, and headless teams, pending approvals/dialogs, Labmem team status, and resource watermarks. Never auto-starts FumoHost.",
             Subcommands: [],
             Options:
             [
@@ -269,12 +269,12 @@ internal static class CliHelp
             ZhNotes:
             [
                 "附加目录变更受 CapabilityRegistry（session.directories）双锁治理，未锁时模型也可通过 kernel(set_permission) 查改。",
-                "检查点（ShadowGit / FuFuReFS）与 Labmen 分叉仍锚定主目录。",
+                "检查点（ShadowGit / FuFuReFS）与 Labmem 分叉仍锚定主目录。",
             ],
             EnNotes:
             [
                 "Directory bindings are governed by CapabilityRegistry (session.directories).",
-                "Checkpoints and Labmen forks remain anchored on the primary root.",
+                "Checkpoints and Labmem forks remain anchored on the primary root.",
             ]),
 
         new(
@@ -318,10 +318,10 @@ internal static class CliHelp
             Name: "team",
             CategoryId: "team",
             Aliases: [],
-            ZhShort: "Labmen 多智能体团队：派发、观察、通信、策略与 MCP",
-            EnShort: "Labmen multi-agent teams: summon, observe, steer, policy, MCP",
-            ZhSummary: "管理多智能体协作团队（Labmen）：查列表/状态/账单、派发新团队、发指令、改模型、回答成员提问、调整权限策略、发布/同步/导出工作区或启动 MCP 服务。",
-            EnSummary: "Orchestrate Labmen multi-agent teams: inspect status/bills, summon teams, send/steer members, swap models, reply to questions, patch policies, publish/sync/export forks, or expose MCP stdio.",
+            ZhShort: "Labmem 多智能体团队：派发、观察、通信、策略与 MCP",
+            EnShort: "Labmem multi-agent teams: summon, observe, steer, policy, MCP",
+            ZhSummary: "管理多智能体协作团队（Labmem）：查列表/状态/账单、派发新团队、发指令、改模型、回答成员提问、调整权限策略、发布/同步/导出工作区或启动 MCP 服务。",
+            EnSummary: "Orchestrate Labmem multi-agent teams: inspect status/bills, summon teams, send/steer members, swap models, reply to questions, patch policies, publish/sync/export forks, or expose MCP stdio.",
             Subcommands:
             [
                 new("team list", "列出所有团队", "List all teams"),
@@ -360,7 +360,7 @@ internal static class CliHelp
             ],
             Examples:
             [
-                new("fufucode team list", "列出全部 Labmen 团队", "List all Labmen teams", ["team", "list"]),
+                new("fufucode team list", "列出全部 Labmem 团队", "List all Labmem teams", ["team", "list"]),
                 new("fufucode team status <teamId>", "看某团队的成员运行状态", "Check a team's live progress"),
                 new("fufucode team model <team> <member> --model codex/gpt-6.3-astra --effort xhigh", "原地切换成员模型（保留上下文）", "Switch member model in place"),
                 new("fufucode team reply <team> <callId> \"继续\"", "回答成员的阻塞提问", "Answer a member's question"),
@@ -554,8 +554,8 @@ internal static class CliHelp
                 new("fufucode models list", "看有哪些模型可用", "List available models", ["models", "list"]),
                 new("fufucode models thinking", "看当前思考档位", "Show current thinking level", ["models", "thinking"]),
             ],
-            ZhNotes: ["修改某个 Labmen 团队成员的模型请用 `fufucode team model`。"],
-            EnNotes: ["To change a Labmen team member's model, use `fufucode team model`."]),
+            ZhNotes: ["修改某个 Labmem 团队成员的模型请用 `fufucode team model`。"],
+            EnNotes: ["To change a Labmem team member's model, use `fufucode team model`."]),
 
         new(
             Name: "settings",

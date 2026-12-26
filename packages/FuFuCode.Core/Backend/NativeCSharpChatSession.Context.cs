@@ -121,7 +121,7 @@ public sealed partial class NativeCSharpChatSession
         yield return ("系统提示约束", policy is { Enabled: true, ReviewInstructions.Count: > 0 } ? string.Join("\n", policy.ReviewInstructions) : null);
         yield return ("技能目录", _skills?.BuildPromptSection());
         yield return ("MCP 服务", _mcp?.BuildPromptSection());
-        if (Host is { LabmenCapabilities: not null } host && host.EffectiveDispatch?.Enabled != false)
+        if (Host is { LabmemCapabilities: not null } host && host.EffectiveDispatch?.Enabled != false)
             yield return ("团队角色模板", AgentRegistry.Discover(host.Workspace).BuildPromptSection(host.EffectiveDispatch));
     }
 
@@ -254,7 +254,7 @@ public sealed partial class NativeCSharpChatSession
 
     private bool IsAgentApprovalLocked()
     {
-        if (Host is null || Host is { Agent: null, ResolveAgent: null, LabmenCapabilities: null }) return false;
+        if (Host is null || Host is { Agent: null, ResolveAgent: null, LabmemCapabilities: null }) return false;
         try
         {
             var agent = Host.ResolveAgent is null ? Host.Agent : Host.ResolveAgent();

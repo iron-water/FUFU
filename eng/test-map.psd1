@@ -2,6 +2,7 @@
     # Docs-only changes run eng/check-docs.ps1 and 0 .NET builds/tests.
     DocsOnlyGlobs = @(
         '*.md',
+        'docs/**',
         'apps/*/docs/**',
         'apps/*/*.md',
         '.gitignore',
@@ -46,7 +47,7 @@
         @{ Name = 'guard.privacy'; Tool = 'pwsh'; Args = @('-NoProfile', '-File', 'eng/ci/privacy-guard.ps1'); WorkDir = '.'; Probe = 'eng/ci/privacy-guard.ps1' }
     )
 
-    # Ordered path rules; every matching rule contributes its suites/scripts (deduplicated).
+    # The first matching rule for each path contributes its suites/scripts (deduplicated).
     # Optional per-suite key: Tier = 'impact' schedules that suite only on T1 (-Impact).
     Rules = @(
         @{
@@ -72,7 +73,7 @@
                 @{ Project = 'FuFuCode.Fumo.Tests'; FastCases = @('session-directories'); ImpactCases = @('session-directories', 'permission-governance', 'permission-locks') }
                 @{ Project = 'FuFuCode.Host.Tests'; FastCases = @('session-directories'); ImpactCases = @('session-directories', 'daemon:protocol:') }
                 @{ Project = 'FuFuCode.Fui.Tests'; FastCases = @('session-directories'); ImpactTags = @('fast') }
-                @{ Project = 'FuFuCode.App.Tests'; FastCases = @('session-directories'); ImpactCases = @('session-directories', 'labmen') }
+                @{ Project = 'FuFuCode.App.Tests'; FastCases = @('session-directories'); ImpactCases = @('session-directories', 'labmem') }
             )
         }
         @{
@@ -119,7 +120,7 @@
             Globs = @('packages/FuFuCode.Fumo/Workspace/**', 'third_party/FuFuReFS/**')
             Suites = @(
                 @{ Project = 'FuFuCode.Fumo.Tests'; FastCases = @('workspace-batch', 'logical-workspace'); ImpactCases = @('workspace-batch', 'logical-workspace', 'gitsnapshot', 'checkpoint-backend') }
-                @{ Project = 'FuFuCode.Host.Tests'; FastCases = @('daemon:labmen: workspace'); ImpactCases = @('daemon:labmen: workspace', 'daemon:labmen: interrupted export'); Workspace = $true }
+                @{ Project = 'FuFuCode.Host.Tests'; FastCases = @('daemon:labmem: workspace'); ImpactCases = @('daemon:labmem: workspace', 'daemon:labmem: interrupted export'); Workspace = $true }
             )
         }
         @{
@@ -137,10 +138,10 @@
             )
         }
         @{
-            Name = 'labmen-daemon'
-            Globs = @('apps/FuFuCode/src/FuFuCode.Daemon/Labmen/**')
+            Name = 'labmem-daemon'
+            Globs = @('apps/FuFuCode/src/FuFuCode.Daemon/Labmem/**')
             Suites = @(
-                @{ Project = 'FuFuCode.Host.Tests'; FastCases = @('daemon:labmen: deterministic simulation', 'daemon:labmen: store and tools', 'daemon:labmen: conversation hooks', 'daemon:labmen: shared topology', 'daemon:labmen: team frame wire'); ImpactCases = @('daemon:labmen:', 'session-directories') }
+                @{ Project = 'FuFuCode.Host.Tests'; FastCases = @('daemon:labmem: deterministic simulation', 'daemon:labmem: store and tools', 'daemon:labmem: conversation hooks', 'daemon:labmem: shared topology', 'daemon:labmem: team frame wire'); ImpactCases = @('daemon:labmem:', 'session-directories') }
             )
         }
         @{
@@ -155,7 +156,7 @@
             Name = 'daemon-general'
             Globs = @('apps/FuFuCode/src/FuFuCode.Daemon/**')
             Suites = @(
-                @{ Project = 'FuFuCode.Host.Tests'; FastCases = @('daemon:protocol:', 'daemon:endpoint:', 'daemon:handshake:', 'daemon:labmen: deterministic simulation'); ImpactCases = @('arch', 'daemon', 'session-directories') }
+                @{ Project = 'FuFuCode.Host.Tests'; FastCases = @('daemon:protocol:', 'daemon:endpoint:', 'daemon:handshake:', 'daemon:labmem: deterministic simulation'); ImpactCases = @('arch', 'daemon', 'session-directories') }
             )
         }
         @{
@@ -169,7 +170,7 @@
             Name = 'cli'
             Globs = @('apps/FuFuCode/src/FuFuCode.Cli/**')
             Suites = @(
-                @{ Project = 'FuFuCode.Host.Tests'; FastCases = @('cli-update', 'daemon:closure-cli:'); ImpactCases = @('cli', 'cli-update', 'daemon:closure-cli:', 'daemon:labmen: CLI and MCP', 'session-directories') }
+                @{ Project = 'FuFuCode.Host.Tests'; FastCases = @('cli-update', 'daemon:closure-cli:'); ImpactCases = @('cli', 'cli-update', 'daemon:closure-cli:', 'daemon:labmem: CLI and MCP', 'session-directories') }
             )
         }
         @{
@@ -183,7 +184,7 @@
             Name = 'app'
             Globs = @('apps/FuFuCode/src/FuFuCode.App/**', 'packages/FuFuCode.App.ExtensionUi/**')
             Suites = @(
-                @{ Project = 'FuFuCode.App.Tests'; FastCases = @('labmen', 'streaming-rebuilder', 'dock-interaction', 'timeline-history', 'session-directories'); ImpactTags = @('fast', 'heavy') }
+                @{ Project = 'FuFuCode.App.Tests'; FastCases = @('labmem', 'streaming-rebuilder', 'dock-interaction', 'timeline-history', 'session-directories'); ImpactTags = @('fast', 'heavy') }
             )
         }
         @{
@@ -196,9 +197,16 @@
             Globs = @('extensions/fufu-magpie/**')
             Scripts = @('ext.fufu-magpie')
         }
+        # Check the archive boundary without building the dormant projects or running active extension cases.
+        @{
+            Name = 'ext-archive'
+            Globs = @('extensions/future/**')
+            Scripts = @('packaging.plugin-staging')
+        }
         @{
             Name = 'ext-dotnet'
             Globs = @('extensions/**')
+            Scripts = @('packaging.plugin-staging')
             Suites = @(
                 @{ Project = 'FuFuCode.Extensions.Tests'; FastCases = @('capabilities', 'browser-use', 'antifufu', 'sidebar'); ImpactTags = @('fast', 'heavy') }
             )
@@ -230,14 +238,14 @@
             Name = 'tests-host'
             Globs = @('apps/FuFuCode/tests/FuFuCode.Host.Tests/Workspace*.cs')
             Suites = @(
-                @{ Project = 'FuFuCode.Host.Tests'; FastCases = @('daemon:labmen: workspace'); Workspace = $true }
+                @{ Project = 'FuFuCode.Host.Tests'; FastCases = @('daemon:labmem: workspace'); Workspace = $true }
             )
         }
         @{
             Name = 'tests-host-general'
             Globs = @('apps/FuFuCode/tests/FuFuCode.Host.Tests/**')
             Suites = @(
-                @{ Project = 'FuFuCode.Host.Tests'; FastCases = @('daemon:labmen: deterministic simulation', 'daemon:protocol:', 'arch'); ImpactCases = @('daemon', 'arch', 'history', 'attention', 'review-fixes', 'settings', 'browser-relay', 'session-directories') }
+                @{ Project = 'FuFuCode.Host.Tests'; FastCases = @('daemon:labmem: deterministic simulation', 'daemon:protocol:', 'arch'); ImpactCases = @('daemon', 'arch', 'history', 'attention', 'review-fixes', 'settings', 'browser-relay', 'session-directories') }
             )
         }
         @{

@@ -24,7 +24,7 @@ public partial class MainWindow
             [new("q1", review.Id, "human", "是否允许修改公共 API？", "ask", now)], [],
             new(612, 980, 1.6, 67_444, 18, 1, 0, 0, 42));
         AcceptTeams([snapshot]);
-        LabmenPage.ReceiveSnapshot([snapshot]);
+        LabmemPage.ReceiveSnapshot([snapshot]);
     }
 
     /// <summary>在演示会话里跑完一个完整回合（思考、正文、代码、工具卡片）。</summary>

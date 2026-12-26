@@ -125,7 +125,7 @@ public sealed partial class InputViewModel : ViewModelBase, IDisposable
         else _nextAttachmentNumber = Math.Max(_nextAttachmentNumber, file.ReferenceNumber + 1);
         Attachments.Add(file);
         if (insertReference) AttachmentAdded?.Invoke(file, file.ReferenceNumber);
-        OnPropertyChanged(nameof(HasAttachments)); OnPropertyChanged(nameof(HasText)); SendCommand.NotifyCanExecuteChanged(); NotifySendStopRestart();
+        OnPropertyChanged(nameof(HasAttachments)); OnPropertyChanged(nameof(HasText)); SendCommand.NotifyCanExecuteChanged(); SteerCommand.NotifyCanExecuteChanged(); NotifySendStopRestart();
     }
     [RelayCommand] private void RemoveAttachment(AttachedFile? file)
     {
@@ -137,7 +137,7 @@ public sealed partial class InputViewModel : ViewModelBase, IDisposable
                 Attachments.RemoveAt(removed);
             }
         }
-        OnPropertyChanged(nameof(HasAttachments)); OnPropertyChanged(nameof(HasText)); SendCommand.NotifyCanExecuteChanged(); NotifySendStopRestart();
+        OnPropertyChanged(nameof(HasAttachments)); OnPropertyChanged(nameof(HasText)); SendCommand.NotifyCanExecuteChanged(); SteerCommand.NotifyCanExecuteChanged(); NotifySendStopRestart();
     }
 
     public string ComposePrompt() => (string.IsNullOrWhiteSpace(DraftText) && HasAttachments ? "请查看附加文件。" : DraftText)
@@ -150,7 +150,7 @@ public sealed partial class InputViewModel : ViewModelBase, IDisposable
     /// <summary>输入法组合期守卫在视图层实现（见 ImeEnterGuard）：组合确认的回车在 KeyDown 中被吞掉。</summary>
     public bool HasText => !string.IsNullOrWhiteSpace(DraftText) || HasAttachments;
 
-    public bool CanSend => _session.CanSend && HasText && (!IsTurnActive || !Attachments.Any(a => a.Image is not null));
+    public bool CanSend => _session.CanSend && HasText;
 
     public bool CanStop => _session.CanStop;
 
@@ -228,7 +228,7 @@ public sealed partial class InputViewModel : ViewModelBase, IDisposable
 
     public bool CanSteer => IsTurnActive && HasText
                             && Steering is { CanSteer: true }
-                            && !HasAttachments && !IsExtensionCommand(DraftText.TrimStart());
+                            && !IsExtensionCommand(DraftText.TrimStart());
 
     public string PendingRestoreSummary => HasPendingRestore ? $"恢复已清空的排队文本（{_pendingRestoreText.Split('\n').Length} 行）" : string.Empty;
 
@@ -306,25 +306,36 @@ public sealed partial class InputViewModel : ViewModelBase, IDisposable
         }
     }
 
-    /// <summary>运行中插入（steer）：草稿处理与 SendAsync 相同（先清空，失败回填并报告）。</summary>
+    /// <summary>运行中插入（steer）：支持文本、文件/目录与图片附件，草稿处理与 SendAsync 一致（先清空，失败完整回填并报告）。</summary>
     [RelayCommand(CanExecute = nameof(CanSteer))]
     private async Task SteerAsync()
     {
         if (!CanSteer) return;
+        var files = Attachments.ToArray();
+        var draft = DraftText;
+        var reference = ReferenceContext;
         var text = ComposePrompt();
         DraftText = string.Empty;
         ReferenceContext = string.Empty;
+        Attachments.Clear();
+        OnPropertyChanged(nameof(HasAttachments));
         // 在调用后端前登记：后端可能同步发布 QueueChanged；有投递方式快照时以快照为准。
         lock (_steeredCounts)
             _steeredCounts[text] = _steeredCounts.TryGetValue(text, out var count) ? count + 1 : 1;
         try
         {
-            await Steering!.SteerAsync(text);
+            var images = files.Where(f => f.Image is not null).Select(f => f.Image!).ToArray();
+            if (images.Length > 0)
+                await Steering!.SteerAsync(text, images);
+            else
+                await Steering!.SteerAsync(text);
             RefreshQueueBadges();
         }
         catch (Exception ex)
         {
-            ApplyExternalText(text);
+            ApplyExternalText(draft);
+            ReferenceContext = string.IsNullOrEmpty(ReferenceContext) ? reference : ReferenceContext + "\n" + reference;
+            foreach (var file in files) AddAttachment(file, insertReference: false);
 
             OperationFailed?.Invoke($"插入失败：{ex.GetBaseException().Message}");
         }

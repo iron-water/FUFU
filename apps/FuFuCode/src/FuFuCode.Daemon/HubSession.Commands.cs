@@ -71,7 +71,7 @@ internal sealed partial class HubSession
                 if (ReferenceEquals(_inboundAdmission, admission))
                 {
                     _inboundAdmission = null;
-                    if (_activity == SessionActivity.Idle && _queue.Count == 0) _workerPending = false;
+                    if (_activity == SessionActivity.Idle && (_queue.Count == 0 || IsBlockedWaitLocked())) _workerPending = false;
                 }
             }
             admission.Dispose();
@@ -110,6 +110,8 @@ internal sealed partial class HubSession
         // 立即发送要求空闲并占槽；插话/排队在运行中直接挂载，若回合正在收尾或已空闲则自动降级为立即发送。
         IDisposable? acquiredSlot = null;
         var effectiveDelivery = args.Delivery;
+        var isHumanClient = !string.Equals(client, "cron", StringComparison.Ordinal);
+        var preemptedTeamWait = false;
         Task submitted;
         Origin origin;
         try
@@ -118,23 +120,31 @@ internal sealed partial class HubSession
             {
                 Task? waitSettling = null;
                 var needSlot = false;
+                var needBackgroundWait = false;
                 lock (_gate)
                 {
                     if (_closed) throw new InvalidOperationException("会话已卸载。");
+                    var hasTeamWait = HasBackgroundableTeamWaitLocked();
+                    var isBlockedWait = IsBlockedWaitLocked();
                     if (args.Delivery == HostDelivery.Immediate)
                     {
                         if (!_settling.IsCompleted)
                         {
                             waitSettling = _settling;
                         }
+                        else if (hasTeamWait && isHumanClient && !_workerPending && _activity == SessionActivity.Idle)
+                        {
+                            RequireNotInMaintenanceLocked();
+                            needBackgroundWait = true;
+                        }
                         else
                         {
-                            RequireIdleLocked();
+                            RequireIdleLocked(allowExistingQueue: preemptedTeamWait);
                             effectiveDelivery = HostDelivery.Immediate;
                             if (acquiredSlot is null) needSlot = true;
                         }
                     }
-                    else
+                    else if (args.Delivery == HostDelivery.FollowUp)
                     {
                         if (_activity == SessionActivity.Cancelling)
                             throw new InvalidOperationException("正在停止当前回合，暂不接受新消息。");
@@ -142,9 +152,10 @@ internal sealed partial class HubSession
                         {
                             waitSettling = _settling;
                         }
-                        else if (IsRunningForBusyDeliveryLocked())
+                        else if (IsRunningForBusyDeliveryLocked() || isBlockedWait)
                         {
-                            effectiveDelivery = args.Delivery;
+                            // 运行中或阻塞等待协作回复时直接入队，不打断等待，等协作回复汇总完自动执行。
+                            effectiveDelivery = HostDelivery.FollowUp;
                         }
                         else if (_inboundAdmission is not null)
                         {
@@ -157,6 +168,35 @@ internal sealed partial class HubSession
                             if (acquiredSlot is null) needSlot = true;
                         }
                     }
+                    else
+                    {
+                        // HostDelivery.Steer
+                        if (_activity == SessionActivity.Cancelling)
+                            throw new InvalidOperationException("正在停止当前回合，暂不接受新消息。");
+                        if (!_settling.IsCompleted)
+                        {
+                            waitSettling = _settling;
+                        }
+                        else if (IsRunningForBusyDeliveryLocked())
+                        {
+                            effectiveDelivery = HostDelivery.Steer;
+                        }
+                        else if (hasTeamWait && isHumanClient && !_workerPending && _activity == SessionActivity.Idle)
+                        {
+                            RequireNotInMaintenanceLocked();
+                            needBackgroundWait = true;
+                        }
+                        else if (_inboundAdmission is not null)
+                        {
+                            throw new InvalidOperationException("会话正在唤醒中，请稍候再发送。");
+                        }
+                        else
+                        {
+                            RequireIdleLocked(allowExistingQueue: preemptedTeamWait);
+                            effectiveDelivery = HostDelivery.Immediate;
+                            if (acquiredSlot is null) needSlot = true;
+                        }
+                    }
                 }
 
                 if (waitSettling is not null)
@@ -164,6 +204,16 @@ internal sealed partial class HubSession
                     acquiredSlot?.Dispose();
                     acquiredSlot = null;
                     await waitSettling.WaitAsync(waiting).ConfigureAwait(false);
+                    continue;
+                }
+                if (needBackgroundWait)
+                {
+                    if (_services.Teams is { } teams)
+                    {
+                        var reason = args.Delivery == HostDelivery.Steer ? "人类插入新指令" : "人类发送新指令";
+                        await teams.BackgroundMemberWaitAsync(this, reason).ConfigureAwait(false);
+                        preemptedTeamWait = true;
+                    }
                     continue;
                 }
                 if (needSlot)
@@ -189,19 +239,21 @@ internal sealed partial class HubSession
                     if (probedImages is { } checkedImages)
                         VerifyImagesAllowed(checkedImages.Model, checkedImages.Declared);
 
+                    var hasTeamWait = HasBackgroundableTeamWaitLocked();
+                    var isBlockedWait = IsBlockedWaitLocked();
                     if (args.Delivery == HostDelivery.Immediate)
                     {
-                        if (!_settling.IsCompleted)
+                        if (!_settling.IsCompleted || (hasTeamWait && isHumanClient && !_workerPending && _activity == SessionActivity.Idle))
                         {
                             retry = true;
                         }
                         else
                         {
-                            RequireIdleLocked();
+                            RequireIdleLocked(allowExistingQueue: preemptedTeamWait);
                             effectiveDelivery = HostDelivery.Immediate;
                         }
                     }
-                    else
+                    else if (args.Delivery == HostDelivery.FollowUp)
                     {
                         if (_activity == SessionActivity.Cancelling)
                             throw new InvalidOperationException("正在停止当前回合，暂不接受新消息。");
@@ -209,9 +261,9 @@ internal sealed partial class HubSession
                         {
                             retry = true;
                         }
-                        else if (IsRunningForBusyDeliveryLocked())
+                        else if (IsRunningForBusyDeliveryLocked() || isBlockedWait)
                         {
-                            effectiveDelivery = args.Delivery;
+                            effectiveDelivery = HostDelivery.FollowUp;
                         }
                         else if (_inboundAdmission is not null)
                         {
@@ -220,6 +272,29 @@ internal sealed partial class HubSession
                         else
                         {
                             RequireIdleLocked();
+                            effectiveDelivery = HostDelivery.Immediate;
+                            if (acquiredSlot is null) retry = true;
+                        }
+                    }
+                    else
+                    {
+                        if (_activity == SessionActivity.Cancelling)
+                            throw new InvalidOperationException("正在停止当前回合，暂不接受新消息。");
+                        if (!_settling.IsCompleted || (hasTeamWait && isHumanClient && !_workerPending && _activity == SessionActivity.Idle))
+                        {
+                            retry = true;
+                        }
+                        else if (IsRunningForBusyDeliveryLocked())
+                        {
+                            effectiveDelivery = HostDelivery.Steer;
+                        }
+                        else if (_inboundAdmission is not null)
+                        {
+                            throw new InvalidOperationException("会话正在唤醒中，请稍候再发送。");
+                        }
+                        else
+                        {
+                            RequireIdleLocked(allowExistingQueue: preemptedTeamWait);
                             effectiveDelivery = HostDelivery.Immediate;
                             if (acquiredSlot is null) retry = true;
                         }
@@ -240,7 +315,9 @@ internal sealed partial class HubSession
                         origin = new(client, effectiveArgs.Text.Trim(), effectiveDelivery);
                         _origins.Add(origin);
                         var wasPending = _workerPending;
-                        _workerPending = true;
+                        var enqueuedWhileBlocked = effectiveDelivery == HostDelivery.FollowUp && isBlockedWait &&
+                            _activity == SessionActivity.Idle && !wasPending;
+                        if (!enqueuedWhileBlocked) _workerPending = true;
                         var markedHumanSideTurn = effectiveDelivery == HostDelivery.Immediate &&
                             !string.Equals(client, "cron", StringComparison.Ordinal);
                         if (markedHumanSideTurn) _services.Teams?.BeginHumanDirectTurn(Info.Id);
@@ -276,7 +353,7 @@ internal sealed partial class HubSession
             lock (_gate)
             {
                 _origins.Remove(origin);
-                if (_activity == SessionActivity.Idle && _queue.Count == 0)
+                if (_activity == SessionActivity.Idle && (_queue.Count == 0 || IsBlockedWaitLocked()))
                 {
                     _workerPending = false;
                     released = true;
@@ -348,6 +425,8 @@ internal sealed partial class HubSession
             {
                 (HostDelivery.Steer, true) => native.SteerWithImagesAsync(args.Text, images, token),
                 (HostDelivery.Steer, false) => native.SteerAsync(args.Text, token),
+                (HostDelivery.FollowUp, true) => native.EnqueueWithImagesAsync(args.Text, images, token),
+                (HostDelivery.FollowUp, false) => native.EnqueueAsync(args.Text, token),
                 (_, true) => native.SendWithImagesAsync(args.Text, images, token),
                 _ => native.SendAsync(args.Text, token),
             };
@@ -362,10 +441,22 @@ internal sealed partial class HubSession
         return chat.SendAsync(args.Text, token);
     }
 
-    private void RequireIdleLocked()
+    private bool HasBackgroundableTeamWaitLocked() =>
+        Session.Chat is NativeCSharpChatSession { HasBackgroundableTeamWait: true };
+
+    private bool IsBlockedWaitLocked() =>
+        Session.Chat is NativeCSharpChatSession { BlockedWaitingFor.Length: > 0 };
+
+    private void RequireNotInMaintenanceLocked()
     {
-        if (Session.Coordinator.IsInIdleMaintenance || _maintenance > 0) throw new InvalidOperationException("会话正在进行工作台操作。");
-        if (_workerPending || _activity != SessionActivity.Idle || _queue.Count != 0)
+        if (Session.Coordinator.IsInIdleMaintenance || _maintenance > 0)
+            throw new InvalidOperationException("会话正在进行工作台操作。");
+    }
+
+    private void RequireIdleLocked(bool allowExistingQueue = false)
+    {
+        RequireNotInMaintenanceLocked();
+        if (_workerPending || _activity != SessionActivity.Idle || (!allowExistingQueue && _queue.Count != 0))
             throw new InvalidOperationException("busy");
     }
 
@@ -373,6 +464,53 @@ internal sealed partial class HubSession
         _workerPending && _settling.IsCompleted && _activity != SessionActivity.Cancelling &&
         (_activity is SessionActivity.Running or SessionActivity.Compacting or SessionActivity.Retrying ||
          (_activity == SessionActivity.Idle && _inboundAdmission is null));
+
+    /// <summary>人类显式将当前会话的协作等待送入后台（不杀子成员），若有已排队消息则自动启动下一条。</summary>
+    public async Task<string> BackgroundWaitAsync()
+    {
+        string? result = null;
+        if (_services.Teams is { } teams)
+            result = await teams.BackgroundMemberWaitAsync(this, "人类将协作等待转入后台").ConfigureAwait(false);
+        if (result is null)
+            return "当前没有可转入后台的协作等待。";
+
+        if (Session.Chat is NativeCSharpChatSession native)
+        {
+            var shouldStartQueue = false;
+            lock (_gate)
+                shouldStartQueue = !_closed && !_workerPending && _activity == SessionActivity.Idle && _queue.Count > 0;
+            if (shouldStartQueue)
+            {
+                IDisposable? slot = null;
+                try
+                {
+                    slot = await _services.Resources.AcquireTurnSlotAsync(_lifetime.Token).ConfigureAwait(false);
+                    var started = false;
+                    lock (_gate)
+                    {
+                        if (!_closed && !_workerPending && _activity == SessionActivity.Idle && _queue.Count > 0 &&
+                            native.TryStartPendingQueue())
+                        {
+                            _turnRevision++;
+                            _workerPending = true;
+                            ReplaceTurnSlot(slot);
+                            slot = null;
+                            started = true;
+                        }
+                    }
+                    if (started)
+                    {
+                        RefreshState();
+                        _services.Teams?.HumanInputAccepted(this, isDirectImmediate: true, isCron: false);
+                        return result + " 已自动开始执行排队消息。";
+                    }
+                }
+                finally { slot?.Dispose(); }
+            }
+        }
+        RefreshState();
+        return result;
+    }
 
     public async Task StopAsync()
     {

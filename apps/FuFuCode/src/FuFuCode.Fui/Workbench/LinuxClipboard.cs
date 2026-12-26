@@ -132,9 +132,9 @@ internal sealed class LinuxTextClipboard(Action<string>? osc52Copy) : IFuiClipbo
         return targets.Any(t => ProjectImage.NormalizeClipboardImageMime(t) is not null);
     }
 
-    public string[]? ReadDropEntries(int maxEntries = ProjectFiles.MaxAttachments)
+    public string[]? ReadDropEntries(int? maxEntries = null)
     {
-        if (maxEntries <= 0) return null;
+        if (maxEntries is <= 0) return null;
         var (kind, _, pasteTool) = DetectBackend();
         if (pasteTool is null || kind == BackendKind.Xsel) return null;
         foreach (var mime in (ReadOnlySpan<string>)["text/uri-list", "x-special/gnome-copied-files"])

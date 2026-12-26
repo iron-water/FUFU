@@ -1033,8 +1033,10 @@ internal static class StructuredInputAndReadImageTests
 
         public bool HasImage() => ImagePresent;
 
-        public string[]? ReadDropEntries(int maxEntries = ProjectFiles.MaxAttachments) =>
-            DropEntries is { Length: > 0 } ? DropEntries.Take(maxEntries).ToArray() : null;
+        public string[]? ReadDropEntries(int? maxEntries = null) =>
+            DropEntries is { Length: > 0 }
+                ? (maxEntries is { } cap ? DropEntries.Take(cap).ToArray() : [.. DropEntries])
+                : null;
     }
 
     private sealed class StructuredTestSession(string? project = null) : ITuiSession, IFuiStructuredPromptSession

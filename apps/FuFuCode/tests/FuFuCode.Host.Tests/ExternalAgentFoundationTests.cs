@@ -90,12 +90,12 @@ internal static class ExternalAgentFoundationTests
                         : ExternalAgentPermissionDecision.Deny);
                 });
 
-            var mcp = new ExternalMcpServerSpec("fufucode-labmen", exe, ["team", "mcp", "--member"],
-                new Dictionary<string, string> { [LabmenMemberPipe.TokenEnvVar] = "ephemeral-secret" });
+            var mcp = new ExternalMcpServerSpec("fufucode-labmem", exe, ["team", "mcp", "--member"],
+                new Dictionary<string, string> { [LabmemMemberPipe.TokenEnvVar] = "ephemeral-secret" });
             var meta = new JsonObject { ["vendor"] = new JsonObject { ["systemPrompt"] = new JsonObject { ["append"] = "role-hint" } } };
             var session = await client.NewSessionAsync(work, [mcp], [work], meta);
             checks.Equal("sess-100", session.SessionId, "ACP session/new returns sessionId");
-            checks.Check(session.Raw.GetProperty("echoMcpName").GetString() == "fufucode-labmen", "ACP session/new forwards per-session mcpServers");
+            checks.Check(session.Raw.GetProperty("echoMcpName").GetString() == "fufucode-labmem", "ACP session/new forwards per-session mcpServers");
             checks.Check(session.Raw.GetProperty("echoMetaAppend").GetString() == "role-hint", "ACP session/new forwards _meta");
 
             await client.SetModelAsync(session.SessionId, "mock-model-x");
@@ -199,15 +199,15 @@ internal static class ExternalAgentFoundationTests
             var (exe, prefix) = SelfLaunch();
             var issued = teams2.IssueMemberMcpBridge(teamId, childId, exe, prefix);
             using var lease = issued.Lease;
-            checks.Check(issued.Spec.Env?.ContainsKey(LabmenMemberPipe.TokenEnvVar) == true, "token passed via env var, not cmdline");
+            checks.Check(issued.Spec.Env?.ContainsKey(LabmemMemberPipe.TokenEnvVar) == true, "token passed via env var, not cmdline");
             checks.Check(!string.Join(' ', issued.Spec.Args).Contains(issued.Token), "CLI args never contain bearer token");
 
             // 1. 伪造令牌被拒
             await checks.ThrowsAsync<InvalidOperationException>(() =>
-                LabmenMemberPipe.InvokeAsync(issued.PipeName, Convert.ToHexStringLower(new byte[32]), "team", new("status", teamId)),
+                LabmemMemberPipe.InvokeAsync(issued.PipeName, Convert.ToHexStringLower(new byte[32]), "team", new("status", teamId)),
                 "invalid bearer token rejected");
 
-            // 2. 通过真实 LabmenMemberMcpServer stdio JSON-RPC + NamedPipe 调用
+            // 2. 通过真实 LabmemMemberMcpServer stdio JSON-RPC + NamedPipe 调用
             var mcpCalls = string.Join('\n',
             [
                 """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}""",
@@ -222,8 +222,8 @@ internal static class ExternalAgentFoundationTests
 
             using var mcpIn = new StringReader(mcpCalls);
             using var mcpOut = new StringWriter();
-            await LabmenMemberMcpServer.RunAsync(mcpIn, mcpOut,
-                (tool, cmd, ct) => LabmenMemberPipe.InvokeAsync(issued.PipeName, issued.Token, tool, cmd, ct),
+            await LabmemMemberMcpServer.RunAsync(mcpIn, mcpOut,
+                (tool, cmd, ct) => LabmemMemberPipe.InvokeAsync(issued.PipeName, issued.Token, tool, cmd, ct),
                 CancellationToken.None);
 
             var responses = mcpOut.ToString()
@@ -234,7 +234,7 @@ internal static class ExternalAgentFoundationTests
             checks.Equal(3, responses[2].GetProperty("result").GetProperty("tools").GetArrayLength(),
                 "member MCP exposes team, msg, board");
             var postText = responses[3].GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString()!;
-            var postResult = JsonSerializer.Deserialize<TeamResult>(postText, LabmenMemberPipe.Json)!;
+            var postResult = JsonSerializer.Deserialize<TeamResult>(postText, LabmemMemberPipe.Json)!;
             checks.Equal(childId, postResult.Entry?.Author, "board post author is forced to token-bound member");
             checks.Check(responses[6].TryGetProperty("error", out _), "member MCP schema rejects delete");
             checks.Check(responses[7].TryGetProperty("error", out _), "member MCP schema rejects forged summon memberId");
@@ -243,7 +243,7 @@ internal static class ExternalAgentFoundationTests
 
             // 3. 阻塞 ask：真实在 MCP 调用内等待对方答复
             var askTask = Task.Run(() =>
-                LabmenMemberPipe.InvokeAsync(issued.PipeName, issued.Token, "msg", new("ask", teamId, rootId, Body: "need review", Blocking: true, TimeoutSeconds: 10)));
+                LabmemMemberPipe.InvokeAsync(issued.PipeName, issued.Token, "msg", new("ask", teamId, rootId, Body: "need review", Blocking: true, TimeoutSeconds: 10)));
             string? receiptId = null;
             for (var i = 0; i < 60 && receiptId is null; i++)
             {
@@ -263,7 +263,7 @@ internal static class ExternalAgentFoundationTests
             {
                 try
                 {
-                    await LabmenMemberPipe.InvokeAsync(issued.PipeName, issued.Token, "team", new("status", teamId), revokeCts.Token);
+                    await LabmemMemberPipe.InvokeAsync(issued.PipeName, issued.Token, "team", new("status", teamId), revokeCts.Token);
                 }
                 catch (Exception ex) when (ex is InvalidOperationException or IOException or TimeoutException or OperationCanceledException)
                 {
@@ -342,7 +342,7 @@ internal static class ExternalAgentFoundationTests
             checks.Check(fake.LastRequest?.Prompt.Contains("[宿主通知]") == true, "board digest injected into external prompt");
             checks.Equal("plan", fake.LastRequest?.Mode, "shared_ro maps conservatively to plan mode");
             checks.Equal(true, fake.LastRequest?.Sandbox, "sandbox enabled by default");
-            checks.Equal("fufucode-labmen", fake.LastRequest?.McpServers?.FirstOrDefault()?.Name, "member MCP spec injected");
+            checks.Equal("fufucode-labmem", fake.LastRequest?.McpServers?.FirstOrDefault()?.Name, "member MCP spec injected");
             var m1 = teams.List().Single(t => t.Id == teamId).Members.Single(m => m.Id == childId);
             checks.Equal("ext-s1", m1.ExternalSessionId, "ExternalSessionId persisted");
             checks.Equal(150L, m1.Tokens, "reported tokens accumulated");

@@ -590,7 +590,7 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
         }
     }
 
-    /// <summary>人类通过 Labmen override 动态放开或收紧权限后，立即同步到活跃内核、审批底线与提示词缓存。</summary>
+    /// <summary>人类通过 Labmem override 动态放开或收紧权限后，立即同步到活跃内核、审批底线与提示词缓存。</summary>
     public void ApplyHostApprovalOverride(ApprovalLevel approval, bool syncMode = true)
     {
         Permissions.OverrideByHost(approval, approval);

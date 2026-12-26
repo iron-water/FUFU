@@ -97,9 +97,6 @@ public sealed class MessageFileViewModel : ViewModelBase
 /// </summary>
 public static class MessageReferenceExtractor
 {
-    private const int MaxLinks = 12;
-    private const int MaxFiles = 24;
-
     private static readonly Regex MarkdownLink = new(
         @"\[([^\]\r\n]{1,200})\]\((https?://[^)\s]+)\)",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
@@ -126,16 +123,16 @@ public static class MessageReferenceExtractor
 
         foreach (Match match in MarkdownLink.Matches(text))
         {
-            if (links.Count >= MaxLinks) break;
             var url = match.Groups[2].Value.TrimEnd('.', ',');
             if (!seenLinks.Add(url)) continue;
             var title = match.Groups[1].Value.Trim();
             links.Add(new MessageLinkViewModel(string.IsNullOrWhiteSpace(title) ? url : title, url));
         }
 
+        var urlSpans = new List<(int Start, int End)>();
         foreach (Match match in BareUrl.Matches(text))
         {
-            if (links.Count >= MaxLinks) break;
+            urlSpans.Add((match.Index, match.Index + match.Length));
             var url = match.Value.TrimEnd('.', ',', ';', ':', '!', '?');
             if (!seenLinks.Add(url)) continue;
             links.Add(new MessageLinkViewModel(url, url));
@@ -143,8 +140,12 @@ public static class MessageReferenceExtractor
 
         foreach (Match match in FilePath.Matches(text))
         {
-            if (files.Count >= MaxFiles) break;
-            if (BareUrl.Matches(text).Cast<Match>().Any(url => match.Index >= url.Index && match.Index < url.Index + url.Length)) continue;
+            var insideUrl = false;
+            foreach (var (start, end) in urlSpans)
+            {
+                if (match.Index >= start && match.Index < end) { insideUrl = true; break; }
+            }
+            if (insideUrl) continue;
             var path = match.Value.TrimEnd('.', ',', ';', ':', ')', '，', '。', '；');
             if (path.Contains("://", StringComparison.Ordinal)) continue;
             if (!seenFiles.Add(path)) continue;

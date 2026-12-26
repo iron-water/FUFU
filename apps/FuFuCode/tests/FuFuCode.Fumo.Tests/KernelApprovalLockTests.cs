@@ -54,7 +54,7 @@ internal static class KernelApprovalLockTests
         current = member with { OperatorChain = [member.MemberId] };
         checks.Check(!(await Tighten(tool)).Success && host.Permissions.Level == ApprovalLevel.Rules,
             "操作者链自环时拒绝审批修改");
-        var missing = new KernelHost("test", Environment.CurrentDirectory) { LabmenCapabilities = () => [] };
+        var missing = new KernelHost("test", Environment.CurrentDirectory) { LabmemCapabilities = () => [] };
         checks.Check(!(await Tighten(Tool(missing))).Success && missing.Permissions.Level == ApprovalLevel.Full,
             "协作宿主缺失成员身份不能视作独立 SDK");
         var sdk = new KernelHost("sdk", Environment.CurrentDirectory);

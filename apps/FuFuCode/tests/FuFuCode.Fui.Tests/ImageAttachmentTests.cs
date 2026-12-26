@@ -303,16 +303,12 @@ internal static class ImageAttachmentTests
             await Until(view => view.Attachments is { Count: 1 });
             Check(ui.View().Attachments![0].MimeType == "image/png", "controller dropped the real image attachment");
 
+            // Modifying an attached project image on disk seamlessly refreshes instead of failing with "已更改".
             var alternate = ProjectImage.DibToPng(ClipboardDib(), ProjectFiles.MaxAttachmentBytes);
+            var alternateImage = new ChatImage(Convert.ToBase64String(alternate), "image/png");
             await File.WriteAllBytesAsync(imagePath, alternate, ct);
-            Type("changed image"); ui.Key(new('\0', ConsoleKey.Enter, false, false, true), 12, 25);
-            await Until(view => view.Lines.Any(line => line.Kind == "error" && line.Text.Contains("已更改")));
-            Check(ui.View() is { Draft: "changed image", Attachments.Count: 1 },
-                "fingerprint failure consumed the draft or attachment");
-
-            await File.WriteAllBytesAsync(imagePath, png, ct);
             session.Reject = true;
-            ui.Key(new('\0', ConsoleKey.Enter, false, false, true), 12, 25);
+            Type("changed image"); ui.Key(new('\0', ConsoleKey.Enter, false, false, true), 12, 25);
             await Until(view => view.Lines.Any(line => line.Kind == "error" && line.Text.Contains("测试图片请求失败")));
             Check(ui.View() is { Draft: "changed image", Attachments.Count: 1 },
                 "image request failure consumed the draft or attachment");
@@ -320,28 +316,39 @@ internal static class ImageAttachmentTests
             session.Reject = false;
             ui.Key(new('\0', ConsoleKey.Enter, false, false, true), 12, 25);
             await Until(view => view.Draft == "" && view.Attachments is null);
-            Check(session.Images.SequenceEqual([Png]), "controller submitted different image bytes");
+            Check(session.Images.SequenceEqual([alternateImage]),
+                "controller seamlessly refreshed modified project image and submitted updated bytes");
 
-            for (var i = 0; i < textFiles.Length; i++)
+            await File.WriteAllBytesAsync(imagePath, png, ct);
+
+            // No artificial 4-attachment count wall: 4 text files + 2 pasted images = 6 attachments succeed cleanly.
+            var prevClipHook = ClipboardImage.OverrideForTests;
+            ClipboardImage.OverrideForTests = () => ClipboardImage.TryBuildFromPng(png);
+            try
             {
-                Type("/attach images/" + textFiles[i]);
+                for (var i = 0; i < textFiles.Length; i++)
+                {
+                    Type("/attach images/" + textFiles[i]);
+                    ui.Key(new('\0', ConsoleKey.Enter, false, false, true), 12, 25);
+                    var expected = i + 1;
+                    await Until(view => view.Attachments is { Count: var count } && count == expected);
+                }
+                Type("/paste");
                 ui.Key(new('\0', ConsoleKey.Enter, false, false, true), 12, 25);
-                var expected = i + 1;
-                await Until(view => view.Attachments is { Count: var count } && count == expected);
-            }
-            var maximumErrors = ui.View().Lines.Count(line => line.Kind == "error" && line.Text.Contains("最多附加 4"));
-            Type("/paste");
-            ui.Key(new('\0', ConsoleKey.Enter, false, false, true), 12, 25);
-            await Until(view => view.Lines.Count(line => line.Kind == "error" && line.Text.Contains("最多附加 4")) > maximumErrors);
-            Check(ui.View() is { Attachments.Count: 4 }, "typed /paste bypassed the attachment limit");
+                await Until(view => view.Attachments is { Count: 5 });
+                Check(ui.View() is { Attachments.Count: 5 }, "typed /paste attaches beyond 4 items cleanly");
 
-            maximumErrors++;
-            ui.Key(new('\0', ConsoleKey.P, false, false, true), 12, 25);
-            await Until(view => view.Overlay?.Title == "命令");
-            Type("paste");
-            ui.Key(new('\0', ConsoleKey.Enter, false, false, false), 12, 25);
-            await Until(view => view.Lines.Count(line => line.Kind == "error" && line.Text.Contains("最多附加 4")) > maximumErrors);
-            Check(ui.View() is { Attachments.Count: 4 }, "command-palette /paste bypassed the attachment limit");
+                ui.Key(new('\0', ConsoleKey.P, false, false, true), 12, 25);
+                await Until(view => view.Overlay?.Title == "命令");
+                Type("paste");
+                ui.Key(new('\0', ConsoleKey.Enter, false, false, false), 12, 25);
+                await Until(view => view.Attachments is { Count: 6 });
+                Check(ui.View() is { Attachments.Count: 6 }, "command-palette /paste attaches beyond 5 items cleanly");
+            }
+            finally
+            {
+                ClipboardImage.OverrideForTests = prevClipHook;
+            }
         }
         finally
         {
@@ -401,8 +408,13 @@ internal static class ImageAttachmentTests
         var editedPath = Path.Combine(dir, "edited.jpg");
         await File.WriteAllBytesAsync(editedPath, jpeg, ct);
         var edited = await files.ReadAttachmentAsync("images/edited.jpg", ct);
-        await File.WriteAllBytesAsync(editedPath, [.. jpeg[..2], 0xff, 0xfe, 0, 3, 42, .. jpeg[2..]], ct);
-        await Reject<IOException>(() => files.PrepareAsync("", [edited], ct));
+        byte[] updatedJpeg = [.. jpeg[..2], 0xff, 0xfe, 0, 3, 42, .. jpeg[2..]];
+        await File.WriteAllBytesAsync(editedPath, updatedJpeg, ct);
+        var refreshedImg = await files.PrepareAsync("", [edited], ct);
+        Check(refreshedImg.Images.Count == 1 &&
+              Convert.FromBase64String(refreshedImg.Images[0].Data).SequenceEqual(updatedJpeg) &&
+              refreshedImg.RefreshedPaths is { Count: 1 } && refreshedImg.RefreshedPaths[0] == "images/edited.jpg",
+            "modified project image seamlessly refreshes and sends updated bytes");
         await File.WriteAllTextAsync(Path.Combine(dir, "fake.jpg"), "this is text", ct);
         await Reject<InvalidDataException>(() => files.ReadAttachmentAsync("images/fake.jpg", ct));
         await File.WriteAllBytesAsync(Path.Combine(dir, "short.jpg"), [0xff, 0xd8, 0xff, 0xd9], ct);
@@ -444,7 +456,8 @@ internal static class ImageAttachmentTests
         Check(projectAbs.Path == "images/screen.PNG", "project-interior absolute path normalizes to relative attachment");
         await Reject<ArgumentException>(() => files.ReadAttachmentAsync(Path.Combine(Path.GetTempPath(), "outside.png"), ct));
         await Reject<ArgumentException>(() => files.ReadAsync(path, ct));
-        await Reject<InvalidOperationException>(() => files.PrepareAsync("", [screen, screen, screen, screen, screen], ct));
+        var fivePrepared = await files.PrepareAsync("", [screen, screen, screen, screen, screen], ct);
+        Check(fivePrepared.Images.Count == 5, "PrepareAsync accepts >4 image attachments within wire budget");
         await Reject<OperationCanceledException>(() => files.PrepareAsync("", [screen], new CancellationToken(true)));
 
         var policies = new SecurityPolicyStore(layout.Root);
@@ -495,7 +508,11 @@ internal static class ImageAttachmentTests
         var secondPath = Path.Combine(dir, "second.jpg");
         File.Copy(largePath, secondPath);
         var second = await files.ReadAttachmentAsync("images/second.jpg", ct);
-        await Reject<IOException>(() => files.PrepareAsync("", [large, second], ct));
+        // Post-compression wire billing: two >10 MiB comment-bloated JPEGs compress cleanly to tiny wire payloads and succeed!
+        var compressedPair = await files.PrepareAsync("", [large, second], ct);
+        Check(compressedPair.Images.Count == 2 &&
+              compressedPair.Images.All(img => Convert.FromBase64String(img.Data).Length <= ModelImage.MaxModelImageBytes),
+            "PrepareAsync bills images by post-compression wire size instead of raw pre-compression disk size");
         using (var output = File.OpenWrite(largePath)) output.SetLength(ProjectFiles.MaxAttachmentBytes + 1L);
         await Reject<IOException>(() => files.ReadAttachmentAsync("images/large.jpg", ct));
     }

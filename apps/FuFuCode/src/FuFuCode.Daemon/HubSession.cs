@@ -175,7 +175,7 @@ internal sealed partial class HubSession : IAsyncDisposable, IBrowserSessionComm
         get
         {
             lock (_gate)
-                return _pins > 0 || _state.Busy || _state.BackgroundCommands.Count > 0 || _approvals.Count > 0 ||
+                return _pins > 0 || _state.Busy || _queue.Count > 0 || _state.BackgroundCommands.Count > 0 || _approvals.Count > 0 ||
                     _dialogs.Count > 0 || _pendingDelegatedTools.Count > 0;
         }
     }
@@ -308,7 +308,8 @@ internal sealed partial class HubSession : IAsyncDisposable, IBrowserSessionComm
                     break;
                 case SessionEvent.QueueChanged queue:
                     _queue = QueueItems(queue);
-                    if (queue.QueuedCount > 0) _workerPending = true;
+                    if (queue.QueuedCount > 0 && (props?.BlockedWaitingFor is null || _activity != SessionActivity.Idle))
+                        _workerPending = true;
                     break;
                 case SessionEvent.QueueCleared:
                     _queue = [];
@@ -323,7 +324,7 @@ internal sealed partial class HubSession : IAsyncDisposable, IBrowserSessionComm
                     _lastOutcome = settled.Outcome;
                     _timeline.Flush();
                     CloseDialogsLocked();
-                    settle = _queue.Count == 0;
+                    settle = _queue.Count == 0 || settled.Outcome == SessionOutcome.Suspended;
                     break;
             }
             Emit(HostProtocol.Frames.Event, HostProtocol.ToElement<SessionEvent>(e));
@@ -344,7 +345,8 @@ internal sealed partial class HubSession : IAsyncDisposable, IBrowserSessionComm
         {
             if (_closed) return;
             if (Session.Chat.Activity == SessionActivity.Idle) _activity = SessionActivity.Idle;
-            if (_queue.Count == 0 && _activity == SessionActivity.Idle) _workerPending = false;
+            if ((_queue.Count == 0 || props.BlockedWaitingFor is not null) && _activity == SessionActivity.Idle)
+                _workerPending = false;
             if (!_ringBytesOverridden)
             {
                 _maxRingBytes = AdaptiveResourceProfile.HostRingBufferMaxBytes(_liveSessionCount());
@@ -400,7 +402,7 @@ internal sealed partial class HubSession : IAsyncDisposable, IBrowserSessionComm
     private sealed record Props(string? Model, bool CanSend, string? ThinkingLevel, string? ExecutionMode, string? Title,
         IReadOnlyList<string> Recoverable, string? Plan, IReadOnlyList<HostBackgroundCommand> Background,
         UsageTotals? Usage,
-        long? ContextTokens, double? CompactionThreshold, string? BlockedWaitingFor,
+        long? ContextTokens, double? CompactionThreshold, string? BlockedWaitingFor, bool BlocksHumanSend,
         IReadOnlyList<SessionDirectoryBinding> AdditionalDirectories);
 
     // 用量按整段历史计算；只在消息落定与回合结束时重算，流式与其他边界沿用上次结果。
@@ -429,6 +431,7 @@ internal sealed partial class HubSession : IAsyncDisposable, IBrowserSessionComm
             contextTokens,
             native?.CompactionThreshold,
             native?.BlockedWaitingFor,
+            native?.HasHumanOrApprovalBlock == true,
             native?.SessionDirectories?.Snapshot() ?? []);
     }
 
@@ -458,10 +461,11 @@ internal sealed partial class HubSession : IAsyncDisposable, IBrowserSessionComm
 
     private HostSessionState Compose(Props props)
     {
-        var busy = _workerPending || _activity != SessionActivity.Idle || _queue.Count > 0 || _maintenance > 0;
         var blocked = !string.IsNullOrWhiteSpace(props.BlockedWaitingFor);
-        return new(_connection, _activity, _lastOutcome, busy, props.CanSend && !busy && !blocked,
-            _activity != SessionActivity.Idle || _queue.Count > 0 || _workerPending || blocked, props.Model, props.ThinkingLevel,
+        // 挂起等待协作回复期间允许人类排队，此时模型并未运行，不应因 _queue 非空把会话伪报为 Busy 或锁死发送。
+        var busy = _workerPending || _activity != SessionActivity.Idle || (!blocked && _queue.Count > 0) || _maintenance > 0;
+        return new(_connection, _activity, _lastOutcome, busy, props.CanSend && !busy && !props.BlocksHumanSend,
+            _activity != SessionActivity.Idle || (!blocked && _queue.Count > 0) || _workerPending || blocked, props.Model, props.ThinkingLevel,
             props.ExecutionMode, props.Title, _queue, props.Recoverable, props.Plan, props.Background,
             _previousRunInterrupted, ImagesAllowed(props.Model), ContextWindowFor(props.Model, startProbe: !_closed), props.Usage,
             props.ContextTokens, props.CompactionThreshold, props.BlockedWaitingFor, props.AdditionalDirectories);

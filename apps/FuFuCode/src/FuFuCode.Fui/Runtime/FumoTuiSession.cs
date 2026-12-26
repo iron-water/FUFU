@@ -15,7 +15,7 @@ namespace FuFuCode.Fui;
 internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession, IChatAttachments, IFuiStructuredPromptSession,
     IFuiPlanSession, IFuiSessionInspector, IFuiStatusProvider, IFuiRuntimeCatalogManagement, IFuiProviderSession,
     IFuiBusyPromptSession, IFuiBusyAttachmentSession, IFuiQueueControlSession, IFuiContextNoteSession,
-    IFuiSessionSyncSession, IFuiDialogSession, IFuiExtensionSession,
+    IFuiSessionSyncSession, IFuiDialogSession, IFuiBackgroundWaitSession, IFuiExtensionSession,
     IFuiAppSettingsSession, IFuiTabSession, IFuiHostControlSession, IFuiDirectoriesSession
 {
     private static readonly string NativeBackend = BackendCapabilities.StorageId(BackendId.NativeCSharp);
@@ -507,7 +507,19 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
             ct.ThrowIfCancellationRequested();
             if (_remote.State.Activity == SessionActivity.Cancelling)
                 throw new InvalidOperationException("正在停止当前回合，暂不接受新消息。");
-            initialDelivery = IsRunningForBusyDeliveryLocked() ? delivery : HostDelivery.Immediate;
+            var isBlockedWait = !string.IsNullOrWhiteSpace(_blockedWaitingFor);
+            if (delivery == HostDelivery.FollowUp)
+            {
+                // 运行中或阻塞等待协作回复时保持 FollowUp 排队，不降级成 Immediate、不打断等待。
+                initialDelivery = IsRunningForBusyDeliveryLocked() || isBlockedWait
+                    ? HostDelivery.FollowUp
+                    : HostDelivery.Immediate;
+            }
+            else
+            {
+                // Steer：运行中直接插话；阻塞等待协作回复时走 Immediate，由宿主无损将等待转入后台并立刻启动新回合。
+                initialDelivery = IsRunningForBusyDeliveryLocked() ? delivery : HostDelivery.Immediate;
+            }
         }
 
         try
@@ -613,7 +625,9 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     private void EnsureIdleLocked()
     {
         var state = _remote.State;
-        if (_workerPending || state.Busy || state.QueuedCount != 0)
+        var hasTeamWait = !string.IsNullOrWhiteSpace(_blockedWaitingFor) &&
+            !string.Equals(_blockedWaitingFor, "human", StringComparison.Ordinal);
+        if (_workerPending || state.Busy || (!hasTeamWait && state.QueuedCount != 0))
             throw new InvalidOperationException("会话仍在运行；请使用 /queue 排队或 /steer 插话。");
     }
 
@@ -701,6 +715,12 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     {
         ThrowIfClosing();
         return FuiHostCalls.Run(() => _remote.StopAsync(ct));
+    }
+
+    public Task<string> BackgroundWaitAsync(CancellationToken ct)
+    {
+        ThrowIfClosing();
+        return FuiHostCalls.Run(() => _remote.BackgroundWaitAsync(ct));
     }
 
     // ── 元数据（草稿、标题标记）直接读写数据根 ────────────────────
@@ -899,7 +919,8 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     private void OnSessionEventLocked(SessionEvent e)
     {
         FlushSettledLocked();
-        if (e is SessionEvent.ActivityChanged { Activity: SessionActivity.Running } or SessionEvent.QueueChanged { QueuedCount: > 0 })
+        if (e is SessionEvent.ActivityChanged { Activity: SessionActivity.Running } ||
+            (e is SessionEvent.QueueChanged { QueuedCount: > 0 } && string.IsNullOrWhiteSpace(_blockedWaitingFor)))
         {
             _workerPending = true;
             _sawHostBusy = true;
@@ -907,7 +928,8 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         }
         if (e is SessionEvent.TurnSettled or SessionEvent.ActivityChanged { Activity: SessionActivity.Cancelling })
             CloseInteractionsLocked();
-        if (e is SessionEvent.TurnSettled settled && _projection.QueuedCount == 0)
+        if (e is SessionEvent.TurnSettled settled &&
+            (settled.Outcome == SessionOutcome.Suspended || _projection.QueuedCount == 0))
         {
             _settled = settled;
             return;
@@ -927,6 +949,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     {
         var previousBlocked = _blockedWaitingFor;
         _blockedWaitingFor = state.BlockedWaitingFor;
+        _projection.SetBlockedWaitingFor(state.BlockedWaitingFor);
         if (state.Busy)
         {
             _sawHostBusy = true;
@@ -954,11 +977,13 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
             if (state.BlockedWaitingFor is { Length: > 0 } waiting && _visibleApprovals.Count == 0 && _visibleDialogs.Count == 0)
             {
                 if (!string.Equals(previousBlocked, waiting, StringComparison.Ordinal) || hadSettled)
-                    _events.Writer.TryWrite(new TuiEvent.Status($"等待协作回复（{waiting}）· Esc 停止等待", false, CanStop: true));
+                    _events.Writer.TryWrite(new TuiEvent.Status(
+                        FumoEventProjection.FormatBlockedWaitStatus(waiting, state.Queue.Count),
+                        false, CanStop: true, BlockedWaitingFor: waiting));
             }
             else if (!string.IsNullOrWhiteSpace(previousBlocked) && string.IsNullOrWhiteSpace(state.BlockedWaitingFor) && !hadSettled)
             {
-                _events.Writer.TryWrite(new TuiEvent.Status("已停止等待", false, CanStop: false));
+                _events.Writer.TryWrite(new TuiEvent.Status("已解除等待", false, CanStop: false, BlockedWaitingFor: null));
             }
         }
         if (!string.Equals(_lastTitle, state.Title, StringComparison.Ordinal))
@@ -1050,10 +1075,12 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         _blockedWaitingFor = state.BlockedWaitingFor;
         if (announceHistory || state.Queue.Count > 0)
             _events.Writer.TryWrite(new TuiEvent.QueueUpdated(state.Queue.Select(q => new FuiQueueEntry(q.Text, q.Steering)).ToArray()));
-        if (state.Busy) _events.Writer.TryWrite(new TuiEvent.Status(BusyText(state), true, CanStop: true));
+        if (state.Busy) _events.Writer.TryWrite(new TuiEvent.Status(BusyText(state), true, CanStop: true, BlockedWaitingFor: null));
         else if (state.BlockedWaitingFor is { Length: > 0 } waiting && snapshot.Approvals.Count == 0 && snapshot.Dialogs.Count == 0)
-            _events.Writer.TryWrite(new TuiEvent.Status($"等待协作回复（{waiting}）· Esc 停止等待", false, CanStop: true));
-        else if (announceHistory) _events.Writer.TryWrite(new TuiEvent.Status("已与宿主同步", false));
+            _events.Writer.TryWrite(new TuiEvent.Status(
+                FumoEventProjection.FormatBlockedWaitStatus(waiting, state.Queue.Count),
+                false, CanStop: true, BlockedWaitingFor: waiting));
+        else if (announceHistory) _events.Writer.TryWrite(new TuiEvent.Status("已与宿主同步", false, BlockedWaitingFor: null));
         _background = state.BackgroundCommands;
         if (announceHistory || _background.Count > 0)
             _events.Writer.TryWrite(new TuiEvent.BackgroundCommandsUpdated(ToCommands(_background), null));

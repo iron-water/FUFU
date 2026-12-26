@@ -18,7 +18,7 @@ internal static class DynamicSourcesTests
         var root = TestTemp.Create("sources");
         try
         {
-            LabmenIdentityTests.Run(checks, root);
+            LabmemIdentityTests.Run(checks, root);
             await TestToolSourceAndReservedNamesAsync(checks, root);
             await TestSkillHotReloadAsync(checks, root);
             await TestMcpIncrementalHotReloadAsync(checks, root);
@@ -608,7 +608,7 @@ internal static class DynamicSourcesTests
             Suspendable = true,
             IsReadOnlyCall = call => call.ArgumentsJson == "{\"action\":\"list\"}",
         }, (call, _) => Task.FromResult(new PureToolResult(call.Id, true, "team-ok")));
-        var host = new KernelHost("chat", proj) { LabmenCapabilities = () => [team] };
+        var host = new KernelHost("chat", proj) { LabmemCapabilities = () => [team] };
         var step = 0;
         var model = new ScriptedModel(req =>
         {
@@ -654,7 +654,7 @@ internal static class DynamicSourcesTests
         var kernelMetaNames = bus.Catalog().Where(d => d.Source == ToolSource.Meta && d.Origin == "kernel").Select(d => d.Name).Order().ToArray();
         checks.Check(kernelMetaNames.SequenceEqual(["kernel", "recall", "script", "workspace"]),
             "内核元工具精确为 kernel / recall / script / workspace，团队能力不由内核自行注入");
-        checks.Check(bus.Find("team") is { Source: ToolSource.Meta, Origin: "labmen", Trust: TrustTier.Kernel, Suspendable: true } &&
+        checks.Check(bus.Find("team") is { Source: ToolSource.Meta, Origin: "labmem", Trust: TrustTier.Kernel, Suspendable: true } &&
                      bus.Find("msg") is null && bus.Find("board") is null,
             "根会话只声明宿主签发的 team，保留 K1 挂起能力，不自行增加成员入口");
         var skillDesc = bus.Find("skill");

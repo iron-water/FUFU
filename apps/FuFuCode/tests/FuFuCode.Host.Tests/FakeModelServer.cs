@@ -49,6 +49,9 @@ internal sealed class FakeModelServer : IAsyncDisposable
     /// <summary>非 null 时，流式回复发出第一段后等它完成。</summary>
     public Task? Hold { get; set; }
 
+    /// <summary>可选：按请求体决定本次流式回复是否暂停，优先于 <see cref="Hold"/>。</summary>
+    public Func<string, Task?>? HoldWhen { get; set; }
+
     /// <summary>第一段已发出的信号（每个流式请求重置一次）。</summary>
     public TaskCompletionSource FirstChunkSent { get; private set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -142,7 +145,8 @@ internal sealed class FakeModelServer : IAsyncDisposable
                 if (i == 0)
                 {
                     FirstChunkSent.TrySetResult();
-                    if (Hold is { } hold) await hold;
+                    var hold = HoldWhen?.Invoke(body) ?? Hold;
+                    if (hold is not null) await hold;
                 }
             }
             await SendAsync(output, new

@@ -367,19 +367,19 @@ internal static class ImageRenderTests
                   fromDib.ImageBytes is not null && ModelImage.Matches(fromDib.ImageBytes, "image/png"),
                 "ClipboardImage converts CF_DIB to valid PNG");
 
-            // Uncompressed 24-bit CF_DIB exceeding 10 MiB (e.g. 2100x1800 = 11.34 MiB) must encode cleanly
+            // Uncompressed 24-bit CF_DIB exceeding MaxAttachmentBytes (3000x2400 = 21.6 MiB > 20 MiB) must encode cleanly
             // to PNG and check MaxAttachmentBytes against the encoded PNG, not the raw bitmap bytes.
-            var largeRawDib = MakeBmp24(2100, 1800)[14..];
+            var largeRawDib = MakeBmp24(3000, 2400)[14..];
             Check(largeRawDib.Length > ProjectFiles.MaxAttachmentBytes,
-                $"test raw DIB should exceed 10 MiB (got {largeRawDib.Length} bytes)");
+                $"test raw DIB should exceed MaxAttachmentBytes (got {largeRawDib.Length} bytes)");
             var encodedLarge = ProjectImage.DecodeClipboardFormats(null, null, largeRawDib, ProjectFiles.MaxAttachmentBytes);
             Check(encodedLarge is { Length: > 0 and <= ProjectFiles.MaxAttachmentBytes } &&
                   ModelImage.Matches(encodedLarge, "image/png"),
                 "large uncompressed CF_DIB encodes cleanly to PNG under MaxAttachmentBytes");
             var largeClip = ClipboardImage.TryBuildFromDib(largeRawDib);
-            Check(largeClip is { IsClipboard: true, MimeType: "image/png", ImageWidth: 2100, ImageHeight: 1800 } &&
+            Check(largeClip is { IsClipboard: true, MimeType: "image/png", ImageWidth: 3000, ImageHeight: 2400 } &&
                   largeClip.ImageBytes is { Length: > 0 and <= ProjectFiles.MaxAttachmentBytes },
-                "ClipboardImage.TryBuildFromDib accepts >10 MiB raw CF_DIB whose PNG fits limit");
+                "ClipboardImage.TryBuildFromDib accepts >20 MiB raw CF_DIB whose PNG fits limit");
             var rejectedTinyLimit = false;
             try { ProjectImage.DibToPng(dibBytes, maxBytes: 16); }
             catch (IOException) { rejectedTinyLimit = true; }

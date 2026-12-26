@@ -342,7 +342,7 @@ internal sealed class WorkbenchCommands(IMainWindowShell shell)
         var title = new TextBlock { Text = "FuFuCode" };
         title.Classes.Add("subtitle");
         panel.Children.Add(title);
-        panel.Children.Add(new TextBlock { Text = "基于 FUMO 内核与 Labmen 协作的 Avalonia 桌面客户端", TextWrapping = Avalonia.Media.TextWrapping.Wrap });
+        panel.Children.Add(new TextBlock { Text = "基于 FUMO 内核与 Labmem 协作的 Avalonia 桌面客户端", TextWrapping = Avalonia.Media.TextWrapping.Wrap });
         var verText = new TextBlock { Text = "版本 " + version, TextWrapping = Avalonia.Media.TextWrapping.Wrap };
         verText.Classes.Add("caption");
         verText.Classes.Add("secondary");

@@ -6,7 +6,7 @@ Default Test-Impact-Analysis (TIA) runner for the FUFU monorepo (FuFuCode + FuFu
 Docs-only changes run eng/check-docs.ps1 with 0 .NET builds or tests.
 Examples:
   pwsh eng/test.ps1
-  pwsh eng/test.ps1 -Impact -Files apps/FuFuCode/src/FuFuCode.Daemon/Labmen/TeamHooks.cs
+  pwsh eng/test.ps1 -Impact -Files apps/FuFuCode/src/FuFuCode.Daemon/Labmem/TeamHooks.cs
   pwsh eng/test.ps1 -Full -NoBuild -ArtifactsPath tmp/artifacts-my-session
   pwsh eng/test.ps1 -Suite FuFuCode.Fumo.Tests -Case elevation,permission-locks
   pwsh eng/test.ps1 -Suite FuFuJiii.Core.Tests

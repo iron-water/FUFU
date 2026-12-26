@@ -30,16 +30,16 @@ internal static class DaemonTests
 
         static bool IsFastCase(string name) => name is
             "protocol: every SessionEvent and MessageBlock round-trips" or
-            "labmen: store and tools" or
-            "labmen: shared topology, model selection and usage" or
-            "labmen: team frame wire and hook migration" or
-            "labmen: conversation hooks and five-minute lifetime" or
-            "labmen: deterministic simulation" or
+            "labmem: store and tools" or
+            "labmem: shared topology, model selection and usage" or
+            "labmem: team frame wire and hook migration" or
+            "labmem: conversation hooks and five-minute lifetime" or
+            "labmem: deterministic simulation" or
             "surface: ui.* surface controls and Bounded locks round-trip across stores";
 
         static bool IsSerialCase(string name) => name is
-            "labmen: logical workspace" or
-            "labmen: deferred workspace" or
+            "labmem: logical workspace" or
+            "labmem: deferred workspace" or
             "closure-cli: CLI chat, --detach, H6 resource pool & cross-process fufucode approve via FumoHost" or
             "process: client starts FumoHost on demand and stops it" or
             "elevation: HostWelcome, HostStatus and RemoteSession report host elevation accurately";
@@ -51,7 +51,7 @@ internal static class DaemonTests
         }
 
         await Case("workspace-provider: session binding and guarded settings", WorkspaceProviderBridgeTests.RunAsync);
-        await Case("labmen: deterministic simulation", LabmenSimTests.RunAsync);
+        await Case("labmem: deterministic simulation", LabmemSimTests.RunAsync);
 
 
 
@@ -94,46 +94,47 @@ internal static class DaemonTests
             return Task.CompletedTask;
         });
 
-        await Case("labmen: store and tools", () => { TeamStoreTests.Run(); TeamToolsTests.Run(); TeamPolicyTests.Run(); TeamOutputTests.Run(); LabmenBackgroundTests.Run(); LabmenSubscriptionTests.Run(); TeamRoutingTests.Run(); return Task.CompletedTask; });
-        await Case("labmen: shared topology, model selection and usage", () => { LabmenProjectionTests.Run(); return Task.CompletedTask; });
-        await Case("labmen: explicit member effort and rollback", LabmenProjectionTests.MemberEffortAsync);
-        await Case("labmen: result wake and completion review", LabmenProjectionTests.SettlementAsync);
-        await Case("labmen: explicit wait deadlines across restart", LabmenWaitDeadlineTests.RunAsync);
-        await Case("labmen: scheduling script", TeamRoutingTests.SchedulingAsync);
-        await Case("labmen: recovery at the durable settlement boundary", LabmenRecoveryTests.ReconcileAsync);
-        await Case("labmen: blocked receiver handoff and window replay", LabmenHandoffTests.BlockedReplayAsync);
-        await Case("labmen: nonblocking ask settles independently", LabmenHandoffTests.AsyncQuestionAsync);
-        await Case("labmen: reply path expiry", LabmenHandoffTests.ReplyExpiryAsync);
-        await Case("labmen: transient activity projection", LabmenHandoffTests.ActivityAsync);
-        await Case("labmen: opt-in scheduled teams", LabmenCronTests.RunAsync);
-        await Case("labmen: recovery excludes live background commands", LabmenRecoveryTests.ReplyDuringCommandAsync);
-        await Case("labmen: wait after timed-out command, orphan self-heal and stop wait", LabmenRecoveryTests.WaitAfterTimedOutCommandAndStopAsync);
-        await Case("labmen: CLI and MCP", LabmenCliTests.RunAsync);
-        await Case("labmen: workspace", LabmenWorkspaceTests.RunAsync);
-        await Case("labmen: workspace foreground batch", LabmenWorkspaceBatchTests.RunAsync);
-        await Case("labmen: logical workspace", LabmenLogicalWorkspaceTests.RunAsync);
-        await Case("labmen: retirement after delete", LabmenRetirementTests.DeleteAfterStopAsync);
-        await Case("labmen: window lifetime cancellation", LabmenRetirementTests.WaitAndCloseWindowAsync);
-        await Case("labmen: root reusable after interrupt, stop and replay", LabmenRetirementTests.RootRemainsReusableAsync);
-        await Case("labmen: publication verification", LabmenPublishCheckTests.RunAsync);
-        await Case("labmen: conflict watch and revocation", LabmenConflictTests.RunAsync);
-        await Case("labmen: opt-in board scribe", LabmenScribeTests.RunAsync);
-        await Case("labmen: workspace lifecycle", LabmenWorkspaceLifecycleTests.RunAsync);
-        await Case("labmen: interrupted export (default)", () => LabmenWorkspaceLifecycleTests.InterruptedExportAsync(true));
-        await Case("labmen: interrupted export (shadow)", () => LabmenWorkspaceLifecycleTests.InterruptedExportAsync(false));
-        await Case("labmen: deferred workspace", DeferredWorkspaceTests.RunAsync);
-        await Case("labmen: headless human interactions", HumanInteractionTests.RunAsync);
-        await Case("labmen: team frame wire and hook migration", TeamFrameTests.WireAndMigrationAsync);
-        await Case("labmen: team stream reconnect and read-only observers", TeamClientTests.StreamAndReconnectAsync);
-        await Case("labmen: external channel separation", TeamClientTests.ExternalChannelAsync);
-        await Case("labmen: conversation hooks and five-minute lifetime", TeamHookTests.LifecycleAsync);
-        await Case("labmen: parallel members are distinct, resumable host sessions", LabmenIntegrationTests.ParallelMembersAsync);
-        await Case("labmen: board, recipient boundaries and restart", LabmenIntegrationTests.BoardAndRoutingAsync);
-        await Case("labmen: root reply, policy tightening, attach and batch rollback", LabmenIntegrationTests.RootReplyPolicyAndAttachAsync);
-        await Case("labmen: stop ask wakeup and nested fork publish", LabmenIntegrationTests.StopAskFailureAndNestedForkPublishAsync);
-        await Case("labmen: pull cursor, upward send timing and configurable report policy", LabmenReportDeliveryTests.RunAsync);
-        await Case("labmen: dynamic override, failed recovery, sync and side-chat", LabmenUpgradesTests.RunCoreUpgradesAsync);
-        await Case("labmen: event wakeups, cron heartbeat, token budget, mid-turn tools and compact list", LabmenUpgradesTests.RunLongHorizonUpgradesAsync);
+        await Case("labmem: store and tools", () => { TeamStoreTests.Run(); TeamToolsTests.Run(); TeamPolicyTests.Run(); TeamOutputTests.Run(); LabmemBackgroundTests.Run(); LabmemSubscriptionTests.Run(); TeamRoutingTests.Run(); return Task.CompletedTask; });
+        await Case("labmem: shared topology, model selection and usage", () => { LabmemProjectionTests.Run(); return Task.CompletedTask; });
+        await Case("labmem: explicit member effort and rollback", LabmemProjectionTests.MemberEffortAsync);
+        await Case("labmem: result wake and completion review", LabmemProjectionTests.SettlementAsync);
+        await Case("labmem: explicit wait deadlines across restart", LabmemWaitDeadlineTests.RunAsync);
+        await Case("labmem: scheduling script", TeamRoutingTests.SchedulingAsync);
+        await Case("labmem: recovery at the durable settlement boundary", LabmemRecoveryTests.ReconcileAsync);
+        await Case("labmem: blocked receiver handoff and window replay", LabmemHandoffTests.BlockedReplayAsync);
+        await Case("labmem: nonblocking ask settles independently", LabmemHandoffTests.AsyncQuestionAsync);
+        await Case("labmem: reply path expiry", LabmemHandoffTests.ReplyExpiryAsync);
+        await Case("labmem: transient activity projection", LabmemHandoffTests.ActivityAsync);
+        await Case("labmem: opt-in scheduled teams", LabmemCronTests.RunAsync);
+        await Case("labmem: recovery excludes live background commands", LabmemRecoveryTests.ReplyDuringCommandAsync);
+        await Case("labmem: wait after timed-out command, orphan self-heal and stop wait", LabmemRecoveryTests.WaitAfterTimedOutCommandAndStopAsync);
+        await Case("labmem: human preempt queue and background during team wait", LabmemRecoveryTests.HumanPreemptQueueAndBackgroundWaitAsync);
+        await Case("labmem: CLI and MCP", LabmemCliTests.RunAsync);
+        await Case("labmem: workspace", LabmemWorkspaceTests.RunAsync);
+        await Case("labmem: workspace foreground batch", LabmemWorkspaceBatchTests.RunAsync);
+        await Case("labmem: logical workspace", LabmemLogicalWorkspaceTests.RunAsync);
+        await Case("labmem: retirement after delete", LabmemRetirementTests.DeleteAfterStopAsync);
+        await Case("labmem: window lifetime cancellation", LabmemRetirementTests.WaitAndCloseWindowAsync);
+        await Case("labmem: root reusable after interrupt, stop and replay", LabmemRetirementTests.RootRemainsReusableAsync);
+        await Case("labmem: publication verification", LabmemPublishCheckTests.RunAsync);
+        await Case("labmem: conflict watch and revocation", LabmemConflictTests.RunAsync);
+        await Case("labmem: opt-in board scribe", LabmemScribeTests.RunAsync);
+        await Case("labmem: workspace lifecycle", LabmemWorkspaceLifecycleTests.RunAsync);
+        await Case("labmem: interrupted export (default)", () => LabmemWorkspaceLifecycleTests.InterruptedExportAsync(true));
+        await Case("labmem: interrupted export (shadow)", () => LabmemWorkspaceLifecycleTests.InterruptedExportAsync(false));
+        await Case("labmem: deferred workspace", DeferredWorkspaceTests.RunAsync);
+        await Case("labmem: headless human interactions", HumanInteractionTests.RunAsync);
+        await Case("labmem: team frame wire and hook migration", TeamFrameTests.WireAndMigrationAsync);
+        await Case("labmem: team stream reconnect and read-only observers", TeamClientTests.StreamAndReconnectAsync);
+        await Case("labmem: external channel separation", TeamClientTests.ExternalChannelAsync);
+        await Case("labmem: conversation hooks and five-minute lifetime", TeamHookTests.LifecycleAsync);
+        await Case("labmem: parallel members are distinct, resumable host sessions", LabmemIntegrationTests.ParallelMembersAsync);
+        await Case("labmem: board, recipient boundaries and restart", LabmemIntegrationTests.BoardAndRoutingAsync);
+        await Case("labmem: root reply, policy tightening, attach and batch rollback", LabmemIntegrationTests.RootReplyPolicyAndAttachAsync);
+        await Case("labmem: stop ask wakeup and nested fork publish", LabmemIntegrationTests.StopAskFailureAndNestedForkPublishAsync);
+        await Case("labmem: pull cursor, upward send timing and configurable report policy", LabmemReportDeliveryTests.RunAsync);
+        await Case("labmem: dynamic override, failed recovery, sync and side-chat", LabmemUpgradesTests.RunCoreUpgradesAsync);
+        await Case("labmem: event wakeups, cron heartbeat, token budget, mid-turn tools and compact list", LabmemUpgradesTests.RunLongHorizonUpgradesAsync);
 
         await Case("endpoint: one host per data root, endpoint removed on exit", async () =>
         {
@@ -563,7 +564,7 @@ internal static class DaemonTests
             await using var a = await fixture.ConnectAsync("window-a");
             var info = await fixture.CreateSessionAsync(a);
             await Subscribe(a, info.Id);
-            const int width = 3000, height = 10;
+            const int width = 5000, height = 10;
             var row = width * 3;
             var bmp = new byte[54 + row * height];
             "BM"u8.CopyTo(bmp);
@@ -582,8 +583,8 @@ internal static class DaemonTests
             await ReadUntilSettledAsync(a, info.Id);
             var followUp = System.Text.RegularExpressions.Regex.Unescape(fixture.Model.Requests.ToArray()[^1]);
             Assert(!followUp.Contains("没有图片转码器"), "宿主注入了图片转码器");
-            Assert(followUp.Contains("image/png · 2048x7 px") && followUp.Contains("已从 3000x10 缩放"),
-                "BMP 转成 PNG，超宽图等比缩到 2048 并带回原始尺寸");
+            Assert(followUp.Contains("image/png · 4096x8 px") && followUp.Contains("已从 5000x10 缩放"),
+                "BMP 转成 PNG，超长边图等比缩到 4096 并带回原始尺寸");
 
             var png = Convert.ToBase64String([137, 80, 78, 71, 13, 10, 26, 10]);
             var (attached, hashes) = HubSession.NormalizeImages(
@@ -2269,10 +2270,10 @@ internal static class DaemonTests
 
         static int CaseScheduleRank(DaemonCase c) => c.Name switch
         {
-            "labmen: interrupted export (shadow)" => 0,
-            "labmen: interrupted export (default)" => 0,
-            "labmen: workspace lifecycle" => 0,
-            "labmen: root reusable after interrupt, stop and replay" => 1,
+            "labmem: interrupted export (shadow)" => 0,
+            "labmem: interrupted export (default)" => 0,
+            "labmem: workspace lifecycle" => 0,
+            "labmem: root reusable after interrupt, stop and replay" => 1,
             _ => c.Heavy ? 2 : 3,
         };
 

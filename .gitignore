@@ -8,7 +8,11 @@
 /out/
 build.log
 
+# 冷封存源码仍由 Git 跟踪。默认工作区检索跳过该子树，新增文件需显式解封。
+/extensions/future/
+
 # 文档与本地私有资料一律不入库（公开仓不携带任何文档）
 *.md
-/apps/FuFuBot/docs/
+/docs/
+/apps/*/docs/
 /apps/FuFuJiii/app/docs/

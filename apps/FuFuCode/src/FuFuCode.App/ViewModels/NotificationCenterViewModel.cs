@@ -248,7 +248,7 @@ public sealed partial class NotificationCenterViewModel : ViewModelBase, IDispos
         {
             var hostFact = notice.From == "host";
             if (!TeamPresentation.InInbox(notice)) continue;
-            var key = $"labmen/{team.Id}/{notice.DeliveryId}";
+            var key = $"labmem/{team.Id}/{notice.DeliveryId}";
             if (!current.TryAdd(key, notice.Delivery)) continue;
             var publish = notice.To == "human" ? team.PublicationConfirmation(notice) : null;
             var conflict = notice.To == "human" ? team.ConflictResolution(notice) : null;

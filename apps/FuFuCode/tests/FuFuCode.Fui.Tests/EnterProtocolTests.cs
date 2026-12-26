@@ -13,6 +13,7 @@ internal static class EnterProtocolTests
         IdleRouting();
         SlashCompletionRouting();
         BusyRouting();
+        CollaboratorWaitRouting();
         KeyboardReporting();
     }
 
@@ -298,6 +299,56 @@ internal static class EnterProtocolTests
             "missing busy route is reported instead of silently ignored");
     }
 
+    private static void CollaboratorWaitRouting()
+    {
+        // Enter-newline default profile during BlockedWaitingFor="team" (Busy=false, CanStop=true):
+        // Ctrl+Enter -> Steer, Shift+Enter -> Queue, >> text -> Queue, Ctrl+B / /bg -> BackgroundWaitAsync.
+        var session = new BusySession();
+        var ui = new TuiController(session, CancellationToken.None, settings: StoreFor(FuiEnterProfiles.IdleNewlineId));
+        session.EmitStatus("等待协作回复（team）", busy: false, canStop: true, blockedWaitingFor: "team");
+        ui.Update();
+        Eq(false, ui.View().Busy, "collaborator wait is not Busy");
+
+        Type(ui, "queue while waiting");
+        Press(ui, ConsoleKey.Enter, shift: true);
+        Eq("queue while waiting", session.Queued.Single(), "Enter-newline Shift+Enter queues during collaborator wait");
+        Eq("", ui.View().Draft, "queued draft clears after acknowledgement");
+
+        Type(ui, "steer while waiting");
+        Press(ui, ConsoleKey.Enter, ctrl: true);
+        Eq("steer while waiting", session.Steered.Single(), "Enter-newline Ctrl+Enter steers during collaborator wait");
+
+        Type(ui, "-> shorthand queue");
+        Press(ui, ConsoleKey.Enter, ctrl: true);
+        Eq(2, session.Queued.Count, "-> shorthand queues during collaborator wait");
+        Eq("shorthand queue", session.Queued[1], "-> shorthand strips prefix before queueing");
+
+        // Ctrl+B moves collaborator wait to background without stopping child.
+        Press(ui, ConsoleKey.B, ctrl: true);
+        ui.Update();
+        Eq(1, session.BackgroundWaitCalls, "Ctrl+B calls BackgroundWaitAsync during collaborator wait");
+
+        // /bg also moves collaborator wait to background when active.
+        session.EmitStatus("等待协作回复（team）", busy: false, canStop: true, blockedWaitingFor: "team");
+        ui.Update();
+        Type(ui, "/bg");
+        Press(ui, ConsoleKey.Enter);
+        ui.Update();
+        Eq(2, session.BackgroundWaitCalls, "/bg calls BackgroundWaitAsync during collaborator wait");
+
+        // Enter-sends profile during BlockedWaitingFor="team": Enter -> Steer, Ctrl+Enter -> Queue.
+        var sendSession = new BusySession();
+        var sendUi = new TuiController(sendSession, CancellationToken.None, settings: StoreFor(FuiEnterProfiles.IdleSendId));
+        sendSession.EmitStatus("等待协作回复（team）", busy: false, canStop: true, blockedWaitingFor: "team");
+        sendUi.Update();
+        Type(sendUi, "enter steer");
+        Press(sendUi, ConsoleKey.Enter);
+        Eq("enter steer", sendSession.Steered.Single(), "Enter-sends Enter steers during collaborator wait");
+        Type(sendUi, "ctrl enter queue");
+        Press(sendUi, ConsoleKey.Enter, ctrl: true);
+        Eq("ctrl enter queue", sendSession.Queued.Single(), "Enter-sends Ctrl+Enter queues during collaborator wait");
+    }
+
     private static void KeyboardReporting()
     {
         var kitty = FuiTerminalDetector.Detect(Env(("KITTY_WINDOW_ID", "1")), false, false);
@@ -397,7 +448,7 @@ internal static class EnterProtocolTests
             throw new Exception($"{message}: expected [{expected}], got [{actual}]");
     }
 
-    private sealed class BusySession : ITuiSession, IFuiBusyPromptSession
+    private sealed class BusySession : ITuiSession, IFuiBusyPromptSession, IFuiBackgroundWaitSession
     {
         private readonly Channel<TuiEvent> _events = Channel.CreateUnbounded<TuiEvent>();
 
@@ -409,8 +460,19 @@ internal static class EnterProtocolTests
         public List<string> Sent { get; } = [];
         public List<string> Steered { get; } = [];
         public List<string> Queued { get; } = [];
+        public int BackgroundWaitCalls { get; private set; }
         public TaskCompletionSource? SteerAck { get; set; }
         public Exception? SteerFailure { get; init; }
+
+        public void EmitStatus(string text, bool busy, bool canStop = false, string? blockedWaitingFor = null) =>
+            _events.Writer.TryWrite(new TuiEvent.Status(text, busy, canStop, blockedWaitingFor));
+
+        public Task<string> BackgroundWaitAsync(CancellationToken ct)
+        {
+            BackgroundWaitCalls++;
+            _events.Writer.TryWrite(new TuiEvent.Status("已将协作等待转入后台", false, CanStop: false, BlockedWaitingFor: null));
+            return Task.FromResult("已将协作等待转入后台，子成员继续运行。");
+        }
 
         public Task SendAsync(string text, CancellationToken ct)
         {

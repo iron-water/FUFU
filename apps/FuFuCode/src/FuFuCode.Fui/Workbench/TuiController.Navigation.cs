@@ -798,7 +798,7 @@ internal sealed partial class TuiController
                 }
                 _sidePanelFocused = false;
                 _rightPanelFocused = false;
-                _status = VisibleLabmen is not null ? "焦点已返回拓扑" : "焦点已返回聊天";
+                _status = VisibleLabmem is not null ? "焦点已返回拓扑" : "焦点已返回聊天";
                 Dirty = true;
                 return true;
             case ConsoleKey.LeftArrow:

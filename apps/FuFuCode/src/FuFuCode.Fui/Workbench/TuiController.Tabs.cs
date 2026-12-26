@@ -28,6 +28,7 @@ internal sealed partial class TuiController
         public string Status { get; set; } = "就绪";
         public bool Busy { get; set; }
         public bool CanStop { get; set; }
+        public string? BlockedWaitingFor { get; set; }
         public long? BusySince { get; set; }
         public TimeSpan? LastTurnDuration { get; set; }
         public FuiTokenSpeedTracker TokenSpeed { get; set; } = new();
@@ -45,6 +46,7 @@ internal sealed partial class TuiController
         public Submission? Send { get; set; }
         public ComposerDraftState? PendingSendDraft { get; set; }
         public Task? Stop { get; set; }
+        public Task<string>? BackgroundWait { get; set; }
         public Task? Reply { get; set; }
         public Task? BusyPrompt { get; set; }
         public BusyPromptProgress? BusyPromptProgress { get; set; }
@@ -155,6 +157,7 @@ internal sealed partial class TuiController
         tab.Status = _status;
         tab.Busy = _busy;
         tab.CanStop = _canStop;
+        tab.BlockedWaitingFor = _blockedWaitingFor;
         tab.BusySince = _busySince;
         tab.LastTurnDuration = _lastTurnDuration;
         tab.TokenSpeed = _tokenSpeed;
@@ -170,6 +173,7 @@ internal sealed partial class TuiController
         tab.Send = _send;
         tab.PendingSendDraft = _pendingSendDraft;
         tab.Stop = _stop;
+        tab.BackgroundWait = _backgroundWait;
         tab.Reply = _reply;
         tab.BusyPrompt = _busyPrompt;
         tab.BusyPromptProgress = _busyPromptProgress;
@@ -205,6 +209,7 @@ internal sealed partial class TuiController
         _status = tab.Status;
         _busy = tab.Busy;
         _canStop = tab.CanStop;
+        _blockedWaitingFor = tab.BlockedWaitingFor;
         _busySince = tab.BusySince;
         _lastTurnDuration = tab.LastTurnDuration;
         _tokenSpeed = tab.TokenSpeed;
@@ -220,6 +225,7 @@ internal sealed partial class TuiController
         _send = tab.Send;
         _pendingSendDraft = tab.PendingSendDraft;
         _stop = tab.Stop;
+        _backgroundWait = tab.BackgroundWait;
         _reply = tab.Reply;
         _busyPrompt = tab.BusyPrompt;
         _busyPromptProgress = tab.BusyPromptProgress;

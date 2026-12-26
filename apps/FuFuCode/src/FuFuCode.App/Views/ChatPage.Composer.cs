@@ -183,7 +183,7 @@ public partial class ChatPage
             Input.Focus();
         };
         var attachments = new MenuFlyout();
-        foreach (var (title, kind) in new[] { ("文件", "file"), ("图片", "image"), ("PDF", "pdf"), ("链接", "link") })
+        foreach (var (title, kind) in new[] { ("文件", "file"), ("文件夹", "folder"), ("图片", "image"), ("PDF", "pdf"), ("链接", "link") })
         {
             var choice = kind;
             var item = new MenuItem { Header = title };
@@ -313,6 +313,16 @@ public partial class ChatPage
                 AddContext(address.AbsoluteUri, "链接（未抓取网页内容）"); dialog.Close();
             };
             await FuFuCode.App.Views.SkinDialog.ShowAsync<object?>(dialog, owner); return;
+        }
+        if (kind == "folder")
+        {
+            var folders = await owner.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+            {
+                Title = "添加文件夹",
+                AllowMultiple = true,
+            });
+            await AttachFilesAsync(folders.Select(f => f.TryGetLocalPath()).OfType<string>());
+            return;
         }
         var filter = kind switch
         {

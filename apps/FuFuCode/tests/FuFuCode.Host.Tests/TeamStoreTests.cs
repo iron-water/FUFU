@@ -10,7 +10,7 @@ internal static class TeamStoreTests
 {
     public static void Run()
     {
-        var root = Directory.CreateTempSubdirectory("labmen-store-").FullName;
+        var root = Directory.CreateTempSubdirectory("labmem-store-").FullName;
         try
         {
             var check = new Checks();
@@ -26,31 +26,31 @@ internal static class TeamStoreTests
                 store.Append("t", "created", initial);
                 var next = store.Get("t")!;
                 next.Members[0] = next.Members[0] with { State = "suspended", WaitingFor = "b" };
-                check.Equal("running", store.Get("t")!.Members[0].State, "Labmen returns detached snapshots");
+                check.Equal("running", store.Get("t")!.Members[0].State, "Labmem returns detached snapshots");
                 store.Append("t", "intent", next with { Updated = question.Time, Inbox = [question], DoneWhen = null }, question);
                 store.Append("t", "completed", store.Get("t")! with
                 {
                     Updated = start.AddSeconds(5), Members = [next.Members[0], next.Members[1] with { State = "idle", Tokens = 7 }]
                 });
                 var bill = store.Get("t")!.Bill;
-                check.Equal(new TeamBill(5, 8, 1.6, 7, 0, 0, 0, 0, 2, CriticalSeconds: 5, InboxItems: 1), bill, "Labmen bills active intervals and wait without trusting supplied totals");
+                check.Equal(new TeamBill(5, 8, 1.6, 7, 0, 0, 0, 0, 2, CriticalSeconds: 5, InboxItems: 1), bill, "Labmem bills active intervals and wait without trusting supplied totals");
                 check.Throws<InvalidOperationException>(() => store.Append("t", "intent", next, question with { Body = "changed" }),
-                    "Labmen rejects reassigning pending message IDs");
+                    "Labmem rejects reassigning pending message IDs");
             }
             var log = Directory.GetFiles(root, "team.jsonl", SearchOption.AllDirectories).Single();
             var index = Path.Combine(root, "teams", "index.sqlite");
-            check.Equal(1, File.ReadLines(log).Count(l => l.Contains("original body")), "Labmen writes unchanged board bodies once");
+            check.Equal(1, File.ReadLines(log).Count(l => l.Contains("original body")), "Labmem writes unchanged board bodies once");
             File.AppendAllText(log, "{\"Version\":1,");
             File.WriteAllText(index, "corrupt");
             TeamBill final;
             using (var store = new TeamStore(root))
             {
-                check.Equal("q", store.Pending("t").Single().Id, "Labmen replays intent after torn tail and corrupt index");
+                check.Equal("q", store.Pending("t").Single().Id, "Labmem replays intent after torn tail and corrupt index");
                 var snapshot = store.Get("t")!;
-                check.Equal("t", snapshot.Members[0].Identity?.TeamId, "Labmen replay backfills missing TeamId on legacy root member identities");
+                check.Equal("t", snapshot.Members[0].Identity?.TeamId, "Labmem replay backfills missing TeamId on legacy root member identities");
                 check.Check(snapshot.Members[1].Identity is { OperatorChain: ["a"], Template: "reviewer", Permissions.Grants: AgentGrants.None } &&
-                    snapshot.Members[1].Tools is ["read_file"], "Labmen replays delegated identity and tool scope");
-                check.Check(snapshot.DoneWhen == null && snapshot.Board.Single().Refs!.Single() == "foo.cs", "Labmen preserves null resets and references");
+                    snapshot.Members[1].Tools is ["read_file"], "Labmem replays delegated identity and tool scope");
+                check.Check(snapshot.DoneWhen == null && snapshot.Board.Single().Refs!.Single() == "foo.cs", "Labmem preserves null resets and references");
                 var completed = snapshot with
                 {
                     Updated = start.AddSeconds(6), Members = [snapshot.Members[0] with { State = "failed", WaitingFor = null },
@@ -59,20 +59,20 @@ internal static class TeamStoreTests
                 store.Append("t", "delivered", completed, question);
                 store.Append("t", "delivered", completed, question);
                 final = store.Get("t")!.Bill;
-                check.Equal(new TeamBill(6, 8, 8d / 6, 7, 1, 1, 1, 1, 2, CriticalSeconds: 5, InboxItems: 1), final, "Labmen deduplicates receipts and terminal states");
+                check.Equal(new TeamBill(6, 8, 8d / 6, 7, 1, 1, 1, 1, 2, CriticalSeconds: 5, InboxItems: 1), final, "Labmem deduplicates receipts and terminal states");
                 using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = index, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
                 db.Open();
                 using var cmd = db.CreateCommand();
                 cmd.CommandText = "SELECT title FROM board WHERE id='p' AND NOT EXISTS(SELECT 1 FROM inbox) AND NOT EXISTS(SELECT 1 FROM edges)";
-                check.Equal("facts", cmd.ExecuteScalar() as string, "Labmen rebuilt index includes titles and reflects removals");
+                check.Equal("facts", cmd.ExecuteScalar() as string, "Labmem rebuilt index includes titles and reflects removals");
             }
             File.Delete(index);
             using (var store = new TeamStore(root))
             {
-                check.Check(store.Pending("t").Length == 0 && store.List().Single().Bill == final, "Labmen replay stable after deleting index");
-                check.Equal("t", store.ForMember("b")?.Id, "Labmen restores membership after index rebuild");
+                check.Check(store.Pending("t").Length == 0 && store.List().Single().Bill == final, "Labmem replay stable after deleting index");
+                check.Equal("t", store.ForMember("b")?.Id, "Labmem restores membership after index rebuild");
                 check.Throws<InvalidOperationException>(() => store.Append("duplicate", "created", initial with { Id = "duplicate" }),
-                    "Labmen rejects an existing session bound to a second team");
+                    "Labmem rejects an existing session bound to a second team");
                 Parallel.For(0, 10, i =>
                 {
                     var id = $"team{i}";
@@ -86,7 +86,7 @@ internal static class TeamStoreTests
                         Edges = [new($"a{i}", $"b{i}", "operator")]
                     });
                 });
-                check.Equal("team9", store.List()[0].Id, "Labmen concurrent team writes list newest first");
+                check.Equal("team9", store.List()[0].Id, "Labmem concurrent team writes list newest first");
             }
             using (var store = new TeamStore(root))
             {
@@ -99,15 +99,15 @@ internal static class TeamStoreTests
                 File.WriteAllText(other, "unrelated");
                 store.Delete("team9");
                 check.Check(!File.Exists(manifest) && File.Exists(other), "only team tool manifests retire with their journal");
-                check.Check(store.ForMember("b9") == null && store.Get("team9") == null, "Labmen delete unbinds members and removes index row");
+                check.Check(store.ForMember("b9") == null && store.Get("team9") == null, "Labmem delete unbinds members and removes index row");
             }
             using (var store = new TeamStore(root))
-                check.Check(store.List().All(t => t.Id != "team9"), "Labmen deleted team stays deleted after restart");
+                check.Check(store.List().All(t => t.Id != "team9"), "Labmem deleted team stays deleted after restart");
             CheckDelegation(check, Path.Combine(root, "delegation"), initial);
             CheckRootStoppedPurgesPendingIntents(check, Path.Combine(root, "root-stopped"), initial);
             CheckIndex(check, Path.Combine(root, "projection"), initial);
             File.AppendAllText(log, "broken\n");
-            check.Throws<InvalidDataException>(() => new TeamStore(root).Dispose(), "Labmen refuses to skip malformed committed events");
+            check.Throws<InvalidDataException>(() => new TeamStore(root).Dispose(), "Labmem refuses to skip malformed committed events");
         }
         finally { Directory.Delete(root, true); }
     }
@@ -207,29 +207,29 @@ internal static class TeamStoreTests
                 Updated = start.AddSeconds(1), Inbox = [.. prior.Inbox, note], Board = [.. prior.Board, entry]
             });
             check.Equal("board,member,notice", Sql("SELECT group_concat(kind) FROM (SELECT kind FROM touched ORDER BY kind)") as string,
-                "Labmen incrementally indexes only changed positions across a large snapshot");
+                "Labmem incrementally indexes only changed positions across a large snapshot");
             check.Equal("a", Sql("SELECT waiting_for FROM members WHERE team='t' AND id='m63'") as string,
-                "Labmen member index exposes the latest wait graph");
+                "Labmem member index exposes the latest wait graph");
             last.Tools![0] = "changed";
             store.Binding("m63")!.Tools![0] = "changed";
             saved.Members[^1].Excluded![0] = "changed";
             note.Refs![0] = entry.Refs![0] = saved.Board[^1].Tags![0] = entry.Supersedes![0] = "changed";
             var next = store.Get("t")!;
             check.Check(next.Members[^1] is { Tools: ["read_file"], Excluded: ["write_file"] } && next.Inbox[^1].Refs is ["link"] &&
-                next.Board[^1] is { Refs: ["link"], Tags: ["tag"], Supersedes: ["p0"] }, "Labmen detaches changed arrays in both directions");
+                next.Board[^1] is { Refs: ["link"], Tags: ["tag"], Supersedes: ["p0"] }, "Labmem detaches changed arrays in both directions");
             check.Throws<ArgumentException>(() => store.Append("t", "attach", next with { Members = [.. next.Members, next.Members[0]] }),
-                "Labmen incremental member validation rejects a duplicate of a retained slot");
+                "Labmem incremental member validation rejects a duplicate of a retained slot");
             check.Throws<ArgumentException>(() => store.Append("t", "attach", next with { Members = [next.Members[^1], next.Members[^1]] }),
-                "Labmen incremental member validation rejects duplicate replacements");
+                "Labmem incremental member validation rejects duplicate replacements");
             var compact = store.Append("t", "policy", next with
             {
                 Updated = start.AddSeconds(2), Goal = "changed goal", Members = [next.Members[1], next.Members[0], next.Members[^1]],
                 Inbox = [next.Inbox[^1]], Board = [next.Board[1], next.Board[^1]], Edges = []
             });
             check.Check(store.Binding("a")?.Name == "A" && store.Binding("b")?.Name == "B" && store.Binding("m63")?.WaitingFor == "a" &&
-                store.ForMember("m62") == null, "Labmen swaps, moves and trims member bindings atomically");
+                store.ForMember("m62") == null, "Labmem swaps, moves and trims member bindings atomically");
             check.Equal(0L, (long)Sql("SELECT count(*) FROM items WHERE kind='board' AND data LIKE '%not indexed%'")!,
-                "Labmen board index does not store bodies");
+                "Labmem board index does not store bodies");
             expected = JsonSerializer.Serialize(compact);
             indexed = Dump();
         }
@@ -244,30 +244,30 @@ internal static class TeamStoreTests
                 case "stale": Sql("DELETE FROM items; UPDATE teams SET goal='stale',updated=0;"); break;
             }
             using var store = new TeamStore(root);
-            check.Equal((long)TeamIndex.SchemaVersion, (long)Sql("PRAGMA user_version")!, $"Labmen restores the {fault} index schema");
-            check.Equal(indexed, Dump(), $"Labmen rebuilt {fault} index equals incremental projection, including all item positions and bill");
-            check.Equal(expected, JsonSerializer.Serialize(store.List().Single()), $"Labmen replays the same team with a {fault} index");
+            check.Equal((long)TeamIndex.SchemaVersion, (long)Sql("PRAGMA user_version")!, $"Labmem restores the {fault} index schema");
+            check.Equal(indexed, Dump(), $"Labmem rebuilt {fault} index equals incremental projection, including all item positions and bill");
+            check.Equal(expected, JsonSerializer.Serialize(store.List().Single()), $"Labmem replays the same team with a {fault} index");
         }
 
         using (var store = new TeamStore(root))
         {
             Sql("UPDATE teams SET id='orphan'");
-            check.Equal("t", store.List().Single().Id, "Labmen falls back to replay when a live index points at an unknown team");
+            check.Equal("t", store.List().Single().Id, "Labmem falls back to replay when a live index points at an unknown team");
             var log = Directory.EnumerateFiles(root, "team.jsonl", SearchOption.AllDirectories).Single();
             File.AppendAllText(log, "incomplete");
             check.Throws<IOException>(() => store.Append("t", "lifetime", store.Get("t")! with { KeepAlive = "cancel" }),
-                "Labmen refuses an external journal length change even without an index");
+                "Labmem refuses an external journal length change even without an index");
         }
         using (var store = new TeamStore(root))
         {
-            check.Equal(expected, JsonSerializer.Serialize(store.Get("t")), "Labmen removes only the uncommitted suffix on restart");
+            check.Equal(expected, JsonSerializer.Serialize(store.Get("t")), "Labmem removes only the uncommitted suffix on restart");
             Sql("DELETE FROM teams");
             var saved = store.Append("t", "lifetime", store.Get("t")! with { KeepAlive = "finish" });
-            check.Equal("finish", store.List().Single().KeepAlive, "Labmen index failure after log commit cannot hide the team or reject the command");
+            check.Equal("finish", store.List().Single().KeepAlive, "Labmem index failure after log commit cannot hide the team or reject the command");
             expected = JsonSerializer.Serialize(saved);
         }
         using (var replay = new TeamStore(root))
-            check.Equal(expected, JsonSerializer.Serialize(replay.ForMember("m63")), "Labmen replays a committed transition after index failure");
+            check.Equal(expected, JsonSerializer.Serialize(replay.ForMember("m63")), "Labmem replays a committed transition after index failure");
 
         // Atomic log compaction + auto-compaction round-trip (preserving exact projection, bill, pending intents, summoned set & TokenBudget).
         CompactionRoundTrip(check);
@@ -275,7 +275,7 @@ internal static class TeamStoreTests
 
     private static void CompactionRoundTrip(Checks check)
     {
-        var root = Path.Combine(Path.GetTempPath(), "labmen-compact-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Combine(Path.GetTempPath(), "labmem-compact-" + Guid.NewGuid().ToString("N"));
         try
         {
             var t0 = DateTimeOffset.UtcNow;

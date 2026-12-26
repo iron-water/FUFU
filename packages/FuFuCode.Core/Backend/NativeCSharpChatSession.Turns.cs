@@ -26,6 +26,63 @@ public sealed partial class NativeCSharpChatSession
     public Task SteerAsync(string text, CancellationToken cancellationToken = default) =>
         SteerCoreAsync(text, null, cancellationToken);
 
+    /// <summary>显式排队跟进消息：运行中或阻塞等待协作回复时挂入队列，空闲且未阻塞时立即发送。</summary>
+    public Task EnqueueAsync(string text, CancellationToken cancellationToken = default) =>
+        EnqueueCoreAsync(text, null, cancellationToken);
+
+    /// <summary>显式带图排队跟进消息：运行中或阻塞等待协作回复时挂入队列，空闲且未阻塞时立即发送。</summary>
+    public Task EnqueueWithImagesAsync(string text, IReadOnlyList<ChatImage> images,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        ArgumentNullException.ThrowIfNull(images);
+        if (string.IsNullOrWhiteSpace(text) && images.Count == 0)
+            throw new ArgumentException("排队内容和图片不能同时为空。", nameof(text));
+        var attachments = images.Count == 0
+            ? null
+            : images.Select(i => new PureImageAttachment(i.Data, i.MimeType).Externalize(_persistFilePath)).ToArray();
+        return EnqueueCoreAsync(text, attachments, cancellationToken);
+    }
+
+    private Task EnqueueCoreAsync(string text, IReadOnlyList<PureImageAttachment>? images, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        cancellationToken.ThrowIfCancellationRequested();
+        bool queued;
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_activity == SessionActivity.Cancelling)
+                throw new InvalidOperationException("正在停止当前回合，暂不接受新消息。");
+            queued = _activity != SessionActivity.Idle || (!IsControlCommand(text) && IsKernelBlocked());
+            if (queued)
+            {
+                _queue.Add((text, images));
+            }
+            else
+            {
+                StartTurnLocked(text, images, cancellationToken);
+            }
+        }
+
+        if (queued) EmitQueueChanged();
+        return Task.CompletedTask;
+    }
+
+    /// <summary>协作等待解除后，若会话当前空闲且存在排队消息，则立即推进下一条。</summary>
+    public bool TryStartPendingQueue()
+    {
+        bool started;
+        lock (_gate)
+        {
+            if (_disposed || _stopRequested || _activity != SessionActivity.Idle || IsKernelBlocked())
+                return false;
+            started = TryStartNextPendingTurnLocked();
+        }
+        if (started) EmitQueueChanged();
+        return started;
+    }
+
     /// <summary>运行中带图插队纠偏；空闲时退化为普通带图发送。</summary>
     public Task SteerWithImagesAsync(string text, IReadOnlyList<ChatImage> images,
         CancellationToken cancellationToken = default)
@@ -568,21 +625,12 @@ public sealed partial class NativeCSharpChatSession
             }
 
             bool ownsTurn;
-            List<string>? blockedCleared = null;
             lock (_gate)
             {
                 ownsTurn = ReferenceEquals(_activeCts, cts);
                 if (ownsTurn)
                 {
                     _lastOutcome = outcome;
-                    // 若回合因阻塞等待挂起，先清理非控制类排队消息再派发 TurnSettled，
-                    // 确保排队内容进入可恢复列表、不被丢弃且不让宿主误判队列非空。
-                    if (IsKernelBlocked() && (_steerQueue.Count > 0 || _queue.Count > 0))
-                    {
-                        blockedCleared = [];
-                        DrainBlockedQueue(_steerQueue, blockedCleared);
-                        DrainBlockedQueue(_queue, blockedCleared);
-                    }
                 }
                 // 保持当前所有权直到终态事件派发完毕；同步重入 Send 只能追加队列，
                 // 宿主 SettleAsync 也借此确认工作线程彻底放手后再宣布 Idle。
@@ -591,8 +639,6 @@ public sealed partial class NativeCSharpChatSession
             try
             {
                 // 事件在锁外派发：订阅者可以安全地再次调用会话方法，不会被持锁回调卡住。
-                if (blockedCleared is { Count: > 0 })
-                    Emit(new SessionEvent.QueueCleared(blockedCleared));
                 if (outcome == SessionOutcome.Failed)
                     Emit(new SessionEvent.SessionError(SessionErrorKind.ModelFailed, summary ?? "模型请求失败。", null));
                 Emit(new SessionEvent.ActivityChanged(SessionActivity.Idle));
@@ -633,6 +679,34 @@ public sealed partial class NativeCSharpChatSession
     private bool IsKernelBlocked() =>
         _engine is PureCSharpAgentEngine { Events.IsBlocked: true };
 
+    private static bool IsBackgroundableTeamSuspension(KernelEvent entry) =>
+        entry.Call is { Id.Length: > 0, Name: CapabilityNames.Team or CapabilityNames.Msg } &&
+        entry.Result?.Suspension is { Blocking: true, BeforeApproval: false } suspension &&
+        !string.Equals(suspension.WaitingFor, "human", StringComparison.Ordinal);
+
+    /// <summary>当前是否存在可由人类无损转入后台的协作等待（如 team wait / 等待其他成员回复）。</summary>
+    public bool HasBackgroundableTeamWait
+    {
+        get
+        {
+            if (_engine is not PureCSharpAgentEngine { Events: { IsBlocked: true, PendingSuspensions: { Count: > 0 } pending } })
+                return false;
+            return pending.Any(IsBackgroundableTeamSuspension);
+        }
+    }
+
+    /// <summary>当前是否存在需人类先确认的阻塞门控（审批门或等待人类回答的交互）。</summary>
+    public bool HasHumanOrApprovalBlock
+    {
+        get
+        {
+            if (_engine is not PureCSharpAgentEngine { Events: { IsBlocked: true, PendingSuspensions: { Count: > 0 } pending } })
+                return false;
+            return pending.Any(e => e.Result?.Suspension?.Blocking == true &&
+                e.Call?.Name != "host.window" && !IsBackgroundableTeamSuspension(e));
+        }
+    }
+
     /// <summary>当前阻塞挂起等待的目标（如 team / human）；未阻塞或仅有窗口暂停标记时为 null。</summary>
     public string? BlockedWaitingFor
     {
@@ -652,23 +726,11 @@ public sealed partial class NativeCSharpChatSession
     {
         var targets = BlockedWaitingFor;
         return string.IsNullOrEmpty(targets)
-            ? "会话当前已挂起等待协作回复，请先答复或停止等待，再发送新消息。"
-            : $"会话正在等待协作回复（{targets}），暂不接受新消息；请先在 Labmen/收件箱答复或停止等待。";
+            ? "会话当前已挂起等待确认，请先答复或停止等待，再发送新消息。"
+            : $"会话正在等待确认（{targets}），请先在收件箱/弹窗答复或停止等待。";
     }
 
-    private static void DrainBlockedQueue(
-        List<(string Text, IReadOnlyList<PureImageAttachment>? Images)> queue,
-        List<string> cleared)
-    {
-        for (var i = queue.Count - 1; i >= 0; i--)
-        {
-            if (IsControlCommand(queue[i].Text)) continue;
-            cleared.Insert(0, queue[i].Text);
-            queue.RemoveAt(i);
-        }
-    }
-
-    /// <summary>在持锁条件下按优先级推进下一条待执行请求（插话 &gt; 排队）。</summary>
+    /// <summary>在持锁条件下按优先级推进下一条待执行请求（插话 &gt; 待消费入站回复 &gt; 排队）。</summary>
     private bool TryStartNextPendingTurnLocked()
     {
         var blocked = IsKernelBlocked();
@@ -679,6 +741,7 @@ public sealed partial class NativeCSharpChatSession
             StartTurnLocked(pending.Text, pending.Images, CancellationToken.None);
             return true;
         }
+        if (!blocked && TryStartInboundLocked()) return true;
         if (_queue.Count > 0 && (!blocked || IsControlCommand(_queue[0].Text)))
         {
             var pending = _queue[0];
@@ -686,8 +749,6 @@ public sealed partial class NativeCSharpChatSession
             StartTurnLocked(pending.Text, pending.Images, CancellationToken.None);
             return true;
         }
-        if (blocked) return false;
-        if (TryStartInboundLocked()) return true;
         return false;
     }
 

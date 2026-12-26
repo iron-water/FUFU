@@ -51,6 +51,10 @@ internal sealed partial class TuiController
     private string _status = "就绪";
     private bool _busy;
     private bool _canStop;
+    private string? _blockedWaitingFor;
+    private bool IsWaitingForCollaborator =>
+        !string.IsNullOrWhiteSpace(_blockedWaitingFor) &&
+        !string.Equals(_blockedWaitingFor, "human", StringComparison.Ordinal);
     private long? _busySince;
     private TimeSpan? _lastTurnDuration;
     private FuiTokenSpeedTracker _tokenSpeed = new();
@@ -116,6 +120,7 @@ internal sealed partial class TuiController
     private string? _lastFoldedPasteToken;
     private long _lastClipboardHintMs;
     private Task? _stop, _reply, _busyPrompt;
+    private Task<string>? _backgroundWait;
     private BusyPromptProgress? _busyPromptProgress;
     private CancellationTokenSource? _busyPromptCts;
     private FuiEnterAction _busyPromptAction;
@@ -170,7 +175,7 @@ internal sealed partial class TuiController
         AttachExtensionInteraction(session);
         EnsureInboxSidebarPanelRegistered();
         InitTabs();
-        ObserveLabmen();
+        ObserveLabmem();
         ObserveSurfaces();
         CheckHostElevationMismatch();
     }
@@ -184,7 +189,7 @@ internal sealed partial class TuiController
     internal ChannelReader<TuiEvent> ActiveEvents => _active.Events;
     internal bool HasPendingBackgroundWork =>
         _job is not null || _send is not null || _stop is not null || _reply is not null ||
-        _busyPrompt is not null || _sidebarChangesTask is not null ||
+        _busyPrompt is not null || _backgroundWait is not null || _sidebarChangesTask is not null ||
         _sidebarContextTask is not null || _versionCheckTask is not null || _autoTitleTask is not null ||
         _inboxApprovalTask is not null || _remoteImageDirty || _shellDockDirty || HasBackgroundTabWork;
     internal FuiTranscriptSelection? TranscriptSelection => _transcriptSelection;
@@ -307,7 +312,7 @@ internal sealed partial class TuiController
         ClientIsElevated: HostElevation.IsCurrentProcessElevated(),
         HostIsElevated: statusProvider?.HostIsElevated,
         CompactionThreshold: CurrentCompactionThreshold(),
-        ToolBadges: CurrentToolBadges(), Labmen: VisibleLabmen,
+        ToolBadges: CurrentToolBadges(), Labmem: VisibleLabmem,
         TerminalProgress: _settings.TerminalProgress,
         KeyboardProtocol: _settings.KeyboardProtocol,
         AdditionalDirectories: CurrentAdditionalDirectories is { Count: > 0 } extraDirs ? extraDirs : null,
@@ -427,12 +432,13 @@ internal sealed partial class TuiController
         ObserveSend();
         ObserveBusyPrompt();
         ObserveStop();
+        ObserveBackgroundWait();
         Observe(ref _reply, () => _answeredApproval = null);
         DrainBackgroundTabs();
         DrainExtensionUiEvents();
         // There may still be an approval behind a large batch of streaming events.
         if (!_active.Events.TryPeek(out _)) UpdateWorkbench();
-        ObserveLabmen();
+        ObserveLabmem();
         ObserveSurfaces();
         ObserveSidebarTasks();
         ObserveAutoTitle();
@@ -472,7 +478,7 @@ internal sealed partial class TuiController
                         }
                         _busySince = null;
                     }
-                    (_status, _busy, _canStop) = (s.Text, s.Busy, s.Busy || s.CanStop);
+                    (_status, _busy, _canStop, _blockedWaitingFor) = (s.Text, s.Busy, s.Busy || s.CanStop, s.BlockedWaitingFor);
                     if (!s.Busy)
                     {
                         _stopping = false;
@@ -691,7 +697,7 @@ internal sealed partial class TuiController
         if (key.Key != 0) _pendingCompletionRefresh = 0;
         if (ctrl && key.Key == ConsoleKey.D) { RequestExit(); return; }
         if (_dialog?.Id == ExitDialogId && HandleDialogKey(key)) return;
-        if (VisibleLabmen is not null)
+        if (VisibleLabmem is not null)
         {
             if (TryHandleTabShortcutKey(key)) return;
             if (_inlineEdit is not null && HandleInlineEditKey(key, viewportRows)) return;
@@ -723,7 +729,7 @@ internal sealed partial class TuiController
                     return;
                 }
                 if (HandleSidePanelKey(key, viewportRows)) return;
-                LabmenKey(key);
+                LabmemKey(key);
                 return;
             }
         }
@@ -732,7 +738,7 @@ internal sealed partial class TuiController
             _providerSetup is null && _keyCaptureAction is null && !ctrl && !alt && !shift &&
             key.Key == ConsoleKey.F6)
         {
-            ToggleLabmen();
+            ToggleLabmem();
             return;
         }
         var previewScrolling = _composerMarkdownPreview && _picker is null && _completion is null &&
@@ -758,7 +764,12 @@ internal sealed partial class TuiController
         }
         if (_approvals.FirstOrDefault() is { } approval)
         {
-            if (ctrl && key.Key == ConsoleKey.C) { Stop(); return; }
+            if (ctrl && !alt && !shift && key.Key == ConsoleKey.B && _picker is null && _dialog is null && IsWaitingForCollaborator)
+        {
+            BackgroundWait();
+            return;
+        }
+        if (ctrl && key.Key == ConsoleKey.C) { Stop(); return; }
             // A buffered key must not approve a newly arrived or newly revealed request before it was painted.
             // F4 grants an outside command start directory for the session; it exists only on such requests.
             if (key.Modifiers == 0 && key.Key is (ConsoleKey.F2 or ConsoleKey.F3 or ConsoleKey.F4 or ConsoleKey.Escape) &&
@@ -928,6 +939,11 @@ internal sealed partial class TuiController
         {
             if (HandleComposerMarkdownPreviewKey(key, ctrl, shift, alt)) return;
         }
+        if (ctrl && !alt && !shift && key.Key == ConsoleKey.B && _picker is null && _dialog is null && IsWaitingForCollaborator)
+        {
+            BackgroundWait();
+            return;
+        }
         if (ctrl && key.Key == ConsoleKey.C)
         {
             if (_busy || _canStop) Stop();
@@ -998,7 +1014,7 @@ internal sealed partial class TuiController
         }
         if (key.Key == ConsoleKey.Enter)
         {
-            var action = FuiEnterProfiles.Resolve(_settings, _busy, ctrl, shift, alt);
+            var action = FuiEnterProfiles.Resolve(_settings, _busy || !string.IsNullOrWhiteSpace(_blockedWaitingFor), ctrl, shift, alt);
             if (action is FuiEnterAction.Send or FuiEnterAction.Steer or FuiEnterAction.Queue)
             {
                 ExitComposerMarkdownPreview();
@@ -1058,9 +1074,9 @@ internal sealed partial class TuiController
 
     private void HandleSmartClipboardPaste()
     {
-        // Priority 1: Explorer/Finder CF_HDROP entries (supports BOTH files and folders!).
+        // Priority 1: Explorer/Finder CF_HDROP entries (supports BOTH files and folders, unlimited count!).
         if (_job is null && _providerSetup is null && _inlineEdit is null && _dialog is null &&
-            _clipboard.ReadDropEntries(Math.Max(1, ProjectFiles.MaxAttachments - _attachments.Count)) is { Length: > 0 } dropEntries)
+            _clipboard.ReadDropEntries() is { Length: > 0 } dropEntries)
         {
             AttachPastedFilePaths(dropEntries);
             return;
@@ -1118,9 +1134,7 @@ internal sealed partial class TuiController
             return true;
         }
 
-        var remainingSlots = Math.Max(0, ProjectFiles.MaxAttachments - _attachments.Count);
-        var analysis = SmartPasteRouter.AnalyzePaste(clean, _active.Project,
-            remainingSlots > 0 ? remainingSlots : ProjectFiles.MaxAttachments);
+        var analysis = SmartPasteRouter.AnalyzePaste(clean, _active.Project);
         if ((_job is null || _job.Id == "attach-paste") && _providerSetup is null && _inlineEdit is null && analysis.HasEntities)
         {
             _lastFoldedPasteToken = null;
@@ -1210,7 +1224,7 @@ internal sealed partial class TuiController
     {
         if (_lastFrame?.Mouse is not { } regions) return false;
 
-        // 1) Top header `#<sessionId>` badge (works in both Chat and Labmen topology).
+        // 1) Top header `#<sessionId>` badge (works in both Chat and Labmem topology).
         if (regions.HeaderRow >= 0 && mouse.Row == regions.HeaderRow && regions.HeaderZones is { Length: > 0 } hZones)
         {
             var chatCol = mouse.Column - regions.ChatOffsetX;
@@ -1262,7 +1276,7 @@ internal sealed partial class TuiController
             ? $"已复制{label}：{TerminalText.Clip(text, 48)}{extraHint}"
             : $"复制{label}失败：" + (result.Error ?? "未知原因");
         _status = msg;
-        if (_labmen is not null) _labmen = _labmen with { Message = msg };
+        if (_labmem is not null) _labmem = _labmem with { Message = msg };
         Dirty = true;
     }
 
@@ -1279,7 +1293,7 @@ internal sealed partial class TuiController
             {
                 if (mouse.Wheel == MouseWheel.None && mouse.HorizontalWheel != 0)
                 {
-                    if (VisibleLabmen is not null) LabmenMouse(mouse, hit);
+                    if (VisibleLabmem is not null) LabmemMouse(mouse, hit);
                     return;
                 }
                 var nowMs = mouse.TimestampMs ?? _clock();
@@ -1374,9 +1388,9 @@ internal sealed partial class TuiController
                     _composerPreviewScroll = Math.Clamp(_composerPreviewScroll + dir * paneStep, 0, prevRegions.ComposerPreviewMaxScroll);
                     return;
                 }
-                if (VisibleLabmen is not null)
+                if (VisibleLabmem is not null)
                 {
-                    LabmenMouse(mouse, hit);
+                    LabmemMouse(mouse, hit);
                     return;
                 }
                 var direction = mouse.Wheel == MouseWheel.Up ? 1 : -1;
@@ -1397,8 +1411,8 @@ internal sealed partial class TuiController
             _draggingTranscriptScrollbar = false;
             _draggingComposerResize = false;
             _draggingDivider = 0;
-            _draggingLabmenCanvas = false;
-            _labmenCanvasDragged = false;
+            _draggingLabmemCanvas = false;
+            _labmemCanvasDragged = false;
             _pendingTranscriptPress = null;
             _selectingComposer = false;
         }
@@ -1480,9 +1494,9 @@ internal sealed partial class TuiController
                     UpdateComposerSelectionDrag(composerPos);
                 return;
             }
-            if (VisibleLabmen is not null)
+            if (VisibleLabmem is not null)
             {
-                LabmenMouse(mouse, hit);
+                LabmemMouse(mouse, hit);
                 return;
             }
             return;
@@ -1558,9 +1572,9 @@ internal sealed partial class TuiController
                     CopyComposerSelection();
                 return;
             }
-            if (VisibleLabmen is not null)
+            if (VisibleLabmem is not null)
             {
-                LabmenMouse(mouse, hit);
+                LabmemMouse(mouse, hit);
                 return;
             }
             return;
@@ -1571,9 +1585,9 @@ internal sealed partial class TuiController
         {
             if (TryHandleSessionRightClickCopy(mouse))
                 return;
-            if (VisibleLabmen is not null)
+            if (VisibleLabmem is not null)
             {
-                LabmenMouse(mouse, hit);
+                LabmemMouse(mouse, hit);
                 return;
             }
             if (_transcriptSelection is { } rightSel && !TranscriptSelectionHelper.IsEmpty(rightSel))
@@ -1610,9 +1624,9 @@ internal sealed partial class TuiController
             return;
         }
 
-        if (mouse.Motion && !mouse.LeftClick && VisibleLabmen is not null)
+        if (mouse.Motion && !mouse.LeftClick && VisibleLabmem is not null)
         {
-            LabmenMouse(mouse, hit);
+            LabmemMouse(mouse, hit);
             return;
         }
 
@@ -1749,19 +1763,19 @@ internal sealed partial class TuiController
         _sidePanelFocused = false;
         _rightPanelFocused = false;
 
-        if (hit.Kind == MouseHitKind.LabmenAction && VisibleLabmen is not null)
+        if (hit.Kind == MouseHitKind.LabmemAction && VisibleLabmem is not null)
         {
             _transcriptSelection = null;
             _selectingTranscript = false;
-            LabmenMouse(mouse, hit);
+            LabmemMouse(mouse, hit);
             return;
         }
 
         if (hit.Kind == MouseHitKind.ChatArea)
         {
-            if (VisibleLabmen is not null)
+            if (VisibleLabmem is not null)
             {
-                LabmenMouse(mouse, hit);
+                LabmemMouse(mouse, hit);
                 return;
             }
             var chatOffsetX = _lastFrame?.Mouse?.ChatOffsetX ?? 0;
@@ -2200,20 +2214,20 @@ internal sealed partial class TuiController
                 HandleAltR();
                 return;
             case "commands":
-                if (_dialog is null && _job is null) { _labmen = null; Commands(); }
+                if (_dialog is null && _job is null) { _labmem = null; Commands(); }
                 return;
             case "rename":
-                if (_dialog is null && _job is null) { _labmen = null; HandleBareRename(fromMouse: true); }
+                if (_dialog is null && _job is null) { _labmem = null; HandleBareRename(fromMouse: true); }
                 return;
             case "host-elevation":
                 if (_dialog is null && _job is null) OpenHostElevationDialog();
                 return;
             case "team":
-                if (_dialog is null && _job is null) ToggleLabmen();
+                if (_dialog is null && _job is null) ToggleLabmem();
                 return;
             case "resume" or "session-id" or "model":
                 var cmdName = action == "session-id" ? "resume" : action;
-                if (_dialog is null && _job is null && FuiCommands.Get(cmdName) is { } cmd && CanRun(cmd)) { _labmen = null; Run(cmd, ""); }
+                if (_dialog is null && _job is null && FuiCommands.Get(cmdName) is { } cmd && CanRun(cmd)) { _labmem = null; Run(cmd, ""); }
                 return;
         }
     }
@@ -2382,7 +2396,7 @@ internal sealed partial class TuiController
         var ctrl = key.Modifiers.HasFlag(ConsoleModifiers.Control);
         var shift = key.Modifiers.HasFlag(ConsoleModifiers.Shift);
         var alt = key.Modifiers.HasFlag(ConsoleModifiers.Alt);
-        var action = FuiEnterProfiles.Resolve(_settings, _busy, ctrl, shift, alt);
+        var action = FuiEnterProfiles.Resolve(_settings, _busy || !string.IsNullOrWhiteSpace(_blockedWaitingFor), ctrl, shift, alt);
         switch (action)
         {
             case FuiEnterAction.Newline:
@@ -2668,6 +2682,15 @@ internal sealed partial class TuiController
                 return;
             }
         }
+        if (ComposerInputExtractor.TryParseQueueShorthand(rawDraft, out _))
+        {
+            var queueBody = text[2..].Trim();
+            if (queueBody.Length > 0 && (_busy || !string.IsNullOrWhiteSpace(_blockedWaitingFor)))
+            {
+                SubmitBusyPrompt(FuiEnterAction.Queue);
+                return;
+            }
+        }
         if (_busy || _send is not null || _stop is not null || _job is not null) return; // Keep the next draft editable.
         var modelText = document.ToModelText();
         if (rawDraft.StartsWith("//", StringComparison.Ordinal) && modelText.StartsWith("//", StringComparison.Ordinal))
@@ -2691,11 +2714,6 @@ internal sealed partial class TuiController
 
     private void PasteClipboardImage(bool insertChip = false)
     {
-        if (_attachments.Count >= ProjectFiles.MaxAttachments)
-        {
-            Error($"每条消息最多附加 {ProjectFiles.MaxAttachments} 个文件。");
-            return;
-        }
         Begin("paste-image", async ct =>
         {
             var clip = await Files().ReadClipboardImageAsync(ct);
@@ -2715,9 +2733,12 @@ internal sealed partial class TuiController
         _busy = true;
         _busySince ??= Stopwatch.GetTimestamp();
         _tokenSpeed.BeginTurn(NowSeconds(), CurrentAuthoritativeOutputTokens());
-        _status = autoAttachedPaths is { Count: > 0 }
-            ? $"发送中 · 自动附加 {autoAttachedPaths.Count} 项"
-            : "发送中";
+        var statusParts = new List<string>(3) { "发送中" };
+        if (autoAttachedPaths is { Count: > 0 })
+            statusParts.Add($"自动附加 {autoAttachedPaths.Count} 项");
+        if (prompt.RefreshedPaths is { Count: > 0 })
+            statusParts.Add($"已刷新 {prompt.RefreshedPaths.Count} 个变更附件");
+        _status = string.Join(" · ", statusParts);
         var hasStructuredParts = prompt.Parts is { Count: > 0 } p &&
                                  (p.Count > 1 || p.Any(x => x.Kind != ChatInputPartKind.Text));
         var acknowledged = Invoke(() =>
@@ -2773,6 +2794,37 @@ internal sealed partial class TuiController
         }
     }
 
+    private void BackgroundWait()
+    {
+        if (!IsWaitingForCollaborator || _backgroundWait is not null || _stopping || _stop is not null) return;
+        if (_active is not IFuiBackgroundWaitSession bg)
+        {
+            Error("当前会话不支持将协作等待送入后台。");
+            return;
+        }
+        _status = "正在将协作等待转入后台…";
+        _backgroundWait = Invoke(() => bg.BackgroundWaitAsync(token));
+        Dirty = true;
+    }
+
+    private void ObserveBackgroundWait()
+    {
+        if (_backgroundWait is not { IsCompleted: true } finished) return;
+        _backgroundWait = null;
+        try
+        {
+            var summary = finished.GetAwaiter().GetResult();
+            _status = string.IsNullOrWhiteSpace(summary) ? "协作等待已转入后台" : summary;
+            if (!string.IsNullOrWhiteSpace(summary)) Info(summary);
+        }
+        catch (Exception e)
+        {
+            Error(e.GetBaseException().Message);
+            _status = "转入后台失败";
+        }
+        Dirty = true;
+    }
+
     private void Stop()
     {
         if ((!_busy && !_canStop && _approvals.Count == 0) || _stopping || _stop is not null) return;
@@ -2812,6 +2864,12 @@ internal sealed partial class TuiController
         catch (Exception e) { return Task.FromException(e); }
     }
 
+    private static Task<T> Invoke<T>(Func<Task<T>> command)
+    {
+        try { return command(); }
+        catch (Exception e) { return Task.FromException<T>(e); }
+    }
+
     private void Observe(ref Task? task, Action onError)
     {
         if (task is not { IsCompleted: true } finished) return;
@@ -2832,7 +2890,7 @@ internal sealed partial class TuiController
             CancelPendingBusyPrompt();
             CancelAutoTitle();
             var finishJob = _job is { } job ? FinishJobAsync(job) : Task.CompletedTask;
-            await Task.WhenAll(new[] { finishJob, _reply, _send?.Acknowledged, _busyPrompt, _stop, _release }.OfType<Task>());
+            await Task.WhenAll(new[] { finishJob, _reply, _send?.Acknowledged, _busyPrompt, _stop, _backgroundWait, _release }.OfType<Task>());
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         finally
@@ -2843,7 +2901,7 @@ internal sealed partial class TuiController
             _busyPromptCts?.Dispose();
             _busyPromptCts = null;
             _job?.Lifetime.Dispose();
-            await StopLabmenFeedAsync();
+            await StopLabmemFeedAsync();
             await StopSurfaceFeedAsync();
             await DisposeAllTabsAsync();
         }

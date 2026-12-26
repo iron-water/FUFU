@@ -112,6 +112,7 @@
     <ProjectReference Include="..\..\..\..\packages\FuFuCode.App.ExtensionUi\FuFuCode.App.ExtensionUi.csproj" />
     <!-- M2 集成：组合根经 PersistentSessionManager 构建真实会话（decisions.md：集成时由 App 引用 Core） -->
     <ProjectReference Include="..\..\..\..\packages\FuFuCode.Core\FuFuCode.Core.csproj" />
+    <ProjectReference Include="..\..\..\..\packages\FuFuCode.Imaging\FuFuCode.Imaging.csproj" />
   </ItemGroup>
 
 </Project>

@@ -43,6 +43,7 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
     private int _errorCount;
     private SessionEvent.QueueChanged? _queue;
     private SessionActivity _activity;
+    private string? _blockedWaitingFor;
 
     public int MessageCount { get { lock (_gate) return _messageCount; } }
     public int ToolCount { get { lock (_gate) return _toolCount; } }
@@ -56,12 +57,18 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
         lock (_gate) _nextUserImages = images is { Count: > 0 } ? images : null;
     }
 
+    public void SetBlockedWaitingFor(string? waiting)
+    {
+        lock (_gate) _blockedWaitingFor = waiting;
+    }
+
     /// <summary>订阅时的状态：活动与队列从这里接着按事件跟踪；仍在流式输出的消息补成可续写的行。</summary>
     public void Seed(HostSessionState state, IEnumerable<TimelineEntry> timeline)
     {
         lock (_gate)
         {
             _activity = state.Activity;
+            _blockedWaitingFor = state.BlockedWaitingFor;
             _queue = state.Queue.Count == 0
                 ? null
                 : new SessionEvent.QueueChanged(state.Queue.Count, state.Queue.Select(q => q.Text).ToArray())
@@ -378,6 +385,7 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
                     break;
                 case SessionEvent.ActivityChanged activity:
                     _activity = activity.Activity;
+                    if (activity.Activity != SessionActivity.Idle) _blockedWaitingFor = null;
                     if (activity.Activity == SessionActivity.Running) _lastError = null;
                     writer.TryWrite(new TuiEvent.Status(activity.Activity switch
                     {
@@ -395,18 +403,30 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
                         Notice("error", reason);
                     var pending = _queue;
                     var queued = pending?.QueuedCount ?? 0;
-                    writer.TryWrite(new TuiEvent.Status(queued > 0 ? FormatQueueStatus(pending, queued) : settled.Outcome switch
-                    {
-                        SessionOutcome.Completed => "已完成",
-                        SessionOutcome.Suspended => settled.Summary ?? "已挂起（等待回复）",
-                        SessionOutcome.Failed => "失败",
-                        SessionOutcome.Interrupted => "已中断",
-                        SessionOutcome.Truncated => settled.Summary ?? "结果不完整",
-                        _ => settled.Summary ?? "结果未知"
-                    }, queued > 0, CanStop: queued > 0 || settled.Outcome == SessionOutcome.Suspended));
+                    var suspended = settled.Outcome == SessionOutcome.Suspended;
+                    var continuingQueue = !suspended && queued > 0;
+                    var settledStatus = continuingQueue
+                        ? FormatQueueStatus(pending, queued)
+                        : suspended && _blockedWaitingFor is { Length: > 0 } settledWaiting
+                            ? FormatBlockedWaitStatus(settledWaiting, queued)
+                            : settled.Outcome switch
+                            {
+                                SessionOutcome.Completed => "已完成",
+                                SessionOutcome.Suspended => settled.Summary ?? "已挂起（等待回复）",
+                                SessionOutcome.Failed => "失败",
+                                SessionOutcome.Interrupted => "已中断",
+                                SessionOutcome.Truncated => settled.Summary ?? "结果不完整",
+                                _ => settled.Summary ?? "结果未知"
+                            };
+                    writer.TryWrite(new TuiEvent.Status(
+                        settledStatus,
+                        continuingQueue,
+                        CanStop: continuingQueue || suspended,
+                        BlockedWaitingFor: suspended ? _blockedWaitingFor : null));
                     if (queued == 0)
-                    {
                         writer.TryWrite(new TuiEvent.QueueUpdated([]));
+                    if (!continuingQueue)
+                    {
                         writer.TryWrite(new TuiEvent.TurnFinished(settled.Outcome switch
                         {
                             SessionOutcome.Completed => FuiTurnOutcome.Completed,
@@ -427,7 +447,10 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
                         entries[i] = new(queue.QueuedTexts[i], steering);
                     }
                     writer.TryWrite(new TuiEvent.QueueUpdated(entries));
-                    if (queue.QueuedCount > 0)
+                    if (_activity == SessionActivity.Idle && _blockedWaitingFor is { Length: > 0 } queuedWaiting)
+                        writer.TryWrite(new TuiEvent.Status(FormatBlockedWaitStatus(queuedWaiting, queue.QueuedCount),
+                            false, CanStop: true, BlockedWaitingFor: queuedWaiting));
+                    else if (queue.QueuedCount > 0)
                         writer.TryWrite(new TuiEvent.Status(FormatQueueStatus(queue, queue.QueuedCount), true));
                     else if (_activity != SessionActivity.Idle)
                         writer.TryWrite(new TuiEvent.Status("运行中", true));
@@ -437,9 +460,20 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
                     _queue = null;
                     writer.TryWrite(new TuiEvent.QueueUpdated([]));
                     foreach (var text in queue.ClearedTexts) Notice("info", "已取消排队：" + text);
+                    if (_activity == SessionActivity.Idle && _blockedWaitingFor is { Length: > 0 } clearedWaiting)
+                        writer.TryWrite(new TuiEvent.Status(FormatBlockedWaitStatus(clearedWaiting, 0),
+                            false, CanStop: true, BlockedWaitingFor: clearedWaiting));
                     break;
             }
         }
+    }
+
+    internal static string FormatBlockedWaitStatus(string waiting, int queuedCount = 0)
+    {
+        var queueSuffix = queuedCount > 0 ? $" · 排队 {queuedCount}" : "";
+        return string.Equals(waiting, "human", StringComparison.Ordinal)
+            ? $"等待协作回复（{waiting}）{queueSuffix} · Esc 停止等待"
+            : $"等待协作回复（{waiting}）{queueSuffix} · 插话转后台 · 排队等待 · Ctrl+B 送后台 · Esc 停止";
     }
 
     private static string FormatQueueStatus(SessionEvent.QueueChanged? queue, int total)

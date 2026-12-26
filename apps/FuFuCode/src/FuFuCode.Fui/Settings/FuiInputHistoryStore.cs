@@ -24,8 +24,10 @@ internal sealed record StoredDraftSnapshot(string DisplayText, int Cursor, Store
 // Null or unwritable paths degrade safely so headless unit tests never leak state to disk.
 internal sealed class FuiInputHistoryStore
 {
-    private const int MaxStoredRows = 1000;
-    private const int MaxTextLength = 64 * 1024;
+    /// <summary>SQLite 输入历史总字符容量预算（32M 字符）；按总容量淘汰最旧条目而非写死 1000 行或 64 KiB 静默截断。</summary>
+    private const long MaxStoredTotalChars = 32L * 1024 * 1024;
+    /// <summary>单条历史防失控安全护栏（2M 字符）。</summary>
+    private const int MaxSingleEntryChars = 2 * 1024 * 1024;
     private readonly string _databasePath;
     private readonly object _gate = new();
     private bool _initialized;
@@ -56,7 +58,7 @@ internal sealed class FuiInputHistoryStore
         string? project, string? sessionId)
     {
         if (string.IsNullOrWhiteSpace(expandedText)) return;
-        var stored = expandedText.Length > MaxTextLength ? expandedText[..MaxTextLength] : expandedText;
+        var stored = expandedText.Length > MaxSingleEntryChars ? expandedText[..MaxSingleEntryChars] : expandedText;
         var atomsJson = SerializeDraftSnapshot(draft, pasteCache);
         lock (_gate)
         {
@@ -81,13 +83,7 @@ internal sealed class FuiInputHistoryStore
                 insert.Parameters.AddWithValue("$atoms", (object?)atomsJson ?? DBNull.Value);
                 insert.ExecuteNonQuery();
 
-                using var trim = connection.CreateCommand();
-                trim.CommandText = """
-                    DELETE FROM input_history
-                    WHERE id NOT IN (SELECT id FROM input_history ORDER BY id DESC LIMIT $limit);
-                    """;
-                trim.Parameters.AddWithValue("$limit", MaxStoredRows);
-                trim.ExecuteNonQuery();
+                TrimToStorageBudget(connection);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SqliteException)
             {
@@ -95,7 +91,41 @@ internal sealed class FuiInputHistoryStore
         }
     }
 
-    internal IReadOnlyList<(string ExpandedText, ComposerDraftState? Draft)> RecentStructured(PasteCacheStore? pasteCache, int limit = 100)
+    private static void TrimToStorageBudget(SqliteConnection connection)
+    {
+        using var sumCmd = connection.CreateCommand();
+        sumCmd.CommandText = "SELECT COALESCE(SUM(LENGTH(text) + COALESCE(LENGTH(atoms_json), 0)), 0) FROM input_history;";
+        var total = Convert.ToInt64(sumCmd.ExecuteScalar() ?? 0L);
+        if (total <= MaxStoredTotalChars) return;
+
+        using var scan = connection.CreateCommand();
+        scan.CommandText = "SELECT id, LENGTH(text) + COALESCE(LENGTH(atoms_json), 0) FROM input_history ORDER BY id ASC;";
+        var toDelete = new List<long>();
+        using (var reader = scan.ExecuteReader())
+        {
+            while (reader.Read() && total > MaxStoredTotalChars)
+            {
+                toDelete.Add(reader.GetInt64(0));
+                total -= reader.GetInt64(1);
+            }
+        }
+        // Always retain at least the newest row even if it is huge.
+        if (toDelete.Count > 0)
+        {
+            using var maxCmd = connection.CreateCommand();
+            maxCmd.CommandText = "SELECT MAX(id) FROM input_history;";
+            var newestId = Convert.ToInt64(maxCmd.ExecuteScalar() ?? -1L);
+            toDelete.RemoveAll(id => id == newestId);
+        }
+        if (toDelete.Count == 0) return;
+
+        using var trim = connection.CreateCommand();
+        trim.CommandText = "DELETE FROM input_history WHERE id <= $cutoff;";
+        trim.Parameters.AddWithValue("$cutoff", toDelete[^1]);
+        trim.ExecuteNonQuery();
+    }
+
+    internal IReadOnlyList<(string ExpandedText, ComposerDraftState? Draft)> RecentStructured(PasteCacheStore? pasteCache, int limit = 1000)
     {
         lock (_gate)
         {
@@ -217,7 +247,7 @@ internal sealed class FuiInputHistoryStore
         }
     }
 
-    internal IReadOnlyList<string> Recent(int limit = 100)
+    internal IReadOnlyList<string> Recent(int limit = 1000)
     {
         lock (_gate)
         {

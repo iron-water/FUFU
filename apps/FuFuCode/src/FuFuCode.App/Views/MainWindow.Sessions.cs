@@ -345,7 +345,7 @@ public partial class MainWindow
         // Read the current page at attachment time, so navigation during maintenance wins.
         var page = preservePage ? _vm?.CurrentPage ?? AppPage.Chat : InitialSessionPage(_options);
         var current = host.Current.Session;
-        StartLabmenClient();
+        StartLabmemClient();
         StartSurfaceClient();
         var header = new ConversationHeaderViewModel(current.Id, current.Name, host.ProjectPath, RenameSessionAsync, host.AdditionalDirectories);
         AttachSession(host.Chat, header, new RealPromptSteering(host), page);

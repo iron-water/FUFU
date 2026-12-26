@@ -44,6 +44,7 @@ public static class HostProtocol
         public const string Unsubscribe = "session.unsubscribe";
         public const string Send = "session.send";
         public const string Stop = "session.stop";
+        public const string BackgroundWait = "session.backgroundWait";
         public const string ForkPoints = "session.forkPoints";
         public const string Fork = "session.fork";
         public const string Approve = "session.approve";

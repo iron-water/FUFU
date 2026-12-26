@@ -76,10 +76,10 @@ internal sealed class GlobalOverlays(IMainWindowShell shell)
         _shell.Register("settings", "设置", "全局", "", "切换设置与工作区", () => _shell.NavigateWorkspaceAsync(_shell.ViewModel?.IsSettingsPage == true ? _shell.SettingsReturnPage : AppPage.Settings), SessionUnavailable);
         _shell.Register("chat", "返回对话", "导航", "", "返回当前会话", () => _shell.NavigateWorkspaceAsync(AppPage.Chat), SessionUnavailable);
         _shell.Register("extensions", "扩展", "导航", "", "管理已安装的扩展", _shell.OpenExtensionMarketAsync, SessionUnavailable);
-        _shell.Register("workspace.mode", "切换对话 / 协作拓扑", "Labmen", "F6", "在对话与协作拓扑间切换",
+        _shell.Register("workspace.mode", "切换对话 / 协作拓扑", "Labmem", "F6", "在对话与协作拓扑间切换",
             () => _shell.NavigateWorkspaceAsync(_shell.ViewModel?.CurrentPage == AppPage.Topology ? AppPage.Chat : AppPage.Topology),
             SessionUnavailable, hideWhenUnavailable: true);
-        _shell.Register("topology", "Labmen 协作拓扑", "Labmen", "", "查看成员与连接",
+        _shell.Register("topology", "Labmem 协作拓扑", "Labmem", "", "查看成员与连接",
             () => _shell.NavigateWorkspaceAsync(AppPage.Topology), SessionUnavailable, hideWhenUnavailable: true);
         _shell.Window.Activated += (_, _) => Notifications.SetWindowFocused(true);
         _shell.Window.Deactivated += (_, _) => Dispatcher.UIThread.Post(_shell.NoticeDelivery.RefreshNotificationFocus);

@@ -17,6 +17,8 @@ namespace FuFuCode.Core.Backend;
 public sealed class McpGatewayDispatcher(IPureToolDispatcher inner, McpManager manager) : IPureToolDispatcher
 {
     public const string ToolName = CapabilityNames.Mcp;
+    /// <summary>按宿主机逻辑核心数动态伸缩的 MCP 并发池容量（至少 4，至多 16）。</summary>
+    internal static int DefaultConcurrency => Math.Clamp(Environment.ProcessorCount, 4, 16);
     private const string TrustImmutableMessage =
         "模型不能修改 trustProjectConfig；请由人类在 ~/.fumo/mcp.json 中手动配置。";
 
@@ -26,7 +28,7 @@ public sealed class McpGatewayDispatcher(IPureToolDispatcher inner, McpManager m
         string.Equals(name, ToolName, StringComparison.Ordinal)
             ? CapabilityDescriptor.External(Definition, ToolSource.Meta, "gateway:mcp") with
             {
-                Pools = [new("mcp", 4)],
+                Pools = [new("mcp", DefaultConcurrency)],
                 MaxResultChars = 48 * 1024,
                 IsReadOnlyCall = IsReadOnlyCall,
                 CustomClaim = BuildClaim,
@@ -222,7 +224,7 @@ public sealed class McpGatewayDispatcher(IPureToolDispatcher inner, McpManager m
 
                     // 并发扫描全部已启用服务器，并为单台服务器设独立 15s 发现超时，避免单个卡死 stdio 服务器拖垮全量发现。
                     var perServerResults = new (IReadOnlyList<McpToolInfo>? Tools, string? Error)[enabledServers.Length];
-                    using (var gate = new SemaphoreSlim(Math.Min(enabledServers.Length, 4)))
+                    using (var gate = new SemaphoreSlim(Math.Min(enabledServers.Length, DefaultConcurrency)))
                     {
                         var tasks = new Task[enabledServers.Length];
                         for (var i = 0; i < enabledServers.Length; i++)

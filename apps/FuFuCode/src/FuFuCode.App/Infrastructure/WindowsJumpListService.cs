@@ -63,6 +63,16 @@ internal static class WindowsJumpListService
     internal const int MaxRecentFolders = 3;
     private const int MaxSessionTitleChars = 26;
 
+    /// <summary>
+    /// 依据 Windows Shell <c>ICustomDestinationList.BeginList(out minSlots)</c> 报告的实际槽位容量
+    /// 与任务组条目数计算最近文件夹槽位预算（尊重用户在 Windows 注册表/系统设置里配置的 Jump List 容量）。
+    /// </summary>
+    internal static int ComputeRecentFolderSlots(uint shellMinSlots, int taskCount)
+    {
+        var usable = (int)Math.Min(shellMinSlots, 64u) - Math.Max(0, taskCount);
+        return Math.Max(MaxRecentFolders, usable);
+    }
+
     private static readonly object SyncGate = new();
     private static Timer? _debounceTimer;
     private static AppOptions? _pendingOptions;
@@ -143,28 +153,41 @@ internal static class WindowsJumpListService
                 var icons = WindowsJumpListIcons.EnsureIcons(layout.Root, lightTaskbar);
                 var folderIconPath = ResolveFolderIconPath();
 
-                var snapshot = BuildSnapshot(
-                    layout,
-                    metadata,
-                    exe,
-                    icons,
-                    folderIconPath,
-                    folderIconIndex: 3,
-                    activeSessionId: activeSessionId,
-                    dataRootOverride: options.AppDataRootOverride);
+                // 直接在 ApplyToWindowsTaskbar 内向 Windows Shell BeginList 查询真实的 minSlots 容量，
+                // 再构建对应槽位数的快照，避免丢弃系统槽位配额或写死 3 条。
+                var committed = ApplyToWindowsTaskbar(
+                    (shellMinSlots, removedArgs) =>
+                    {
+                        var full = BuildSnapshot(
+                            layout,
+                            metadata,
+                            exe,
+                            icons,
+                            folderIconPath,
+                            folderIconIndex: 3,
+                            activeSessionId: activeSessionId,
+                            dataRootOverride: options.AppDataRootOverride,
+                            maxRecentFolders: (int)Math.Min(Math.Max(shellMinSlots, (uint)MaxRecentFolders) + (uint)removedArgs.Count, 64u));
+                        var folderBudget = ComputeRecentFolderSlots(shellMinSlots, full.Tasks.Count);
+                        var visible = full.RecentFolders
+                            .Where(entry => !removedArgs.Contains(entry.Arguments))
+                            .Take(folderBudget)
+                            .ToArray();
+                        return full with { RecentFolders = visible };
+                    },
+                    shouldCommit: candidate =>
+                    {
+                        lock (SyncGate)
+                            return generation == _refreshGeneration && !candidate.ValueEquals(_lastCommitted);
+                    },
+                    out var appliedSnapshot);
 
-                lock (SyncGate)
-                {
-                    if (generation != _refreshGeneration) return;
-                    if (snapshot.ValueEquals(_lastCommitted)) return;
-                }
-
-                if (ApplyToWindowsTaskbar(snapshot))
+                if (committed && appliedSnapshot is not null)
                 {
                     lock (SyncGate)
                     {
                         if (generation == _refreshGeneration)
-                            _lastCommitted = snapshot;
+                            _lastCommitted = appliedSnapshot;
                     }
                 }
             }
@@ -192,7 +215,8 @@ internal static class WindowsJumpListService
         int folderIconIndex = 3,
         string? activeSessionId = null,
         string? dataRootOverride = null,
-        Func<string, bool>? directoryExists = null)
+        Func<string, bool>? directoryExists = null,
+        int? maxRecentFolders = null)
     {
         ArgumentNullException.ThrowIfNull(layout);
         ArgumentNullException.ThrowIfNull(metadata);
@@ -200,15 +224,17 @@ internal static class WindowsJumpListService
         ArgumentNullException.ThrowIfNull(icons);
 
         var dirExists = directoryExists ?? Directory.Exists;
+        var recentLimit = Math.Max(0, maxRecentFolders ?? MaxRecentFolders);
         var dataRootArg = !string.IsNullOrWhiteSpace(dataRootOverride)
             ? $" --data-root {QuoteArg(Path.GetFullPath(dataRootOverride))}"
             : string.Empty;
 
-        // 1) 最近使用的文件夹（最多 3 条，排除独立临时工作区和已删除目录，去重并消歧同名末级目录）
-        var recentPaths = new List<string>(MaxRecentFolders);
+        // 1) 最近使用的文件夹（按 Windows Shell 槽位上限或调用方指定上限收集，排除临时工作区与已删除目录，消歧同名目录）
+        var recentPaths = new List<string>(recentLimit);
         var seen = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         foreach (var raw in ProjectPreferences.LoadRecent(metadata))
         {
+            if (recentPaths.Count >= recentLimit) break;
             if (string.IsNullOrWhiteSpace(raw)) continue;
             if (ScratchWorkspace.Contains(layout, raw)) continue;
             string normalized;
@@ -217,7 +243,6 @@ internal static class WindowsJumpListService
             if (!seen.Add(normalized)) continue;
             if (!dirExists(normalized)) continue;
             recentPaths.Add(normalized);
-            if (recentPaths.Count >= MaxRecentFolders) break;
         }
 
         var folderDisplayNames = BuildDisambiguatedFolderNames(recentPaths);
@@ -594,8 +619,12 @@ internal static class WindowsJumpListService
     private static readonly PropertyKey PkeyTitle = new(new Guid("F29F85E0-4FF9-1068-AB91-08002B27B3D9"), 2);
 
     [SupportedOSPlatform("windows")]
-    private static bool ApplyToWindowsTaskbar(JumpListSnapshot snapshot)
+    private static bool ApplyToWindowsTaskbar(
+        Func<uint, HashSet<string>, JumpListSnapshot> buildSnapshot,
+        Func<JumpListSnapshot, bool> shouldCommit,
+        out JumpListSnapshot? committedSnapshot)
     {
+        committedSnapshot = null;
         ICustomDestinationList? list = null;
         object? removedObj = null;
         var began = false;
@@ -605,18 +634,22 @@ internal static class WindowsJumpListService
             list = (ICustomDestinationList)Activator.CreateInstance(destType)!;
 
             var iidArray = IidObjectArray;
-            list.BeginList(out _, ref iidArray, out removedObj);
+            list.BeginList(out var minSlots, ref iidArray, out removedObj);
             began = true;
 
             var removedArgs = ExtractRemovedArguments(removedObj as IObjectArray);
-
-            // 1) 自定义分组：最近使用的文件夹（过滤用户手工从跳转列表移除的项）
-            var visibleFolders = snapshot.RecentFolders
-                .Where(entry => !removedArgs.Contains(entry.Arguments))
-                .ToArray();
-            if (visibleFolders.Length > 0)
+            var snapshot = buildSnapshot(minSlots, removedArgs);
+            if (!shouldCommit(snapshot))
             {
-                var folderCollection = CreateObjectCollection(visibleFolders);
+                list.AbortList();
+                began = false;
+                return false;
+            }
+
+            // 1) 自定义分组：最近使用的文件夹（已按系统槽位预算过滤用户移除项）
+            if (snapshot.RecentFolders.Count > 0)
+            {
+                var folderCollection = CreateObjectCollection(snapshot.RecentFolders);
                 try
                 {
                     list.AppendCategory(snapshot.RecentCategoryTitle, (IObjectArray)folderCollection);
@@ -643,6 +676,7 @@ internal static class WindowsJumpListService
 
             list.CommitList();
             began = false;
+            committedSnapshot = snapshot;
             return true;
         }
         catch (Exception ex)

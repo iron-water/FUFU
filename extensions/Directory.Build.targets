@@ -1,4 +1,4 @@
-<Project>
+<Project InitialTargets="RejectArchivedExtension">
   <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.targets', '$(MSBuildThisFileDirectory)../'))" />
 
   <!--
@@ -6,16 +6,21 @@
     开发态的 App / FUI / CLI 与测试按 ExtensionCatalog 默认根找到它们。部署时同一布局装进 <安装根>/ext。
   -->
   <PropertyGroup>
-    <!-- future 是冷归档，手动打开其中的工程也不能向运行期 out/ext 登记载荷。 -->
+    <!-- 末尾分隔符保证只命中 future/ 子树。封存项目仍可读取和求值。 -->
     <_ArchivedExtensionsRoot>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', 'future'))</_ArchivedExtensionsRoot>
-    <ExtensionManifestDirectory Condition="!$(MSBuildProjectDirectory.StartsWith('$(_ArchivedExtensionsRoot)'))">$([MSBuild]::GetDirectoryNameOfFileAbove('$(MSBuildProjectDirectory)', 'manifest.json'))</ExtensionManifestDirectory>
+    <_IsArchivedExtension>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)').StartsWith('$(_ArchivedExtensionsRoot)', System.StringComparison.OrdinalIgnoreCase))</_IsArchivedExtension>
+    <ExtensionManifestDirectory Condition="'$(_IsArchivedExtension)' != 'true'">$([MSBuild]::GetDirectoryNameOfFileAbove('$(MSBuildProjectDirectory)', 'manifest.json'))</ExtensionManifestDirectory>
   </PropertyGroup>
   <PropertyGroup Condition="'$(ExtensionManifestDirectory)' != ''">
     <ExtensionSlug>$([System.IO.Path]::GetFileName('$(ExtensionManifestDirectory)'))</ExtensionSlug>
     <ExtensionStageDirectory>$(MSBuildThisFileDirectory)../out/ext/$(ExtensionSlug)/</ExtensionStageDirectory>
   </PropertyGroup>
 
-  <Target Name="StageExtensionPayload" AfterTargets="Build" Condition="'$(ExtensionManifestDirectory)' != '' and '$(DesignTimeBuild)' != 'true'">
+  <Target Name="RejectArchivedExtension" Condition="'$(_IsArchivedExtension)' == 'true'">
+    <Error Code="FUFU001" Text="$(MSBuildProjectName) is archived under extensions/future/. Reactivate the extension before building or publishing it." />
+  </Target>
+
+  <Target Name="StageExtensionPayload" AfterTargets="Build" Condition="'$(_IsArchivedExtension)' != 'true' and '$(ExtensionManifestDirectory)' != '' and '$(DesignTimeBuild)' != 'true'">
     <ItemGroup Condition="'$(ExtensionHostProgram)' != 'true'">
       <!-- 宿主程序集由宿主提供（加载上下文先取默认上下文），不进载荷。 -->
       <_ExtensionPayload Include="$(OutDir)**/*"

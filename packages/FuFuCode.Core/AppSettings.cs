@@ -86,7 +86,7 @@ public sealed record BoardScribeSettings(int Threshold, string Model);
 
 /// <summary>
 /// 团队上行汇报与提醒策略（settings.json → teamReports）。
-/// 默认遵循 Labmen 哲学：子成员结果按游标拉取去重、忙碌上级回合内安全点可见、空闲根对话默认不被打扰。
+/// 默认遵循 Labmem 哲学：子成员结果按游标拉取去重、忙碌上级回合内安全点可见、空闲根对话默认不被打扰。
 /// </summary>
 public sealed record TeamReportSettings(
     string CompletionDelivery = TeamReportSettings.DeliveryPull,

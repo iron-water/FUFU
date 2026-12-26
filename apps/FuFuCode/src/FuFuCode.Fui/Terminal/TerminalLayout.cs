@@ -80,7 +80,37 @@ internal sealed class TerminalLayout
     private MarkdownRenderOptions _markdownOptions = MarkdownRenderOptions.Default;
     private FormulaRenderOptions _mathOptions = FormulaRenderOptions.Default;
     private int _total, _bodyRows, _transcriptTopRow, _viewportFirst;
-    private readonly Dictionary<string, (string Row0, string Row1)> _cardThumbCache = new(StringComparer.Ordinal);
+    private const long MaxCardThumbCacheBytes = 4L * 1024 * 1024;
+    private sealed record CardThumbCacheEntry(string Key, string Row0, string Row1, long EstimatedBytes);
+    private readonly Dictionary<string, LinkedListNode<CardThumbCacheEntry>> _cardThumbCache = new(StringComparer.Ordinal);
+    private readonly LinkedList<CardThumbCacheEntry> _cardThumbLru = new();
+    private long _cardThumbCacheBytes;
+
+    private (string Row0, string Row1) GetOrAddCardThumb(string key, Func<(string Row0, string Row1)> factory)
+    {
+        if (_cardThumbCache.TryGetValue(key, out var hit))
+        {
+            _cardThumbLru.Remove(hit);
+            _cardThumbLru.AddFirst(hit);
+            return (hit.Value.Row0, hit.Value.Row1);
+        }
+        var created = factory();
+        var bytes = Math.Max(64L, ((long)created.Row0.Length + created.Row1.Length) * sizeof(char));
+        if (bytes <= MaxCardThumbCacheBytes)
+        {
+            var node = new LinkedListNode<CardThumbCacheEntry>(new CardThumbCacheEntry(key, created.Row0, created.Row1, bytes));
+            _cardThumbLru.AddFirst(node);
+            _cardThumbCache[key] = node;
+            _cardThumbCacheBytes += bytes;
+            while (_cardThumbCacheBytes > MaxCardThumbCacheBytes && _cardThumbLru.Last is { } oldest && !ReferenceEquals(oldest, node))
+            {
+                _cardThumbLru.RemoveLast();
+                _cardThumbCache.Remove(oldest.Value.Key);
+                _cardThumbCacheBytes -= oldest.Value.EstimatedBytes;
+            }
+        }
+        return created;
+    }
     private sealed record AttachmentTrayPlan(
         bool UseCardGrid,
         int RowCount,
@@ -173,8 +203,8 @@ internal sealed class TerminalLayout
     {
         width = Math.Max(1, width);
         height = Math.Max(1, height);
-        if (view.Labmen is { } labmen && view.Approval is null && view.Dialog is null)
-            return ArrangeLabmenWorkspace(view, labmen, width, height);
+        if (view.Labmem is { } labmem && view.Approval is null && view.Dialog is null)
+            return ArrangeLabmemWorkspace(view, labmem, width, height);
         var totalColumns = width - 1; // leave the terminal's wrap-pending cell unused, even on the bottom line
         FuiSidePanelCatalog.ComputeWidths(totalColumns, view.SidePanel, view.RightPanel,
             out var sidebarWidth, out var rightSidebarWidth);
@@ -831,7 +861,7 @@ internal sealed class TerminalLayout
             panes, scrollbarSnapshot);
     }
 
-    private TerminalFrame ArrangeLabmenWorkspace(TuiView view, LabmenView labmen, int width, int height)
+    private TerminalFrame ArrangeLabmemWorkspace(TuiView view, LabmemView labmem, int width, int height)
     {
         var totalColumns = width - 1;
         FuiSidePanelCatalog.ComputeWidths(totalColumns, view.SidePanel, view.RightPanel,
@@ -861,7 +891,7 @@ internal sealed class TerminalLayout
         }
         var headerRows = row;
 
-        // Inline edit (N summon / S send / T steer) docks cleanly at the bottom of the Labmen viewport.
+        // Inline edit (N summon / S send / T steer) docks cleanly at the bottom of the Labmem viewport.
         var inlineEditActive = !string.IsNullOrWhiteSpace(view.InlineEditHint);
         var overlay = inlineEditActive ? null : view.Overlay;
         var composerShape = ComposerShape(view.ComposerShape);
@@ -891,12 +921,12 @@ internal sealed class TerminalLayout
             ? Math.Min(PickerPanel.DesiredRows(overlay), Math.Min(Math.Max(6, height / 2), panelRoom))
             : 0;
 
-        var labmenTop = headerRows;
-        var labmenHeight = Math.Max(1, height - headerRows - inlineTotalRows - panelRows);
-        var labmenRows = labmen.RenderRegion(columns, labmenHeight, labmenTop, chatOffsetX, view.Session, out var labmenHits);
-        for (var i = 0; i < labmenRows.Length && labmenTop + i < rows.Length; i++)
-            rows[labmenTop + i] = labmenRows[i];
-        row = Math.Min(rows.Length, labmenTop + labmenHeight);
+        var labmemTop = headerRows;
+        var labmemHeight = Math.Max(1, height - headerRows - inlineTotalRows - panelRows);
+        var labmemRows = labmem.RenderRegion(columns, labmemHeight, labmemTop, chatOffsetX, view.Session, out var labmemHits);
+        for (var i = 0; i < labmemRows.Length && labmemTop + i < rows.Length; i++)
+            rows[labmemTop + i] = labmemRows[i];
+        row = Math.Min(rows.Length, labmemTop + labmemHeight);
 
         var pickerRows = 0;
         var pickerTop = -1;
@@ -1062,7 +1092,7 @@ internal sealed class TerminalLayout
                 totalColumns);
         }
 
-        return new(width, rows, cursorRow, cursorColumn, labmenHeight, 0, pickerRows, false,
+        return new(width, rows, cursorRow, cursorColumn, labmemHeight, 0, pickerRows, false,
             new MouseRegions(
                 PickerTop: pickerTop,
                 PickerStart: pickerStart,
@@ -1085,8 +1115,8 @@ internal sealed class TerminalLayout
                 RightSidebarWidth: rightSidebarWidth,
                 RightSidebarTabZones: rightSidebarTabZones,
                 RightSidebarMaxScroll: rightSidebarMaxScroll,
-                TranscriptTopRow: labmenTop,
-                TranscriptBottomRow: labmenTop + labmenHeight - 1,
+                TranscriptTopRow: labmemTop,
+                TranscriptBottomRow: labmemTop + labmemHeight - 1,
                 ChatWidth: columns,
                 LeftCloseZone: leftCloseZone,
                 RightCloseZone: rightCloseZone,
@@ -1113,7 +1143,7 @@ internal sealed class TerminalLayout
                 LeftSidebarBodyZones: leftSidebarBodyZones,
                 RightSidebarBodyZones: rightSidebarBodyZones,
                 PickerDetailScroll: pickerDetailScroll,
-                LabmenHits: labmenHits,
+                LabmemHits: labmemHits,
                 ComposerDraftWidth: draftWidth,
                 ComposerScroll: composerScroll),
             panes);
@@ -1343,7 +1373,7 @@ internal sealed class TerminalLayout
             }
             if (showPanelToggles)
             {
-                AddSpan("拓扑 ", view.Labmen is not null ? Ink.Header : Ink.Info, "team");
+                AddSpan("拓扑 ", view.Labmem is not null ? Ink.Header : Ink.Info, "team");
                 AddSpan("◧", view.SidePanel is not null ? Ink.Header : Ink.Quiet, "panel-left");
                 AddSpan(" ", Ink.Quiet);
                 AddSpan("◨", view.RightPanel is not null ? Ink.Header : Ink.Quiet, "panel-right");
@@ -2136,12 +2166,8 @@ internal sealed class TerminalLayout
                     var cInfoVal = cell!.Value;
                     var thumbCols = textW;
                     var thumbKey = $"{Convert.ToHexString(file.Digest)}:{thumbCols}:{cInfoVal.Width}x{cInfoVal.Height}:{cInfoVal.Background:x6}";
-                    if (!_cardThumbCache.TryGetValue(thumbKey, out var cachedThumb))
-                    {
-                        cachedThumb = EncodeCardThumbnail(preview, thumbCols * cInfoVal.Width, 2 * cInfoVal.Height, cInfoVal);
-                        if (_cardThumbCache.Count >= 24) _cardThumbCache.Clear();
-                        _cardThumbCache[thumbKey] = cachedThumb;
-                    }
+                    var cachedThumb = GetOrAddCardThumb(thumbKey,
+                        () => EncodeCardThumbnail(preview, thumbCols * cInfoVal.Width, 2 * cInfoVal.Height, cInfoVal));
                     strips1!.Add(new(cardX + 2, cachedThumb.Row0));
                     strips2!.Add(new(cardX + 2, cachedThumb.Row1));
 

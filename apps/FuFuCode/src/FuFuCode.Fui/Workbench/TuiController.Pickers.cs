@@ -513,7 +513,7 @@ internal sealed partial class TuiController
                     if (_composer.Text.Length != 0 && c.Id != "steer") { Error("请先发送或清空草稿，再输入命令参数。"); return; }
                     _composer.Replace("/" + c.Id + " " + _composer.Text);
                 }
-                else if (c.Id == "queue" && _busy && _composer.Text.Length != 0)
+                else if (c.Id == "queue" && (_busy || IsWaitingForCollaborator) && _composer.Text.Length != 0)
                     _composer.Replace("/queue " + _composer.Text); // Offer follow-up editing; choosing the palette item never sends a draft.
                 else Run(c, "");
                 return;
@@ -572,7 +572,7 @@ internal sealed partial class TuiController
             case "panel":
                 ApplyPanelPickerChoice(choice.Value);
                 return;
-            case "labmen-inbox":
+            case "labmem-inbox":
                 ApplyNarrowInboxPickerChoice(choice.Value);
                 return;
             case "sess-fork":

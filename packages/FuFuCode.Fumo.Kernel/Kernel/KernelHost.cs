@@ -84,7 +84,7 @@ public sealed record KernelHost(string Identity, string Workspace, ToolEffect Al
     public Func<AgentIdentity?>? ResolveAgent { get; init; }
     internal AgentIdentity? EffectiveAgent => ResolveAgent == null ? Agent : ResolveAgent() ?? throw new UnauthorizedAccessException("宿主无法确认成员身份。");
     /// <summary>只供宿主为当前会话签发协作能力，绝不交给团队成员复用。</summary>
-    public Func<IEnumerable<Capability>>? LabmenCapabilities { get; init; }
+    public Func<IEnumerable<Capability>>? LabmemCapabilities { get; init; }
     public KernelBudget Budget { get; init; } = new();
     public WorkspaceIdentity? WorkspaceIdentity { get; init; }
     /// <summary>会话多目录集合（1 主目录 + N 有序附加目录，支持运行期热增删）；null 时仅锚定主目录 <see cref="Workspace"/>。</summary>
@@ -106,18 +106,18 @@ public sealed record KernelHost(string Identity, string Workspace, ToolEffect Al
     public Services.KernelServices? ApplicationServices { get; init; }
     /// <summary>纯 C# 宿主代码按会话注入的受管能力提供者（不得覆盖内核内置原语或元工具，不开放给动态脚本或 ext/ 扩展）。</summary>
     public Func<IEnumerable<ICapabilityProvider>>? CapabilityProviders { get; init; }
-    public IEnumerable<Capability> GetLabmenCapabilities()
+    public IEnumerable<Capability> GetLabmemCapabilities()
     {
-        if (LabmenCapabilities is null) yield break;
+        if (LabmemCapabilities is null) yield break;
         var names = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var capability in LabmenCapabilities())
+        foreach (var capability in LabmemCapabilities())
         {
             var descriptor = capability.Descriptor;
-            if (!CapabilityNames.IsLabmen(descriptor.Name) || descriptor.Trust != TrustTier.Kernel || !names.Add(descriptor.Name))
+            if (!CapabilityNames.IsLabmem(descriptor.Name) || descriptor.Trust != TrustTier.Kernel || !names.Add(descriptor.Name))
                 throw new InvalidOperationException($"无效或重复的宿主协作能力 '{descriptor.Name}'。");
             if (descriptor.Name != CapabilityNames.Team && string.IsNullOrWhiteSpace(EffectiveAgent?.TeamId))
                 throw new UnauthorizedAccessException("仅团队成员可使用 msg 和 board。");
-            yield return capability with { Descriptor = descriptor with { Source = ToolSource.Meta, Origin = "labmen" } };
+            yield return capability with { Descriptor = descriptor with { Source = ToolSource.Meta, Origin = "labmem" } };
         }
     }
     public Func<CapabilityDescriptor,bool>? Authorize { get; init; }

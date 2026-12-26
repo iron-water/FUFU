@@ -6,7 +6,7 @@ FuiAudioPlayer.SuppressPlaybackForTests = true;
 
 (string Id, string Label, bool Heavy, bool ParallelSafe, Func<Task> Run)[] suites =
 [
-    ("labmen", "Labmen topology and inbox", false, true, Sync(LabmenTests.Run)),
+    ("labmem", "Labmem topology and inbox", false, true, Sync(LabmemTests.Run)),
     ("controller", "controller", false, true, Sync(ControllerTests.Run)),
     ("enter-protocol", "Enter protocol", false, true, Sync(EnterProtocolTests.Run)),
     ("permissions", "permissions", false, true, PermissionModeTests.RunAsync),
@@ -43,6 +43,7 @@ FuiAudioPlayer.SuppressPlaybackForTests = true;
     ("multi-tab-exit", "multi-tab & exit policy", true, false, MultiTabAndExitTests.RunAsync), // EnvMut
     ("self-update", "self-update & in-place relaunch", true, true, SelfUpdateFuiTests.RunAsync),
     ("session-directories", "multi-directory bindings", false, true, SessionDirectoriesFuiTests.RunAsync),
+    ("adaptive-caps", "adaptive caps & mechanisms", false, true, AdaptiveCapsAndMechanismTests.RunAsync),
 ];
 
 var requested = new List<string>();
@@ -148,7 +149,7 @@ if (!isChildWorker && parallel > 1 && serialSuites.Length >= 4)
     if (leftover.Length > 0) groups.Add(leftover);
 
     var exePath = Environment.ProcessPath ?? throw new InvalidOperationException("Cannot determine current process path.");
-    var entryDll = typeof(LabmenTests).Assembly.Location;
+    var entryDll = typeof(LabmemTests).Assembly.Location;
     var baseTestRoot = Environment.GetEnvironmentVariable("FUFUCODE_TEST_ROOT") is { Length: > 0 } tr ? tr : Path.GetTempPath();
     var baseDataRoot = Environment.GetEnvironmentVariable("FUFUCODE_DATA_ROOT");
 

@@ -17,8 +17,6 @@ public sealed partial class ProductionToolDispatcher
     private const int CommandOutputTotalChars = 40 * 1024;
     private const int CommandStdoutBaseChars = 30 * 1024;
     private const int CommandStderrBaseChars = 10 * 1024;
-    private const int CommandHeadMaxLines = 40;
-    private const int CommandTailMaxLines = 120;
 
     internal override FumoSettings CommandSettings => FumoSettingsProvider?.Invoke() ?? FumoRuntimeSettings.Current;
 
@@ -373,7 +371,7 @@ public sealed partial class ProductionToolDispatcher
         return $"ExitCode: {code}\nSTDOUT:\n{outText}\nSTDERR:\n{errText}".Trim();
     }
 
-    /// <summary>把“头部 + 尾部”的有界快照格式化成与 <see cref="TruncateOutput"/> 相同形状的显示文本（头 1/3、尾 2/3）。</summary>
+    /// <summary>把“头部 + 尾部”的有界快照格式化成与 <see cref="TruncateOutput"/> 相同形状的显示文本（头 1/3、尾 2/3，完全按字符预算填满而非按固定行数截断）。</summary>
     internal static string FormatCapturedOutput(CapturedOutput captured, int maxChars)
     {
         // 未超出 head+tail 容量时，两段拼起来就是完整输出。
@@ -385,29 +383,43 @@ public sealed partial class ProductionToolDispatcher
 
         var head = new StringBuilder();
         var used = 0;
-        foreach (var line in captured.Head.Split('\n').Take(CommandHeadMaxLines))
+        var pos = 0;
+        while (pos < captured.Head.Length)
         {
-            if (used + line.Length + 1 > headBudget) break;
-            head.Append(line).Append('\n');
-            used += line.Length + 1;
+            var nl = captured.Head.IndexOf('\n', pos);
+            var end = nl < 0 ? captured.Head.Length : nl;
+            var lineLen = end - pos;
+            if (used + lineLen + 1 > headBudget) break;
+            head.Append(captured.Head, pos, lineLen).Append('\n');
+            used += lineLen + 1;
+            if (nl < 0) break;
+            pos = nl + 1;
         }
         // 单行超长导致 0 行入选时退回安全字符切片，避免返回空白头。
         if (head.Length == 0 && captured.Head.Length > 0)
             head.Append(captured.Head, 0, SafeSliceLength(captured.Head, headBudget)).Append('\n');
 
-        var tailLines = new List<string>();
+        var tailSegments = new List<(int Start, int Length)>();
         used = 0;
-        foreach (var line in captured.Tail.Split('\n').TakeLast(CommandTailMaxLines).Reverse())
+        var tailEnd = captured.Tail.Length;
+        if (tailEnd > 0 && captured.Tail[^1] == '\n') tailEnd--;
+        var scanEnd = tailEnd;
+        while (scanEnd > 0)
         {
-            if (used + line.Length + 1 > tailBudget) break;
-            tailLines.Add(line);
-            used += line.Length + 1;
+            var prevNl = captured.Tail.LastIndexOf('\n', scanEnd - 1);
+            var lineStart = prevNl < 0 ? 0 : prevNl + 1;
+            var lineLen = scanEnd - lineStart;
+            if (used + lineLen + 1 > tailBudget) break;
+            tailSegments.Add((lineStart, lineLen));
+            used += lineLen + 1;
+            if (prevNl < 0) break;
+            scanEnd = prevNl;
         }
         var tail = new StringBuilder(used);
-        if (tailLines.Count > 0)
+        if (tailSegments.Count > 0)
         {
-            for (var i = tailLines.Count - 1; i >= 0; i--)
-                tail.Append(tailLines[i]).Append('\n');
+            for (var i = tailSegments.Count - 1; i >= 0; i--)
+                tail.Append(captured.Tail, tailSegments[i].Start, tailSegments[i].Length).Append('\n');
         }
         else if (captured.Tail.Length > 0)
         {
@@ -428,75 +440,66 @@ public sealed partial class ProductionToolDispatcher
         var headBudget = Math.Max(1, maxChars / 3);
         var tailBudget = Math.Max(1, maxChars - headBudget);
 
-        // 不切分整串：逐行扫描，先收集头部，再从末尾反向收集尾部（头 1/3、尾 2/3，优先保留尾部错误与摘要）。
+        // 纯字符预算驱动（头 1/3、尾 2/3，沿行边界贪心填满，不设固定行数上限）。
         var head = new StringBuilder();
         var used = 0;
-        var lineCount = 0;
         var headKept = 0;
-        var headDone = false;
+        var headEndOffset = 0;
         var pos = 0;
-        while (pos <= text.Length)
+        while (pos < text.Length)
         {
             var newline = text.IndexOf('\n', pos);
             var end = newline < 0 ? text.Length : newline;
-            lineCount++;
             var lineLength = end - pos;
-            if (!headDone)
-            {
-                if (headKept >= CommandHeadMaxLines || used + lineLength + 1 > headBudget) headDone = true;
-                else
-                {
-                    head.Append(text, pos, lineLength).Append('\n');
-                    used += lineLength + 1;
-                    headKept++;
-                }
-            }
+            if (used + lineLength + 1 > headBudget) break;
+            head.Append(text, pos, lineLength).Append('\n');
+            used += lineLength + 1;
+            headKept++;
+            headEndOffset = newline < 0 ? text.Length : newline + 1;
             if (newline < 0) break;
             pos = newline + 1;
         }
 
-        if (lineCount <= CommandHeadMaxLines + CommandTailMaxLines)
-        {
-            var headSlice = SafeSliceLength(text, headBudget);
-            var tailStart = SafeTailSliceStart(text, Math.Max(headSlice, text.Length - tailBudget));
-            if (tailStart <= headSlice)
-                return text[..SafeSliceLength(text, maxChars)] + $"\n... [已截断，总长度 {text.Length} 字符] ...";
-            var omittedChars = text.Length - headSlice - (text.Length - tailStart);
-            return text[..headSlice] +
-                   $"\n... [中间 {omittedChars} 字符已折叠截断（总长度 {text.Length} 字符）] ...\n" +
-                   text[tailStart..];
-        }
-
         var tailSegments = new List<(int Start, int Length)>();
         used = 0;
-        var lineStart = text.Length;
-        if (lineStart > 0 && text[^1] != '\n')
+        var tailStartOffset = text.Length;
+        var scanEnd = text.Length;
+        if (scanEnd > headEndOffset && text[scanEnd - 1] == '\n') scanEnd--;
+        while (scanEnd > headEndOffset)
         {
-            var lastNewline = text.LastIndexOf('\n');
-            lineStart = lastNewline < 0 ? 0 : lastNewline + 1;
-        }
-        var lineEnd = text.Length;
-        var maxTailLines = Math.Min(CommandTailMaxLines, lineCount - headKept);
-        for (var examined = 0; examined < maxTailLines; examined++)
-        {
-            var lineLength = lineEnd - lineStart;
+            var prevNl = scanEnd > 0 ? text.LastIndexOf('\n', scanEnd - 1) : -1;
+            var lineStart = prevNl < 0 ? 0 : prevNl + 1;
+            if (lineStart < headEndOffset) break;
+            var lineLength = scanEnd - lineStart;
             if (used + lineLength + 1 > tailBudget) break;
             tailSegments.Add((lineStart, lineLength));
             used += lineLength + 1;
-            if (lineStart == 0) break;
-            var newline = lineStart - 1;
-            lineEnd = newline;
-            lineStart = newline == 0 ? 0 : text.LastIndexOf('\n', newline - 1) + 1;
+            tailStartOffset = lineStart;
+            if (prevNl < 0 || prevNl < headEndOffset) break;
+            scanEnd = prevNl;
+        }
+
+        // 单行超长导致头或尾都无法按整行切分时，退回代理对安全的字符头尾切片。
+        if (headKept == 0 && tailSegments.Count == 0)
+        {
+            var headSlice = SafeSliceLength(text, headBudget);
+            var tailSliceStart = SafeTailSliceStart(text, Math.Max(headSlice, text.Length - tailBudget));
+            if (tailSliceStart <= headSlice)
+                return text[..SafeSliceLength(text, maxChars)] + $"\n... [已截断，总长度 {text.Length} 字符] ...";
+            var omittedChars = text.Length - headSlice - (text.Length - tailSliceStart);
+            return text[..headSlice] +
+                   $"\n... [中间 {omittedChars} 字符已折叠截断（总长度 {text.Length} 字符）] ...\n" +
+                   text[tailSliceStart..];
         }
 
         if (head.Length == 0)
         {
-            head.Append(text, 0, SafeSliceLength(text, headBudget)).Append('\n');
-            headKept = 1;
+            var headSlice = SafeSliceLength(text, Math.Min(headBudget, tailStartOffset));
+            head.Append(text, 0, headSlice).Append('\n');
+            headEndOffset = headSlice;
         }
 
         var tail = new StringBuilder(used);
-        var tailKept = tailSegments.Count;
         if (tailSegments.Count > 0)
         {
             for (var i = tailSegments.Count - 1; i >= 0; i--)
@@ -504,13 +507,22 @@ public sealed partial class ProductionToolDispatcher
         }
         else
         {
-            var start = SafeTailSliceStart(text, Math.Max(0, text.Length - tailBudget));
+            var start = SafeTailSliceStart(text, Math.Max(headEndOffset, text.Length - tailBudget));
+            tailStartOffset = start;
             tail.Append(text, start, text.Length - start).Append('\n');
-            tailKept = 1;
         }
 
-        var omitted = Math.Max(0, lineCount - headKept - tailKept);
-        return head + $"\n... [中间 {omitted} 行已折叠截断（总输出 {text.Length} 字符）] ...\n\n" + tail;
+        var omittedLines = 0;
+        if (tailStartOffset > headEndOffset)
+        {
+            var mid = text.AsSpan(headEndOffset, tailStartOffset - headEndOffset);
+            for (var i = 0; i < mid.Length; i++)
+                if (mid[i] == '\n') omittedLines++;
+            if (mid.Length > 0 && mid[^1] != '\n') omittedLines++;
+        }
+        if (omittedLines == 0 && tailStartOffset > headEndOffset)
+            return head + $"\n... [中间 {tailStartOffset - headEndOffset} 字符已折叠截断（总输出 {text.Length} 字符）] ...\n\n" + tail;
+        return head + $"\n... [中间 {omittedLines} 行已折叠截断（总输出 {text.Length} 字符）] ...\n\n" + tail;
     }
 
     /// <summary>固定容量字符环形缓冲：追加 O(1)，溢出时丢弃最旧字符，只保留最近 tailLimit 个字符。</summary>

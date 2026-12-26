@@ -108,7 +108,6 @@ internal static partial class ComposerInputExtractor
         foreach (var token in ScanTokensOutsideCodeFences(text))
         {
             ct.ThrowIfCancellationRequested();
-            if (attachments.Count >= ProjectFiles.MaxAttachments) break;
             if (token.IsDataImage)
             {
                 var comma = token.Value.IndexOf(";base64,", StringComparison.OrdinalIgnoreCase);

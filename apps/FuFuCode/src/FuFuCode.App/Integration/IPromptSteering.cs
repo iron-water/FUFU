@@ -1,5 +1,9 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using FuFuCode.App.Abstractions;
 using FuFuCode.Core;
 
 namespace FuFuCode.App.Integration;
@@ -17,6 +21,12 @@ public interface IPromptSteering
 
     /// <summary>把文本以 steer 语义投递：当前回合工具调用结束后、下一次模型调用前送达。</summary>
     Task SteerAsync(string text, CancellationToken cancellationToken = default);
+
+    /// <summary>把带图片的多模态消息以 steer 语义投递；不支持图片的后端仅接受空图片集合。</summary>
+    Task SteerAsync(string text, IReadOnlyList<ChatImage>? images, CancellationToken cancellationToken = default) =>
+        images is { Count: > 0 }
+            ? throw new InvalidOperationException("当前会话不支持带图片插话。")
+            : SteerAsync(text, cancellationToken);
 }
 
 /// <summary>
@@ -46,4 +56,12 @@ public sealed class RealPromptSteering : IPromptSteering
 
     public Task SteerAsync(string text, CancellationToken cancellationToken = default) =>
         Coordinator.SendPromptAsync(text, PromptDelivery.Steer, cancellationToken: cancellationToken);
+
+    public Task SteerAsync(string text, IReadOnlyList<ChatImage>? images, CancellationToken cancellationToken = default)
+    {
+        var wireImages = images is { Count: > 0 }
+            ? images.Select(i => new PiPromptImage(i.Data, i.MimeType)).ToArray()
+            : null;
+        return Coordinator.SendPromptAsync(text, PromptDelivery.Steer, cancellationToken: cancellationToken, images: wireImages);
+    }
 }

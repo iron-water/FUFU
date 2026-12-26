@@ -13,7 +13,7 @@ public abstract partial class WorkspaceBranch
         HashSet<string>? excluded = null;
         SnapshotStore OpenWithPolicy() => SnapshotStore.Open(location, new()
         {
-            PolicyVersion = "labmen-1",
+            PolicyVersion = "labmem-1",
             Policy = path => Path.GetFileName(path).Equals(".git", StringComparison.OrdinalIgnoreCase) ||
                              (excluded != null && excluded.Contains(path.Replace(Path.DirectorySeparatorChar, '/')))
                 ? EntryPolicy.Exclude : EntryPolicy.Track

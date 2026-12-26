@@ -104,10 +104,10 @@ internal static class Case07FactoryChainTests
         var members = Enumerable.Range(0, count).Select(i => parent.Delegate($"worker-{i}", "t", "default")).ToArray();
         PureCSharpAgentEngine Open(AgentIdentity member, IPureModelClient model)
         {
-            var host = new KernelHost("member", root) { Agent = member, LabmenCapabilities = () => [msg] };
+            var host = new KernelHost("member", root) { Agent = member, LabmemCapabilities = () => [msg] };
             var log = new KernelEventLog();
             log.Bind(Path.Combine(root, member.MemberId + ".jsonl"));
-            var bus = new CapabilityBus(host.GetLabmenCapabilities, host) { Observe = e => log.Append(e) };
+            var bus = new CapabilityBus(host.GetLabmemCapabilities, host) { Observe = e => log.Append(e) };
             var engine = new PureCSharpAgentEngine(bus, model) { Host = host, Bus = bus, Events = log };
             engine.RefreshView();
             return engine;

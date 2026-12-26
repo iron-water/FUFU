@@ -156,7 +156,7 @@ internal static partial class Program
         _ = daemon.EmitKernelExec(h.Owner.Name, pid: 99);
         Wait(() => Events(root).Any(x => x.Contains("pid 99", StringComparison.Ordinal)), "event after reconnect accepted");
 
-        // 5. The topology hub (Labmen-style topology subscription source) mirrors the activity.
+        // 5. The topology hub (Labmem-style topology subscription source) mirrors the activity.
         var topo = h.Hub.Read();
         Check(topo.Machine == h.Owner.Name && topo.Nodes.Any(x => x.Contains("● " + h.Owner.Name, StringComparison.Ordinal)) &&
             topo.Nodes.Any(x => x.Contains("kernel.exec ×", StringComparison.Ordinal)), "topology hub reflects the subscription activity");

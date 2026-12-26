@@ -11,7 +11,7 @@ export function reverseHostKey(host: RelayHostEndpoint | null | undefined): stri
 
 /**
  * 为反向浏览器控制选择目标宿主（与侧栏会话宿主解耦）：
- * Labmen 统一由 FumoHost 托管 /api/reverse-browser，Native Host 不再推送反向命令；
+ * Labmem 统一由 FumoHost 托管 /api/reverse-browser，Native Host 不再推送反向命令；
  * 因此永远优先选择活跃的 HTTP/WS 宿主（host > app/fui > remote），绝不卡死在 native:local。
  */
 export function pickReverseHost(

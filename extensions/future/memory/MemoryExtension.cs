@@ -67,7 +67,7 @@ public sealed class MemoryTools(MemoryNotebook notebook)
         [
             ExtensionToolScopeExtensions.Tool(SaveTool,
             "记住跨会话偏好、约定或用户明确要求记住的信息；只记原意且一条一事，不记代码事实、任务进度或密钥。",
-            "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\",\"description\":\"自包含记忆正文（≤500 字，兼容 content）\"}},\"required\":[\"text\"]}",
+            "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\",\"description\":\"自包含记忆正文（兼容 content）\"}},\"required\":[\"text\"]}",
                 tools.ExecuteAsync),
             ExtensionToolScopeExtensions.Tool(ForgetTool,
             "删除一条记忆（错误、过时或不再需要时使用）；匹配多条时不删并列出候选。",

@@ -82,7 +82,7 @@ internal enum MouseHitKind
     TimelinePageNext,
     SidebarCloseLeft,
     SidebarCloseRight,
-    LabmenAction
+    LabmemAction
 }
 
 internal readonly record struct MouseHit(MouseHitKind Kind, int Index = -1, string? Action = null, int Extra = -1)
@@ -203,7 +203,7 @@ internal sealed record MouseRegions(
     IReadOnlyDictionary<int, MouseZone[]>? LeftSidebarBodyZones = null,
     IReadOnlyDictionary<int, MouseZone[]>? RightSidebarBodyZones = null,
     int PickerDetailScroll = 0,
-    LabmenHit[]? LabmenHits = null,
+    LabmemHit[]? LabmemHits = null,
     int ComposerDraftWidth = 0,
     int ComposerScroll = 0);
 
@@ -495,11 +495,11 @@ internal static class MouseInput
             }
         }
 
-        if (regions.LabmenHits is { } labmenTargets)
+        if (regions.LabmemHits is { } labmemTargets)
         {
-            foreach (var target in labmenTargets)
+            foreach (var target in labmemTargets)
                 if (target.Row == mouse.Row && mouse.Column >= target.Start && mouse.Column < target.End)
-                    return new(MouseHitKind.LabmenAction, Action: target.Action);
+                    return new(MouseHitKind.LabmemAction, Action: target.Action);
             var inComposer = regions.ComposerTop >= 0 && regions.ComposerRows > 0 &&
                 regions.ComposerLines is not null && regions.ComposerStarts is not null &&
                 mouse.Row >= regions.ComposerTop && mouse.Row < regions.ComposerTop + regions.ComposerRows;

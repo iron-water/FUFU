@@ -166,8 +166,8 @@ internal sealed partial class HubSession
             await SaveSettingsAsync(cancellationToken).ConfigureAwait(false);
         }, cancellationToken);
 
-    /// <summary>人类通过 Labmen override 调整活成员权限后，立即刷新该会话的审批底线与状态快照。</summary>
-    internal void ApplyLabmenPolicyOverride(TeamMember member, bool syncMode)
+    /// <summary>人类通过 Labmem override 调整活成员权限后，立即刷新该会话的审批底线与状态快照。</summary>
+    internal void ApplyLabmemPolicyOverride(TeamMember member, bool syncMode)
     {
         if (Session.Chat is NativeCSharpChatSession native && member.Identity is { } identity)
         {

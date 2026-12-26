@@ -679,10 +679,10 @@ internal static partial class SmartPasteRouter
     /// payloads into local file/directory paths. Skips comments (<c>#</c>), GNOME <c>copy</c>/<c>cut</c> headers,
     /// and non-file URLs (<c>http://</c>/<c>https://</c>).
     /// </summary>
-    internal static List<string> ParseFileUriList(string text, int maxEntries)
+    internal static List<string> ParseFileUriList(string text, int? maxEntries = null)
     {
         var result = new List<string>();
-        if (string.IsNullOrWhiteSpace(text) || maxEntries <= 0) return result;
+        if (string.IsNullOrWhiteSpace(text) || maxEntries is <= 0) return result;
         var seen = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         var firstLine = true;
         foreach (var rawLine in text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
@@ -706,7 +706,7 @@ internal static partial class SmartPasteRouter
             if (!string.IsNullOrWhiteSpace(path) && seen.Add(path))
             {
                 result.Add(path);
-                if (result.Count >= maxEntries) break;
+                if (maxEntries is { } cap && result.Count >= cap) break;
             }
         }
         return result;
@@ -776,13 +776,13 @@ internal static partial class SmartPasteRouter
     /// (files, directories, sliced code files, PDF page slices, Markdown local images, and inline
     /// <c>data:image/...;base64,...</c> blobs). Ignores fenced and inline code spans.
     /// </summary>
-    internal static SmartPasteAnalysis AnalyzePaste(string rawText, string projectRoot, int maxEntities = ProjectFiles.MaxAttachments)
+    internal static SmartPasteAnalysis AnalyzePaste(string rawText, string projectRoot, int? maxEntities = null)
     {
         var sanitized = StripInvisibleSpoofing(rawText, out var stripped);
         var normalized = sanitized.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
         var formatBadge = DetectPasteFormat(normalized);
         var trimmed = normalized.Trim();
-        if (trimmed.Length == 0 || maxEntities <= 0)
+        if (trimmed.Length == 0 || maxEntities is <= 0)
             return new(normalized, [new(PasteSegmentKind.Text, normalized)], stripped, false, formatBadge);
 
         // Do not auto-hijack explicit slash/shell commands entered cleanly as whole pastes.
@@ -794,17 +794,17 @@ internal static partial class SmartPasteRouter
         }
 
         // Fast path: whole paste is a single unquoted path containing spaces (e.g. "C:\My Docs\shot 1.png:10-20")
-        // or newline-separated list of file/directory paths from Explorer "Copy as path".
+        // or newline-separated list of file/directory paths from Explorer "Copy as path" (any count!).
         if (TryAnalyzePurePathLines(normalized, projectRoot, maxEntities, out var pureSegments))
             return new(normalized, pureSegments, stripped, true, formatBadge);
 
         // Skip mixed-prose path scanning inside huge log dumps / diffs to avoid randomly attaching every
-        // stack-trace frame when the user pastes a 500-line error log (except inline data:image URIs!).
-        var lineCount = CountLines(normalized);
-        var allowProsePaths = normalized.Length <= 4096 && lineCount <= 20 && formatBadge is not ("Diff" or "Log" or "JSON");
+        // stack-trace frame when the user pastes a large error log (except inline data:image URIs!).
+        var allowProsePaths = normalized.Length <= 64 * 1024 && formatBadge is not ("Diff" or "Log" or "JSON");
 
         var codeSpans = FindCodeRanges(normalized);
         var matches = new List<(int Start, int End, PasteSegment Segment)>();
+        bool AtLimit() => maxEntities is { } cap && matches.Count >= cap;
 
         bool Overlaps(int start, int end)
         {
@@ -820,7 +820,7 @@ internal static partial class SmartPasteRouter
         {
             foreach (Match m in DataImageUriRegex().Matches(normalized))
             {
-                if (matches.Count >= maxEntities) break;
+                if (AtLimit()) break;
                 if (Overlaps(m.Index, m.Index + m.Length)) continue;
                 var rawB64 = m.Groups[2].Value.Replace("\n", "", StringComparison.Ordinal).Replace("\r", "", StringComparison.Ordinal);
                 if (rawB64.Length is < 16 or > MaxDataImageBase64Chars) continue;
@@ -831,14 +831,14 @@ internal static partial class SmartPasteRouter
             }
         }
 
-        if (allowProsePaths && matches.Count < maxEntities)
+        if (allowProsePaths && !AtLimit())
         {
             // 2. Markdown images ![alt](localPath)
             if (normalized.Contains("![", StringComparison.Ordinal))
             {
                 foreach (Match m in MarkdownImageRegex().Matches(normalized))
                 {
-                    if (matches.Count >= maxEntities) break;
+                    if (AtLimit()) break;
                     if (Overlaps(m.Index, m.Index + m.Length)) continue;
                     var target = m.Groups[2].Value.Trim();
                     if (TryResolveLocalReference(target, projectRoot, out var full, out var isDir, out var lSel, out var pSel) &&
@@ -855,7 +855,7 @@ internal static partial class SmartPasteRouter
             {
                 foreach (Match m in PowerShellDropRegex().Matches(normalized))
                 {
-                    if (matches.Count >= maxEntities) break;
+                    if (AtLimit()) break;
                     if (Overlaps(m.Index, m.Index + m.Length)) continue;
                     var inner = m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value;
                     if (TryResolveLocalReference(inner, projectRoot, out var full, out var isDir, out var lSel, out var pSel) &&
@@ -872,7 +872,7 @@ internal static partial class SmartPasteRouter
             {
                 foreach (Match m in QuotedTokenRegex().Matches(normalized))
                 {
-                    if (matches.Count >= maxEntities) break;
+                    if (AtLimit()) break;
                     var start = m.Index;
                     // Include optional leading '@' (e.g. @"C:\My Docs\a.png" or @'notes.txt:1-10')
                     if (start > 0 && normalized[start - 1] == '@' && CanPrecededAtMention(normalized, start - 1))
@@ -902,7 +902,7 @@ internal static partial class SmartPasteRouter
             {
                 foreach (Match m in FileUriRegex().Matches(normalized))
                 {
-                    if (matches.Count >= maxEntities) break;
+                    if (AtLimit()) break;
                     var end = TrimTrailingPathPunctuation(normalized, m.Index, m.Index + m.Length);
                     if (Overlaps(m.Index, end)) continue;
                     var tok = normalized[m.Index..end];
@@ -921,7 +921,7 @@ internal static partial class SmartPasteRouter
             {
                 foreach (Match m in WindowsRootedPathRegex().Matches(normalized))
                 {
-                    if (matches.Count >= maxEntities) break;
+                    if (AtLimit()) break;
                     var start = m.Index;
                     if (start > 0 && normalized[start - 1] == '@' && CanPrecededAtMention(normalized, start - 1))
                         start--;
@@ -942,7 +942,7 @@ internal static partial class SmartPasteRouter
                 var unixRegex = OperatingSystem.IsWindows() ? UnixDrivePathRegex() : PosixProsePathRegex();
                 foreach (Match m in unixRegex.Matches(normalized))
                 {
-                    if (matches.Count >= maxEntities) break;
+                    if (AtLimit()) break;
                     if (TryResolveProsePathCandidate(normalized, m.Index, m.Index + m.Length, projectRoot,
                             out var matchedEnd, out var full, out var isDir, out var lSel, out var pSel) &&
                         !IsNonAutoAttachablePath(full, isDir))
@@ -975,11 +975,11 @@ internal static partial class SmartPasteRouter
         return new(normalized, segments, stripped, true, formatBadge);
     }
 
-    private static bool TryAnalyzePurePathLines(string text, string projectRoot, int maxEntities, out List<PasteSegment> segments)
+    private static bool TryAnalyzePurePathLines(string text, string projectRoot, int? maxEntities, out List<PasteSegment> segments)
     {
         segments = [];
         var trimmed = text.Trim();
-        if (trimmed.Length == 0 || trimmed.Length > 4096) return false;
+        if (trimmed.Length == 0 || trimmed.Length > 256 * 1024) return false;
 
         // Single line whole path (may contain unquoted spaces on Windows!)
         if (!trimmed.Contains('\n') &&
@@ -992,12 +992,12 @@ internal static partial class SmartPasteRouter
 
         // Split by lines; if every non-empty line is one or more valid paths (quoted or space-separated), emit pure chips.
         var lines = trimmed.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        if (lines.Length == 0 || lines.Length > maxEntities) return false;
+        if (lines.Length == 0 || (maxEntities is { } lineCap && lines.Length > lineCap)) return false;
 
         var parsed = new List<PasteSegment>(lines.Length);
         foreach (var line in lines)
         {
-            if (parsed.Count >= maxEntities) return false;
+            if (maxEntities is { } cap && parsed.Count >= cap) return false;
             if (TryResolveLocalReference(line, projectRoot, out var full, out var isDir, out var lSel, out var pSel))
             {
                 if (IsNonAutoAttachablePath(full, isDir)) return false;
@@ -1005,7 +1005,8 @@ internal static partial class SmartPasteRouter
                 continue;
             }
             // Try shell-style tokenizing on this line (e.g. multiple dropped quoted paths on one line).
-            if (!TrySplitQuotedPathTokens(line, maxEntities - parsed.Count, out var tokens) || tokens.Count == 0)
+            int? remainingTokens = maxEntities is { } remCap ? remCap - parsed.Count : null;
+            if (!TrySplitQuotedPathTokens(line, remainingTokens, out var tokens) || tokens.Count == 0)
                 return false;
             foreach (var tok in tokens)
             {
@@ -1020,7 +1021,7 @@ internal static partial class SmartPasteRouter
         return true;
     }
 
-    private static bool TrySplitQuotedPathTokens(string line, int maxTokens, out List<string> tokens)
+    private static bool TrySplitQuotedPathTokens(string line, int? maxTokens, out List<string> tokens)
     {
         tokens = [];
         var i = 0;
@@ -1034,7 +1035,7 @@ internal static partial class SmartPasteRouter
                 i++;
                 continue;
             }
-            if (tokens.Count >= maxTokens) return false;
+            if (maxTokens is { } tokCap && tokens.Count >= tokCap) return false;
             if (line[i] is '"' or '\'' or '\u201c' or '\u2018')
             {
                 var closeQuote = line[i] switch

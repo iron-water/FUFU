@@ -25,7 +25,10 @@ internal static partial class WorkbenchFlowTests
             var first = await files.ReadAsync("src/hello world.cs", default);
             Check((await files.PrepareAsync("review", [first], default)).Text.Contains("[项目文件：src/hello world.cs]\nfirst fixture"), "actual selected content submitted");
             await File.WriteAllTextAsync(path, "other fixture");
-            await Reject<IOException>(() => files.PrepareAsync("review", [first], default));
+            var refreshed = await files.PrepareAsync("review", [first], default);
+            Check(refreshed.Text.Contains("[项目文件：src/hello world.cs]\nother fixture") &&
+                  refreshed.RefreshedPaths is { Count: 1 } && refreshed.RefreshedPaths[0] == "src/hello world.cs",
+                "modified project file seamlessly refreshes on submit and records RefreshedPaths");
             await Reject<UnauthorizedAccessException>(() => files.ReadAsync("../outside", default));
             await Reject<ArgumentException>(() => files.ReadAsync(path, default));
             await File.WriteAllTextAsync(Path.Combine(project, ".env"), "fixture=1");

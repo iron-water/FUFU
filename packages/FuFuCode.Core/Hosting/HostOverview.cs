@@ -6,7 +6,7 @@ namespace FuFuCode.Core.Hosting;
 /// <summary>当前连到 FumoHost 的一个客户端连接（用于总控 CLI 观察各端在线情况）。</summary>
 public sealed record HostClientPresence(string Client, IReadOnlyList<string> Sessions);
 
-/// <summary>活会话所属的 Labmen 团队成员身份摘要。</summary>
+/// <summary>活会话所属的 Labmem 团队成员身份摘要。</summary>
 public sealed record HostSessionTeamRef(
     string TeamId,
     string MemberId,
@@ -49,7 +49,7 @@ public sealed record HostLiveSessionOverview(
     UsageTotals? Usage,
     IReadOnlyList<HostSessionTeamRef> Teams);
 
-/// <summary>Labmen 团队成员在总控视图中的精简进度条目。</summary>
+/// <summary>Labmem 团队成员在总控视图中的精简进度条目。</summary>
 public sealed record HostTeamMemberOverview(
     string Id,
     string Name,
@@ -67,7 +67,7 @@ public sealed record HostTeamMemberOverview(
     bool HumanIntervened,
     bool IsRoot);
 
-/// <summary>Labmen 团队在总控视图中的精简状态汇总。</summary>
+/// <summary>Labmem 团队在总控视图中的精简状态汇总。</summary>
 public sealed record HostTeamOverview(
     string Id,
     string Goal,

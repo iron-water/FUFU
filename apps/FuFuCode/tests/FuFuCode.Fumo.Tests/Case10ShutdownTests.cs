@@ -18,9 +18,9 @@ internal static class Case10ShutdownTests
             var host = new KernelHost("member", root)
             {
                 Agent = member,
-                LabmenCapabilities = () => enabled ? [team] : [],
+                LabmemCapabilities = () => enabled ? [team] : [],
             };
-            var bus = new CapabilityBus(host.GetLabmenCapabilities, host);
+            var bus = new CapabilityBus(host.GetLabmemCapabilities, host);
             var model = new DrainingModel();
             var engine = new PureCSharpAgentEngine(bus, model) { Host = host, Bus = bus };
             var session = new NativeCSharpChatSession(engine, "member", "offline", ownedResource: model);

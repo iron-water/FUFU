@@ -16,6 +16,8 @@
     <PackageReference Include="SkiaSharp.NativeAssets.Linux" />
     <PackageReference Include="Svg.Skia" />
     <ProjectReference Include="../FuFuCode.Fumo/FuFuCode.Fumo.csproj" />
+    <InternalsVisibleTo Include="FuFuCode.App" />
+    <InternalsVisibleTo Include="FuFuCode.App.Tests" />
     <InternalsVisibleTo Include="fui" />
     <InternalsVisibleTo Include="FumoHost" />
     <InternalsVisibleTo Include="FuFuCode.Fui.Tests" />

@@ -385,7 +385,7 @@ internal static partial class MarkdownInline
                     literal = i + 1;
                     continue;
                 }
-                if (IsMarkdownEscape(source[i + 1]))
+                if (IsMarkdownEscape(source[i + 1]) && !IsInsideWindowsPath(source, start, i))
                 {
                     Flush(i);
                     AddSpan(source[i + 1].ToString(), ink, link, fgRgb, bgRgb);
@@ -709,6 +709,25 @@ internal static partial class MarkdownInline
             else spans.Add(new(suffix, outerInk, safe));
             output.Append(suffix);
         }
+    }
+
+    private static bool IsInsideWindowsPath(string source, int start, int backslashIndex)
+    {
+        var p = backslashIndex - 1;
+        while (p >= start)
+        {
+            var c = source[p];
+            if (char.IsWhiteSpace(c) || c is '"' or '\'' or '`' or '<' or '>' or '(' or '[' or '{' or ',' or ';')
+                break;
+            if (c == ':' && p > start && char.IsAsciiLetter(source[p - 1]) &&
+                p + 1 < source.Length && source[p + 1] is '\\' or '/' &&
+                (p - 1 == start || !char.IsLetterOrDigit(source[p - 2])))
+            {
+                return true;
+            }
+            p--;
+        }
+        return false;
     }
 
     private static Ink ComposeEmphasis(Ink current, Ink added) => (current, added) switch

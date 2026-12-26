@@ -83,7 +83,7 @@ internal sealed partial class TuiController
         string? NewTabId = null,
         FuiRelaunchRequest? Relaunch = null,
         FuiHostElevationSnapshot? HostElevation = null,
-        LabmenResponse? Labmen = null);
+        LabmemResponse? Labmem = null);
     private sealed record Job(string Id, Task<Result> Task, CancellationTokenSource Lifetime, bool Cancellable)
     {
         public bool PreemptedByApproval { get; set; }
@@ -168,7 +168,7 @@ internal sealed partial class TuiController
     private void PreemptWorkbench()
     {
         _deferred = null;
-        _labmen = null;
+        _labmem = null;
         _pendingPastes.Clear();
         _pendingSubmitAfterPaste = null;
         ClosePicker();
@@ -232,7 +232,7 @@ internal sealed partial class TuiController
                 SwitchTo(replacement);
             }
             if (done.Lifetime.IsCancellationRequested) return;
-            if (result.Labmen is { } response && !done.PreemptedByApproval) ApplyLabmen(response);
+            if (result.Labmem is { } response && !done.PreemptedByApproval) ApplyLabmem(response);
             if (result.ProviderModels is { } providerModels && _providerSetup is { } setup)
                 setup.Models = providerModels;
             if (result.Runtime is { } runtime) _runtimeCatalog = runtime;
@@ -285,8 +285,6 @@ internal sealed partial class TuiController
                 ShowHostElevationDialog(hostElevation);
             if (result.File is { } file)
             {
-                if (_attachments.Count >= ProjectFiles.MaxAttachments && !_attachments.Any(x => SamePath(x.Path, file.Path)))
-                    throw new InvalidOperationException($"每条消息最多附加 {ProjectFiles.MaxAttachments} 个文件。");
                 var fromMention = _mentionStart >= 0;
                 if (fromMention)
                 {
@@ -479,7 +477,7 @@ internal sealed partial class TuiController
             _pendingPastes.Clear();
             _pendingSubmitAfterPaste = null;
             ClosePicker();
-            if (done.Id == "team") _labmen = null;
+            if (done.Id == "team") _labmem = null;
             else if (done.Id == "team-bg") _inboxStatusError = ex.GetBaseException().Message;
             else if (done.Id.StartsWith("sess-", StringComparison.Ordinal))
                 OnSessionsSidebarJobFailed(done.Id, ex.GetBaseException().Message);
@@ -526,7 +524,7 @@ internal sealed partial class TuiController
         _lastFoldedPasteToken = null;
         _lineSources.AddRange(HistorySources(next));
         if (next is FumoTuiSession fumoSwitched) fumoSwitched.ReleaseInitialHistory();
-        _scroll = 0; _unseenLines = 0; _scrollTarget = null; _busy = false; _status = "就绪"; _transcriptGeneration++;
+        _scroll = 0; _unseenLines = 0; _scrollTarget = null; _busy = false; _blockedWaitingFor = null; _backgroundWait = null; _status = "就绪"; _transcriptGeneration++;
         _tokenSpeed.Reset();
         ResetSidebarContextState();
         MarkUserScrollChanged();
@@ -595,11 +593,6 @@ internal sealed partial class TuiController
         displayName = AttachmentDisplayName(rawFile);
         var existingIdx = _attachments.FindIndex(x =>
             SamePath(x.Path, rawFile.Path) && string.Equals(x.Selector, rawFile.Selector, StringComparison.Ordinal));
-        if (existingIdx < 0 && _attachments.Count >= ProjectFiles.MaxAttachments)
-        {
-            Error($"每条消息最多附加 {ProjectFiles.MaxAttachments} 个文件。");
-            return false;
-        }
         if (existingIdx >= 0 && !string.IsNullOrEmpty(_attachments[existingIdx].AtomToken))
             _composer.RemoveAtomToken(_attachments[existingIdx].AtomToken);
         var kind = Composer.AtomKindFor(rawFile);
@@ -654,7 +647,7 @@ internal sealed partial class TuiController
         if (_job is not null) { Error("上一项操作尚未结束。"); return false; }
         var isSessionOp = c.Kind == CommandKind.Session || (c.Id == "context" && IsContextSessionSubcommand(argument));
         if (isSessionOp && _active is not IFuiWorkbenchSession) { Error("当前会话未提供此操作。"); return false; }
-        if (c.Id == "steer" && argument.Length == 0 && !_busy) { Error("仅能向运行中的回合插话。"); return false; }
+        if (c.Id == "steer" && argument.Length == 0 && !_busy && !IsWaitingForCollaborator) { Error("仅能向运行中或等待中的回合插话。"); return false; }
         var browsing = IsBrowsingSessionCommand(c, argument);
         if (!browsing && (c.Id is ("new" or "resume" or "fork" or "rename" or "model" or "thinking" or "compact" or "kernel")
             || (c.Id == "context" && IsContextExportArgument(argument))))
@@ -688,7 +681,7 @@ internal sealed partial class TuiController
         RecordSlashCommandUsage(c.Id);
         if (c.Kind == CommandKind.Session)
         {
-            if (c.Id == "team") { OpenLabmen(argument); return; }
+            if (c.Id == "team") { OpenLabmem(argument); return; }
             if (c.Id == "rename")
             {
                 var renameArg = argument.Trim();
@@ -753,8 +746,6 @@ internal sealed partial class TuiController
         {
             if (c.Id == "paste")
             {
-                if (_attachments.Count >= ProjectFiles.MaxAttachments)
-                { Error($"每条消息最多附加 {ProjectFiles.MaxAttachments} 个文件。"); return; }
                 Begin(c.Id, async ct => new Result(File: await Files().ReadClipboardImageAsync(ct)), cancellable: true);
                 return;
             }
@@ -786,6 +777,10 @@ internal sealed partial class TuiController
             case "update": RunUpdateCommand(argument); break;
             case "connect": Connect(argument); break;
             case "capabilities": Capabilities(argument); break;
+            case "bg":
+                if (IsWaitingForCollaborator) BackgroundWait();
+                else Jobs(argument.Trim());
+                break;
             case "jobs": JobsCommand(argument); break;
             case "plan": HandlePlanCommand(argument); break;
             case "context": RunContextCommand(argument); break;
@@ -831,11 +826,6 @@ internal sealed partial class TuiController
             return;
         }
         var path = StripQuotes(trimmed);
-        if (_attachments.Count >= ProjectFiles.MaxAttachments && !_attachments.Any(a => SamePath(a.Path, path)))
-        {
-            Error($"每条消息最多附加 {ProjectFiles.MaxAttachments} 个文件。");
-            return;
-        }
         Begin("attach", async ct => new Result(File: await Files().ReadAttachmentAsync(path, ct)), cancellable: true);
     }
 
@@ -894,8 +884,7 @@ internal sealed partial class TuiController
         foreach (var atom in _composer.Atoms.Values)
         {
             if (_detachedAtomFiles.Remove(atom.Token, out var restored) &&
-                !_attachments.Any(a => SamePath(a.Path, restored.Path)) &&
-                _attachments.Count < ProjectFiles.MaxAttachments)
+                !_attachments.Any(a => SamePath(a.Path, restored.Path)))
             {
                 _attachments.Add(restored);
             }
@@ -1179,7 +1168,11 @@ internal sealed partial class TuiController
                 if (_active is IFuiSessionInspector) OpenInfo();
                 else Context();
                 return true;
-            case "bg" or "jobs":
+            case "bg":
+                if (IsWaitingForCollaborator) BackgroundWait();
+                else Jobs();
+                return true;
+            case "jobs":
                 Jobs();
                 return true;
             case var jobAction when jobAction.StartsWith("job:", StringComparison.Ordinal):
@@ -1267,15 +1260,10 @@ internal sealed partial class TuiController
 
     private void AttachLargePasteArtifact(ComposerAtom atom, string pasteToken)
     {
-        if (_attachments.Count >= ProjectFiles.MaxAttachments)
-        {
-            Error($"每条消息最多附加 {ProjectFiles.MaxAttachments} 个文件；已保留折叠片段。");
-            return;
-        }
         var utf8 = Encoding.UTF8.GetBytes(atom.Expansion);
-        if (utf8.Length > ProjectFiles.MaxAttachmentBytes)
+        if (utf8.Length > ProjectFiles.MaxTotalWireBytes)
         {
-            Error($"粘贴内容超过单条附件上限 ({ProjectFiles.MaxAttachmentBytes / 1024 / 1024} MiB)。");
+            Error($"粘贴内容超过单条消息传输上限 ({ProjectFiles.MaxTotalWireBytes / 1024 / 1024} MiB)。");
             return;
         }
         var name = $"paste-{atom.Id}.txt";
@@ -1457,7 +1445,7 @@ internal sealed partial class TuiController
         _composer.ImportDraft(new(merged, prefix.Length, existingDraft.Atoms));
         if (dequeued.Images is { Count: > 0 } imgs)
         {
-            for (var i = 0; i < imgs.Count && _attachments.Count < ProjectFiles.MaxAttachments; i++)
+            for (var i = 0; i < imgs.Count; i++)
             {
                 try
                 {

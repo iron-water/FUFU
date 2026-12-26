@@ -79,10 +79,10 @@ internal static class ProjectImage
         return new(PreviewWidth, PreviewHeight, thumbnail.Pixels, sourceWidth, sourceHeight);
     }
 
-    internal static string[]? ReadWindowsClipboardFiles() =>
-        OperatingSystem.IsWindows() ? WindowsClipboard.ReadDropFiles(includeDirectories: false, ProjectFiles.MaxAttachments) : null;
+    internal static string[]? ReadWindowsClipboardFiles(int? maxEntries = null) =>
+        OperatingSystem.IsWindows() ? WindowsClipboard.ReadDropFiles(includeDirectories: false, maxEntries) : null;
 
-    internal static string[]? ReadWindowsClipboardEntries(int maxEntries = ProjectFiles.MaxAttachments) =>
+    internal static string[]? ReadWindowsClipboardEntries(int? maxEntries = null) =>
         OperatingSystem.IsWindows() ? WindowsClipboard.ReadDropFiles(includeDirectories: true, maxEntries) : null;
 
     internal static bool HasWindowsClipboardImage() =>
@@ -336,9 +336,9 @@ internal static class ProjectImage
             catch { return false; }
         }
 
-        internal static string[]? ReadDropFiles(bool includeDirectories = false, int maxEntries = ProjectFiles.MaxAttachments)
+        internal static string[]? ReadDropFiles(bool includeDirectories = false, int? maxEntries = null)
         {
-            if (!OperatingSystem.IsWindows() || maxEntries <= 0) return null;
+            if (!OperatingSystem.IsWindows() || maxEntries is <= 0) return null;
             var anyAvailable = IsClipboardFormatAvailable(CfHDrop) ||
                                (CfUriList != 0 && IsClipboardFormatAvailable(CfUriList)) ||
                                (CfQtUriList != 0 && IsClipboardFormatAvailable(CfQtUriList)) ||
@@ -359,12 +359,12 @@ internal static class ProjectImage
                 }
                 try
                 {
-                    var paths = new List<string>(Math.Min(maxEntries, 16));
+                    var paths = new List<string>(maxEntries is { } capHint ? Math.Min(capHint, 16) : 16);
                     var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
                     void TryAddPath(string? candidate)
                     {
-                        if (paths.Count >= maxEntries || string.IsNullOrWhiteSpace(candidate)) return;
+                        if ((maxEntries is { } cap && paths.Count >= cap) || string.IsNullOrWhiteSpace(candidate)) return;
                         var trimmed = candidate.Trim().TrimEnd('\0');
                         if (trimmed.Length == 0) return;
                         if (trimmed.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
@@ -390,7 +390,7 @@ internal static class ProjectImage
                             var pos = offset;
                             if (wide)
                             {
-                                while (pos + 2 <= raw.Length && paths.Count < maxEntries)
+                                while (pos + 2 <= raw.Length && (maxEntries is null || paths.Count < maxEntries.Value))
                                 {
                                     var end = pos;
                                     while (end + 2 <= raw.Length && (raw[end] != 0 || raw[end + 1] != 0)) end += 2;
@@ -401,7 +401,7 @@ internal static class ProjectImage
                             }
                             else
                             {
-                                while (pos < raw.Length && paths.Count < maxEntries)
+                                while (pos < raw.Length && (maxEntries is null || paths.Count < maxEntries.Value))
                                 {
                                     var end = pos;
                                     while (end < raw.Length && raw[end] != 0) end++;

@@ -11,7 +11,7 @@ internal static class Program
         CaseSpec[] cases =
         [
             new("jumplist", false, checks => { WindowsJumpListTests.Run(checks); return 0; }),
-            new("labmen", false, checks => { LabmenTests.Run(checks); return 0; }),
+            new("labmem", false, checks => { LabmemTests.Run(checks); return 0; }),
             new("session-pdf", true, checks => { SessionPdfExportTests.Run(checks); return 0; }),
             new("streaming-rebuilder", false, checks => { StreamingRebuilderTests.Run(checks); return 0; }),
             new("cross-global", false, checks => { TestUiHost.PumpTask(CrossGlobalSelfTest.RunAsync(m => checks.Check(true, m), m => checks.Check(false, m))); return 0; }),

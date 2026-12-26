@@ -55,7 +55,7 @@ internal static class WorkspaceScenarios
     }
     internal static async Task Run(string[] args)
     {
-        var id = Guid.NewGuid().ToString("N");
+        var id = Guid.NewGuid().ToString("N")[..8];
         var drive = Array.IndexOf(args, "--dev-drive");
         if (drive >= 0 || args.Contains("--refs-bench"))
         {
@@ -107,7 +107,7 @@ internal static class WorkspaceScenarios
 
     private static async Task RunCoreForkPublishAsync(string id)
     {
-        var home = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "fumo-workspace-test-" + id)).FullName;
+        var home = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "fws-" + id)).FullName;
         var layout = new AppDataLayout(Path.Combine(home, "data"));
         var repo = Directory.CreateDirectory(Path.Combine(home, "repo")).FullName;
         var ws = new WorkspaceService(layout.Root);
@@ -244,7 +244,7 @@ internal static class WorkspaceScenarios
 
     private static async Task RunSingleFixture(string[] args, string id, int drive)
     {
-        var home = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "fumo-workspace-test-" + id)).FullName;
+        var home = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "fws-" + id)).FullName;
         var layout = new AppDataLayout(Path.Combine(home, "data")); var repo = Directory.CreateDirectory(Path.Combine(home, "repo")).FullName;
         string? owned = null;
         if (drive >= 0)

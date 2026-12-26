@@ -16,11 +16,13 @@ public sealed class NativeSessionCoordinator : ISessionCoordinator
 {
     private readonly NativeCSharpChatSession _session;
     private readonly object _gate = new();
-    /// <summary>工具卡片保留上限：只保留最近的已完成卡片，更早的会淘汰；未完成的卡片始终保留。</summary>
-    private const int MaxRetainedToolCards = 500;
     private readonly List<PiMessage> _messages = [];
-    /// <summary>工具卡片存储：仅存放已完成卡片，超过上限的头部队列被淘汰（Result 置空后释放）。</summary>
+    /// <summary>工具卡片存储：仅存放已完成卡片；按内存预算自动释放最旧卡片的 DisplayResult 字符串，不丢失卡片元数据。</summary>
     private readonly List<PiToolCard> _tools = [];
+    /// <summary>与 <see cref="_tools"/> 平行记录每张卡片当前持有的 DisplayResult 估算字节数。</summary>
+    private readonly List<long> _toolResultBytes = [];
+    private long _retainedToolResultBytes;
+    private int _oldestUnreleasedToolIndex;
     /// <summary>尚未完成的工具卡片（按插入顺序）；完成后转入 <see cref="_tools"/>。</summary>
     private readonly List<PiToolCard> _pendingTools = [];
     private readonly List<string> _queuedTexts = [];
@@ -131,10 +133,18 @@ public sealed class NativeSessionCoordinator : ISessionCoordinator
             }
         }
 
-        // Steer：运行中在下一轮模型请求前注入；否则退化为普通发送（会话自行排队）。
+        // Steer：运行中在下一轮模型请求前注入（支持文本及多模态图片）；否则退化为普通发送（会话自行排队）。
         if (running && delivery == PromptDelivery.Steer)
         {
-            await _session.SteerAsync(message, cancellationToken).ConfigureAwait(false);
+            if (images is { Count: > 0 })
+            {
+                var chatImages = images.Select(i => new ChatImage(i.Data, i.MimeType)).ToArray();
+                await _session.SteerWithImagesAsync(message, chatImages, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                await _session.SteerAsync(message, cancellationToken).ConfigureAwait(false);
+            }
             Publish();
             return;
         }
@@ -453,6 +463,9 @@ public sealed class NativeSessionCoordinator : ISessionCoordinator
             _messages.AddRange(history.CurrentBranchMessages);
             _messagesSnapshot = _messages.ToArray();
             _tools.Clear();
+            _toolResultBytes.Clear();
+            _retainedToolResultBytes = 0;
+            _oldestUnreleasedToolIndex = 0;
             _pendingTools.Clear();
             _toolsDirty = true;
             _usageInput = _usageOutput = _usageCacheRead = _usageCacheWrite = 0;
@@ -556,11 +569,12 @@ public sealed class NativeSessionCoordinator : ISessionCoordinator
 
     /// <summary>
     /// 新增或更新一张工具卡片：未完成卡片进入 pending 列表（不淘汰），
-    /// 完成卡片进入有界保留列表，超限时淘汰最旧的并清空其结果以释放输出字符串。
+    /// 完成卡片进入历史列表，输出载荷总占用超出宿主机自适应内存预算时按 FIFO 仅释放最旧卡片的输出字符串。
     /// </summary>
     private void UpsertToolCard(ToolCallBlock block)
     {
         var isFinal = block.Status is ToolCallStatus.Completed or ToolCallStatus.Failed;
+        var payloadBytes = block.Output is { Length: > 0 } output ? (long)output.Length * sizeof(char) : 0L;
         var card = new PiToolCard(block.ToolCallId, block.ToolName, null, ToJson(block.Output), isFinal,
             block.IsErrorOutput);
         var pendingIndex = _pendingTools.FindIndex(t => t.ToolCallId == block.ToolCallId);
@@ -578,34 +592,46 @@ public sealed class NativeSessionCoordinator : ISessionCoordinator
         if (pendingIndex >= 0) _pendingTools.RemoveAt(pendingIndex);
         if (retained >= 0)
         {
+            _retainedToolResultBytes -= _toolResultBytes[retained];
             _tools[retained] = card;
+            _toolResultBytes[retained] = payloadBytes;
+            _retainedToolResultBytes += payloadBytes;
+            if (payloadBytes > 0 && retained < _oldestUnreleasedToolIndex)
+                _oldestUnreleasedToolIndex = retained;
         }
         else
         {
             _tools.Add(card);
-            TrimRetainedToolCards();
+            _toolResultBytes.Add(payloadBytes);
+            _retainedToolResultBytes += payloadBytes;
         }
+        TrimRetainedToolCardPayloads();
         _toolsDirty = true;
     }
 
     /// <summary>
-    /// 已完成的工具卡片只保留最近 N 张。被淘汰者在存储与上一次已发布快照中都替换为无结果的副本，
-    /// 从而释放其输出字符串。
+    /// 按宿主机物理内存与实时内存压力自适应释放最旧已完成工具卡片的输出载荷（保留卡片元数据与最新一张卡片载荷）。
     /// </summary>
-    private void TrimRetainedToolCards()
+    private void TrimRetainedToolCardPayloads()
     {
-        var excess = _tools.Count - MaxRetainedToolCards;
-        if (excess <= 0) return;
-        for (var i = 0; i < excess; i++)
+        var budget = AdaptiveResourceProfile.ToolCardResultBudgetBytes();
+        var latestIndex = _tools.Count - 1;
+        while (_retainedToolResultBytes > budget && _oldestUnreleasedToolIndex < latestIndex)
         {
-            var stale = _tools[i];
-            if (stale.DisplayResult is null) continue;
-            var released = stale with { DisplayResult = null };
-            _tools[i] = released;
-            var snapshotIndex = Array.IndexOf(_toolsSnapshot, stale);
-            if (snapshotIndex >= 0) _toolsSnapshot[snapshotIndex] = released;
+            var idx = _oldestUnreleasedToolIndex++;
+            var bytes = _toolResultBytes[idx];
+            if (bytes <= 0) continue;
+            var stale = _tools[idx];
+            if (stale.DisplayResult is not null)
+            {
+                var released = stale with { DisplayResult = null };
+                _tools[idx] = released;
+                var snapshotIndex = Array.IndexOf(_toolsSnapshot, stale);
+                if (snapshotIndex >= 0) _toolsSnapshot[snapshotIndex] = released;
+            }
+            _toolResultBytes[idx] = 0;
+            _retainedToolResultBytes -= bytes;
         }
-        _tools.RemoveRange(0, excess);
     }
 
     /// <summary>

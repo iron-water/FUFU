@@ -406,7 +406,7 @@ public static class NativeSessionFactory
             // 扩展自报效应不可信：一律按外部能力登记。
             foreach (var c in extensionTools?.Invoke() ?? [])
             {
-                if (CapabilityNames.IsLabmen(c.Descriptor.Name))
+                if (CapabilityNames.IsLabmem(c.Descriptor.Name))
                     throw new InvalidOperationException($"扩展不能注册宿主协作能力 '{c.Descriptor.Name}'。");
                 yield return Materialized(c with
                 {
@@ -440,7 +440,7 @@ public static class NativeSessionFactory
         IEnumerable<Capability> Routes()
         {
             foreach (var c in BaseRoutes()) yield return c;
-            foreach (var capability in host.GetLabmenCapabilities()) yield return capability;
+            foreach (var capability in host.GetLabmemCapabilities()) yield return capability;
         }
         var bus = new CapabilityBus(() => Routes().Select(timeline.Track), host)
         {

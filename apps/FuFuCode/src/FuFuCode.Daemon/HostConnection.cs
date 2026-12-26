@@ -26,7 +26,7 @@ internal sealed partial class HostConnection(HostRuntime runtime, WebSocket sock
 
     private static readonly HashSet<string> SessionOps =
     [
-        HostProtocol.Ops.Send, HostProtocol.Ops.Stop, HostProtocol.Ops.Approve, HostProtocol.Ops.RespondDialog,
+        HostProtocol.Ops.Send, HostProtocol.Ops.Stop, HostProtocol.Ops.BackgroundWait, HostProtocol.Ops.Approve, HostProtocol.Ops.RespondDialog,
         HostProtocol.Ops.DequeueLast, HostProtocol.Ops.ContextNote, HostProtocol.Ops.RetryLast, HostProtocol.Ops.History,
         HostProtocol.Ops.Models, HostProtocol.Ops.ThinkingLevels, HostProtocol.Ops.SetModel, HostProtocol.Ops.SetThinking,
         HostProtocol.Ops.SetMode, HostProtocol.Ops.SetDirectories, HostProtocol.Ops.AddDirectory, HostProtocol.Ops.RemoveDirectory,
@@ -402,6 +402,8 @@ internal sealed partial class HostConnection(HostRuntime runtime, WebSocket sock
                 case HostProtocol.Ops.Stop:
                     await session.StopAsync().ConfigureAwait(false);
                     return new { stopped = true };
+                case HostProtocol.Ops.BackgroundWait:
+                    return new HostTextResult(await session.BackgroundWaitAsync().ConfigureAwait(false));
                 case HostProtocol.Ops.Approve:
                     var approve = Args<HostApproveArgs>(request);
                     return await session.ApproveAsync(Client, approve.ApprovalId, approve.Decision, token).ConfigureAwait(false);

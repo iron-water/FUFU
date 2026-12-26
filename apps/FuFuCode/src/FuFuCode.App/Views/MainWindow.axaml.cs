@@ -229,7 +229,7 @@ public partial class MainWindow : Window
         PageHost.Content = _vm.CurrentPage switch
         {
             AppPage.Settings => _settingsPage,
-            AppPage.Topology => LabmenPage,
+            AppPage.Topology => LabmemPage,
             _ => (object)_chatPage,
         };
         SyncConversationHook();

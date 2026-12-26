@@ -69,6 +69,7 @@ internal static class Program
         new("workspace-batch", Heavy: false, ParallelSafe: true),
         new("logical-workspace", Heavy: false, ParallelSafe: true),
         new("session-directories", Heavy: false, ParallelSafe: true),
+        new("adaptive-mechanisms", Heavy: false, ParallelSafe: true),
     ];
 
     private static async Task<int> Main(string[] args)
@@ -336,6 +337,7 @@ internal static class Program
         "workspace-batch" => WorkspacePowerShellBatchTests.RunAsync(checks),
         "logical-workspace" => LogicalWorkspaceToolTests.RunAsync(checks),
         "session-directories" => SessionDirectoriesTests.RunAsync(checks),
+        "adaptive-mechanisms" => AdaptiveMechanismsTests.RunAsync(checks),
         _ => throw new InvalidOperationException("unknown case " + name),
     };
 

@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -13,10 +12,15 @@ internal sealed class PasteCacheStore
 {
     internal const int DiskThresholdChars = 512;
     private const long MaxCacheBytes = 16 * 1024 * 1024;
-    private const int MaxMemoryEntries = 32;
+    private const long MaxMemoryBytes = 16 * 1024 * 1024;
+
+    private sealed record MemoryEntry(string Hash, string Content, long EstimatedBytes);
 
     private readonly string? _cacheDirectory;
-    private readonly ConcurrentDictionary<string, string> _memory = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _memoryGate = new();
+    private readonly Dictionary<string, LinkedListNode<MemoryEntry>> _memoryIndex = new(StringComparer.OrdinalIgnoreCase);
+    private readonly LinkedList<MemoryEntry> _memoryLru = new();
+    private long _memoryBytes;
     private readonly object _trimGate = new();
     private int _writeCounter;
 
@@ -75,10 +79,15 @@ internal sealed class PasteCacheStore
     {
         content = "";
         if (!IsValidHash(hash)) return false;
-        if (_memory.TryGetValue(hash, out var cached))
+        lock (_memoryGate)
         {
-            content = cached;
-            return true;
+            if (_memoryIndex.TryGetValue(hash, out var hit))
+            {
+                _memoryLru.Remove(hit);
+                _memoryLru.AddFirst(hit);
+                content = hit.Value.Content;
+                return true;
+            }
         }
         if (_cacheDirectory is null) return false;
         try
@@ -100,9 +109,27 @@ internal sealed class PasteCacheStore
 
     private void RememberInMemory(string hash, string content)
     {
-        if (content.Length > 2 * 1024 * 1024) return;
-        if (_memory.Count >= MaxMemoryEntries) _memory.Clear();
-        _memory[hash] = content;
+        var bytes = Math.Max(64L, (long)content.Length * sizeof(char));
+        if (bytes > MaxMemoryBytes) return;
+        lock (_memoryGate)
+        {
+            if (_memoryIndex.TryGetValue(hash, out var existing))
+            {
+                _memoryBytes -= existing.Value.EstimatedBytes;
+                _memoryLru.Remove(existing);
+                _memoryIndex.Remove(hash);
+            }
+            var node = new LinkedListNode<MemoryEntry>(new MemoryEntry(hash, content, bytes));
+            _memoryLru.AddFirst(node);
+            _memoryIndex[hash] = node;
+            _memoryBytes += bytes;
+            while (_memoryBytes > MaxMemoryBytes && _memoryLru.Last is { } oldest && !ReferenceEquals(oldest, node))
+            {
+                _memoryLru.RemoveLast();
+                _memoryIndex.Remove(oldest.Value.Hash);
+                _memoryBytes -= oldest.Value.EstimatedBytes;
+            }
+        }
     }
 
     private void TrimDiskBudget()

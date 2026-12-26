@@ -16,8 +16,8 @@ internal sealed record DecodedImage(byte[] Rgba, int Width, int Height, string F
 // Farbfeld, CUR), SkiaSharp (+ EXIF orientation) and Windows WIC (TIFF, JXL, HEIC/HEIF, AVIF, JXR, DDS, RAW).
 internal static class ImageDecoder
 {
-    /// <summary>与 FUI 单条消息附件上限一致：更大的输入不解码。</summary>
-    internal const int MaxInputBytes = 10 * 1024 * 1024;
+    /// <summary>与 read_file / FUI 单张原始图片输入上限对齐（20 MiB）；更大的输入不解码。</summary>
+    internal const int MaxInputBytes = 20 * 1024 * 1024;
     internal const int MaxDimension = 16384;
     internal const long MaxPixels = 64_000_000;
     internal static ReadOnlySpan<byte> JxlContainerSignature => [0, 0, 0, 12, 0x4a, 0x58, 0x4c, 0x20, 0x0d, 0x0a, 0x87, 0x0a];

@@ -185,6 +185,16 @@ internal static class WindowsJumpListTests
             // 超长标题截断检查
             var clipped = WindowsJumpListService.FormatSessionTitleForJumpList(new string('测', 40));
             checks.Check(clipped.Length <= 26 && clipped.EndsWith('…'), "Long session title truncated cleanly");
+
+            // 动态 Windows Shell 槽位预算：BeginList 报告更多槽位时不应写死 3 条
+            checks.Equal(6, WindowsJumpListService.ComputeRecentFolderSlots(shellMinSlots: 10, taskCount: 4),
+                "ComputeRecentFolderSlots derives folder slot budget from shell minSlots minus task count");
+            checks.Equal(3, WindowsJumpListService.ComputeRecentFolderSlots(shellMinSlots: 5, taskCount: 4),
+                "ComputeRecentFolderSlots retains minimum floor of 3 when shell reports few slots");
+            var expandedSnap = WindowsJumpListService.BuildSnapshot(
+                layout, metadata, exe, icons, @"C:\Windows\System32\shell32.dll", folderIconIndex: 3, maxRecentFolders: 6);
+            checks.Equal(4, expandedSnap.RecentFolders.Count,
+                "BuildSnapshot honors dynamic maxRecentFolders slot budget and includes 4th recent folder");
         }
         finally
         {

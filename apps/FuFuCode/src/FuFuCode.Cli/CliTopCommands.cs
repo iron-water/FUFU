@@ -11,7 +11,7 @@ namespace FuFuCode.Cli;
 /// <summary>
 /// FuFuCode 超级总控视图（只读、绝不自动拉起宿主）：
 /// 单次或实时汇总 FumoHost 上各端（FUI / App / CLI / 浏览器 / 无头团队）的活会话进度、
-/// Labmen 团队成员状态、跨会话待批/问答与全局资源水位。
+/// Labmem 团队成员状态、跨会话待批/问答与全局资源水位。
 /// </summary>
 internal static class CliTopCommands
 {
@@ -734,13 +734,13 @@ internal static class CliTopCommands
                 sb.AppendLine($"  详情提示：{zoom.Error}");
         }
 
-        // 5. Labmen 团队进度
+        // 5. Labmem 团队进度
         var teamsToShow = args.IncludeAllTeams || args.TeamFilter is not null
             ? ov.Teams
             : SelectVisibleTeams(ov.Teams);
         var omittedCount = args.IncludeAllTeams || args.TeamFilter is not null ? 0 : Math.Max(0, ov.Teams.Count - teamsToShow.Count);
         sb.AppendLine();
-        sb.AppendLine($"团队 (Labmen {teamsToShow.Count}{(omittedCount > 0 ? $"/{ov.Teams.Count}，其余 {omittedCount} 个已结束可用 --all 查看" : "")}):");
+        sb.AppendLine($"团队 (Labmem {teamsToShow.Count}{(omittedCount > 0 ? $"/{ov.Teams.Count}，其余 {omittedCount} 个已结束可用 --all 查看" : "")}):");
         if (teamsToShow.Count == 0)
         {
             sb.AppendLine("  (无匹配团队)");

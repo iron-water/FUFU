@@ -140,10 +140,10 @@ internal static class Program
                     if (sub.Length == 0) daemonAll = true;
                     else daemonFilters.Add(sub);
                 }
-                else if (raw == "labmen")
+                else if (raw == "labmem")
                 {
                     runDaemon = true;
-                    daemonFilters.Add("labmen:");
+                    daemonFilters.Add("labmem:");
                 }
                 else
                 {

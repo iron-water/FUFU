@@ -3,7 +3,7 @@
   "id": "backend.antigravity",
   "version": "1.0.0",
   "name": "Antigravity CLI 后端",
-  "description": "通过官方未修改的 agy acp --stdio（主通道）与 agy -p stream-json（单轮兜底）将 Google Antigravity CLI 接入 FuFuCode 与 Labmen 协作。不读取或提取 OAuth 凭据，不执行账号切换，仅使用本机 agy 自身登录态。",
+  "description": "通过官方未修改的 agy acp --stdio（主通道）与 agy -p stream-json（单轮兜底）将 Google Antigravity CLI 接入 FuFuCode 与 Labmem 协作。不读取或提取 OAuth 凭据，不执行账号切换，仅使用本机 agy 自身登录态。",
   "category": "backend",
   "author": "FuFuCode",
   "enabledByDefault": false,

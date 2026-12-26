@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using FuFuCode.App.Abstractions;
@@ -28,7 +29,8 @@ internal sealed record FileAttachment(string Path, string Text, byte[] Digest, s
     public FileAttachmentKind EffectiveKind => MimeType is not null ? FileAttachmentKind.Image : Kind;
 }
 internal sealed record FuiPrompt(string Text, IReadOnlyList<ChatImage> Images,
-    IReadOnlyList<ChatInputPart>? Parts = null, string? DisplayText = null)
+    IReadOnlyList<ChatInputPart>? Parts = null, string? DisplayText = null,
+    IReadOnlyList<string>? RefreshedPaths = null)
 {
     internal ChatPromptPayload ToChatPayload() =>
         new(Text, Images, Parts ?? [new ChatInputPart(ChatInputPartKind.Text, Text)], DisplayText);
@@ -37,12 +39,18 @@ internal sealed record FilePage(string Folder, IReadOnlyList<FuiChoice> Items);
 internal sealed record ResolvedImage(string Label, string MimeType, byte[] Bytes, DecodedImage? Decoded = null);
 
 // Browse one directory on demand, not the whole project on each keystroke. File contents are not
-// sent merely by selecting/opening a file. Attachments are explicit, bounded and checked again at send.
+// sent merely by selecting/opening a file. Attachments are bounded by actual wire payload budget,
+// never by an arbitrary item count (folders/text summaries are only a few KB each).
 internal sealed class ProjectFiles
 {
-    internal const int MaxFileBytes = 65536, MaxAttachments = 4;
-    internal const int MaxAttachmentBytes = 10 * 1024 * 1024;
-    private const int MaxEntries = 1000;
+    internal const int MaxFileBytes = 65536;
+    /// <summary>单张原始输入图片上限（与 FUMO read_file 的 MaxReadImageBytes 对齐，超限后再经 ModelImage 等比压入线上预算）。</summary>
+    internal const int MaxAttachmentBytes = 20 * 1024 * 1024;
+    /// <summary>单条消息发往 FumoHost 的总载荷预算（宿主单帧 64 MiB 的一半，留足 Base64 与 JSON 封包余量）。</summary>
+    internal const int MaxTotalWireBytes = 32 * 1024 * 1024;
+    private const int MaxBrowseEntries = 10_000;
+    private const int CompletionSafetyCap = 50_000;
+    private static readonly TimeSpan CompletionTimeBudget = TimeSpan.FromMilliseconds(250);
     private static readonly HashSet<string> HiddenDirectories = new(StringComparer.OrdinalIgnoreCase)
         { ".git", ".svn", ".hg", "bin", "obj", "node_modules", ".venv", "__pycache__" };
     private static readonly UTF8Encoding Utf8 = new(false, true);
@@ -141,69 +149,59 @@ internal sealed class ProjectFiles
     {
         var dir = Resolve(folder, directory: true);
         var children = new List<(FuiChoice Item, bool Directory)>();
+        var truncated = false;
         foreach (var entry in new DirectoryInfo(dir).EnumerateFileSystemInfos())
         {
             ct.ThrowIfCancellationRequested();
             if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
             var child = entry.Attributes.HasFlag(FileAttributes.Directory);
             if (child && HiddenDirectories.Contains(entry.Name)) continue;
-            if (children.Count == MaxEntries) throw new IOException($"目录超过 {MaxEntries} 项；用 /attach 或 /preview 指定相对路径。");
+            if (children.Count == MaxBrowseEntries)
+            {
+                truncated = true;
+                break;
+            }
             var rel = Relative(entry.FullName);
             children.Add((new(child ? rel + "/" : rel, entry.Name + (child ? "/" : ""), child ? "目录" : rel), child));
         }
         var choices = children.OrderByDescending(c => c.Directory).ThenBy(c => c.Item.Label, StringComparer.OrdinalIgnoreCase).Select(c => c.Item).ToList();
         var here = Relative(dir);
         if (here != ".") choices.Insert(0, new(Relative(Directory.GetParent(dir)!.FullName) + "/", "../", "上一级"));
+        if (truncated)
+            choices.Add(FuiChoiceGroups.Header($"仅展示前 {MaxBrowseEntries:N0} 项；其余请直接用 /attach 或 @ 指定路径"));
         return new(here, choices);
     }
 
-    // Path-only completion. This walks directory entries and attributes, never opens file content.
+    // Fair multi-root BFS path completion with a wall-clock time budget:
+    // expands depth 1, depth 2, ... evenly across the primary workspace and every bound additional directory
+    // so a single huge subtree can never starve sibling modules or additional roots.
     internal IReadOnlyList<string> CompletionPaths(CancellationToken ct)
     {
-        const int maximum = 4000;
-        var paths = new List<string>();
-        var pending = new Stack<string>();
-        pending.Push(_root);
-        while (pending.Count != 0 && paths.Count < maximum)
+        var paths = new List<string>(256);
+        var started = Stopwatch.GetTimestamp();
+        var roots = new List<(string RootDir, string? Prefix, Queue<string> Queue)>
         {
-            ct.ThrowIfCancellationRequested();
-            var directory = pending.Pop();
-            try
-            {
-                foreach (var entry in new DirectoryInfo(directory).EnumerateFileSystemInfos())
-                {
-                    ct.ThrowIfCancellationRequested();
-                    try
-                    {
-                        if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
-                        var isDirectory = entry.Attributes.HasFlag(FileAttributes.Directory);
-                        if (isDirectory && HiddenDirectories.Contains(entry.Name)) continue;
-                        var relative = Relative(entry.FullName);
-                        paths.Add(isDirectory ? relative + "/" : relative);
-                        if (isDirectory) pending.Push(entry.FullName);
-                    }
-                    catch (Exception error) when (error is IOException or UnauthorizedAccessException or FileNotFoundException)
-                    {
-                        // A path disappearing or losing access mid-walk is omitted, not turned into a false candidate.
-                    }
-                    if (paths.Count == maximum) break;
-                }
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or DirectoryNotFoundException)
-            {
-                continue;
-            }
-        }
+            (_root, null, new Queue<string>([_root]))
+        };
         foreach (var extra in _additionalDirs)
         {
-            if (paths.Count >= maximum || !Directory.Exists(extra.Path)) continue;
-            var label = extra.DisplayName;
-            var extraPending = new Stack<string>();
-            extraPending.Push(extra.Path);
-            while (extraPending.Count != 0 && paths.Count < maximum)
+            if (Directory.Exists(extra.Path))
+                roots.Add((extra.Path, extra.DisplayName, new Queue<string>([extra.Path])));
+        }
+
+        var active = true;
+        while (active && paths.Count < CompletionSafetyCap)
+        {
+            active = false;
+            foreach (var (rootDir, prefix, queue) in roots)
             {
+                if (queue.Count == 0) continue;
+                active = true;
                 ct.ThrowIfCancellationRequested();
-                var directory = extraPending.Pop();
+                if (paths.Count > 0 && Stopwatch.GetElapsedTime(started) >= CompletionTimeBudget)
+                    return paths;
+
+                var directory = queue.Dequeue();
                 try
                 {
                     foreach (var entry in new DirectoryInfo(directory).EnumerateFileSystemInfos())
@@ -214,12 +212,17 @@ internal sealed class ProjectFiles
                             if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
                             var isDirectory = entry.Attributes.HasFlag(FileAttributes.Directory);
                             if (isDirectory && HiddenDirectories.Contains(entry.Name)) continue;
-                            var rel = Path.GetRelativePath(extra.Path, entry.FullName).Replace('\\', '/');
-                            paths.Add(label + "/" + (isDirectory ? rel + "/" : rel));
-                            if (isDirectory) extraPending.Push(entry.FullName);
+                            var rel = prefix is null
+                                ? Relative(entry.FullName)
+                                : prefix + "/" + Path.GetRelativePath(rootDir, entry.FullName).Replace('\\', '/');
+                            paths.Add(isDirectory ? rel + "/" : rel);
+                            if (isDirectory) queue.Enqueue(entry.FullName);
                         }
-                        catch (Exception error) when (error is IOException or UnauthorizedAccessException or FileNotFoundException) { }
-                        if (paths.Count == maximum) break;
+                        catch (Exception error) when (error is IOException or UnauthorizedAccessException or FileNotFoundException)
+                        {
+                            // A path disappearing or losing access mid-walk is omitted, not turned into a false candidate.
+                        }
+                        if (paths.Count >= CompletionSafetyCap) return paths;
                     }
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException or DirectoryNotFoundException)
@@ -631,7 +634,29 @@ internal sealed class ProjectFiles
         using var stream = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 8192, FileOptions.Asynchronous);
         var length = stream.Length;
         if (strictTextOnly && length > MaxFileBytes) throw new IOException($"文本文件超过 {MaxFileBytes / 1024} KiB。");
-        if (length > remaining) throw new IOException($"每条消息的附件总量最多 {MaxAttachmentBytes / 1024 / 1024} MiB。");
+        if (length > remaining)
+        {
+            if (mime is not null)
+                throw new IOException($"图片附件超过单张上限 ({MaxAttachmentBytes / 1024 / 1024} MiB)。");
+            // Non-image oversized files fall back to bounded head preview instead of throwing.
+            var sampleLen = (int)Math.Min(length, 256 * 1024);
+            var sample = new byte[sampleLen];
+            await stream.ReadExactlyAsync(sample, ct);
+            Resolve(path);
+            ct.ThrowIfCancellationRequested();
+            var oversizedRel = Relative(full);
+            var extRes = DocumentExtractors.ExtractFile(oversizedRel, sample, length, lineSelector, pageSelector);
+            var oversizedSel = lineSelector ?? pageSelector;
+            return (new(oversizedRel, extRes.Text, SHA256.HashData(Utf8.GetBytes(extRes.Text)),
+                FormatLabel: extRes.FormatLabel,
+                ByteCount: length,
+                Kind: extRes.Kind,
+                SummaryBadge: extRes.SummaryBadge,
+                Selector: oversizedSel,
+                IsTruncated: true,
+                TotalLines: extRes.TotalLines,
+                DetectedMime: extRes.DetectedMime), sample, null);
+        }
         var bytes = new byte[(int)length];
         await stream.ReadExactlyAsync(bytes, ct);
         if (stream.ReadByte() != -1) throw new IOException("文件在读取时增长；请重新选择。");
@@ -684,13 +709,13 @@ internal sealed class ProjectFiles
         IReadOnlyList<ChatInputPart>? baseParts = null, string? displayText = null)
     {
         ct.ThrowIfCancellationRequested();
-        if (attached.Count > MaxAttachments) throw new InvalidOperationException("上下文中的文件过多。");
         var body = new StringBuilder(prompt);
         var images = new List<ChatImage>();
         var parts = baseParts is { Count: > 0 }
             ? new List<ChatInputPart>(baseParts)
             : (prompt.Length > 0 ? new List<ChatInputPart> { new(ChatInputPartKind.Text, prompt) } : new List<ChatInputPart>());
-        var remaining = MaxAttachmentBytes;
+        var refreshedPaths = new List<string>();
+        var remaining = MaxTotalWireBytes;
         foreach (var file in attached)
         {
             FileAttachment current;
@@ -701,8 +726,6 @@ internal sealed class ProjectFiles
                 var clipMime = file.MimeType;
                 if (clipMime is null || !ImageFormats.IsNativeModelMime(clipMime) || file.EncodedBytes is not { Length: > 0 } payload)
                     throw new InvalidDataException("剪贴板附件数据无效；请重新粘贴。");
-                if (payload.Length > remaining)
-                    throw new IOException($"每条消息的附件总量最多 {MaxAttachmentBytes / 1024 / 1024} MiB。");
                 if (!SHA256.HashData(payload).AsSpan().SequenceEqual(file.Digest))
                     throw new IOException($"{file.Path} 已更改；请先移除，再重新附加。");
                 if (!ModelImage.TryInspect(payload, clipMime, out var width, out var height, out var label,
@@ -734,8 +757,6 @@ internal sealed class ProjectFiles
                 {
                     if (file.EncodedBytes is not { Length: > 0 } payload)
                         throw new InvalidDataException($"外部图片附件 {file.Path} 数据缺失。");
-                    if (payload.Length > remaining)
-                        throw new IOException($"每条消息的附件总量最多 {MaxAttachmentBytes / 1024 / 1024} MiB。");
                     if (!SHA256.HashData(payload).AsSpan().SequenceEqual(file.Digest))
                         throw new IOException($"{file.Path} 已更改；请先移除，再重新附加。");
                     if (externalMime == "image/svg+xml")
@@ -755,7 +776,7 @@ internal sealed class ProjectFiles
                 {
                     var textBytes = Utf8.GetBytes(file.Text);
                     if (textBytes.Length > remaining)
-                        throw new IOException($"每条消息的附件总量最多 {MaxAttachmentBytes / 1024 / 1024} MiB。");
+                        throw new IOException($"本条消息附件总载荷超过 {MaxTotalWireBytes / 1024 / 1024} MiB 传输上限。");
                     if (!SHA256.HashData(textBytes).AsSpan().SequenceEqual(file.Digest))
                         throw new IOException($"{file.Path} 已更改；请先移除，再重新附加。");
                     bytes = textBytes;
@@ -769,18 +790,18 @@ internal sealed class ProjectFiles
                 current = ReadProjectDirectoryAttachment(fullDir, ct);
                 bytes = Utf8.GetBytes(current.Text);
                 if (bytes.Length > remaining)
-                    throw new IOException($"每条消息的附件总量最多 {MaxAttachmentBytes / 1024 / 1024} MiB。");
+                    throw new IOException($"本条消息附件总载荷超过 {MaxTotalWireBytes / 1024 / 1024} MiB 传输上限。");
             }
             else
             {
                 var lineSel = file.Selector is { Length: > 0 } s && !s.StartsWith("?pages=", StringComparison.OrdinalIgnoreCase) ? s : null;
                 var pageSel = file.Selector is { Length: > 0 } ps && ps.StartsWith("?pages=", StringComparison.OrdinalIgnoreCase) ? ps : null;
-                (current, bytes, decoded) = await ReadFileAsync(file.Path, allowImages: true, remaining, ct,
+                // 按单文件上限读取（保证重新走 Resolve 符号链与路径安全检查）；图片再由下方 PrepareModelImage 压入剩余线上预算。
+                (current, bytes, decoded) = await ReadFileAsync(file.Path, allowImages: true, MaxAttachmentBytes, ct,
                     strictTextOnly: false, lineSelector: lineSel, pageSelector: pageSel);
+                if (!current.Digest.AsSpan().SequenceEqual(file.Digest) || current.MimeType != file.MimeType)
+                    refreshedPaths.Add(current.Path);
             }
-            if (file.Kind != FileAttachmentKind.Directory &&
-                (!current.Digest.AsSpan().SequenceEqual(file.Digest) || current.MimeType != file.MimeType))
-                throw new IOException($"{file.Path} 已更改；请先移除，再重新附加。");
             var hashHex = Convert.ToHexString(current.Digest).ToLowerInvariant();
             if (current.MimeType is { } mime)
             {
@@ -791,10 +812,14 @@ internal sealed class ProjectFiles
                 images.Add(chatImg);
                 parts.Add(new(ChatInputPartKind.Image, Image: chatImg, Label: Path.GetFileName(current.Path),
                     Path: current.Path, MimeType: wireMime, ContentHash: hashHex));
-                remaining -= Math.Max(sourceBytes.Length, wireBytes.Length);
+                // 按实际压缩后的线上传输字节扣减预算，不再把 6MB 原图被压成 300KB 后仍按 6MB 计费。
+                remaining -= wireBytes.Length;
             }
             else
             {
+                var payloadBytes = Utf8.GetByteCount(current.Text);
+                if (payloadBytes > remaining)
+                    throw new IOException($"本条消息附件总载荷超过 {MaxTotalWireBytes / 1024 / 1024} MiB 传输上限。");
                 var (openTag, closeTag, partKind) = FormatAttachmentEnvelope(current);
                 if (body.Length > 0 || current.Kind == FileAttachmentKind.Text)
                     body.Append("\n\n");
@@ -806,11 +831,12 @@ internal sealed class ProjectFiles
                     Selector: current.Selector,
                     ContentHash: hashHex,
                     IsTruncated: current.IsTruncated));
-                remaining -= Math.Min(bytes.Length, Utf8.GetByteCount(current.Text));
+                remaining -= payloadBytes;
             }
         }
         ct.ThrowIfCancellationRequested();
-        return new(body.ToString(), images, parts, displayText);
+        return new(body.ToString(), images, parts, displayText,
+            RefreshedPaths: refreshedPaths.Count > 0 ? refreshedPaths : null);
     }
 
     private static (string OpenTag, string CloseTag, ChatInputPartKind Kind) FormatAttachmentEnvelope(FileAttachment file)

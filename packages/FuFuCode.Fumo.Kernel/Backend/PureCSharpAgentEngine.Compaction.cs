@@ -1049,7 +1049,8 @@ public sealed partial class PureCSharpAgentEngine
                 fromEvents.Add(msg);
         }
 
-        return (ApplyInstructionBudget(fromEvents), seqByEntry);
+        var budgetChars = ComputeInstructionBudgetChars(_contextResolved ? _resolvedContextTokens : null);
+        return (ApplyInstructionBudget(fromEvents, budgetChars), seqByEntry);
     }
 
     private List<PureAgentMessage> FindPinnedInstructionsRange(
@@ -1066,7 +1067,7 @@ public sealed partial class PureCSharpAgentEngine
             if (IsHumanInstructionMessage(message, excludedEntryIds))
                 candidates.Add(message);
         }
-        return ApplyInstructionBudget(candidates);
+        return ApplyInstructionBudget(candidates, ComputeInstructionBudgetChars(_contextResolved ? _resolvedContextTokens : null));
     }
 
     private bool IsHumanInstructionMessage(PureAgentMessage message, HashSet<string>? excludedEntryIds)
@@ -1089,12 +1090,21 @@ public sealed partial class PureCSharpAgentEngine
         return true;
     }
 
-    private static List<PureAgentMessage> ApplyInstructionBudget(List<PureAgentMessage> candidates)
+    /// <summary>
+    /// 按模型真实上下文窗口比例计算历史指令保留字符预算（约 3.5% 窗口，封底 8,000、封顶 64,000 字符）；
+    /// 窗口未知时回落 8,000 字符安全基线。
+    /// </summary>
+    internal static int ComputeInstructionBudgetChars(long? contextTokens) =>
+        contextTokens is > 0
+            ? (int)Math.Clamp((long)(contextTokens.Value * 3.5 * 0.035), 8_000L, 64_000L)
+            : 8_000;
+
+    internal static List<PureAgentMessage> ApplyInstructionBudget(List<PureAgentMessage> candidates, int budgetChars = 8_000)
     {
-        const int budgetChars = 8_000;
-        const int firstAnchorCap = 1_500;
-        const int latestCap = 3_000;
-        const int perRecentCap = 1_500;
+        budgetChars = Math.Max(1_000, budgetChars);
+        var firstAnchorCap = Math.Max(1_500, budgetChars * 3 / 16);
+        var latestCap = Math.Max(3_000, budgetChars * 3 / 8);
+        var perRecentCap = Math.Max(1_500, budgetChars * 3 / 16);
         const int minFragmentChars = 200;
 
         if (candidates.Count == 0) return candidates;
@@ -1116,22 +1126,37 @@ public sealed partial class PureCSharpAgentEngine
             return all;
         }
 
-        var recentReversed = new List<PureAgentMessage>();
+        // First pass: fill from latest backward with proportional per-message caps.
+        var selectedIndices = new List<int>();
+        var allocatedLengths = new List<int>();
         for (var i = candidates.Count - 1; i >= 1; i--)
         {
-            if (remaining < minFragmentChars && recentReversed.Count > 0) break;
+            if (remaining < minFragmentChars && selectedIndices.Count > 0) break;
             var cap = i == candidates.Count - 1
                 ? Math.Min(latestCap, remaining)
                 : Math.Min(perRecentCap, remaining);
             if (cap <= 0) break;
-            var clipped = ClipPinnedInstruction(candidates[i], cap);
-            recentReversed.Add(clipped);
-            remaining -= clipped.Content.Length;
+            var take = Math.Min(candidates[i].Content.Length, cap);
+            selectedIndices.Add(i);
+            allocatedLengths.Add(take);
+            remaining -= take;
         }
 
-        recentReversed.Reverse();
-        var pinned = new List<PureAgentMessage>(1 + recentReversed.Count) { firstAnchor };
-        pinned.AddRange(recentReversed);
+        // Water-filling pass: if every recent candidate was visited and budget still remains,
+        // give leftover chars to clipped recent messages (newest first) rather than wasting budget.
+        for (var k = 0; k < selectedIndices.Count && remaining > 0; k++)
+        {
+            var fullLen = candidates[selectedIndices[k]].Content.Length;
+            var deficit = fullLen - allocatedLengths[k];
+            if (deficit <= 0) continue;
+            var add = Math.Min(deficit, remaining);
+            allocatedLengths[k] += add;
+            remaining -= add;
+        }
+
+        var pinned = new List<PureAgentMessage>(1 + selectedIndices.Count) { firstAnchor };
+        for (var k = selectedIndices.Count - 1; k >= 0; k--)
+            pinned.Add(ClipPinnedInstruction(candidates[selectedIndices[k]], allocatedLengths[k]));
         return pinned;
     }
 

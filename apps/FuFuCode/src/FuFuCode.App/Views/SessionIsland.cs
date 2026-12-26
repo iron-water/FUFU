@@ -45,7 +45,7 @@ internal sealed record SessionIslandTile(
 /// <summary>
 /// 模块化会话灵动岛（决策 #4）：
 /// 1) IslandChipSlot：紧凑胶囊尾端受限单行状态芯片（由 ui.island.chip / ui.island.control 控制，绝不抢焦点）；
-/// 2) IslandCardSlot：状态卡片 + 真实上下文/会话卡 + Labmen 拓扑卡 + 最多 3 张模型热挂载卡；
+/// 2) IslandCardSlot：状态卡片 + 真实上下文/会话卡 + Labmem 拓扑卡 + 最多 3 张模型热挂载卡；
 /// 3) QuickActionTiles：实时投影 UiActionPosition.SessionIsland 与 island.action 动态表面磁贴；
 /// 4) 岛设置齿轮弹层：直控内置卡显隐、ui.island.chip/control 开关与锁定、动态表面逐项锁定/卸载。
 /// </summary>

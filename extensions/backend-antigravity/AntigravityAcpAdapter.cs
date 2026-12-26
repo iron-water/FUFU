@@ -246,7 +246,7 @@ public sealed class AntigravityAcpAdapter : IExternalAgentAdapter
             args,
             workingDirectory,
             EnvironmentVariables: env,
-            ClientName: "fufucode-labmen"));
+            ClientName: "fufucode-labmem"));
         try
         {
             _init = await client.InitializeAsync(cancellationToken).ConfigureAwait(false);

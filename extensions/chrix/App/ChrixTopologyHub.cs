@@ -4,7 +4,7 @@ using FuFuCode.Core.Extensions;
 namespace FuFuCode.Extensions.Chrix.App;
 
 /// <summary>Subscription-fed machine topology summary. It is derived only from the event
-/// stream of the currently verified bound page; a topology view (Labmen or a sidebar panel)
+/// stream of the currently verified bound page; a topology view (Labmem or a sidebar panel)
 /// reads this snapshot through the existing declarative extension panel point.</summary>
 internal sealed record ChrixTopologySnapshot(
     string State,

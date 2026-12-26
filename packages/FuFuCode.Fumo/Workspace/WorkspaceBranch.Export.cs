@@ -120,7 +120,7 @@ public abstract partial class WorkspaceBranch
             if (staged.Any(p => !paths.Contains(p))) throw new InvalidDataException("候选提交超出了已发布的路径集合。");
             tree = WorkspaceGit.Oid(Encoding.UTF8.GetString(await Stage(["write-tree"]).ConfigureAwait(false)).Trim());
             commit = WorkspaceGit.Oid(Encoding.UTF8.GetString(await UserGit(project,
-                ["commit-tree", tree, "-p", target.Commit, "-m", "Labmen: export " + expected], ct).ConfigureAwait(false)).Trim());
+                ["commit-tree", tree, "-p", target.Commit, "-m", "Labmem: export " + expected], ct).ConfigureAwait(false)).Trim());
         }
         finally { RemoveExportScratch(intent, snapshot); }
 
