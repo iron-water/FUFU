@@ -103,7 +103,7 @@ jobs:
         with:
           bun-version: latest
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: ~/.nuget/packages
           key: nuget-linux-${{ hashFiles('global.json', 'Directory.Packages.props', 'Directory.Build.props', 'build/*.props', '**/*.csproj') }}
@@ -152,7 +152,7 @@ jobs:
         with:
           dotnet-version: '11.0.x'
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: ~/.nuget/packages
           key: nuget-win-${{ hashFiles('global.json', 'Directory.Packages.props', 'Directory.Build.props', 'build/*.props', '**/*.csproj') }}
@@ -239,7 +239,7 @@ jobs:
         with:
           dotnet-version: '11.0.x'
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: ~/.nuget/packages
           key: nuget-linux-${{ hashFiles('global.json', 'Directory.Packages.props', 'Directory.Build.props', 'build/*.props', '**/*.csproj') }}
