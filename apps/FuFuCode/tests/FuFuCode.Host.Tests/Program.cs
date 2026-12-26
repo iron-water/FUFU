@@ -56,6 +56,7 @@ internal static class Program
             new("a13", Heavy: false, ParallelSafe: true, () => A13ContractTests.RunAsync(root)),
             new("arch", Heavy: false, ParallelSafe: true, () => ArchitectureTests.RunAsync(root, shrink: false)),
             new("external-agent", Heavy: false, ParallelSafe: true, () => ExternalAgentFoundationTests.RunAsync(root)),
+            new("session-directories", Heavy: false, ParallelSafe: true, SessionDirectoriesHostTests.RunAsync),
             new("settings", Heavy: true, ParallelSafe: true, () => SettingsAndDiagnosticsTests.RunAsync(root)),
             new("browser-relay", Heavy: true, ParallelSafe: true, BrowserRelayTests.RunAsync),
             new("mobile-settings", Heavy: false, ParallelSafe: false, MobileHostSettingsTests.RunAsync),

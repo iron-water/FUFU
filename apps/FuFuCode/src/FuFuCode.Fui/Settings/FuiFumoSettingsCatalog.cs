@@ -40,7 +40,9 @@ internal static class FuiFumoSettingsCatalog
             ["fumoAllowCommandTimeoutOverride"] = "fumo.allow-command-timeout-override",
             ["allowCommandTimeoutOverride"] = "fumo.allow-command-timeout-override",
             ["fumoNativeWebSearch"] = "fumo.native-web-search",
-            ["fumo.web-search"] = "fumo.native-web-search"
+            ["fumo.web-search"] = "fumo.native-web-search",
+            ["additional-dir-instructions"] = SettingKeys.FumoAdditionalDirInstructions,
+            ["extra-dir-instructions"] = SettingKeys.FumoAdditionalDirInstructions
         };
 
     internal static readonly IReadOnlyList<FuiFumoSettingDefinition> Definitions = Build();
@@ -265,7 +267,16 @@ internal static class FuiFumoSettingsCatalog
                     return s with { RulesMaxChars = chars };
                 },
                 s => $"{s.RulesMaxChars / 1000}k",
-                InputHint: $"输入 1..{FumoSettings.MaxRulesMaxChars} 字符，Enter 保存 · Esc 取消")
+                InputHint: $"输入 1..{FumoSettings.MaxRulesMaxChars} 字符，Enter 保存 · Esc 取消"),
+            new(
+                SettingKeys.FumoAdditionalDirInstructions,
+                RegLabel(SettingKeys.FumoAdditionalDirInstructions, "自动加载附加目录约定"),
+                FuiSettingKind.Toggle,
+                [new("true", "开"), new("false", "关")],
+                Reg(SettingKeys.FumoAdditionalDirInstructions)?.Description ?? "自动加载会话附加目录中的 AGENTS.md / CLAUDE.md / GEMINI.md 与 .fumo/rules/*.md。",
+                s => s.LoadAdditionalDirectoryInstructions ? "true" : "false",
+                (s, v) => s with { LoadAdditionalDirectoryInstructions = ParseBool(v, SettingKeys.FumoAdditionalDirInstructions) },
+                s => s.LoadAdditionalDirectoryInstructions ? "开" : "关")
         ];
     }
 

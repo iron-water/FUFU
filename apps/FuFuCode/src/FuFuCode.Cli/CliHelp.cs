@@ -217,6 +217,7 @@ internal static class CliHelp
                 new("--max-iterations <N>", "单轮最大迭代次数（默认不限）", "Optional per-turn iteration limit"),
                 new("--checkpoints <auto|on|off>", "影子 Git 检查点开关（也可用 --no-checkpoints）", "Shadow Git checkpoints override"),
                 new("--project <路径>", "指定项目目录（默认当前目录）", "Project working directory"),
+                new("--add-dir <规格>", "附加绑定额外目录（可重复；支持 [ro:|rw:][alias=]路径）", "Bind an additional directory (repeatable; supports [ro:|rw:][alias=]path)"),
                 new("--session <ID>", "指定会话 ID", "Target a specific session ID"),
                 new("--json", "输出结构化 JSON 行", "Output JSON events"),
             ],
@@ -236,6 +237,44 @@ internal static class CliHelp
             [
                 "Unknown plain words are treated as chat prompts; use `fufucode help` to discover commands.",
                 "Use `--` before literal prompts that start with `-`.",
+            ]),
+
+        new(
+            Name: "dirs",
+            CategoryId: "chat",
+            Aliases: [],
+            ZhShort: "管理当前会话绑定的附加目录（列出、热增删与只读标记）",
+            EnShort: "Manage additional directories bound to a session",
+            ZhSummary: "为单个会话持久化绑定主目录之外的多个附加目录，支持运行期热增删、rw/ro 权限分级与短别名，并实时同步至 CLI / FUI / App / Web。",
+            EnSummary: "Bind, inspect, and remove persistent additional directories for a session with rw/ro access control and live cross-client sync.",
+            Subcommands:
+            [
+                new("dirs [list]", "查看当前会话的主目录与全部附加目录", "List primary and additional directories"),
+                new("dirs add [--ro|--rw] [--alias <名>] <路径>", "热绑定一个附加目录（默认 rw，可标 --ro）", "Bind an additional directory (rw by default, or --ro)"),
+                new("dirs remove|rm <路径或别名>", "从当前会话解绑指定附加目录（不删除磁盘文件）", "Unbind an additional directory by path or alias"),
+            ],
+            Options:
+            [
+                new("--project <路径>", "指定主项目目录（默认当前目录）", "Primary project directory"),
+                new("--session <ID>", "指定目标会话 ID", "Target session ID"),
+                new("--json", "输出结构化 JSON", "Output structured JSON"),
+            ],
+            Examples:
+            [
+                new("fufucode dirs", "查看当前会话绑定的全部目录", "List directories bound to current session"),
+                new("fufucode dirs add ../shared-lib", "以默认 rw 模式热绑定兄弟目录", "Bind sibling directory in rw mode"),
+                new("fufucode dirs add --ro --alias specs C:\\docs\\specs", "以只读模式和别名 specs 绑定文档目录", "Bind read-only directory with alias"),
+                new("fufucode dirs rm specs", "按别名移除已绑定的附加目录", "Remove bound directory by alias"),
+            ],
+            ZhNotes:
+            [
+                "附加目录变更受 CapabilityRegistry（session.directories）双锁治理，未锁时模型也可通过 kernel(set_permission) 查改。",
+                "检查点（ShadowGit / FuFuReFS）与 Labmen 分叉仍锚定主目录。",
+            ],
+            EnNotes:
+            [
+                "Directory bindings are governed by CapabilityRegistry (session.directories).",
+                "Checkpoints and Labmen forks remain anchored on the primary root.",
             ]),
 
         new(

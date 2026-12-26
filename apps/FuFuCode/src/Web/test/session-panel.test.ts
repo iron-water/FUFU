@@ -249,4 +249,31 @@ describe("BrowserRelay session panel", () => {
     expect(state().snapshot).toBeNull();
     expect(state().error).toBe("打开失败");
   });
+
+  it("preserves and live-updates additionalDirectories across snapshots and status frames", async () => {
+    const initialSnap = {
+      ...hostSnapshot("s", 8),
+      session: {
+        ...hostSnapshot("s", 8).session,
+        additionalDirectories: [{ path: "C:\\docs", access: "ReadOnly", alias: "docs" }]
+      }
+    };
+    const normalized = normalizeSnapshot(initialSnap);
+    expect(normalized.session.additionalDirectories).toEqual([
+      { path: "C:\\docs", access: "ro", alias: "docs", displayName: "docs" }
+    ]);
+
+    const { frame, view } = await panel();
+    frame("status", {
+      sessionId: "s",
+      additionalDirectories: [
+        { path: "C:\\docs", access: "ro", alias: "docs", displayName: "docs" },
+        { path: "C:\\repoB", access: "ReadWrite", alias: null }
+      ]
+    }, 9);
+    expect(view().session.additionalDirectories).toEqual([
+      { path: "C:\\docs", access: "ro", alias: "docs", displayName: "docs" },
+      { path: "C:\\repoB", access: "rw", alias: null, displayName: "repoB" }
+    ]);
+  });
 });

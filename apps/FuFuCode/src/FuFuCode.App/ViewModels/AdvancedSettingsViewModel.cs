@@ -149,6 +149,9 @@ public sealed partial class AdvancedSettingsViewModel : ObservableObject
     public void SetRulesMaxChars(int chars) =>
         Save(current => current with { RulesMaxChars = Math.Clamp(chars, 1, FumoSettings.MaxRulesMaxChars) });
 
+    public void SetLoadAdditionalDirectoryInstructions(bool value) =>
+        Save(current => current with { LoadAdditionalDirectoryInstructions = value });
+
     public void SetCheckpoints(string mode)
     {
         var normalized = FumoSettings.NormalizeCheckpointsMode(mode);

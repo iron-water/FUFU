@@ -42,6 +42,7 @@ FuiAudioPlayer.SuppressPlaybackForTests = true;
     ("ask-audio-title", "ask_user, audio notifications & title wave", true, false, InteractiveAskAudioAndTitleTests.RunAsync), // EnvMut
     ("multi-tab-exit", "multi-tab & exit policy", true, false, MultiTabAndExitTests.RunAsync), // EnvMut
     ("self-update", "self-update & in-place relaunch", true, true, SelfUpdateFuiTests.RunAsync),
+    ("session-directories", "multi-directory bindings", false, true, SessionDirectoriesFuiTests.RunAsync),
 ];
 
 var requested = new List<string>();

@@ -107,6 +107,7 @@ internal sealed partial class RichRows
     private MarkdownRenderOptions _markdownOptions = MarkdownRenderOptions.Default;
     private FormulaRenderOptions _mathOptions = FormulaRenderOptions.Default;
     private string? _projectRoot;
+    private string[]? _additionalRoots;
     private Func<string, ResolvedImage?>? _resolveImage;
     private FuiDiagramHost? _diagramHostOverride;
     private long _diagramGeneration = -1;
@@ -235,7 +236,8 @@ internal sealed partial class RichRows
         MarkdownRenderOptions? markdownOptions = null,
         FormulaRenderOptions? mathOptions = null,
         string? projectRoot = null,
-        bool allowDiagrams = true)
+        bool allowDiagrams = true,
+        IReadOnlyList<string>? additionalRoots = null)
     {
         width = Math.Max(1, width);
         var mdOpts = markdownOptions ?? MarkdownRenderOptions.Default;
@@ -245,6 +247,7 @@ internal sealed partial class RichRows
         var configChanged = width != _width || cell != _cell || allowMarkdown != _allowMarkdown ||
             allowMath != _allowMath || allowDiagrams != _allowDiagrams || baseInk != _baseInk || mdOpts != _markdownOptions ||
             resolvedMathOpts != _mathOptions || !string.Equals(projectRoot, _projectRoot, StringComparison.Ordinal) ||
+            !MarkdownLines.SameRoots(_additionalRoots, additionalRoots) ||
             diagramGen != _diagramGeneration;
 
         if (!configChanged && !_hasLoadingImage && ReferenceEquals(rawText, _rawSource) && ReferenceEquals(attached, _attached))
@@ -305,6 +308,7 @@ internal sealed partial class RichRows
         _markdownOptions = mdOpts;
         _mathOptions = resolvedMathOpts;
         _projectRoot = projectRoot;
+        _additionalRoots = MarkdownLines.CopyRoots(additionalRoots);
         _diagramGeneration = diagramGen;
         _resolveImage = resolveImage;
         _attached = attached;
@@ -315,12 +319,12 @@ internal sealed partial class RichRows
         MarkdownLines.SplitLinesFrom(text, parseOffset, _lineScratch, _lineEndScratch);
         var lines = _lineScratch;
 
-        var scan = hasDocWide ? ScanDocument(lines, mdOpts, projectRoot) : null;
+        var scan = hasDocWide ? ScanDocument(lines, mdOpts, projectRoot, _additionalRoots) : null;
         var docContext = !allowMarkdown
             ? null
-            : scan?.Context ?? (mdOpts == MarkdownRenderOptions.Default && string.IsNullOrWhiteSpace(projectRoot)
+            : scan?.Context ?? (mdOpts == MarkdownRenderOptions.Default && string.IsNullOrWhiteSpace(projectRoot) && _additionalRoots is null
                 ? null
-                : new MarkdownDocumentContext { Options = mdOpts, ProjectRoot = projectRoot });
+                : new MarkdownDocumentContext { Options = mdOpts, ProjectRoot = projectRoot, AdditionalRoots = _additionalRoots });
         var headingCounters = allowMarkdown && mdOpts.NumberedHeadings ? new int[6] : null;
         var orderedCounters = new Dictionary<int, int>();
         var openMathOrDiagramBlock = false;
@@ -2147,7 +2151,7 @@ internal sealed partial class RichRows
         return false;
     }
 
-    private static DocumentScan ScanDocument(IReadOnlyList<MarkdownLines.SourceLine> lines, MarkdownRenderOptions options, string? projectRoot = null)
+    private static DocumentScan ScanDocument(IReadOnlyList<MarkdownLines.SourceLine> lines, MarkdownRenderOptions options, string? projectRoot = null, IReadOnlyList<string>? additionalRoots = null)
     {
         Dictionary<string, string>? linkDefs = null;
         Dictionary<string, string>? abbrs = null;
@@ -2293,7 +2297,8 @@ internal sealed partial class RichRows
             Abbreviations = abbrs,
             Footnotes = fnNumbers,
             ExpandedAbbreviations = abbrs is { Count: > 0 } ? new HashSet<string>(StringComparer.Ordinal) : null,
-            ProjectRoot = projectRoot
+            ProjectRoot = projectRoot,
+            AdditionalRoots = additionalRoots
         };
 
         return new DocumentScan

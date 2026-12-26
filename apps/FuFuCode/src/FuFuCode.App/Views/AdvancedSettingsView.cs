@@ -184,6 +184,7 @@ public sealed class AdvancedSettingsView : UserControl
             SettingKeys.FumoCheckpoints => "advanced-fumo-checkpoints",
             "fumo.project-doc-max-chars" => "advanced-fumo-project-doc-max",
             "fumo.rules-max-chars" => "advanced-fumo-rules-max",
+            SettingKeys.FumoAdditionalDirInstructions => "advanced-fumo-additional-dir-instructions",
             _ => "advanced-" + entry.Key,
         };
         return new SettingEntryBinding(
@@ -197,6 +198,7 @@ public sealed class AdvancedSettingsView : UserControl
                 SettingKeys.FumoCheckpoints => _model.SelectedCheckpointsMode,
                 "fumo.project-doc-max-chars" => _model.Current.ProjectDocMaxChars,
                 "fumo.rules-max-chars" => _model.Current.RulesMaxChars,
+                SettingKeys.FumoAdditionalDirInstructions => _model.Current.LoadAdditionalDirectoryInstructions,
                 _ => null,
             },
             WriteValue: v =>
@@ -210,6 +212,7 @@ public sealed class AdvancedSettingsView : UserControl
                     case SettingKeys.FumoCheckpoints: _model.SetCheckpoints(v?.ToString() ?? FumoSettings.CheckpointsAuto); break;
                     case "fumo.project-doc-max-chars": _model.SetProjectDocMaxChars(Convert.ToInt32(v)); break;
                     case "fumo.rules-max-chars": _model.SetRulesMaxChars(Convert.ToInt32(v)); break;
+                    case SettingKeys.FumoAdditionalDirInstructions: _model.SetLoadAdditionalDirectoryInstructions(v is true); break;
                 }
             },
             Locks: locks,

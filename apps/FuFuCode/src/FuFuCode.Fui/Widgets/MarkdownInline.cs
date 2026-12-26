@@ -21,6 +21,7 @@ internal sealed class MarkdownDocumentContext
     internal IReadOnlyDictionary<string, int>? Footnotes { get; init; }
     internal HashSet<string>? ExpandedAbbreviations { get; init; }
     internal string? ProjectRoot { get; init; }
+    internal IReadOnlyList<string>? AdditionalRoots { get; init; }
 }
 
 internal readonly record struct MarkdownInlineResult(string Text, StyledSpanList? Spans);
@@ -131,7 +132,7 @@ internal static partial class MarkdownInline
         Parse(source, 0, source.Length, ink, null, null, null, context, text, spans);
         var visible = text.ToString();
         var linkSpans = MarkdownLinks.Annotate(visible, ink);
-        var fileLinkSpans = FuiFileLinks.Annotate(visible, ink, context?.ProjectRoot);
+        var fileLinkSpans = FuiFileLinks.Annotate(visible, ink, context?.ProjectRoot, context?.AdditionalRoots);
         if (linkSpans is null && fileLinkSpans is null)
         {
             if (spans.Count == 0 ||
@@ -409,7 +410,7 @@ internal static partial class MarkdownInline
                         code = code[1..^1];
                     if (bgRgb is null && CodeHexRegex().IsMatch(code))
                         EmitHexSwatch(code, ink, link);
-                    else if (link is null && FuiFileLinks.TryResolveExisting(code, context?.ProjectRoot, out var fileUri))
+                    else if (link is null && FuiFileLinks.TryResolveExisting(code, context?.ProjectRoot, out var fileUri, context?.AdditionalRoots))
                         AddSpan(code, Ink.Link, fileUri);
                     else
                         AddSpan(code, Ink.Code, link);
@@ -688,7 +689,7 @@ internal static partial class MarkdownInline
         var cleanTarget = target.Trim('<', '>');
         var safe = TuiHyperlinkPolicy.IsSafeUrl(cleanTarget) ? cleanTarget : null;
         var isFileLink = false;
-        if (safe is null && FuiFileLinks.TryResolveMarkdownLink(cleanTarget, context?.ProjectRoot, out var fileUri))
+        if (safe is null && FuiFileLinks.TryResolveMarkdownLink(cleanTarget, context?.ProjectRoot, out var fileUri, context?.AdditionalRoots))
         {
             safe = fileUri;
             isFileLink = true;

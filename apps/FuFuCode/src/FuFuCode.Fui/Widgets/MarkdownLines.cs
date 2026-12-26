@@ -82,6 +82,7 @@ internal sealed partial class MarkdownLines
     private int _width = -1;
     private MarkdownRenderOptions _options = MarkdownRenderOptions.Default;
     private string? _projectRoot;
+    private string[]? _additionalRoots;
     private int _safePrefixChars;
     private int _safeRowCount;
     private Fence _safeFence;
@@ -95,11 +96,12 @@ internal sealed partial class MarkdownLines
     internal void Project(string source, int width) =>
         Project(source, width, MarkdownRenderOptions.Default, projectRoot: null);
 
-    internal void Project(string source, int width, MarkdownRenderOptions? options, string? projectRoot = null)
+    internal void Project(string source, int width, MarkdownRenderOptions? options, string? projectRoot = null, IReadOnlyList<string>? additionalRoots = null)
     {
         var opts = options ?? MarkdownRenderOptions.Default;
         width = Math.Max(1, width);
-        var sameRoot = string.Equals(projectRoot, _projectRoot, StringComparison.Ordinal);
+        var sameRoot = string.Equals(projectRoot, _projectRoot, StringComparison.Ordinal) &&
+                       SameRoots(_additionalRoots, additionalRoots);
         if (ReferenceEquals(source, _rawSource) && width == _width && opts == _options && sameRoot) return;
         var clean = TerminalText.Clean(source);
         if (clean == _source && width == _width && opts == _options && sameRoot)
@@ -155,16 +157,17 @@ internal sealed partial class MarkdownLines
         _width = width;
         _options = opts;
         _projectRoot = projectRoot;
+        _additionalRoots = CopyRoots(additionalRoots);
 
         _lineScratch.Clear();
         _lineEndScratch.Clear();
         SplitLinesFrom(clean, parseOffset, _lineScratch, _lineEndScratch);
         var lines = _lineScratch;
 
-        var scan = hasDocWide ? ScanDocument(lines, opts, projectRoot) : null;
-        var docContext = scan?.Context ?? (opts == MarkdownRenderOptions.Default && string.IsNullOrWhiteSpace(projectRoot)
+        var scan = hasDocWide ? ScanDocument(lines, opts, projectRoot, _additionalRoots) : null;
+        var docContext = scan?.Context ?? (opts == MarkdownRenderOptions.Default && string.IsNullOrWhiteSpace(projectRoot) && _additionalRoots is null
             ? null
-            : new MarkdownDocumentContext { Options = opts, ProjectRoot = projectRoot });
+            : new MarkdownDocumentContext { Options = opts, ProjectRoot = projectRoot, AdditionalRoots = _additionalRoots });
         var headingCounters = opts.NumberedHeadings ? new int[6] : null;
         var orderedCounters = new Dictionary<int, int>();
 
@@ -349,7 +352,7 @@ internal sealed partial class MarkdownLines
         return false;
     }
 
-    private static DocumentScan ScanDocument(IReadOnlyList<SourceLine> lines, MarkdownRenderOptions options, string? projectRoot = null)
+    private static DocumentScan ScanDocument(IReadOnlyList<SourceLine> lines, MarkdownRenderOptions options, string? projectRoot = null, IReadOnlyList<string>? additionalRoots = null)
     {
         Dictionary<string, string>? linkDefs = null;
         Dictionary<string, string>? abbrs = null;
@@ -503,7 +506,8 @@ internal sealed partial class MarkdownLines
             Abbreviations = abbrs,
             Footnotes = fnNumbers,
             ExpandedAbbreviations = abbrs is { Count: > 0 } ? new HashSet<string>(StringComparer.Ordinal) : null,
-            ProjectRoot = projectRoot
+            ProjectRoot = projectRoot,
+            AdditionalRoots = additionalRoots
         };
 
         return new DocumentScan
@@ -513,6 +517,24 @@ internal sealed partial class MarkdownLines
             Headings = headings,
             FootnoteEntries = fnEntries
         };
+    }
+
+    internal static bool SameRoots(string[]? cached, IReadOnlyList<string>? incoming)
+    {
+        var incomingCount = incoming?.Count ?? 0;
+        if (cached is null || cached.Length == 0) return incomingCount == 0;
+        if (cached.Length != incomingCount) return false;
+        for (var i = 0; i < cached.Length; i++)
+            if (!string.Equals(cached[i], incoming![i], StringComparison.Ordinal)) return false;
+        return true;
+    }
+
+    internal static string[]? CopyRoots(IReadOnlyList<string>? incoming)
+    {
+        if (incoming is null || incoming.Count == 0) return null;
+        var arr = new string[incoming.Count];
+        for (var i = 0; i < incoming.Count; i++) arr[i] = incoming[i];
+        return arr;
     }
 
     private static void SuppressAdjacentBlankLines(IReadOnlyList<SourceLine> lines, HashSet<int> suppressed)
