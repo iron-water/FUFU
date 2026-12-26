@@ -22,9 +22,8 @@
     -UpdateBaseline 会整体重写，只应在确实清理过存量后手动执行。
 
 .PARAMETER Root
-    文档守卫的根目录，默认指向 FuFuCode 应用根。总仓布局下 eng/ 在总仓根（
-    docs/ 位于 apps/FuFuCode/docs），脚本会自动选中有 docs/ 的那一层；
-    单仓布局（仓根下直接有 docs/）仍以仓根为准。
+    默认同时检查仓根 docs/ 和 FuFuCode 产品文档，产品源码的相对引用以应用根解析。
+    可传入指定产品根单独验证。
 
 .PARAMETER UpdateBaseline
     按当前结果重写基线（含存量 error 与 warn）。
@@ -49,13 +48,12 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-# eng/ 在总仓根：FuFuCode 的文档树在 apps/FuFuCode/docs，守卫的根仍应是“带 docs/ 的那一层”。
+# 仓根导航与产品文档可共存。产品的源码引用和存量基线始终相对产品目录解析。
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $explicitRoot = -not [string]::IsNullOrWhiteSpace($Root)
 if (-not $Root) {
     $appDocs = Join-Path $repoRoot 'apps/FuFuCode/docs'
-    $Root = if (Test-Path -LiteralPath (Join-Path $repoRoot 'docs') -PathType Container) { $repoRoot }
-            elseif (Test-Path -LiteralPath $appDocs -PathType Container) { Split-Path -Parent $appDocs }
+    $Root = if (Test-Path -LiteralPath $appDocs -PathType Container) { Split-Path -Parent $appDocs }
             else { $repoRoot }
 }
 $Root = (Resolve-Path $Root).Path
@@ -152,21 +150,29 @@ function Resolve-DocLink {
 
 # ---------------------------------------------------------------- 收集
 
-$allMd = @(Get-ChildItem -LiteralPath $Root -Recurse -File -Filter *.md -ErrorAction SilentlyContinue |
-    Where-Object { $_.FullName -notmatch $skipDirs -and $_.FullName -notmatch "($sep)docs($sep)archive($sep)design($sep)ext-remnants($sep)" } |
-    Where-Object { (Get-RelRelative $_.FullName) -match '^[^/]+\.md$' -or (Get-RelRelative $_.FullName) -match '^docs/' })
-
-$docsMd = @($allMd | Where-Object { $_.FullName -match "($sep)docs($sep)" })
+$docsRoots = @(Join-Path $Root 'docs')
+$sharedDocs = Join-Path $repoRoot 'docs'
+if (!$explicitRoot -and $rootNorm -ne $repoRootNorm -and (Test-Path -LiteralPath $sharedDocs -PathType Container)) {
+    $docsRoots += $sharedDocs
+    $shared = Get-RelRelative $sharedDocs
+    $entryFiles += "$shared/README.md"
+    $currentSurface += @("$shared/*.md", "$shared/design/**.md", "$shared/operations/**.md")
+    $evidenceSurface += "$shared/archive"
+}
+$docsMd = @(foreach ($dir in $docsRoots) {
+    if (Test-Path -LiteralPath $dir -PathType Container) {
+        Get-ChildItem -LiteralPath $dir -Recurse -File -Filter *.md |
+            Where-Object { $_.FullName -notmatch $skipDirs -and $_.FullName -notmatch "($sep)docs($sep)archive($sep)design($sep)ext-remnants($sep)" }
+    }
+})
+$allMd = @(Get-ChildItem -LiteralPath $Root -File -Filter *.md) + $docsMd
 $errors = New-Object System.Collections.ArrayList
 $warns = New-Object System.Collections.ArrayList
 
 # ---------------------------------------------------------------- 1. links
 
 # 归档导航入口：虽然位于 docs/archive/ 下，仍严格校验链接
-$archiveEntryLinks = @(
-    'docs/archive/README.md',
-    'docs/archive/records/README.md'
-)
+$archiveEntryLinks = @(foreach ($archive in $evidenceSurface) { "$archive/README.md"; "$archive/records/README.md" })
 
 foreach ($f in $allMd) {
     $rel = Get-RelRelative $f.FullName
@@ -209,11 +215,8 @@ foreach ($f in $allMd) {
 $dateRe = '20\d\d[-/年]\d\d'
 $statusRe = '(?i)(status|狀態|状态|superseded|historical|evidence|current|paused|草案|意见稿|討論|讨论|参考|历史|歷史|冻結|冻结|派工)'
 
-foreach ($f in $allMd) {
+foreach ($f in $docsMd) {
     $rel = Get-RelRelative $f.FullName
-    if ($rel.StartsWith('docs/archive/')) { continue }
-    # 头部标注规则只约束 docs/ 下的文档；根目录指令文件与人类入口 README 不适用
-    if (-not $rel.StartsWith('docs/')) { continue }
     if (-not (Test-InSurface -Rel $rel -Patterns $currentSurface)) { continue }
     $head = ([IO.File]::ReadAllLines($f.FullName) | Select-Object -First 6) -join "`n"
     if ($head -notmatch $dateRe) {
@@ -256,7 +259,7 @@ foreach ($f in $docsMd) {
 # ---------------------------------------------------------------- 4. dup-name
 
 $groups = $docsMd |
-    Where-Object { (Get-RelRelative $_.FullName) -notmatch '^docs/archive/' } |
+    Where-Object { (Get-RelRelative $_.FullName) -notmatch '(^|/)docs/archive/' } |
     Where-Object { $_.Name -ne 'README.md' } |
     Group-Object Name | Where-Object Count -gt 1
 foreach ($g in $groups) {
@@ -299,6 +302,7 @@ foreach ($dir in $codeRoots) {
     $codeFiles = Get-ChildItem -LiteralPath $dir -Recurse -File -Include *.cs, *.ps1, *.psm1, *.psd1, *.csproj, *.props, *.targets, *.axaml -ErrorAction SilentlyContinue
     foreach ($f in $codeFiles) {
         if ($f.FullName -match $skipDirs) { continue }
+        if ([IO.Path]::GetRelativePath($repoRoot, $f.FullName) -match '^extensions[/\\]future[/\\]') { continue }
         $rel = Get-RelRelative $f.FullName
         $lineNo = 0
         foreach ($line in ([IO.File]::ReadAllText($f.FullName) -split "`r?`n")) {

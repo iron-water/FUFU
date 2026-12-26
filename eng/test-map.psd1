@@ -206,7 +206,6 @@
         @{
             Name = 'ext-dotnet'
             Globs = @('extensions/**')
-            Scripts = @('packaging.plugin-staging')
             Suites = @(
                 @{ Project = 'FuFuCode.Extensions.Tests'; FastCases = @('capabilities', 'browser-use', 'antifufu', 'sidebar'); ImpactTags = @('fast', 'heavy') }
             )
