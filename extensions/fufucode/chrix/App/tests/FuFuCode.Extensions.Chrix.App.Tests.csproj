@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>$(FuFuCodeTargetFramework)</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <Import Project="../../Chrix.Source.props" />
+  <ItemGroup>
+    <AssemblyMetadata Include="ChrixRoot" Value="$(_ChrixSource)" />
+    <ProjectReference Include="../FuFuCode.Extensions.Chrix.App.csproj" />
+    <ProjectReference Include="../../../../../packages/FuFuCode.App.ExtensionUi/FuFuCode.App.ExtensionUi.csproj" />
+    <PackageReference Include="Avalonia.Headless" />
+    <PackageReference Include="Avalonia.Themes.Fluent" />
+  </ItemGroup>
+</Project>

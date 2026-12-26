@@ -1,6 +1,6 @@
 using System.Text.Json;
 using FuFuCode.Core;
-using FuFuCode.Core.BrowserRelay;
+using FuFuCode.BrowserRelay;
 using FuFuCode.Core.Hosting;
 
 namespace FuFuCode.Cli;

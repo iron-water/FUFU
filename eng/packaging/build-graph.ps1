@@ -58,7 +58,8 @@ function Invoke-UnifiedRestore {
     $tmpDir = Join-Path $RepoRoot 'tmp'
     New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
 
-    $assetsReady = ($ExpectedAssets.Count -eq 0) -or (Test-NuGetAssetsComplete -AssetsFiles $ExpectedAssets)
+    # Release callers provide no cache evidence. Only reuse explicitly checked assets.
+    $assetsReady = ($ExpectedAssets.Count -gt 0) -and (Test-NuGetAssetsComplete -AssetsFiles $ExpectedAssets)
     $needRestore = [bool]$Force -or !$assetsReady
 
     if (!$needRestore -and ![string]::IsNullOrWhiteSpace($StampPath) -and (Test-Path -LiteralPath $StampPath -PathType Leaf)) {

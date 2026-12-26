@@ -4,7 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using FuFuCode.Cli;
-using FuFuCode.Core.Updates;
+using FuFuCode.Updates;
 
 internal static class CliUpdateTests
 {

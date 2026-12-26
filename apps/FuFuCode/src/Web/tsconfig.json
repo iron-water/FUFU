@@ -12,9 +12,9 @@
     "isolatedModules": true,
     "types": [],
     "paths": {
-      "preact": ["../../../../extensions/browser-extension-src/node_modules/preact"],
-      "preact/*": ["../../../../extensions/browser-extension-src/node_modules/preact/*"]
+      "preact": ["../../../../extensions/fufucode/browser-extension-src/node_modules/preact"],
+      "preact/*": ["../../../../extensions/fufucode/browser-extension-src/node_modules/preact/*"]
     }
   },
-  "include": ["src", "test", "../../../../extensions/browser-extension-src/test/bun-test.d.ts"]
+  "include": ["src", "test", "../../../../extensions/fufucode/browser-extension-src/test/bun-test.d.ts"]
 }

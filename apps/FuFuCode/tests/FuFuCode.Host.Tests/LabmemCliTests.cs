@@ -1,3 +1,4 @@
+using Fumo.Kernel;
 using System.Text.Json;
 using FuFuCode.Cli;
 using FuFuCode.Core;
@@ -25,8 +26,8 @@ internal static class LabmemCliTests
         checks.Equal("e1", CliTeamCommands.Parse(["board", "read", "t", "e1"]).Id, "CLI board read");
         var policy = CliTeamCommands.Parse(["invoke"],
             """{"action":"policy","teamId":"t","memberId":"m","policy":{"transferable":"Publish, Introduce","approval":"Rules"}}""");
-        checks.Check(policy.Policy?.Transferable == (Core.Backend.AgentGrants.Publish | Core.Backend.AgentGrants.Introduce) &&
-            policy.Policy.Approval == Core.Backend.ApprovalLevel.Rules, "human CLI accepts named transfer and approval masks");
+        checks.Check(policy.Policy?.Transferable == (Fumo.Kernel.AgentGrants.Publish | Fumo.Kernel.AgentGrants.Introduce) &&
+            policy.Policy.Approval == Fumo.Kernel.ApprovalLevel.Rules, "human CLI accepts named transfer and approval masks");
         PublishWiring(checks);
         checks.Equal("root", CliTeamCommands.Parse(["attach", "t", "s1", "root"]).OtherId, "CLI attach");
         foreach (var action in new[] { "export", "delete" })
@@ -67,8 +68,8 @@ internal static class LabmemCliTests
         var patch = CliTeamCommands.Parse(["policy", "t", "a"],
             """{"requirePublishCheck":true,"transferable":"Publish, Introduce","locks":{"fields":"Approval"},"tools":[]}""");
         checks.Check(patch is { Action: "policy", TeamId: "t", MemberId: "a", Policy: { RequirePublishCheck: true, Tools.Count: 0 } }
-            && patch.Policy.Transferable == (Core.Backend.AgentGrants.Publish | Core.Backend.AgentGrants.Introduce)
-            && patch.Policy.Locks?.Fields == Core.Backend.AgentPolicyField.Approval, "Human policy reads a bare patch including locks and masks");
+            && patch.Policy.Transferable == (Fumo.Kernel.AgentGrants.Publish | Fumo.Kernel.AgentGrants.Introduce)
+            && patch.Policy.Locks?.Fields == Fumo.Kernel.AgentPolicyField.Approval, "Human policy reads a bare patch including locks and masks");
         foreach (var json in new[]
         {
             "null", "[]", "{}", "not-json", """{"approval":0}""", """{"maxDepth":"2"}""", """{"Enabled":true}""",

@@ -1,3 +1,6 @@
+using Fumo;
+using Fumo.Kernel;
+using Fumo.Security;
 using FuFuCode.App.Abstractions;
 using FuFuCode.Cli;
 using FuFuCode.Core;
@@ -34,7 +37,7 @@ internal static class CliTests
     /// <summary>FUMO confirms for an outside command start directory accept "session"; other confirms take no value.</summary>
     private static async Task TestSessionGrantRepliesAsync()
     {
-        const string session = FuFuCode.Core.Security.CommandDirectoryApproval.SessionResponse;
+        const string session = Fumo.Security.CommandDirectoryApproval.SessionResponse;
         var grant = new StubApprovals(new { title = "在工作区外启动命令", allowSession = true });
         using var output = new StringWriter();
         await CliApprovalCommands.ExecuteAsync(grant, ["accept", "r1", session], true, output);
@@ -171,7 +174,7 @@ internal static class CliTests
         var tools = await client.ListToolsAsync(cts.Token);
         Check(tools.Any(t => t.Name == "team"), "CLI team mcp exposes collaboration over real stdio");
         using var invalid = JsonDocument.Parse("""{"action":"policy","memberId":"other"}""");
-        await ExpectAsync<FuFuCode.Core.Backend.McpException>(() => client.CallToolAsync("team", invalid.RootElement, cts.Token));
+        await ExpectAsync<Fumo.McpException>(() => client.CallToolAsync("team", invalid.RootElement, cts.Token));
     }
 
     /// <summary>FUMO 会话删除按 fumo/ 租约目录拒绝活会话。</summary>

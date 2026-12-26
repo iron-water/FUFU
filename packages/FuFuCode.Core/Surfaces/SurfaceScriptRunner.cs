@@ -1,3 +1,6 @@
+using FuFuCode.Extensions.Sdk;
+using Fumo.Kernel;
+using Fumo.Scripting;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using FuFuCode.Core.Backend;

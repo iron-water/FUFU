@@ -1,3 +1,4 @@
+using Fumo.Kernel;
 using System.Globalization;
 using System.Text;
 using FuFuCode.App.Abstractions;
@@ -31,7 +32,7 @@ internal static class FuiContextWorkbench
             Add("round-window", "占窗口", window, "本轮实测输入");
             if (round.RemainingTokens is { } remaining) Add("round-remaining", "窗口剩余", Counter(remaining), "容量 − 本轮输入");
         }
-        if (round?.State == FuFuCode.Core.Backend.ContextUsageState.Measured)
+        if (round?.State == Fumo.Kernel.ContextUsageState.Measured)
         {
             Add("round-cache", "缓存命中", round.HitRate is { } rate ? $"{FormatPercent(rate)} · {Counter(round.CachedTokens)} 命中 / {Counter(round.UncachedTokens)} 未命中" : round.CacheUnknownReason!, "缓存读取 / 含缓存的输入总量");
             Add("round-output", "输出", Counter(round.Usage?.OutputTokens), "本轮实测输出");

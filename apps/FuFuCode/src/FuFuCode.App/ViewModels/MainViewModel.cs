@@ -1,3 +1,5 @@
+using Fumo.Kernel;
+using Fumo.Kernel.Diagnostics;
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
@@ -28,19 +30,19 @@ public sealed partial class MainViewModel : ViewModelBase
     {
         Session = session;
         Timeline = new TimelineViewModel(session, refreshScheduler, clipboard);
-        FuFuCode.Core.Diagnostics.StartupProbe.Mark("vm.timeline", "TimelineViewModel");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("vm.timeline", "TimelineViewModel");
         Input = new InputViewModel(session);
-        FuFuCode.Core.Diagnostics.StartupProbe.Mark("vm.input", "InputViewModel");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("vm.input", "InputViewModel");
         StatusBar = new StatusBarViewModel(session);
-        FuFuCode.Core.Diagnostics.StartupProbe.Mark("vm.statusbar", "StatusBarViewModel");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("vm.statusbar", "StatusBarViewModel");
         Conversation = conversation ?? new ConversationHeaderViewModel();
         Commands = new ComposerCommandsViewModel();
         Settings = new SettingsPageViewModel();
-        FuFuCode.Core.Diagnostics.StartupProbe.Mark("vm.rest", "extensions/settings/workspace");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("vm.rest", "extensions/settings/workspace");
 
         // 发送/停止失败在真实链路下必须显式可见（不静默吞异常）。
         Input.OperationFailed += message => Timeline.AddNotification(message);
-        FuFuCode.Core.Diagnostics.StartupProbe.Mark("vm.wire", "input failure wiring");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("vm.wire", "input failure wiring");
     }
 
     /// <summary>当前会话：mock 为脚本化演示；真实实现由当前后端（默认 FUMO 原生内核）提供。</summary>

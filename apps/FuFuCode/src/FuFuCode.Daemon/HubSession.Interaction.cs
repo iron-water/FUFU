@@ -2,7 +2,7 @@ using System.Text.Json;
 using FuFuCode.App.Abstractions;
 using FuFuCode.Core;
 using FuFuCode.Core.Approvals;
-using FuFuCode.Core.BrowserRelay;
+using FuFuCode.BrowserRelay;
 using FuFuCode.Core.Hosting;
 
 namespace FuFuCode.Daemon;
@@ -186,7 +186,14 @@ internal sealed partial class HubSession
     {
         foreach (var approval in _approvals.Values.ToArray())
         {
-            if (TryTransferLocked(approval.ToolCallId)) continue;
+            if (TryTransferLocked(approval.ToolCallId))
+            {
+                // 原等待已由转交方接管。快照与断线补发都不能再把旧代审批交给同名窗口。
+                _approvals.Remove(approval.ApprovalId);
+                Emit(HostProtocol.Frames.ApprovalClosed, HostProtocol.ToElement(
+                    new HostApprovalClosed(approval.ApprovalId, false, false, "session", "审批已转交。")));
+                continue;
+            }
             if (approval.Target is not { } target || IsOwnerOnlineLocked(target)) continue;
             var open = approval with { Target = null };
             _approvals[open.ApprovalId] = open;

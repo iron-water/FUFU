@@ -1,3 +1,5 @@
+using global::Fumo;
+using global::Fumo.Kernel;
 using System.IO.Compression;
 using System.Reflection;
 using System.Text;
@@ -5,7 +7,7 @@ using FuFuCode.App.Abstractions;
 using FuFuCode.Core;
 using FuFuCode.Core.Backend;
 using FuFuCode.Core.Memory;
-using FuFuCode.Core.Reading;
+using Fumo.Coding.Reading;
 
 namespace FuFuCode.Fumo.Tests;
 

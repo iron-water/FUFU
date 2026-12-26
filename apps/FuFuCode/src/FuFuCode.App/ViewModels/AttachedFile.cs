@@ -2,7 +2,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using FuFuCode.App.Abstractions;
-using FuFuCode.Core.Reading;
+using Fumo.Coding.Reading;
 using FuFuCode.Imaging;
 
 namespace FuFuCode.App.ViewModels;

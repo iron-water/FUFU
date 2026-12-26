@@ -1,3 +1,4 @@
+using Fumo.Kernel;
 using FuFuCode.Core.Hosting;
 
 namespace FuFuCode.Fui;
@@ -595,21 +596,21 @@ internal sealed partial class TuiController
 
     private static TeamCommand BuildHumanOverrideToggle(string teamId, TeamMember member)
     {
-        var widened = member.Policy?.Approval == FuFuCode.Core.Backend.ApprovalLevel.Full &&
+        var widened = member.Policy?.Approval == Fumo.Kernel.ApprovalLevel.Full &&
             member.Workspace is "fork" or "shared_rw";
         var patch = widened
             ? new TeamPolicy(
-                Approval: FuFuCode.Core.Backend.ApprovalLevel.Human,
-                Effects: member.Workspace == "fork" ? null : (FuFuCode.Core.Backend.ToolEffect.Read | FuFuCode.Core.Backend.ToolEffect.Session))
+                Approval: Fumo.Kernel.ApprovalLevel.Human,
+                Effects: member.Workspace == "fork" ? null : (Fumo.Kernel.ToolEffect.Read | Fumo.Kernel.ToolEffect.Session))
             {
                 Override = true,
                 Workspace = member.Workspace == "fork" ? null : "shared_ro",
             }
             : new TeamPolicy(
-                Approval: FuFuCode.Core.Backend.ApprovalLevel.Full,
-                Effects: FuFuCode.Core.Backend.ToolEffect.All,
-                Grants: FuFuCode.Core.Backend.AgentGrants.All,
-                Edges: FuFuCode.Core.Backend.AgentEdges.All,
+                Approval: Fumo.Kernel.ApprovalLevel.Full,
+                Effects: Fumo.Kernel.ToolEffect.All,
+                Grants: Fumo.Kernel.AgentGrants.All,
+                Edges: Fumo.Kernel.AgentEdges.All,
                 AllowAttach: true,
                 AllowFork: true,
                 AllowModelOverride: true)

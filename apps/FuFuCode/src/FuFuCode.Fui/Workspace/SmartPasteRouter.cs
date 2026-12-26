@@ -1,9 +1,10 @@
+using Fumo.Kernel;
 using System.Globalization;
 using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using FuFuCode.Core.Reading;
+using Fumo.Coding.Reading;
 
 namespace FuFuCode.Fui;
 
@@ -607,7 +608,7 @@ internal static partial class SmartPasteRouter
     }
 
     internal static string ConvertWindowsForeignPath(string value) =>
-        FuFuCode.Core.Backend.KernelPathResolver.ConvertWindowsForeignPath(value);
+        Fumo.Kernel.KernelPathResolver.ConvertWindowsForeignPath(value);
 
     /// <summary>
     /// Parses RFC 8089 and real-world <c>file://</c> URIs from CopyQ, Qt, browsers, PixPin, and Explorer:

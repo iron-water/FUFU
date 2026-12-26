@@ -1,3 +1,4 @@
+using Fumo.Kernel;
 using System.Globalization;
 using System.Text.Json;
 using System.Threading.Channels;
@@ -926,7 +927,9 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
             _sawHostBusy = true;
             _settledWhileInflight = false;
         }
-        if (e is SessionEvent.TurnSettled or SessionEvent.ActivityChanged { Activity: SessionActivity.Cancelling })
+        // 宿主先公布可接手的审批与问答，再发 Suspended。它们要保留到对应的关闭帧。
+        if (e is SessionEvent.TurnSettled { Outcome: not SessionOutcome.Suspended } or
+            SessionEvent.ActivityChanged { Activity: SessionActivity.Cancelling })
             CloseInteractionsLocked();
         if (e is SessionEvent.TurnSettled settled &&
             (settled.Outcome == SessionOutcome.Suspended || _projection.QueuedCount == 0))

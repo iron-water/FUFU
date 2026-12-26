@@ -1,3 +1,5 @@
+using Fumo;
+using Fumo.Kernel;
 using System.Diagnostics;
 using FuFuCode.Core.Backend;
 

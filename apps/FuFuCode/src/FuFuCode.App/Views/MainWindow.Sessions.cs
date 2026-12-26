@@ -1,3 +1,5 @@
+using Fumo.Kernel;
+using Fumo.Kernel.Diagnostics;
 using System;
 using System.Linq;
 using System.Threading;
@@ -27,13 +29,13 @@ public partial class MainWindow
             return;
         }
 
-        Core.Diagnostics.StartupProbe.Mark("attach.vm.begin", "MainViewModel construction");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("attach.vm.begin", "MainViewModel construction");
         var vm = new MainViewModel(
             session,
             new AvaloniaClipboardService(),
             new DispatcherRefreshScheduler(TimeSpan.FromMilliseconds(33)),
             conversation);
-        Core.Diagnostics.StartupProbe.Mark("attach.vm.ctor", "MainViewModel constructed");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("attach.vm.ctor", "MainViewModel constructed");
         // Set before binding PageHost; session rebuild must not briefly mount a different page.
         vm.CurrentPage = initialPage;
         // P2-17：steer 旁路——真实会话由 AttachRealSession 显式注入；mock 会话自身实现 IPromptSteering。
@@ -71,27 +73,27 @@ public partial class MainWindow
         {
             vm.Commands.Detach();
         }
-        Core.Diagnostics.StartupProbe.Mark("attach.settings", "settings context begin");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("attach.settings", "settings context begin");
         AttachSettingsContext(vm);
-        Core.Diagnostics.StartupProbe.Mark("attach.settings.done", "settings context ready");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("attach.settings.done", "settings context ready");
         WireSettingsReturn(vm);
-        Core.Diagnostics.StartupProbe.Mark("attach.settings-return", "settings return wiring");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("attach.settings-return", "settings return wiring");
         DataContext = vm;
-        Core.Diagnostics.StartupProbe.Mark("attach.datacontext", "window DataContext set");
-        Core.Diagnostics.StartupProbe.Mark("attach.workspace.begin", "workspace context");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("attach.datacontext", "window DataContext set");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("attach.workspace.begin", "workspace context");
         AttachWorkspaceContext(vm);
-        Core.Diagnostics.StartupProbe.Mark("attach.workspace.done", "workspace context ready");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("attach.workspace.done", "workspace context ready");
         Overlays.AttachGlobalContext(vm);
-        Core.Diagnostics.StartupProbe.Mark("attach.global.done", "global context ready");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("attach.global.done", "global context ready");
         // 设置页只在显示时绑定：它不在可视树里时绑定整套设置 VM 约耗 0.2 秒，且启动从不落在设置页。
         // 换 VM 时先解除旧绑定，避免隐藏的设置页继续持有上一个会话的设置。
         BindSettingsPage(showing: vm.CurrentPage == AppPage.Settings);
-        Core.Diagnostics.StartupProbe.Mark("attach.settings-page", "settings page bound");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("attach.settings-page", "settings page bound");
         UpdatePageHost();
-        Core.Diagnostics.StartupProbe.Mark("attach.page-host.update", "page host content swapped");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("attach.page-host.update", "page host content swapped");
         _actions.RefreshCapabilities();
         if (_customization is not null) Appearance.BuildActionSurfaces(_customization.Current);
-        Core.Diagnostics.StartupProbe.Mark("attach.page-host", "page host updated");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("attach.page-host", "page host updated");
 
         // 每个新 VM 只允许一条提交接线；旧 VM 的订阅随其输入对象一起丢弃。
         vm.Input.SubmissionStarting += Overlays.Notifications.BeginSubmission;
@@ -352,11 +354,11 @@ public partial class MainWindow
         // 启动落点只用一次；跟随成员或新建窗口不应继承。激活请求仍由 BootstrapRealAsync 定位。
         if (_options.StartTopology || _options.ActivationPayload is not null)
             _options = _options with { StartTopology = false, ActivationPayload = null };
-        Core.Diagnostics.StartupProbe.Mark("session.viewmodel", "main view model attached");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("session.viewmodel", "main view model attached");
         var vm = (MainViewModel)DataContext!;
         if (deferHistory) vm.Timeline.BeginHistoryLoad();
         else vm.Timeline.LoadLiveHistory(host.CurrentTranscriptSnapshot());
-        Core.Diagnostics.StartupProbe.Mark("session.history", "timeline history replayed");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("session.history", "timeline history replayed");
         if (host.Diagnostic is { } diagnostic)
         {
             vm.Timeline.AddNotification(diagnostic);
@@ -413,7 +415,7 @@ public partial class MainWindow
         }
 
         vm.Commands.Attach(new CommandCatalog(host.Current.Coordinator), FillCommand);
-        Core.Diagnostics.StartupProbe.Mark("session.attach.end", "dialogs and commands wired");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("session.attach.end", "dialogs and commands wired");
     }
 
     /// <summary>

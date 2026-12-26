@@ -1,3 +1,4 @@
+using Fumo.Kernel;
 using FuFuCode.Cli;
 using FuFuCode.Core;
 using FuFuCode.Core.Backend;
@@ -95,6 +96,8 @@ internal static class LabmemReportDeliveryTests
             "passive mode delivers member completion as Agent (成员报告) rather than External (外部资料)");
         var reqBeforePassiveTurn = fixture.Model.Requests.Count;
         await client.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(root, "consume passive report"), token);
+        // HubSession 先发布空闲，再由 Labmem 提交根成员状态。下一次完成唤醒要求根成员已经 idle。
+        await client.TeamAsync(new("wait", id, root), token);
         await UntilAsync(() => !hub.AnyBusy, token);
         var passiveRendered = LogOf(fixture, root).Read()
             .LastOrDefault(e => e.ConsumedInboundId == passiveReport.Id)?.Message?.Content ?? "";
@@ -108,7 +111,12 @@ internal static class LabmemReportDeliveryTests
         hub.Manager.Settings.Update(s => s with { TeamReports = new(CompletionDelivery: TeamReportSettings.DeliveryFollowup) });
         var turnsBeforeFollowup = LogOf(fixture, root).Read().Count(e => e.Kind == "turn-started");
         await client.TeamAsync(new("send", id, unreadChild, Body: "followup-mode-work"), token);
-        await UntilAsync(() => !hub.AnyBusy && LogOf(fixture, root).Read().Count(e => e.Kind == "turn-started") == turnsBeforeFollowup + 1, token);
+        // 子成员结算和根成员唤醒意图同一次提交，按此顺序等待可覆盖异步投递尚未启动的窗口。
+        await client.TeamAsync(new("wait", id, unreadChild), token);
+        await client.TeamAsync(new("wait", id, root), token);
+        await UntilAsync(() => !hub.AnyBusy, token);
+        checks.Equal(turnsBeforeFollowup + 1, LogOf(fixture, root).Read().Count(e => e.Kind == "turn-started"),
+            "followup completion starts exactly one new root turn");
         var followupReport = LogOf(fixture, root).Read().Last(e => e.Inbound?.From == unreadChild).Inbound!;
         checks.Check(followupReport is { Authority: InboundAuthority.Agent, Delivery: InboundDelivery.Followup, External: false } &&
             LogOf(fixture, root).Read().Count(e => e.Inbound?.Id.StartsWith("results:", StringComparison.Ordinal) == true) == 1,
@@ -171,6 +179,7 @@ internal static class LabmemReportDeliveryTests
             hold.TrySetResult();
         }
         await UntilAsync(() => !hub.AnyBusy, token);
+        await client.TeamAsync(new("wait", id, root), token);
         var logAfterBusy = LogOf(fixture, root).Read();
         checks.Check(logAfterBusy.Count(e => e.Kind == "turn-started") == turnsBeforeBusy + 1 &&
             logAfterBusy.Any(e => e.ConsumedInboundId == logAfterBusy.Single(x => x.Inbound?.Body == "in-turn-worker-alert").Inbound!.Id),
@@ -183,7 +192,10 @@ internal static class LabmemReportDeliveryTests
         });
         var turnsBeforeWake = LogOf(fixture, root).Read().Count(e => e.Kind == "turn-started");
         await hub.Teams.ExecuteAsync(new("send", id, root, Body: "wake-idle-root-explicitly"), worker, token);
-        await UntilAsync(() => !hub.AnyBusy && LogOf(fixture, root).Read().Count(e => e.Kind == "turn-started") == turnsBeforeWake + 1, token);
+        await client.TeamAsync(new("wait", id, root), token);
+        await UntilAsync(() => !hub.AnyBusy, token);
+        checks.Equal(turnsBeforeWake + 1, LogOf(fixture, root).Read().Count(e => e.Kind == "turn-started"),
+            "idle-root-send=wake starts exactly one new root turn");
         checks.Check(fixture.Model.Requests.Any(r => r.Contains("wake-idle-root-explicitly", StringComparison.Ordinal)),
             "idle-root-send=wake automatically wakes idle root on worker msg(send)");
 

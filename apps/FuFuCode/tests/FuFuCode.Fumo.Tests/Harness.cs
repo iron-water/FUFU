@@ -1,3 +1,5 @@
+using global::Fumo.Extensions;
+using global::Fumo.Kernel;
 using System;
 using System.Collections.Generic;
 using System.Threading;

@@ -1,6 +1,5 @@
 using System.ComponentModel;
 using System.Diagnostics;
-using FuFuCode.Core.BrowserRelay;
 using FuFuCode.Core.Extensions;
 
 namespace FuFuCode.Core.Hosting;

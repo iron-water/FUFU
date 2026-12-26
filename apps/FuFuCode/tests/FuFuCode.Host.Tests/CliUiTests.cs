@@ -27,7 +27,7 @@ internal static class CliUiTests
         }
         if (!File.Exists(app))
         {
-            Console.WriteLine("FAIL CLI UI: Build extensions/headless-ui before running GUI CLI acceptance: " + app);
+            Console.WriteLine("FAIL CLI UI: Build extensions/fufucode/headless-ui before running GUI CLI acceptance: " + app);
             Environment.ExitCode = 1;
             return;
         }

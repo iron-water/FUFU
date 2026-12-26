@@ -1,3 +1,4 @@
+using Fumo.Security;
 using System.Text;
 using System.Threading.Channels;
 using FuFuCode.App.Abstractions;
@@ -239,8 +240,12 @@ internal static class OmpInputTests
             await WaitUntilAsync(() =>
             {
                 controller.Update();
-                return session.ContextNotes.Count == 1;
+                // AddContextNote runs before the background job returns. Only the UI's
+                // completed tool row means the controller can accept the next command.
+                return controller.View().Lines.Any(l => l.Kind == "tool" && l.Tool is not null &&
+                    l.Text.Contains("blocked", StringComparison.Ordinal));
             });
+            Eq(1, session.ContextNotes.Count, "! command injects one note before its tool row is shown");
             Require(session.ContextNotes[0].Contains("blocked", StringComparison.Ordinal),
                 "! command in full access injects shell output into context notes");
 

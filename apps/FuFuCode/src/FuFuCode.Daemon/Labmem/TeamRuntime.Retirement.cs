@@ -1,3 +1,4 @@
+using Fumo.Kernel;
 using FuFuCode.Core;
 using FuFuCode.Core.Hosting;
 
@@ -90,7 +91,7 @@ internal sealed partial class TeamRuntime
                     if (actor != null)
                     {
                         var caller = Member(probe, actor);
-                        if (IsTerminated(caller) || !Allowed(caller, FuFuCode.Core.Backend.AgentGrants.StopDescendants) ||
+                        if (IsTerminated(caller) || !Allowed(caller, Fumo.Kernel.AgentGrants.StopDescendants) ||
                             target.OperatorId != actor && target.Identity?.OperatorChain.Contains(actor) != true)
                             throw new UnauthorizedAccessException("只能退役已获授权的下属子树。");
                     }

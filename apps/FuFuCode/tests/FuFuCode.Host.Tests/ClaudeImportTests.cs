@@ -1,6 +1,7 @@
-﻿using FuFuCode.Core;
+﻿using Fumo.Kernel;
+using FuFuCode.Core;
 using FuFuCode.Core.Backend;
-using FuFuCode.Core.Imports;
+using FuFuCode.Imports;
 
 /// <summary>
 /// Claude Code 转录导入：解析规则与落库行为。

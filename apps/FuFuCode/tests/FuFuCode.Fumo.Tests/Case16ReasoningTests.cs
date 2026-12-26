@@ -1,3 +1,5 @@
+using global::Fumo.Kernel;
+using global::Fumo.Protocols;
 using System.Collections.Concurrent;
 using System.Net;
 using System.Text;

@@ -1,6 +1,0 @@
-<Project>
-  <!-- The shared extension targets normally copy payloads into out/ext. A build with
-       an explicit artifacts directory must not register a developer payload there (including tests). -->
-  <Import Project="../Directory.Build.targets" Condition="'$(ArtifactsPath)' == ''" />
-  <Import Project="../../Directory.Build.targets" Condition="'$(ArtifactsPath)' != ''" />
-</Project>

@@ -1,3 +1,5 @@
+using Fumo.Kernel;
+using Fumo.Security;
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
@@ -8,7 +10,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using FuFuCode.Core;
 using FuFuCode.Core.Backend;
 using FuFuCode.Core.Security;
-using FuFuCode.Core.Shell;
+using Fumo.Shell;
 using FuFuCode.Core.Surfaces;
 
 namespace FuFuCode.App.ViewModels;

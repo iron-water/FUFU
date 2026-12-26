@@ -1,5 +1,5 @@
 using System;
-using FuFuCode.Core.Updates;
+using FuFuCode.Updates;
 
 namespace FuFuCode.App.Integration;
 

@@ -1,8 +1,9 @@
+using Fumo.Kernel;
 using System.Text.Json;
 using FuFuCode.Cli;
 using FuFuCode.Core.Backend;
 using FuFuCode.Core.Hosting;
-using FuFuCode.Core.Shell;
+using Fumo.Shell;
 using FuFuCode.Daemon;
 
 namespace FuFuCode.Host.Tests;

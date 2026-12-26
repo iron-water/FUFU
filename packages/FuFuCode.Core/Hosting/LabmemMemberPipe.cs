@@ -1,3 +1,4 @@
+using Fumo.Kernel;
 using System.IO.Pipes;
 using System.Text;
 using System.Text.Json;
@@ -20,7 +21,7 @@ public static class LabmemMemberPipe
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
         AllowDuplicateProperties = false,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-        Converters = { new JsonStringEnumConverter<Backend.MemberSchemaMode>() },
+        Converters = { new JsonStringEnumConverter<Fumo.Kernel.MemberSchemaMode>() },
     };
 
     public static async Task<TeamResult> InvokeAsync(

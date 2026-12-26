@@ -1,3 +1,7 @@
+using FuFuCode.Extensions.Sdk;
+using Fumo.Extensions;
+using Fumo.Kernel;
+using Fumo.Kernel.Services;
 using System.Text.Json;
 using FuFuCode.Core;
 using FuFuCode.Core.Backend;
@@ -23,7 +27,7 @@ internal static class BrowserUseExtensionTests
             var dataRoot = Directory.CreateDirectory(Path.Combine(root, "data")).FullName;
             var extRoot = Directory.CreateDirectory(Path.Combine(root, "ext")).FullName;
             var pkgDir = Directory.CreateDirectory(Path.Combine(extRoot, "agent.browser-use")).FullName;
-            var manifestSrc = Path.Combine(FindRepoRoot(), "extensions", "browser-use", "manifest.json");
+            var manifestSrc = Path.Combine(FindRepoRoot(), "extensions", "fufucode", "browser-use", "manifest.json");
             File.Copy(manifestSrc, Path.Combine(pkgDir, "manifest.json"), overwrite: true);
 
             var bridge = new FakeExternalBrowserBridge();

@@ -1,3 +1,6 @@
+using FuFuCode.Extensions.Sdk;
+using Fumo.Extensions;
+using Fumo.Kernel;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -9,7 +12,7 @@ using FuFuCode.App.Features.FilePreview;
 using FuFuCode.App.Infrastructure;
 using FuFuCode.Core;
 using FuFuCode.Core.Backend;
-using FuFuCode.Core.Diagnostics;
+using Fumo.Kernel.Diagnostics;
 using FuFuCode.Core.Diagnostics.Perf;
 using FuFuCode.Core.Extensions;
 using FuFuCode.Core.Hosting;

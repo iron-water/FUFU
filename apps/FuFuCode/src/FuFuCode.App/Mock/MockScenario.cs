@@ -49,7 +49,7 @@ internal static class MockScenario
         emit(new SessionEvent.BlockFinished(messageId, 0, finalBlocks[^1]));
 
         // --- 文本块（含代码块，演示代码块渲染与复制） ---
-        const string intro = "我先看一下工程结构：\n\n```text\nFuFuCode/\n  src/\n    FuFuCode.App/\n    FuFuCode.Fumo/\n```\n\n接下来读取 README.md。";
+        const string intro = "我先看一下工程结构：\n\n```text\nFuFuCode/\n  src/\n    FuFuCode.App/\n    Fumo/\n```\n\n接下来读取 README.md。";
         emit(new SessionEvent.BlockStarted(messageId, 1, MessageBlockKind.Text, null, null));
         foreach (var chunk in ChunkText(intro))
         {

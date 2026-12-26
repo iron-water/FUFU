@@ -1,3 +1,4 @@
+using Fumo.Kernel;
 using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Runtime.InteropServices;

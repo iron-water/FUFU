@@ -1,3 +1,4 @@
+using global::Fumo.Kernel;
 using System;
 using System.IO;
 using System.Linq;

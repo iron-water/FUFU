@@ -1,3 +1,5 @@
+using Fumo;
+using Fumo.Kernel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
@@ -5,8 +7,8 @@ using System.Runtime.InteropServices;
 using System.Text;
 using FuFuCode.Core.Backend;
 using FuFuCode.Core.Hosting;
-using FuFuCode.Core.Shell;
-using FuFuCode.Core.Updates;
+using Fumo.Shell;
+using FuFuCode.Updates;
 
 namespace FuFuCode.Fui;
 

@@ -1,3 +1,4 @@
+using Fumo.Kernel.Diagnostics;
 namespace FuFuCode.Core.Diagnostics.Perf;
 
 /// <summary>性能监控扩展发布给 App 的能力：设置页内容、诊断动作与异常摘要。</summary>

@@ -1,3 +1,4 @@
+using Fumo.Kernel;
 using System.Diagnostics;
 using FuFuCode.App.Abstractions;
 using FuFuCode.Core.Backend;

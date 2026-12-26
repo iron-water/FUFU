@@ -1,3 +1,4 @@
+using Fumo;
 using System;
 using System.IO;
 using System.Text.Json;
@@ -111,7 +112,7 @@ public static class SessionAdoption
                         continue;
                     }
                     targetId = directoryId;
-                    var identity=new Backend.WorkspaceService(layout.Root).Lookup(projectPath!)?.Identity;
+                    var identity=new Fumo.WorkspaceService(layout.Root).Lookup(projectPath!)?.Identity;
                     if(identity?.ProjectId is not null && Directory.Exists(identity.ProjectPath))
                     { metadata.TryInsertProjectWithId(identity.ProjectId,identity.ProjectPath);metadata.BindChatView(targetId,projectPath!,metadata.GetOrCreateProject(identity.ProjectPath).Id); }
                     projects++;

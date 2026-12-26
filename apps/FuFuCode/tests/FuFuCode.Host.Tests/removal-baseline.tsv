@@ -2,5 +2,4 @@
 agent.browser-use	apps/FuFuCode/src/FuFuCode.App/Features/Plugins/PluginAccess.cs	1
 agent.browser-use	apps/FuFuCode/src/FuFuCode.App/ViewModels/SettingsPageViewModel.Extensions.cs	2
 agent.browser-use	apps/FuFuCode/src/FuFuCode.App/Views/BrowserControl.cs	1
-browser-extension-mv3	apps/FuFuCode/src/FuFuCode.App/FuFuCode.App.csproj	2
-browser-extension-mv3	packages/FuFuCode.Core/BrowserRelay/BrowserRelayInstaller.cs	1
+browser-extension-mv3	apps/FuFuCode/src/FuFuCode.App/FuFuCode.App.csproj	1

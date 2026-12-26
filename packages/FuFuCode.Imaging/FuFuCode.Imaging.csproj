@@ -15,7 +15,7 @@
     <!-- The SkiaSharp package ships only Windows and macOS natives; Linux needs libSkiaSharp too. -->
     <PackageReference Include="SkiaSharp.NativeAssets.Linux" />
     <PackageReference Include="Svg.Skia" />
-    <ProjectReference Include="../FuFuCode.Fumo/FuFuCode.Fumo.csproj" />
+    <ProjectReference Include="../Fumo.Coding/Fumo.Coding.csproj" />
     <InternalsVisibleTo Include="FuFuCode.App" />
     <InternalsVisibleTo Include="FuFuCode.App.Tests" />
     <InternalsVisibleTo Include="fui" />

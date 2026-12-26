@@ -1,3 +1,4 @@
+using Fumo.Security;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 
@@ -31,7 +32,7 @@ public sealed record SharedApprovalResolution(
 /// <summary>
 /// 单一审批 gate：一个真实会话只允许一个订阅者与一个最终决定。
 ///
-/// FUFU 与 FuFuJiii 都从这里收请求、从这里回决定；先到先得，后到者得到
+/// FUFU 与 Jiii 都从这里收请求、从这里回决定；先到先得，后到者得到
 /// Accepted=false 与「已由 X 处理」，不会产生第二次 RespondToExtensionUiAsync。
 ///
 /// 不生成第二套状态：Pending 始终读真实会话，请求关闭时如实标记失效。
@@ -130,7 +131,7 @@ public sealed class SharedApprovalGate : IDisposable
                 await _session.RespondToExtensionUiAsync(
                         request,
                         forSession
-                            ? PiExtensionUiResponse.WithValue(Security.CommandDirectoryApproval.SessionResponse)
+                            ? PiExtensionUiResponse.WithValue(Fumo.Security.CommandDirectoryApproval.SessionResponse)
                             : PiExtensionUiResponse.Confirm(approved),
                         cancellationToken)
                     .ConfigureAwait(false);

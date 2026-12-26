@@ -1,7 +1,8 @@
+using Fumo.Kernel;
 using System.Globalization;
 using FuFuCode.Core;
 using FuFuCode.Core.Backend;
-using FuFuCode.Core.Shell;
+using Fumo.Shell;
 
 namespace FuFuCode.Fui;
 

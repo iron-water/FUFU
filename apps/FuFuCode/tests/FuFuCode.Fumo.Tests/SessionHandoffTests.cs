@@ -1,3 +1,4 @@
+using global::Fumo.Kernel;
 using System.Security.Cryptography;
 using FuFuCode.Core.Backend;
 

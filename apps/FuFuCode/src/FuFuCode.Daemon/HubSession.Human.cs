@@ -1,3 +1,6 @@
+using Fumo;
+using Fumo.Kernel;
+using Fumo.Security;
 using System.Text.Json;
 using FuFuCode.Core;
 using FuFuCode.Core.Backend;
@@ -251,6 +254,10 @@ internal sealed partial class HubSession
                 Output = finalOutput,
                 IsErrorOutput = status == FuFuCode.App.Abstractions.ToolCallStatus.Failed,
             };
+            // 同一助手消息可能有多条待批调用。前面的决定只更新各自的工具，最后一条再封口。
+            if (blocks.Any(b => b is FuFuCode.App.Abstractions.ToolCallBlock
+                { Status: FuFuCode.App.Abstractions.ToolCallStatus.Pending or FuFuCode.App.Abstractions.ToolCallStatus.Running }))
+                return;
             var finishedEv = new FuFuCode.App.Abstractions.SessionEvent.MessageFinished(
                 msg.Id, msg with { Blocks = blocks, IsComplete = true }, msg.CumulativeUsage);
             ApplyTimelineLocked(finishedEv);

@@ -1,3 +1,4 @@
+using Fumo.Kernel;
 namespace FuFuCode.Core.Backend;
 
 public sealed partial class NativeCSharpChatSession

@@ -1,8 +1,9 @@
+using Fumo.Kernel;
 using System.Diagnostics;
 using System.Text;
 using FuFuCode.Core;
 using FuFuCode.Core.Backend;
-using FuFuCode.Core.Reading;
+using Fumo.Coding.Reading;
 
 namespace FuFuCode.Fui;
 

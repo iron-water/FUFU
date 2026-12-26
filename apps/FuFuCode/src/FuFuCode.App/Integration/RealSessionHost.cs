@@ -1,3 +1,5 @@
+using Fumo.Kernel;
+using Fumo.Kernel.Diagnostics;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -52,7 +54,7 @@ public sealed class RealSessionHost : IAsyncDisposable
     {
         var projectPath = AppDataLayout.NormalizeProjectPath(options.ProjectPath ?? Environment.CurrentDirectory);
         var appDataLayout = layout ?? new AppDataLayout(options.AppDataRootOverride);
-        FuFuCode.Core.Diagnostics.StartupProbe.Mark("host.project", projectPath);
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("host.project", projectPath);
 
         // 仅用于元数据、设置与信任状态；会话与无头后端扩展全部由 FumoHost 单点持有（App 不再加载 fumo 部件）。
         var extHost = AppExtensionHost.TryGet(appDataLayout.Root);
@@ -60,10 +62,10 @@ public sealed class RealSessionHost : IAsyncDisposable
         {
             ClientName = "app",
         };
-        FuFuCode.Core.Diagnostics.StartupProbe.Mark("host.manager", "metadata manager constructed");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("host.manager", "metadata manager constructed");
 
         var project = manager.Metadata.GetOrCreateProject(projectPath);
-        FuFuCode.Core.Diagnostics.StartupProbe.Mark("host.project-metadata", project.Id);
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("host.project-metadata", project.Id);
 
         var trustStatus = manager.GetProjectTrustStatus(project.Path);
         if (trustStatus.RequiresDecision)
@@ -92,7 +94,7 @@ public sealed class RealSessionHost : IAsyncDisposable
         }
         RemoteAppSession session;
         var createdNew = false;
-        FuFuCode.Core.Diagnostics.StartupProbe.Mark("host.session.open.begin", options.SessionId ?? "recent-or-new");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("host.session.open.begin", options.SessionId ?? "recent-or-new");
         if (options.SessionId is { Length: > 0 } sessionId)
         {
             if (!manager.Metadata.SessionContainsDirectory(sessionId, projectPath))
@@ -144,7 +146,7 @@ public sealed class RealSessionHost : IAsyncDisposable
         if (extHost is not null)
             await extHost.SyncWithHostAsync(startHost: false, cancellationToken).ConfigureAwait(false);
 
-        FuFuCode.Core.Diagnostics.StartupProbe.Mark("host.session.open.end", session.Session.Id);
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("host.session.open.end", session.Session.Id);
         return new RealSessionHost(manager, project, clientId, remoteOptions, session)
         {
             Diagnostic = diagnostic,

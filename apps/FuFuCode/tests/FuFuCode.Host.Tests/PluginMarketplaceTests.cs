@@ -67,7 +67,7 @@ internal static class PluginMarketplaceTests
     private static void CatalogDefaults(Checks checks)
     {
         var repoExt = FindRepoExtDirectory();
-        checks.Check(repoExt is not null, "定位到仓库顶层 extensions/ 源码清单目录");
+        checks.Check(repoExt is not null, "定位到仓库顶层 extensions/fufucode/ 源码清单目录");
 
         ExtensionManifest LoadRepoManifest(string slug) =>
             ExtensionManifest.Load(Path.Combine(repoExt!, slug, "manifest.json"));
@@ -169,11 +169,11 @@ internal static class PluginMarketplaceTests
         {
             for (var current = new DirectoryInfo(start); current is not null; current = current.Parent)
             {
-                // 仓库根标记：新布局 Fufu.slnx，兼容旧布局 FuFuCode.sln；源码扩展目录是 extensions/。
+                // 仓库根标记：新布局 Fufu.slnx，兼容旧布局 FuFuCode.sln；源码扩展目录是 extensions/fufucode/。
                 if (File.Exists(Path.Combine(current.FullName, "Fufu.slnx")) ||
                     File.Exists(Path.Combine(current.FullName, "FuFuCode.sln")))
                 {
-                    var ext = Path.Combine(current.FullName, "extensions");
+                    var ext = Path.Combine(current.FullName, "extensions", "fufucode");
                     if (Directory.Exists(ext)) return ext;
                 }
             }

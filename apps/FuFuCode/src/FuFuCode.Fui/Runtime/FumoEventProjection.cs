@@ -1,3 +1,4 @@
+using Fumo.Kernel;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
@@ -146,42 +147,43 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
             .ToLookup(m => "native_" + m.EntryId, m => ToHistoryImages(m.Images!, assetsRoot));
         // Pair persisted tool results back onto their assistant tool calls so resumed sessions render
         // completed cyan tool cards with expandable outputs rather than duplicate raw toolResult rows.
-        var toolResultsByCallId = new Dictionary<string, (string Content, bool IsError, bool Cancelled)>(StringComparer.Ordinal);
+        // 调用 ID 仅要求在一批内唯一。结果归入各自的助手条目，不能覆盖历史上同 ID 的调用。
+        var toolResults = new Dictionary<(string Entry, string Call), (string Content, bool IsError, bool Cancelled)>();
+        var latestAssistantByCall = new Dictionary<string, string>(StringComparer.Ordinal);
         var pairedResultEntryIds = new HashSet<string>(StringComparer.Ordinal);
         if (nativeHistory is not null)
         {
-            var knownCallIds = new HashSet<string>(StringComparer.Ordinal);
             foreach (var msg in nativeHistory)
             {
                 if (msg.Role == PureAgentRole.Assistant && msg.ToolCalls is { Count: > 0 } calls)
                 {
+                    var entryId = "native_" + msg.EntryId;
                     foreach (var call in calls)
-                        if (!string.IsNullOrEmpty(call.Id)) knownCallIds.Add(call.Id);
+                        if (!string.IsNullOrEmpty(call.Id)) latestAssistantByCall[call.Id] = entryId;
                 }
                 if (msg.Role == PureAgentRole.Assistant && msg.WebSearches is { Count: > 0 } searches)
                 {
                     foreach (var search in searches)
                     {
                         if (string.IsNullOrEmpty(search.Id)) continue;
-                        toolResultsByCallId[search.Id] = (
+                        var entryId = "native_" + msg.EntryId;
+                        latestAssistantByCall[search.Id] = entryId;
+                        toolResults[(entryId, search.Id)] = (
                             PureWebSearchFormat.FormatOutput(search),
                             !string.IsNullOrWhiteSpace(search.Error),
                             false);
                     }
                 }
-            }
-            foreach (var msg in nativeHistory)
-            {
-                if (msg.Role != PureAgentRole.Tool || string.IsNullOrEmpty(msg.ToolCallId)) continue;
+                if (msg.Role != PureAgentRole.Tool || string.IsNullOrEmpty(msg.ToolCallId) ||
+                    !latestAssistantByCall.TryGetValue(msg.ToolCallId, out var owner)) continue;
                 var content = msg.Content ?? "";
                 var isError = msg.ToolIsError ??
                               (content.StartsWith("<tool_use_error>", StringComparison.OrdinalIgnoreCase) ||
                                content.StartsWith("Error:", StringComparison.OrdinalIgnoreCase));
                 var cancelled = msg.ToolCancelled == true ||
                                 (isError && content.Contains("canceled before completion", StringComparison.OrdinalIgnoreCase));
-                toolResultsByCallId[msg.ToolCallId] = (content, isError && !cancelled, cancelled);
-                if (knownCallIds.Contains(msg.ToolCallId))
-                    pairedResultEntryIds.Add("native_" + msg.EntryId);
+                toolResults[(owner, msg.ToolCallId)] = (content, isError && !cancelled, cancelled);
+                pairedResultEntryIds.Add("native_" + msg.EntryId);
             }
         }
         // 跳过仍由 snapshot.Timeline 未封口流式消息接管的在途助手条目，避免恢复时上下重复或误标为 Completed。
@@ -206,11 +208,12 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
                 var entryTools = message.Content.OfType<PiToolCallBlock>().ToArray();
                 if (entryTools.Length > 0)
                 {
-                    var coveredById = entryTools.Any(t => !string.IsNullOrEmpty(t.Id) && streamingToolCallIds.Contains(t.Id));
+                    var coveredById = entryTools.Any(t => !string.IsNullOrEmpty(t.Id) && streamingToolCallIds.Contains(t.Id) &&
+                        (!latestAssistantByCall.TryGetValue(t.Id, out var owner) || owner == entry.Id));
                     var coveredByTrailingFallback = !coveredById &&
                         string.Equals(entry.Id, lastAssistantEntryId, StringComparison.Ordinal) &&
                         streamingToolNameBatches is { Count: > 0 } &&
-                        entryTools.Any(t => string.IsNullOrEmpty(t.Id) || !toolResultsByCallId.ContainsKey(t.Id)) &&
+                        entryTools.Any(t => string.IsNullOrEmpty(t.Id) || !toolResults.ContainsKey((entry.Id, t.Id))) &&
                         streamingToolNameBatches.Any(batch =>
                             batch.Length == entryTools.Length &&
                             batch.SequenceEqual(entryTools.Select(t => t.Name), StringComparer.Ordinal));
@@ -252,7 +255,7 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
                         ToolCallSnapshot snapshot;
                         string toolText;
                         if (!string.IsNullOrEmpty(tool.Id) &&
-                            toolResultsByCallId.TryGetValue(tool.Id, out var paired))
+                            toolResults.TryGetValue((entry.Id, tool.Id), out var paired))
                         {
                             var status = paired.Cancelled ? ToolCallStatus.Cancelled
                                 : paired.IsError ? ToolCallStatus.Failed

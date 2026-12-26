@@ -1,3 +1,7 @@
+using global::Fumo;
+using global::Fumo.Kernel;
+using global::Fumo.Protocols;
+using global::Fumo.Security;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -227,10 +231,10 @@ internal static class PureCSharpContractTests
                     "普通模式下编辑工作区外文件放开（符合极客模式）");
 
                 // 受管工作树模式下依然严禁越过工作区写入或相对路径穿越。
-                var managedStore = new FuFuCode.Core.Security.SecurityPolicyStore(Path.Combine(tempDir, ".managed-sec-data"));
+                var managedStore = new global::Fumo.Security.SecurityPolicyStore(Path.Combine(tempDir, ".managed-sec-data"));
                 var managedDispatcher = new ProductionToolDispatcher(tempDir)
                 {
-                    SecurityEvaluator = new FuFuCode.Core.Security.SecurityPolicyEvaluator(managedStore, tempDir)
+                    SecurityEvaluator = new global::Fumo.Security.SecurityPolicyEvaluator(managedStore, tempDir)
                     {
                         ManagedWorkspaceRoot = tempDir
                     }

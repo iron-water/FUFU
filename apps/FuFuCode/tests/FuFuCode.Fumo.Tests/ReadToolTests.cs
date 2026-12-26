@@ -1,3 +1,6 @@
+using global::Fumo;
+using global::Fumo.Kernel;
+using global::Fumo.Security;
 using System.Text;
 using System.Text.Json;
 using FuFuCode.Core.Backend;
@@ -189,15 +192,15 @@ internal static class ReadToolTests
             {
                 var deniedDir = Directory.CreateDirectory(Path.Combine(root, "private-sub")).FullName;
                 await File.WriteAllTextAsync(Path.Combine(deniedDir, "secret.txt"), "top-secret");
-                var store = new FuFuCode.Core.Security.SecurityPolicyStore(dataDir);
+                var store = new global::Fumo.Security.SecurityPolicyStore(dataDir);
                 store.Update(s => s with
                 {
                     Enabled = true,
-                    FileRules = [new FuFuCode.Core.Security.FileSecurityRule("private-sub/**", FuFuCode.Core.Security.SecurityAction.Deny, FuFuCode.Core.Security.SecurityAction.Deny, FuFuCode.Core.Security.SecurityAction.Deny)]
+                    FileRules = [new global::Fumo.Security.FileSecurityRule("private-sub/**", global::Fumo.Security.SecurityAction.Deny, global::Fumo.Security.SecurityAction.Deny, global::Fumo.Security.SecurityAction.Deny)]
                 });
                 var secured = new ProductionToolDispatcher(root)
                 {
-                    SecurityEvaluator = new FuFuCode.Core.Security.SecurityPolicyEvaluator(store, root)
+                    SecurityEvaluator = new global::Fumo.Security.SecurityPolicyEvaluator(store, root)
                 };
                 var secLs = await secured.DispatchAsync(new("sec-ls", "list_dir", """{"path":"private-sub"}"""));
                 var secGlob = await secured.DispatchAsync(new("sec-glob", "glob_files", """{"path":"\"private-sub\""}"""));
@@ -206,7 +209,7 @@ internal static class ReadToolTests
                 checks.Check(!secGlob.Success && secGlob.Content.Contains("访问被拒绝", StringComparison.Ordinal),
                     "glob_files refuses denied quoted directory via identical KernelPathResolver rules");
 
-                var resolvedCwd = FuFuCode.Core.Security.CommandDirectoryGrants.Resolve(root, uri);
+                var resolvedCwd = global::Fumo.Security.CommandDirectoryGrants.Resolve(root, uri);
                 checks.Equal(Path.TrimEndingDirectorySeparator(kubai), resolvedCwd.Requested,
                     "CommandDirectoryGrants resolves file:// URI consistently");
             }

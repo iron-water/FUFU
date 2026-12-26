@@ -3,7 +3,7 @@ using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
 using SkiaSharp;
-using FuFuCode.Core.Reading;
+using Fumo.Coding.Reading;
 
 namespace FuFuCode.Fui;
 

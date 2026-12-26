@@ -1,3 +1,4 @@
+using Fumo.Extensions;
 using FuFuCode.Core.Extensions;
 
 namespace FuFuCode.Fui;

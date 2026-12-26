@@ -19,8 +19,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $projectPath = [IO.Path]::GetFullPath($Project, $root)
-if ([IO.Path]::GetRelativePath($root, $projectPath).Replace('\', '/') -like 'extensions/future/*') {
-    throw 'extensions/future is an archive, not a publishable plugin source.'
+if ([IO.Path]::GetRelativePath($root, $projectPath).Replace('\', '/') -notlike 'extensions/fufucode/*') {
+    throw 'Only FuFuCode plugins under extensions/fufucode/ can be published.'
 }
 if (!(Test-Path -LiteralPath $projectPath -PathType Leaf)) { throw "插件项目不存在：$projectPath" }
 $projectDir = Split-Path $projectPath -Parent

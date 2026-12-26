@@ -1,3 +1,7 @@
+using Fumo;
+using Fumo.Kernel;
+using Fumo.Protocols;
+using Fumo.Security;
 using System.IO.Compression;
 using System.Net;
 using System.Net.Http;
@@ -9,7 +13,7 @@ using FuFuCode.Core;
 using FuFuCode.Core.Backend;
 using FuFuCode.Core.Security;
 using SkiaSharp;
-using FuFuCode.Core.Reading;
+using Fumo.Coding.Reading;
 
 namespace FuFuCode.Fui.Tests;
 
@@ -325,7 +329,7 @@ internal static class StructuredInputAndReadImageTests
                 $"rapid queued smart-quoted pastes preserved both full paths, got [{string.Join(", ", smartUi.View().Attachments!.Select(a => a.Path))}]");
 
             // 9. Smart quotes in KernelPathResolver.ResolvePath.
-            Eq(largeJson, FuFuCode.Core.Backend.KernelPathResolver.ResolvePath($"“{largeJson}”", proj),
+            Eq(largeJson, Fumo.Kernel.KernelPathResolver.ResolvePath($"“{largeJson}”", proj),
                 "KernelPathResolver unwraps Chinese smart quotes");
         }
         finally

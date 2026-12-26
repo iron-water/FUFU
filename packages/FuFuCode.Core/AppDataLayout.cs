@@ -1,3 +1,5 @@
+using Fumo;
+using Fumo.Kernel;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -22,7 +24,7 @@ public sealed class AppDataLayout
     public static string DefaultRoot() => FumoDataRoot.Default();
 
     public string Root { get; }
-    public string WorkspaceRoot => Backend.WorkspacePool.For(Root).Root;
+    public string WorkspaceRoot => Fumo.WorkspacePool.For(Root).Root;
     public string RuntimeDirectory => Path.Combine(Root, "runtime");
     /// <summary>后端无关的代理配置目录（FUMO 与后端插件共用）。</summary>
     public string AgentDirectory => Path.Combine(Root, "agent");
@@ -50,7 +52,7 @@ public sealed class AppDataLayout
     public static string NormalizeProjectPath(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        var resolved = FuFuCode.Core.Backend.KernelPathResolver.ResolvePath(path, Environment.CurrentDirectory);
+        var resolved = Fumo.Kernel.KernelPathResolver.ResolvePath(path, Environment.CurrentDirectory);
         var full = Path.TrimEndingDirectorySeparator(resolved);
         if (!Directory.Exists(full)) throw new DirectoryNotFoundException(full);
         return full;

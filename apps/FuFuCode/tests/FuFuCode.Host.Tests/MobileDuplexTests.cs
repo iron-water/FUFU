@@ -2,7 +2,7 @@ using System.Net;
 using System.Net.WebSockets;
 using System.Text.Json;
 using FuFuCode.Core;
-using FuFuCode.Core.BrowserRelay;
+using FuFuCode.BrowserRelay;
 
 namespace FuFuCode.Host.Tests;
 

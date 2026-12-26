@@ -1,3 +1,4 @@
+using Fumo.Kernel;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -9,7 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using FuFuCode.App.Abstractions;
 using FuFuCode.Core;
-using FuFuCode.Core.Diagnostics;
+using Fumo.Kernel.Diagnostics;
 
 namespace FuFuCode.Core.Backend;
 
@@ -226,6 +227,8 @@ public sealed partial class NativeCSharpChatSession
 
         public void OnToolSettled(PureToolCall call, PureToolResult result)
         {
+            // 转交审批时调度器返回成功占位。保留原进度，等待宿主在审批结束后发布真实结果。
+            if (IsApprovalPlaceholder(result)) return;
             SessionEvent? ev = null;
             lock (_gate)
             {
@@ -250,6 +253,8 @@ public sealed partial class NativeCSharpChatSession
 
         private void CompleteTool(string callId, PureToolResult result)
         {
+            // 同一占位还会按批次顺序回填到协议历史，不能据此封口助手消息。
+            if (IsApprovalPlaceholder(result)) return;
             SessionEvent? statusEv = null;
             List<SessionEvent>? closeEvents = null;
             lock (_gate)
@@ -270,6 +275,9 @@ public sealed partial class NativeCSharpChatSession
             if (closeEvents is not null)
                 foreach (var e in closeEvents) session.Emit(e);
         }
+
+        private static bool IsApprovalPlaceholder(PureToolResult result) =>
+            result is { Success: true, Cancelled: false, Suspension.BeforeApproval: true };
 
         private static ToolCallStatus StatusFromResult(PureToolResult result) =>
             result.Cancelled

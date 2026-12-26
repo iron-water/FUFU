@@ -1,3 +1,4 @@
+using Fumo.Kernel;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -413,7 +414,7 @@ internal sealed partial class LabmemView
         _overrideButton.IsVisible = canOverride;
         if (member is not null)
         {
-            var widened = member.Policy?.Approval == FuFuCode.Core.Backend.ApprovalLevel.Full &&
+            var widened = member.Policy?.Approval == Fumo.Kernel.ApprovalLevel.Full &&
                 member.Workspace is "fork" or "shared_rw";
             _overrideButton.Content = widened ? "收紧权限" : "放开全权";
         }

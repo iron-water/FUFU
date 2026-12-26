@@ -1,0 +1,90 @@
+name: Build
+
+# 日常 Linux 干净检出验证（push 日常分支 / pull_request / 手动触发）：
+#   1. dotnet build Fufu.slnx -c Release —— 按仓内 global.json 锁定的 .NET 11 SDK 验证整解 Release 编译；
+#   2. 锁镜像验证 —— 校验 third_party/FuFuReFS.lock.json 与随仓镜像 third_party/FuFuReFS 的锁定形状、文件清单与零漂移。
+#      只读离线执行，不拉兄弟仓；字节级上游比对仍由 eng/sync-fufurefs.ps1 -VerifyOnly 在持有 ../FuFuReFS 时本地执行，
+#      同理不运行需要外仓的 Chrix 可选联调（eng/test-chrix.ps1）与全量 eng/test-offline.ps1；
+#   3. 文档合成测试 —— eng/ci/test-docs.ps1 用合成树验证 eng/check-docs.ps1，不依赖本机私有文档；
+#   4. 插件封存边界 T0 —— eng/packaging/test-plugin-staging.ps1 验证 extensions/future 的 FUFU001 封存边界、
+#      插件清单与载荷装配（与 eng/test-map.psd1 的 ext-archive / packaging.plugin-staging 同一入口）。
+# 本工作流不发布、不写仓库、不读取任何密钥；permissions 仅 contents: read（只读最小权限）。
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '11.0.x'
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-linux-build-${{ hashFiles('global.json', 'Directory.Packages.props', 'Directory.Build.props', 'build/*.props', '**/*.csproj') }}
+          restore-keys: nuget-linux-build-
+
+      - name: Build Fufu.slnx (Release)
+        run: dotnet build Fufu.slnx -c Release
+
+      - name: Verify pinned lock and vendored mirror (third_party/FuFuReFS)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $lockPath = 'third_party/FuFuReFS.lock.json'
+          $mirror = 'third_party/FuFuReFS'
+          $lock = Get-Content -Raw -LiteralPath $lockPath | ConvertFrom-Json
+          if ($lock.repository -notmatch '^https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+(\.git)?$') {
+            throw "Unexpected lock repository: $($lock.repository)"
+          }
+          if ($lock.commit -cnotmatch '^[0-9a-f]{40}$') { throw "Pin a full commit in $lockPath." }
+          if (!(Test-Path -LiteralPath $mirror -PathType Container)) { throw "Missing vendored mirror: $mirror" }
+
+          $allowed = '^(\.gitattributes|LICENSE|src/FuFuReFS/[A-Za-z0-9.]+\.(cs|csproj)|src/FuFuReFS\.Store/[A-Za-z0-9.]+\.(cs|csproj))$'
+          $mirrorFull = (Resolve-Path -LiteralPath $mirror).Path
+          $onDisk = @(Get-ChildItem -LiteralPath $mirror -Recurse -File -Force |
+            ForEach-Object { [IO.Path]::GetRelativePath($mirrorFull, $_.FullName).Replace('\', '/') } |
+            Where-Object { $_ -notmatch '(^|/)(bin|obj)/' } |
+            Sort-Object)
+          $tracked = @(git ls-files -- $mirror | ForEach-Object { $_.Substring($mirror.Length + 1) } | Sort-Object)
+          foreach ($rel in $onDisk) {
+            if ($rel -notmatch $allowed) { throw "Unrecognized file in vendored mirror: $mirror/$rel" }
+            if ($rel -cnotin $tracked) { throw "Vendored mirror file is not tracked: $mirror/$rel" }
+          }
+          foreach ($required in @('.gitattributes', 'LICENSE', 'src/FuFuReFS/FuFuReFS.csproj',
+              'src/FuFuReFS.Store/FuFuReFS.Store.csproj', 'src/FuFuReFS.Store/BranchMerge.cs',
+              'src/FuFuReFS.Store/DeferredFork.cs')) {
+            if ($required -cnotin $onDisk) { throw "Incomplete vendored mirror: missing $mirror/$required" }
+          }
+          if ($tracked.Count -ne $onDisk.Count) { throw 'Incomplete vendored file set.' }
+          $drift = @(git status --porcelain -- $mirror)
+          if ($drift.Count) { throw "Vendored mirror has uncommitted changes:`n$($drift -join "`n")" }
+          Write-Host "PASS locked mirror: $($lock.repository)@$($lock.commit); $($onDisk.Count) vendored files tracked and clean."
+
+      - name: Run docs guard synthetic test
+        shell: pwsh
+        run: pwsh -NoProfile -File eng/ci/test-docs.ps1
+
+      - name: Run plugin archive boundary check (T0)
+        shell: pwsh
+        run: pwsh -NoProfile -File eng/packaging/test-plugin-staging.ps1

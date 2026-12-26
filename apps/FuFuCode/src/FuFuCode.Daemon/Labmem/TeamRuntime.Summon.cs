@@ -1,3 +1,6 @@
+using Fumo;
+using Fumo.Kernel;
+using Fumo.Security;
 using FuFuCode.Core;
 using FuFuCode.Core.Backend;
 using FuFuCode.Core.Hosting;
@@ -120,7 +123,7 @@ internal sealed partial class TeamRuntime
             var host = CollaborationHost(parent);
             var signed = AgentIdentity.Require(host.Agent, origin);
             if (signed.TeamId != current?.Id) throw new UnauthorizedAccessException("当前会话与团队身份不符。");
-            var settings = new FuFuCode.Core.Security.SecurityPolicyStore(_services.Manager.Layout.Root).Current;
+            var settings = new Fumo.Security.SecurityPolicyStore(_services.Manager.Layout.Root).Current;
             var policy = signed.Permissions.Dispatch.Intersect(settings.Dispatch).Intersect(host.EffectiveDispatch);
             policy = policy with { AllowedEffects = policy.AllowedEffects & host.EffectiveAllowed };
             if (parent.State.ExecutionMode == "plan")

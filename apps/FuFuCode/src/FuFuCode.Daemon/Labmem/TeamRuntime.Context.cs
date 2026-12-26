@@ -1,3 +1,4 @@
+using Fumo.Kernel;
 using System.Security.Cryptography;
 using System.Text;
 using FuFuCode.Core;

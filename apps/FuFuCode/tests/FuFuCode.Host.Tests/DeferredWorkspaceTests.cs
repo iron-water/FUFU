@@ -1,3 +1,5 @@
+using Fumo;
+using Fumo.Kernel;
 using FuFuCode.Core.Backend;
 
 namespace FuFuCode.Host.Tests;

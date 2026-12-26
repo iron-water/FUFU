@@ -3,7 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
-using FuFuCode.Core.Updates;
+using FuFuCode.Updates;
 
 namespace FuFuCode.App.Integration;
 

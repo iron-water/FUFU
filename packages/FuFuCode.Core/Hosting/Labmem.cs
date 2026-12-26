@@ -1,3 +1,5 @@
+using Fumo;
+using Fumo.Kernel;
 namespace FuFuCode.Core.Hosting;
 
 // Caller identity and authority are resolved by the daemon, never deserialized from tool arguments.
@@ -18,15 +20,15 @@ public sealed record TeamCommand(string Action, string? TeamId = null, string? M
     public string? Effort { get; init; }
 }
 // Null leaves a field unchanged. An empty list means no tools. Only humans may change transferability, replace locks or reset to the prefill.
-public sealed record TeamPolicy(Backend.ApprovalLevel? Approval = null, Backend.ToolEffect? Effects = null,
-    Backend.AgentGrants? Grants = null, Backend.AgentEdges? Edges = null, Backend.MemberWorkspaceFlags? Workspaces = null,
+public sealed record TeamPolicy(Fumo.Kernel.ApprovalLevel? Approval = null, Fumo.Kernel.ToolEffect? Effects = null,
+    Fumo.Kernel.AgentGrants? Grants = null, Fumo.Kernel.AgentEdges? Edges = null, Fumo.Kernel.MemberWorkspaceFlags? Workspaces = null,
     bool? Enabled = null, bool? AllowAttach = null, bool? AllowFork = null, bool? RequirePublishCheck = null,
     int? MaxDepth = null, int? MaxConcurrency = null, int? MaxBatchSize = null, IReadOnlyList<string>? Tools = null,
     bool? AllowMcp = null, bool? AllowSkills = null, bool? AllowScripts = null, bool? AllowExtensions = null,
-    bool Reset = false, Backend.ModelGrant? ModelGrants = null, bool? AllowModelOverride = null,
-    Backend.AgentPolicyLocks? Locks = null, Backend.AgentPolicyField Restore = Backend.AgentPolicyField.None,
+    bool Reset = false, Fumo.Kernel.ModelGrant? ModelGrants = null, bool? AllowModelOverride = null,
+    Fumo.Kernel.AgentPolicyLocks? Locks = null, Fumo.Kernel.AgentPolicyField Restore = Fumo.Kernel.AgentPolicyField.None,
     string? DefaultModel = null, string? DefaultEffort = null, IReadOnlyList<string>? AllowedModels = null,
-    int? MaxTurnsCeiling = null, Backend.AgentGrants? Transferable = null, Backend.AgentPolicyLocks? NonTransferable = null)
+    int? MaxTurnsCeiling = null, Fumo.Kernel.AgentGrants? Transferable = null, Fumo.Kernel.AgentPolicyLocks? NonTransferable = null)
 {
     /// <summary>仅人类可用：显式越过上级与初始上限、不可传递项与锁，动态放开或收紧任意成员权限。</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
@@ -39,7 +41,7 @@ public sealed record TeamPolicy(Backend.ApprovalLevel? Approval = null, Backend.
     public long? TokenBudget { get; init; }
 }
 public sealed record TeamTask(string Prompt, string? Name = null, string? Workspace = null, string? Template = null,
-    string? OutputSchema = null, Backend.MemberSchemaMode? SchemaMode = null, string? Model = null, string? Effort = null)
+    string? OutputSchema = null, Fumo.Kernel.MemberSchemaMode? SchemaMode = null, string? Model = null, string? Effort = null)
 {
     /// <summary>可选执行后端标识（null 或 "fumo" 表示默认原生内核）。</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
@@ -47,12 +49,12 @@ public sealed record TeamTask(string Prompt, string? Name = null, string? Worksp
 }
 public sealed record TeamMember(string Id, string Name, string Goal, string State, string? OperatorId,
     string Workspace, string? Result = null, long Tokens = 0, string? WaitingFor = null,
-    Backend.AgentIdentity? Identity = null, string? ForkKey = null, string? Project = null,
+    Fumo.Kernel.AgentIdentity? Identity = null, string? ForkKey = null, string? Project = null,
     string[]? Tools = null, string[]? Excluded = null, string? WaitCall = null, TeamPolicy? PolicyCeiling = null,
     string? ForkBranch = null, TeamPolicy? PolicyPrefill = null, TeamPolicy? Policy = null,
     int BoardCursor = 0, bool IsScribe = false, string? OutputSchema = null,
-    Backend.MemberSchemaMode SchemaMode = Backend.MemberSchemaMode.Permissive, string? OutputWarning = null,
-    Backend.BoardSubscription? BoardSubscription = null, long SettledThrough = 0, DateTimeOffset? WaitDeadline = null)
+    Fumo.Kernel.MemberSchemaMode SchemaMode = Fumo.Kernel.MemberSchemaMode.Permissive, string? OutputWarning = null,
+    Fumo.BoardSubscription? BoardSubscription = null, long SettledThrough = 0, DateTimeOffset? WaitDeadline = null)
 {
     // Volatile, human-client projection only. Never persisted as a turn fact or used for scheduling.
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]

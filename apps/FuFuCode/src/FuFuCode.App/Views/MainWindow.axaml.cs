@@ -1,3 +1,4 @@
+using Fumo.Kernel.Diagnostics;
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
@@ -118,23 +119,23 @@ public partial class MainWindow : Window
         if (Program.SelfTestMode)
             ConfirmDiscardSettingsForTesting = _ => Task.FromResult(true);
         InitializeComponent();
-        Core.Diagnostics.StartupProbe.Mark("window.xaml", "InitializeComponent done");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("window.xaml", "InitializeComponent done");
         InitializeWorkspaceShell();
-        Core.Diagnostics.StartupProbe.Mark("window.workspace-shell", "dock/workbench pages registered");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("window.workspace-shell", "dock/workbench pages registered");
         InitializeCaption();
         InitializeRowHover();
         Overlays.InitializeGlobalWorkspace();
-        Core.Diagnostics.StartupProbe.Mark("window.global", "caption and global workspace ready");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("window.global", "caption and global workspace ready");
         Appearance.InitializeCustomization();
-        Core.Diagnostics.StartupProbe.Mark("window.customization", "customization/skin initialized");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("window.customization", "customization/skin initialized");
         // BRW-1：在 _customization 就绪后创建浏览器设置，便于一次性迁移旧偏好。
         Browser.InitializeBrowserSettings();
-        Core.Diagnostics.StartupProbe.Mark("window.browser-settings", "browser settings initialized");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("window.browser-settings", "browser settings initialized");
         Shortcuts.InitializeShortcuts();
         PluginPages.InitializePluginPages();
-        Core.Diagnostics.StartupProbe.Mark("window.plugin-pages", "extension pages synchronized");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("window.plugin-pages", "extension pages synchronized");
         InitializeStorage();
-        Core.Diagnostics.StartupProbe.Mark("window.storage", "storage page initialized");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("window.storage", "storage page initialized");
         AddHandler(GotFocusEvent, (_, e) => { if (e.Source is TextBox text) Commands.LastTextFocus = text; }, Avalonia.Interactivity.RoutingStrategies.Bubble);
 
         // Mica：仅当系统实际启用了 Mica 才把页面/侧栏背景换为透明层，其余（含无头）保持实色。
@@ -167,7 +168,7 @@ public partial class MainWindow : Window
         }
 
         Loaded += OnLoaded;
-        Opened += (_, _) => Core.Diagnostics.StartupProbe.Mark("window.opened", "native window shown");
+        Opened += (_, _) => Fumo.Kernel.Diagnostics.StartupProbe.Mark("window.opened", "native window shown");
         Activated += OnWindowActivatedSyncExternal;
         Activated += (_, _) => ApplyMicaOverrides();
         Deactivated += (_, _) => ApplyMicaOverrides();

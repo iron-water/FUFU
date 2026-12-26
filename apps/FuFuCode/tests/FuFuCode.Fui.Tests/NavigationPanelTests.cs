@@ -1,3 +1,6 @@
+using FuFuCode.Extensions.Sdk;
+using Fumo.Kernel;
+using Fumo.Kernel.Diagnostics;
 using System.Threading.Channels;
 using FuFuCode.Fui;
 
@@ -717,24 +720,24 @@ internal static class NavigationPanelTests
 
     private static void RichContextSidebarPanel()
     {
-        var round = new FuFuCode.Core.Backend.ContextSnapshot(
+        var round = new Fumo.Kernel.ContextSnapshot(
             Generation: 2,
-            Request: new FuFuCode.Core.Backend.RequestContext(
+            Request: new Fumo.Kernel.RequestContext(
                 "resp-1",
                 "ab12cd34ef56",
                 200_000,
                 [
-                    new FuFuCode.Core.Diagnostics.PerfContextPart("system", "系统提示", 4_200),
-                    new FuFuCode.Core.Diagnostics.PerfContextPart("tools", "工具定义", 8_600),
-                    new FuFuCode.Core.Diagnostics.PerfContextPart("history", "对话历史", 83_600)
+                    new Fumo.Kernel.Diagnostics.PerfContextPart("system", "系统提示", 4_200),
+                    new Fumo.Kernel.Diagnostics.PerfContextPart("tools", "工具定义", 8_600),
+                    new Fumo.Kernel.Diagnostics.PerfContextPart("history", "对话历史", 83_600)
                 ]),
-            Usage: new FuFuCode.Core.Backend.PureUsage(
+            Usage: new Fumo.Kernel.PureUsage(
                 InputTokens: 96_400,
                 OutputTokens: 1_800,
                 TotalTokens: 98_200,
                 CacheReadTokens: 79_400,
                 CacheWriteTokens: 0),
-            State: FuFuCode.Core.Backend.ContextUsageState.Measured,
+            State: Fumo.Kernel.ContextUsageState.Measured,
             SampleSequence: 5);
         var inspectInfo = new FuiSessionInfo(
             Environment.CurrentDirectory,
@@ -927,7 +930,7 @@ internal static class NavigationPanelTests
         public FuFuCode.Core.Extensions.ExtensionRuntime Extensions => _sidebarFixture.Value.Runtime;
         public void AttachExtensionInteraction(FuiExtensionInteraction.ISink sink) { }
         public void DetachExtensionInteraction(FuiExtensionInteraction.ISink sink) { }
-        public IDisposable AttachSidebarStateProvider(FuFuCode.Core.Extensions.ISidebarSessionStateProvider provider) =>
+        public IDisposable AttachSidebarStateProvider(FuFuCode.Extensions.Sdk.ISidebarSessionStateProvider provider) =>
             _sidebarFixture.Value.AttachStateProvider(provider);
         public string? CurrentPlanSnippet => planSnippet;
         public string ExecutionMode => FuiPermissionModes.FullAccess;

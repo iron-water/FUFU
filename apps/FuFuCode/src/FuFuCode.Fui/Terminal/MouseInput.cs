@@ -1,3 +1,4 @@
+using Fumo.Kernel;
 namespace FuFuCode.Fui;
 
 internal enum MouseWheel

@@ -4,7 +4,7 @@ using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
 using FuFuCode.Core;
-using FuFuCode.Core.BrowserRelay;
+using FuFuCode.BrowserRelay;
 using FuFuCode.Core.Hosting;
 using FuFuCode.Daemon;
 

@@ -1,3 +1,4 @@
+using Fumo.Kernel.Diagnostics;
 using System;
 using System.IO;
 using System.Linq;
@@ -26,7 +27,7 @@ public partial class MainWindow
 
     private async void OnLoaded(object? sender, RoutedEventArgs e)
     {
-        Core.Diagnostics.StartupProbe.Mark("window.loaded", "first layout pass done");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("window.loaded", "first layout pass done");
         ApplyMicaOverrides();
         // 发布渠道构建：启动后台检查 GitHub 新版本，有更新弹提示窗口（自身延迟，不阻塞启动）。
         if (_host is null) _ = Updates.CheckForUpdatesOnStartupAsync();
@@ -105,14 +106,14 @@ public partial class MainWindow
         {
             StartupRetryButton.IsVisible = false;
             Startup.ShowStartup("正在启动会话…", inProgress: true);
-            Core.Diagnostics.StartupProbe.Mark("session.open.begin", "RealSessionHost.OpenAsync");
+            Fumo.Kernel.Diagnostics.StartupProbe.Mark("session.open.begin", "RealSessionHost.OpenAsync");
             var host = await ProjectTrustFlow.RunAsync(
                 () => OpenHostForTesting is { } testOpen
                     ? testOpen(_bootstrapCts.Token)
                     : Task.Run(() => RealSessionHost.OpenAsync(_options, _bootstrapCts.Token), _bootstrapCts.Token),
                 AskTrustAsync,
                 (status, decision) => RealSessionHost.SaveTrustDecision(_options, status, decision));
-            Core.Diagnostics.StartupProbe.Mark("session.open.end", "RealSessionHost.OpenAsync returned");
+            Fumo.Kernel.Diagnostics.StartupProbe.Mark("session.open.end", "RealSessionHost.OpenAsync returned");
             if (_closed)
             {
                 await host.DisposeAsync();
@@ -128,7 +129,7 @@ public partial class MainWindow
             Startup.HideStartupOverlay();
             StartupPickProject.IsVisible = false;
             ScrollToEnd();
-            Core.Diagnostics.StartupProbe.Mark("session.ready", "startup overlay hidden, timeline scrolled");
+            Fumo.Kernel.Diagnostics.StartupProbe.Mark("session.ready", "startup overlay hidden, timeline scrolled");
             // 系统通知激活：会话和窗口级订阅就绪后再定位收件箱或处理审批请求。
             if (Program.StartupActivationPayload is { } startPayload)
             {

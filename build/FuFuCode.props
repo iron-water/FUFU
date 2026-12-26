@@ -7,13 +7,17 @@
   
   <Import Project="$(FufuRoot)build/Version.props"
           Condition="!$(_FufuProjectPathSlash.StartsWith('$(_FuFuCodeReferencePrefix)'))" />
-  <!-- 本机叠加层仅供本地构建；公开发布不得嵌入开发机的许可票据和配置。 -->
+  <!--
+    本机叠加层仅供本地构建；公开发布不得嵌入开发机的许可票据和配置。
+    不再隐式读取用户主目录环境变量下的 Directory.Build.props：只有开发机显式给出本机属性文件
+    （-p:FuFuCodeLocalProps=<绝对路径>，或环境变量 FUFUCODE_LOCAL_PROPS）才导入；
+    未给出时保持纯净构建。FUFUCODE_BUILD_CHANNEL=github 的发布构建始终忽略本机叠加层。
+  -->
   <PropertyGroup>
-    <_FuFuCodeUserHome Condition="'$(USERPROFILE)' != ''">$(USERPROFILE)</_FuFuCodeUserHome>
-    <_FuFuCodeUserHome Condition="'$(_FuFuCodeUserHome)' == ''">$(HOME)</_FuFuCodeUserHome>
+    <FuFuCodeLocalProps Condition="'$(FuFuCodeLocalProps)' == '' and '$(FUFUCODE_LOCAL_PROPS)' != ''">$(FUFUCODE_LOCAL_PROPS)</FuFuCodeLocalProps>
   </PropertyGroup>
-  <Import Project="$(_FuFuCodeUserHome)/Directory.Build.props"
-          Condition="'$(FUFUCODE_BUILD_CHANNEL)' != 'github' and '$(_FuFuCodeUserHome)' != '' and Exists('$(_FuFuCodeUserHome)/Directory.Build.props')" />
+  <Import Project="$(FuFuCodeLocalProps)"
+          Condition="'$(FUFUCODE_BUILD_CHANNEL)' != 'github' and '$(FuFuCodeLocalProps)' != ''" />
 
   <!--
     开发期热重载开关：本机用户级配置的 LocalPreviewFeatures 显式开启，默认关闭，只影响 Debug。

@@ -1,3 +1,4 @@
+using Fumo.Kernel.Diagnostics;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -99,7 +100,7 @@ public partial class MainWindow
         LeftDock.Zone = DockZone.Left; RightDock.Zone = DockZone.Right; BottomDock.Zone = DockZone.Bottom;
         Opened += (_, _) =>
         {
-            Core.Diagnostics.StartupProbe.Mark("window.opened.docks", "native window shown; re-rendering docks");
+            Fumo.Kernel.Diagnostics.StartupProbe.Mark("window.opened.docks", "native window shown; re-rendering docks");
             Dock.RenderDockPages();
         };
         SizeChanged += (_, _) => Dock.ApplyWorkspaceLayout(snap: true);

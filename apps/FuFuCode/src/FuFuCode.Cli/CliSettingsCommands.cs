@@ -1,9 +1,11 @@
+using Fumo.Kernel;
+using Fumo.Security;
 using System.Text.Json;
 using FuFuCode.Core;
 using FuFuCode.Core.Backend;
 using FuFuCode.Core.Hosting;
 using FuFuCode.Core.Security;
-using FuFuCode.Core.Shell;
+using Fumo.Shell;
 using FuFuCode.Core.Surfaces;
 
 namespace FuFuCode.Cli;

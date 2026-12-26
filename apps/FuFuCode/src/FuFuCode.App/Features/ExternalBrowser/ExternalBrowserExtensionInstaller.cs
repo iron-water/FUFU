@@ -1,7 +1,7 @@
 using System;
 using System.IO;
 using System.Text.Json;
-using FuFuCode.Core.BrowserRelay;
+using FuFuCode.BrowserRelay;
 
 namespace FuFuCode.App.Features.ExternalBrowser;
 

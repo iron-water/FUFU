@@ -1,3 +1,5 @@
+using Fumo.Extensions;
+using Fumo.Kernel;
 using System;
 using System.Collections.Generic;
 using System.IO;

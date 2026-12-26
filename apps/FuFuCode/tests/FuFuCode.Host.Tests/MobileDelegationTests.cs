@@ -1,6 +1,7 @@
+using Fumo.Kernel;
 using System.Text.Json;
 using FuFuCode.Core.Backend;
-using FuFuCode.Core.BrowserRelay;
+using FuFuCode.BrowserRelay;
 using FuFuCode.Core.Hosting;
 using FuFuCode.Daemon;
 

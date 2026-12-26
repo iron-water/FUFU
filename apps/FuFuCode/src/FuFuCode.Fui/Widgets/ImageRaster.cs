@@ -18,7 +18,7 @@ internal sealed class ImageRaster(string[] strips, int columns, int sourceWidth,
     internal static ImageRaster? Create(ReadOnlySpan<byte> bytes, string? mimeHint, int availableColumns,
         ImageCells cell, int maxRows = 16, DecodedImage? predecoded = null)
     {
-        if (bytes.IsEmpty || availableColumns < 1 || maxRows < 1 || cell.Width < 2 || cell.Height < 4) return null;
+        if ((bytes.IsEmpty && predecoded is null) || availableColumns < 1 || maxRows < 1 || cell.Width < 2 || cell.Height < 4) return null;
         var maxW = (int)Math.Min(MaxDisplayWidth, availableColumns * (long)cell.Width);
         var maxH = (int)Math.Min(MaxDisplayHeight, maxRows * (long)cell.Height);
         if (maxW < 1 || maxH < 1) return null;
@@ -51,7 +51,7 @@ internal sealed class ImageRaster(string[] strips, int columns, int sourceWidth,
     internal static ImageRaster? CreateHalfBlock(ReadOnlySpan<byte> bytes, string? mimeHint, int availableColumns,
         int maxRows = 14, int backgroundRgb = 0x12151C, DecodedImage? predecoded = null)
     {
-        if (bytes.IsEmpty || availableColumns < 2 || maxRows < 1) return null;
+        if ((bytes.IsEmpty && predecoded is null) || availableColumns < 2 || maxRows < 1) return null;
         var maxCols = Math.Min(availableColumns, 72);
         var maxPixH = Math.Max(2, maxRows * 2);
         var decoded = predecoded ?? ImageDecoder.TryDecode(bytes, mimeHint, maxCols * 4, maxPixH * 4);

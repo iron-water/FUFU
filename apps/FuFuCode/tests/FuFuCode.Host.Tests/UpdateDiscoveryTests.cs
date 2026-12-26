@@ -6,7 +6,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using FuFuCode.Core;
-using FuFuCode.Core.Updates;
+using FuFuCode.Updates;
 
 namespace FuFuCode.Host.Tests;
 

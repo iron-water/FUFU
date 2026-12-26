@@ -1,4 +1,6 @@
-using FuFuCode.Core.Backend;
+using Fumo;
+using Fumo.Extensions;
+using Fumo.Kernel;
 
 namespace FuFuCode.Core.Extensions;
 
@@ -7,7 +9,7 @@ namespace FuFuCode.Core.Extensions;
 /// 门禁只有一条：扩展处于激活状态。工具集可以是动态的（例如 MCP 子进程启动后才有清单），
 /// 因此每次读取都重新向提供方取当前工具。
 /// </summary>
-public sealed class ExtensionTools : ICapabilityProvider
+public sealed class ExtensionTools : ICapabilityProvider, IExtensionToolRegistry
 {
     private readonly Contributions<ICapabilityProvider> _providers = new();
 
@@ -40,28 +42,4 @@ public sealed class ExtensionTools : ICapabilityProvider
         if (_providers.Items.SelectMany(p => p.Capabilities).Any(c => c.Descriptor.Name == name))
             throw new InvalidOperationException($"扩展工具 '{name}' 已由其他扩展提供。");
     }
-}
-
-/// <summary>固定工具集的便捷提供方。</summary>
-public sealed class StaticCapabilities(IReadOnlyList<Capability> capabilities) : ICapabilityProvider
-{
-    public IEnumerable<Capability> Capabilities => capabilities;
-}
-
-public static class ExtensionToolScopeExtensions
-{
-    public static void AddTools(this IExtensionScope scope, ICapabilityProvider provider) =>
-        scope.Add(scope.Require<ExtensionTools>().Add(scope.Context.Id, provider));
-
-    public static void AddTools(this IExtensionScope scope, params Capability[] capabilities) =>
-        scope.AddTools(new StaticCapabilities(capabilities));
-
-    /// <summary>外部效应未知的工具：内核按双向屏障调度。</summary>
-    public static Capability Tool(string name, string description, string parametersJsonSchema,
-        Func<PureToolCall, CancellationToken, Task<PureToolResult>> execute, ToolEffect effects = ToolEffect.Unknown, string? origin = null) =>
-        new(new CapabilityDescriptor(new PureToolDefinition(name, description, parametersJsonSchema), effects, TrustTier.External)
-        {
-            Source = ToolSource.Extension,
-            Origin = origin
-        }, execute);
 }

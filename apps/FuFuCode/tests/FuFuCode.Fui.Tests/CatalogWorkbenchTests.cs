@@ -1,3 +1,5 @@
+using Fumo;
+using Fumo.Kernel;
 using System.Threading.Channels;
 using FuFuCode.App.Abstractions;
 using FuFuCode.Core.Backend;

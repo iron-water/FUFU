@@ -1,3 +1,4 @@
+using Fumo.Kernel;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -19,7 +20,7 @@ internal static partial class CliTeamCommands
     {
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
         AllowDuplicateProperties = false,
-        Converters = { new JsonStringEnumConverter<Core.Backend.MemberSchemaMode>() },
+        Converters = { new JsonStringEnumConverter<Fumo.Kernel.MemberSchemaMode>() },
         PropertyNameCaseInsensitive = false
     };
 

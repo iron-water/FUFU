@@ -72,13 +72,13 @@ public static class Program
         // 用于验证发布包能否连上 GitHub Release（也可在 CI 里当冒烟）。
         if (args.Contains("--check-updates"))
         {
-            var build = FuFuCode.Core.Updates.BuildInfo.ResolveCurrent();
-            if (!FuFuCode.Core.Updates.UpdateService.IsReleaseBuild(build))
+            var build = FuFuCode.Updates.BuildInfo.ResolveCurrent();
+            if (!FuFuCode.Updates.UpdateService.IsReleaseBuild(build))
             {
                 Console.WriteLine($"not-release-build version={build.Version} channel={build.Channel}");
                 Environment.Exit(2);
             }
-            using var updater = new FuFuCode.Core.Updates.UpdateService();
+            using var updater = new FuFuCode.Updates.UpdateService();
             var result = updater.CheckAsync(build.Version, build.GitHubRepository!,
                 includePreReleases: build.IsTestChannel).GetAwaiter().GetResult();
             Console.WriteLine($"status={result.Status} current={build.Version} repo={build.GitHubRepository}");
@@ -88,7 +88,7 @@ public static class Program
                 Console.WriteLine($"manifest={manifest.Version} size={manifest.PackageSizeBytes} " +
                                   $"url={manifest.PackageUrl} sha256={manifest.Sha256}");
             }
-            Environment.Exit(result.Status == FuFuCode.Core.Updates.UpdateCheckStatus.Failed ? 1 : 0);
+            Environment.Exit(result.Status == FuFuCode.Updates.UpdateCheckStatus.Failed ? 1 : 0);
         }
 
         var startupOptions = AppOptions.Parse(args);
@@ -139,7 +139,7 @@ public static class Program
         // 否则会一直读到旧程序集、且 restart-pending.json 永远残留。
         try
         {
-            new FuFuCode.Core.Updates.BuildDeploymentService(
+            new FuFuCode.Updates.BuildDeploymentService(
                 new FuFuCode.Core.AppDataLayout()).ApplyPendingOnStartup();
         }
         catch (Exception error)
@@ -153,8 +153,8 @@ public static class Program
         {
             try
             {
-                FuFuCode.Core.Updates.SelfUpdateInstaller.PruneStaleVersions(
-                    FuFuCode.Core.Updates.SelfUpdateInstaller.ResolveInstallRoot());
+                FuFuCode.Updates.SelfUpdateInstaller.PruneStaleVersions(
+                    FuFuCode.Updates.SelfUpdateInstaller.ResolveInstallRoot());
             }
             catch (Exception)
             {

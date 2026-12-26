@@ -1,3 +1,4 @@
+using Fumo.Kernel;
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;

@@ -1,3 +1,8 @@
+using FuFuCode.Extensions.Sdk;
+using Fumo.Extensions;
+using Fumo.Kernel;
+using Fumo.Kernel.Services;
+using Fumo.Protocols;
 using System.Buffers;
 using System.Buffers.Binary;
 using System.Diagnostics;
@@ -10,7 +15,7 @@ using FuFuCode.App.Abstractions;
 using FuFuCode.App.Streaming;
 using FuFuCode.Core;
 using FuFuCode.Core.Backend;
-using FuFuCode.Core.BrowserRelay;
+using FuFuCode.BrowserRelay;
 using FuFuCode.Core.Extensions;
 using FuFuCode.Core.Hosting;
 using FuFuCode.Core.Surfaces;
@@ -1899,6 +1904,48 @@ internal static class DaemonTests
                 Environment.SetEnvironmentVariable(FuFuCode.Core.Extensions.ExtensionCatalog.RootVariable, previous);
                 Fixture.TryDelete(root);
             }
+        });
+
+        await Case("labmem: a busy scan waiting for a session leaves the live registry accessible", async () =>
+        {
+            await using var fixture = await Fixture.CreateAsync();
+            await using var client = await fixture.ConnectAsync("busy-scan");
+            var created = await fixture.CreateSessionAsync(client);
+            var hub = fixture.Runtime.Hub;
+            var live = hub.FindLive(created.Id)!;
+            using var pin = live.Pin();
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var token = deadline.Token;
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var release = new ManualResetEventSlim();
+            // ReadBrowserView 在与结算和发帧相同的会话锁内读取序号。让 AnyBusy 等在这把锁上，
+            // 此时另一个线程必须能访问会话表。超时也释放会话锁，避免测试自身永久死锁。
+            var owner = Task.Factory.StartNew(() => ((IBrowserSessionCommands)live).ReadBrowserView(() =>
+            {
+                entered.TrySetResult();
+                release.Wait(token);
+                return 0;
+            }), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            Task<bool> scan;
+            try
+            {
+                await entered.Task.WaitAsync(token);
+                var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                scan = Task.Factory.StartNew(() =>
+                {
+                    started.TrySetResult();
+                    return hub.AnyBusy;
+                }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+                await started.Task.WaitAsync(token);
+                var lookup = await Task.Run(() => hub.FindLive(created.Id)).WaitAsync(token);
+                Assert(ReferenceEquals(lookup, live) && !scan.IsCompleted, "忙态扫描等待会话锁期间不阻塞会话表读取");
+            }
+            finally
+            {
+                release.Set();
+                await owner;
+            }
+            Assert(await scan.WaitAsync(token), "释放会话锁后忙态扫描应观测到 Pin");
         });
 
         await Case("ring: byte cap adapts to RAM, evicts oldest frames, and forces snapshot on evicted resume", async () =>

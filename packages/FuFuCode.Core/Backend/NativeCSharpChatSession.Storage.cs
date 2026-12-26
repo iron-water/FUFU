@@ -1,3 +1,5 @@
+using Fumo;
+using Fumo.Kernel;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -9,7 +11,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using FuFuCode.App.Abstractions;
 using FuFuCode.Core;
-using FuFuCode.Core.Diagnostics;
+using Fumo.Kernel.Diagnostics;
 
 namespace FuFuCode.Core.Backend;
 

@@ -30,7 +30,7 @@ foreach ($entry in $catalog.Plugins) {
     foreach ($project in @($entry.Project) + @($entry.ExtraProjects)) {
         if (!$project) { continue }
         $relative = [IO.Path]::GetRelativePath($root, [IO.Path]::GetFullPath($project, $root)).Replace('\', '/')
-        if ($relative -notlike 'extensions/*' -or $relative -like 'extensions/future/*') {
+        if ($relative -notlike 'extensions/fufucode/*') {
             throw "Plugin $($entry.Id) is outside the active extension tree: $project"
         }
     }

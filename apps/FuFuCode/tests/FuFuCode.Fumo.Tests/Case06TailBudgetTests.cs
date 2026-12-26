@@ -1,3 +1,4 @@
+using global::Fumo.Kernel;
 using System.Reflection;
 using FuFuCode.Core.Backend;
 

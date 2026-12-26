@@ -1,3 +1,7 @@
+using Fumo;
+using Fumo.Kernel;
+using Fumo.Kernel.Diagnostics;
+using Fumo.Protocols;
 using System.Text.Json;
 using System.Threading.Channels;
 using FuFuCode.Core.Backend;
@@ -79,13 +83,13 @@ public sealed partial class PersistentSessionManager
 
     public async Task<PersistentSession> ResumeAsync(string sessionId, CancellationToken cancellationToken = default)
     {
-        Diagnostics.StartupProbe.Mark("resume.begin", sessionId);
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("resume.begin", sessionId);
         var session = _metadata.GetSession(sessionId);
         var project = _metadata.GetProject(session.ProjectId);
         if (!Directory.Exists(project.Path)) throw new DirectoryNotFoundException(project.Path);
-        Diagnostics.StartupProbe.Mark("resume.before-trust", project.Path);
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("resume.before-trust", project.Path);
         var trust = RequireTrustDecision(project);
-        Diagnostics.StartupProbe.Mark("resume.after-trust", trust.Decision?.ToString() ?? "no-decision");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("resume.after-trust", trust.Decision?.ToString() ?? "no-decision");
         return await OpenAsync(project, session, cancellationToken);
     }
 
@@ -202,7 +206,7 @@ public sealed partial class PersistentSessionManager
     {
         var sessionDirectory = Path.Combine(_layout.ProjectSessionsDirectory(project.Id), "fumo");
         Directory.CreateDirectory(sessionDirectory);
-        Diagnostics.StartupProbe.Mark("open.session-dir", sessionDirectory);
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("open.session-dir", sessionDirectory);
         if (session.FilePath is { } previous && !AppDataLayout.IsUnderDirectory(previous, sessionDirectory))
         {
             var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
@@ -214,11 +218,11 @@ public sealed partial class PersistentSessionManager
             if (!sameLayoutLocation)
                 throw new InvalidOperationException("Stored session path is outside its project directory.");
         }
-        Diagnostics.StartupProbe.Mark("open.lease.begin", session.Id);
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("open.lease.begin", session.Id);
         var lease = AllowSharedNativeSessions
             ? SessionLease.Shared(sessionDirectory, session.Id)
             : SessionLease.Acquire(sessionDirectory, session.Id);
-        Diagnostics.StartupProbe.Mark("open.lease.end", "lease acquired");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("open.lease.end", "lease acquired");
         return await OpenNativeAsync(project, session, sessionDirectory, lease, cancellationToken)
             .ConfigureAwait(false);
     }
@@ -239,7 +243,7 @@ public sealed partial class PersistentSessionManager
         }
         finally
         {
-            Diagnostics.StartupProbe.Mark("native.image-probe.end", "background probe finished");
+            Fumo.Kernel.Diagnostics.StartupProbe.Mark("native.image-probe.end", "background probe finished");
         }
     }
 
@@ -249,7 +253,7 @@ public sealed partial class PersistentSessionManager
         var diagnosticLog = new DiagnosticLog(_layout);
         try
         {
-            Diagnostics.StartupProbe.Mark("native.open.begin", "OpenNativeAsync");
+            Fumo.Kernel.Diagnostics.StartupProbe.Mark("native.open.begin", "OpenNativeAsync");
             var file = NativeSessionFactory.SessionFilePath(_layout, project.Id, session.Id);
             if (!File.Exists(file) && session.FilePath is { } old && File.Exists(old) && old.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
                 throw new NotSupportedException("此会话使用旧 FUMO 快照格式，不能作为事件日志恢复。原文件未修改。");
@@ -258,14 +262,14 @@ public sealed partial class PersistentSessionManager
             // 启动时 settings.json 可能被扫描器/备份短暂占用，当时读到的是默认值；
             // 打开会话时再读一次，避免一次读取失败就永久变成“未配置模型端点”。
             if (_settings.LastLoadError is not null && _settings.ReloadIfFailed())
-                Diagnostics.StartupProbe.Mark("native.settings.reloaded", "settings.json readable again");
+                Fumo.Kernel.Diagnostics.StartupProbe.Mark("native.settings.reloaded", "settings.json readable again");
             var endpoint = _settings.Current.Endpoint;
-            Diagnostics.StartupProbe.Mark("native.credentials.begin", "resolve api key");
+            Fumo.Kernel.Diagnostics.StartupProbe.Mark("native.credentials.begin", "resolve api key");
             var apiKey = endpoint is null
                 ? null
                 : await _credentials.ResolveAsync(endpoint.ApiKeyEnvironmentVariable, cancellationToken)
                     .ConfigureAwait(false);
-            Diagnostics.StartupProbe.Mark("native.credentials.end", apiKey is null ? "no key" : "key resolved");
+            Fumo.Kernel.Diagnostics.StartupProbe.Mark("native.credentials.end", apiKey is null ? "no key" : "key resolved");
 
             var resolvedModel = endpoint?.ResolveModelId(_settings.Current.SelectedModel);
             // 图片能力探测是可选能力，不是打开会话的前置条件：本地网关未就绪时会白等 2 秒。
@@ -294,13 +298,13 @@ public sealed partial class PersistentSessionManager
                 chat.ConfigureSharedTurnLock(sessionDirectory, ClientName);
             if (endpoint is not null && !string.IsNullOrWhiteSpace(resolvedModel))
             {
-                Diagnostics.StartupProbe.Mark("native.image-probe.begin", resolvedModel);
+                Fumo.Kernel.Diagnostics.StartupProbe.Mark("native.image-probe.begin", resolvedModel);
                 _ = ProbeImageSupportAsync(chat, endpoint, apiKey, resolvedModel);
             }
-            Diagnostics.StartupProbe.Mark("native.factory.end", "NativeSessionFactory.Create returned");
+            Fumo.Kernel.Diagnostics.StartupProbe.Mark("native.factory.end", "NativeSessionFactory.Create returned");
             var coordinator = new NativeSessionCoordinator(chat, settings: _settings, endpointApiKey: apiKey, credentials: _credentials);
             await coordinator.StartAsync(cancellationToken).ConfigureAwait(false);
-            Diagnostics.StartupProbe.Mark("native.coordinator.start", "native coordinator started");
+            Fumo.Kernel.Diagnostics.StartupProbe.Mark("native.coordinator.start", "native coordinator started");
             _metadata.BindBackendSession(session.Id, session.Id);
             session = session with { BackendSessionId = session.Id };
             _metadata.UpdateSessionFile(session.Id, file);
@@ -308,7 +312,7 @@ public sealed partial class PersistentSessionManager
 
             var history = new SessionHistory();
             var interrupted = session.WasActive;
-            Diagnostics.StartupProbe.Mark("native.history.begin", File.Exists(file) ? "loading saved history" : "no saved history");
+            Fumo.Kernel.Diagnostics.StartupProbe.Mark("native.history.begin", File.Exists(file) ? "loading saved history" : "no saved history");
             if (File.Exists(file))
             {
                 // NativeSessionFactory.Create 已在 Bind 时解析过该文件，直接从内存事件日志投影，避免二次解析整份 JSONL。

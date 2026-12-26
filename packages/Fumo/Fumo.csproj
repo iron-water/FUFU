@@ -1,0 +1,47 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    FUMO 标准编码底座与完整 SDK 聚合门面：
+    包含共享编码原语的桌面适配（Primitives/Shell）、影子 Git 与 ReFS 分叉工作区（Workspace）、
+    安全策略与写隔离沙箱（Security）、MCP/Skill 接入及成员模板（Agents），
+    直接使用内核、脚本和编码能力。模型协议由会话宿主选择。
+  -->
+  <PropertyGroup>
+    <TargetFramework>$(FuFuCodeTargetFramework)</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Fumo</RootNamespace>
+    <!--
+      默认只使用仓内锁定镜像 third_party/FuFuReFS；显式 FuFuReFSCheckout 仅供开发整套联调。
+      Store、逻辑合并（BranchMerge）与延迟分叉（DeferredFork）是所有受支持版本的硬依赖，不再有缺件时的条件编译降级。
+    -->
+    <_FuFuReFSLockedCheckout>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../../third_party/FuFuReFS'))</_FuFuReFSLockedCheckout>
+    <FuFuReFSCheckout Condition="'$(FuFuReFSCheckout)' == ''">$(_FuFuReFSLockedCheckout)</FuFuReFSCheckout>
+    <_FuFuReFSCheckoutFull>$([System.IO.Path]::GetFullPath('$(FuFuReFSCheckout)'))</_FuFuReFSCheckoutFull>
+    <_FuFuReFSIsExternal Condition="!$([System.String]::Equals('$(_FuFuReFSCheckoutFull)', '$(_FuFuReFSLockedCheckout)', System.StringComparison.OrdinalIgnoreCase))">true</_FuFuReFSIsExternal>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Fumo.Coding/Fumo.Coding.csproj" />
+    <ProjectReference Include="../Fumo.Kernel/Fumo.Kernel.csproj" />
+    <ProjectReference Include="../Fumo.Scripting/Fumo.Scripting.csproj" />
+    <ProjectReference Include="$(FuFuReFSCheckout)/src/FuFuReFS/FuFuReFS.csproj" />
+    <ProjectReference Include="$(FuFuReFSCheckout)/src/FuFuReFS.Store/FuFuReFS.Store.csproj" />
+    <None Include="$(FuFuReFSCheckout)/LICENSE" Link="licenses/FuFuReFS-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <!-- 缺 Store / 逻辑合并 / 延迟分叉源文件时立即报错，不静默降级到旧分支。 -->
+  <Target Name="ValidateFuFuReFSCheckout" BeforeTargets="Restore;PrepareForBuild;ResolveProjectReferences">
+    <ItemGroup>
+      <_FuFuReFSRequiredFile Include="$(FuFuReFSCheckout)/src/FuFuReFS/FuFuReFS.csproj" Kind="FuFuReFS 库项目" />
+      <_FuFuReFSRequiredFile Include="$(FuFuReFSCheckout)/src/FuFuReFS.Store/FuFuReFS.Store.csproj" Kind="FuFuReFS.Store 项目" />
+      <_FuFuReFSRequiredFile Include="$(FuFuReFSCheckout)/src/FuFuReFS.Store/BranchMerge.cs" Kind="逻辑合并（BranchMerge）" />
+      <_FuFuReFSRequiredFile Include="$(FuFuReFSCheckout)/src/FuFuReFS.Store/DeferredFork.cs" Kind="延迟分叉（DeferredFork）" />
+      <_FuFuReFSRequiredFile Include="$(FuFuReFSCheckout)/LICENSE" Kind="FuFuReFS 许可证" />
+    </ItemGroup>
+    <Error Condition="!Exists('%(_FuFuReFSRequiredFile.Identity)')"
+           Text="FuFuReFS 检出缺少 %(_FuFuReFSRequiredFile.Kind)：%(_FuFuReFSRequiredFile.Identity)。请检查 FuFuReFSCheckout（默认锁定仓内 third_party/FuFuReFS），或用 eng/sync-fufurefs.ps1 同步锁定版本。" />
+  </Target>
+  <!-- 非开发渠道（github/test 等发布形态）拒绝外源联调检出。 -->
+  <Target Name="RejectExternalFuFuReFSCheckout" BeforeTargets="Restore;PrepareForBuild;Pack;Publish"
+          Condition="'$(_FuFuReFSIsExternal)' == 'true' and '$(FUFUCODE_BUILD_CHANNEL)' != '' and '$(FUFUCODE_BUILD_CHANNEL)' != 'local'">
+    <Error Text="非开发发布只能使用仓内锁定的 FuFuReFS；当前渠道 '$(FUFUCODE_BUILD_CHANNEL)' 拒绝了外部联调检出 '$(_FuFuReFSCheckoutFull)'。" />
+  </Target>
+</Project>

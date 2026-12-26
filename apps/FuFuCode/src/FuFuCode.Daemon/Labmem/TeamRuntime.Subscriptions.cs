@@ -1,6 +1,8 @@
+using Fumo;
+using Fumo.Kernel;
 using FuFuCode.Core.Backend;
 using FuFuCode.Core.Hosting;
-using AgentPreset = FuFuCode.Core.Backend.AgentDefinition;
+using AgentPreset = Fumo.AgentDefinition;
 
 namespace FuFuCode.Daemon;
 

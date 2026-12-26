@@ -1,3 +1,4 @@
+using Fumo.Kernel;
 using Avalonia.Animation.Easings;
 using Avalonia.Animation;
 using Avalonia.Automation;
@@ -30,11 +31,11 @@ using FuFuCode.App.Integration;
 using FuFuCode.App.ViewModels;
 using FuFuCode.App.Views;
 using FuFuCode.Core.Backend;
-using FuFuCode.Core.BrowserRelay;
+using FuFuCode.BrowserRelay;
 using FuFuCode.Core.Diagnostics.Perf;
 using FuFuCode.Core.Extensions;
 using FuFuCode.Core.Hosting;
-using FuFuCode.Core.Updates;
+using FuFuCode.Updates;
 using FuFuCode.Core;
 using System.Collections.Concurrent;
 using System.Collections.Generic;

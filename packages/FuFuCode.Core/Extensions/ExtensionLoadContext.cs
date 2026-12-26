@@ -1,6 +1,9 @@
+using FuFuCode.Extensions.Sdk;
+using Fumo.Extensions;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.Loader;
+using Fumo.Kernel.Services;
 
 namespace FuFuCode.Core.Extensions;
 
@@ -10,11 +13,20 @@ namespace FuFuCode.Core.Extensions;
 /// </summary>
 internal sealed class ExtensionLoadContext(string id, string directory) : AssemblyLoadContext("ext:" + id, isCollectible: true)
 {
+    // 契约可能尚未在默认上下文中加载。即使扩展携带副本，也必须与宿主共用类型。
+    private static readonly Dictionary<string, Assembly> SharedContracts = new[]
+    {
+        typeof(IExtension).Assembly,
+        typeof(ExtensionPanel).Assembly,
+        typeof(ServiceSlot).Assembly,
+    }.ToDictionary(assembly => assembly.GetName().Name!, StringComparer.OrdinalIgnoreCase);
+
     public Assembly LoadFile(string fileName)
     {
         var path = ExtensionPathGuard.Within(directory, ExtensionPathGuard.Segment(fileName));
         if (!File.Exists(path)) throw new FileNotFoundException("扩展程序集不存在。", path);
         var name = Path.GetFileNameWithoutExtension(path);
+        if (SharedContracts.TryGetValue(name, out var contract)) return contract;
         if (Assemblies.FirstOrDefault(a => string.Equals(a.GetName().Name, name, StringComparison.OrdinalIgnoreCase)) is { } loaded)
             return loaded;
         using var stream = File.OpenRead(path);
@@ -24,6 +36,7 @@ internal sealed class ExtensionLoadContext(string id, string directory) : Assemb
     protected override Assembly? Load(AssemblyName name)
     {
         if (string.IsNullOrWhiteSpace(name.Name)) return null;
+        if (SharedContracts.TryGetValue(name.Name, out var contract)) return contract;
         if (Assemblies.FirstOrDefault(a => string.Equals(a.GetName().Name, name.Name, StringComparison.OrdinalIgnoreCase)) is { } own)
             return own;
         if (Default.Assemblies.FirstOrDefault(a => string.Equals(a.GetName().Name, name.Name, StringComparison.OrdinalIgnoreCase)) is { } host)

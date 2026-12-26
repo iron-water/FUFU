@@ -1,10 +1,11 @@
+using Fumo.Kernel;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using FuFuCode.Cli;
 using FuFuCode.Core;
-using FuFuCode.Core.BrowserRelay;
+using FuFuCode.BrowserRelay;
 using FuFuCode.Core.Hosting;
 using Microsoft.Data.Sqlite;
 

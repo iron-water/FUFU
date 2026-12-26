@@ -1,3 +1,4 @@
+using Fumo.Kernel.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -35,7 +36,7 @@ public partial class App : Application
 
     public override void Initialize()
     {
-        FuFuCode.Core.Diagnostics.StartupProbe.Mark("app.xaml", "Avalonia XAML load begins");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("app.xaml", "Avalonia XAML load begins");
         if (!_controlDefaultsOverridden)
         {
             _controlDefaultsOverridden = true;
@@ -49,7 +50,7 @@ public partial class App : Application
         // 并为 TextBox 聚焦态叠画 WinUI 3 底边 2px 主题色指示线；不恢复全局鼠标悬停外框。
         Infrastructure.FocusVisualSupport.Install();
         AvaloniaXamlLoader.Load(this);
-        FuFuCode.Core.Diagnostics.StartupProbe.Mark("app.xaml", "Avalonia XAML loaded");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("app.xaml", "Avalonia XAML loaded");
         // 扩展对话框经宿主展示以继承当前皮肤；扩展只依赖 ExtensionUi 契约，不引用宿主内部类型。
         // 这一步也让契约程序集先于任何扩展进入默认加载上下文，扩展解析到的是宿主同一份类型。
         Features.Extensions.HostDialogs.Presenter = (dialog, owner) => Views.SkinDialog.ShowAsync<object?>(dialog, owner);
@@ -60,7 +61,7 @@ public partial class App : Application
 
     public override void OnFrameworkInitializationCompleted()
     {
-        FuFuCode.Core.Diagnostics.StartupProbe.Mark("app.theme.begin", "theme settings load");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("app.theme.begin", "theme settings load");
         // 启动时应用持久化主题（selftest 自行控制主题，跳过）。
         if (!Program.SelfTestMode)
         {
@@ -73,7 +74,7 @@ public partial class App : Application
                 // 设置存储不可用（目录权限等）：保持跟随系统，不阻止启动。
             }
         }
-        FuFuCode.Core.Diagnostics.StartupProbe.Mark("app.theme.end", "theme applied");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("app.theme.end", "theme applied");
 
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
@@ -108,7 +109,7 @@ public partial class App : Application
                 catch { }
             };
         }
-        FuFuCode.Core.Diagnostics.StartupProbe.Mark("app.window-created", "MainWindow assigned to lifetime");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("app.window-created", "MainWindow assigned to lifetime");
 
         base.OnFrameworkInitializationCompleted();
     }

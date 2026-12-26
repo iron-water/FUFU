@@ -2,8 +2,8 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using FuFuCode.Core;
-using FuFuCode.Core.BrowserRelay;
-using Kind = FuFuCode.Core.BrowserRelay.BrowserRelayDeviceStore.PairOutcomeKind;
+using FuFuCode.BrowserRelay;
+using Kind = FuFuCode.BrowserRelay.BrowserRelayDeviceStore.PairOutcomeKind;
 
 namespace FuFuCode.Host.Tests;
 

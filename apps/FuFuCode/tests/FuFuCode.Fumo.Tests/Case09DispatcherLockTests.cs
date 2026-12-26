@@ -1,3 +1,6 @@
+using global::Fumo;
+using global::Fumo.Coding;
+using global::Fumo.Kernel;
 using System.Reflection;
 using System.Text.Json;
 using FuFuCode.Core.Backend;

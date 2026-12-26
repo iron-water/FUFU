@@ -1,3 +1,4 @@
+using Fumo.Kernel;
 using System.Globalization;
 
 namespace FuFuCode.Fui;

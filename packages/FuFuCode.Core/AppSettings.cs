@@ -1,3 +1,5 @@
+using Fumo.Kernel;
+using Fumo.Protocols;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -48,7 +50,7 @@ public sealed record CompatibleEndpoint(string ProviderName, string BaseUrl, str
     string? Api = null)
 {
     /// <summary>生效的线协议 id。</summary>
-    public string EffectiveApi => Backend.ModelApi.Normalize(Api);
+    public string EffectiveApi => Fumo.Protocols.ModelApi.Normalize(Api);
 
     /// <summary>可用于选择的模型：保存的清单，缺失时回退到当前模型。</summary>
     public IReadOnlyList<string> AvailableModels =>
@@ -465,7 +467,7 @@ public sealed class AppSettingsStore
         if (settings.Theme is not ("system" or "light" or "dark")) throw new ArgumentException("Invalid theme.");
         // 档位由各引擎与端点目录动态声明；这里只挡住明显的脏值，
         // 不再维护固定白名单，否则 Magpie / 扩展新增档位会被设置层提前拒绝。
-        if (settings.ThinkingLevel is { } level && !Backend.ThinkingLevels.IsValidToken(level))
+        if (settings.ThinkingLevel is { } level && !Fumo.Kernel.ThinkingLevels.IsValidToken(level))
             throw new ArgumentException("Invalid thinking level.");
         if (settings.ProxyUrl is { } proxy && (!Uri.TryCreate(proxy, UriKind.Absolute, out var uri) ||
             uri.Scheme is not ("http" or "https") || uri.UserInfo.Length > 0 || uri.Query.Length > 0))
@@ -480,7 +482,7 @@ public sealed class AppSettingsStore
                 string.IsNullOrWhiteSpace(endpoint.ApiKeyEnvironmentVariable) ||
                 !(char.IsAsciiLetter(endpoint.ApiKeyEnvironmentVariable[0]) || endpoint.ApiKeyEnvironmentVariable[0] == '_') ||
                 !endpoint.ApiKeyEnvironmentVariable.All(c => char.IsAsciiLetterOrDigit(c) || c == '_') ||
-                (endpoint.Api is { } api && Backend.ModelApi.Find(api) is null))
+                (endpoint.Api is { } api && Fumo.Protocols.ModelApi.Find(api) is null))
                 throw new ArgumentException("Invalid compatible endpoint.");
         }
         if (settings.TeamSchedule is { } scheduling)

@@ -1,8 +1,10 @@
+using FuFuCode.Extensions.Sdk;
+using Fumo.Protocols;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text.Json;
 using FuFuCode.Core;
-using FuFuCode.Core.BrowserRelay;
+using FuFuCode.BrowserRelay;
 using FuFuCode.Core.Extensions;
 using FuFuCode.Core.Hosting;
 
@@ -142,7 +144,7 @@ internal sealed class HostBrowserRelayService : IAsyncDisposable
                 null,
                 service._server.Port,
                 service._hostToken,
-                ["remote", "reverse-browser", "collect", "git-diff", "multi-browser", "fufucode.mobile.v1"],
+                ["remote", "reverse-browser", "collect", "git-diff", "multi-browser", MobilePeerWire.Protocol],
                 DateTimeOffset.UtcNow));
             log.Write($"browser-relay listening on {bind}:{service._server.Port}");
         }

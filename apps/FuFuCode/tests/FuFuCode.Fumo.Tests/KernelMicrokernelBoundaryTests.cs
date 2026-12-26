@@ -1,16 +1,25 @@
+using global::Fumo;
+using global::Fumo.Coding;
+using global::Fumo.Kernel;
+using global::Fumo.Protocols;
+using global::Fumo.Scripting;
 using System.Reflection;
 using System.Text.Json;
-using FuFuCode.Core;
-using FuFuCode.Core.Backend;
 
 namespace FuFuCode.Fumo.Tests;
 
 /// <summary>
 /// MIT 公理设计（独立性公理 + 信息量最小公理）微内核边界与 SDK 独立可用性守卫：
-/// 1. FuFuCode.Fumo.Kernel 零第三方依赖、零反向工程依赖（仅依赖 .NET BCL）；
-/// 2. FuFuCode.Fumo.Protocols 与 FuFuCode.Fumo.Scripting 彼此对角正交，均只单向依赖 FuFuCode.Fumo.Kernel；
-/// 3. FuFuCode.Fumo 完整导出 Kernel、Protocols、Scripting 和 Coding 全部公开顶层类型（TypeForwardedTo 100% 覆盖），FuFuCode.Core 二级转发保持连通；
-/// 4. 纯 FuFuCode.Fumo.Kernel 单包可作为独立通用 Agent SDK 完成多轮自定义工具调用、状态巡检与审批收紧。
+/// 1. Fumo.Kernel 零工程引用、零第三方依赖（仅依赖 .NET BCL）；
+/// 2. Fumo.Protocols / Fumo.Coding / Fumo.Scripting 均只单向依赖 Fumo.Kernel，彼此对角正交
+///    （Scripting 额外只允许 Jint / LuaCSharp / Roslyn 三个脚本引擎依赖）；
+/// 3. Fumo 工作区只使用 Kernel / Coding / Scripting，协议由会话宿主选择，
+///    桌面 FuFuCode.Core 单向依赖 Fumo；
+/// 4. 类型归属：每层公开类型只在自身程序集与自身命名空间根下定义（Fumo.Kernel / Fumo.Protocols /
+///    Fumo.Coding / Fumo.Scripting / Fumo），工作区聚合程序集不重复定义下层类型
+///    （类型身份由定义程序集唯一确定，不再要求 TypeForwardedTo 门面转发）；
+/// 5. 桌面专属后端仍保留在 FuFuCode.Core.Backend（不随 SDK 下沉）；
+/// 6. 纯 Fumo.Kernel 单包可作为独立通用 Agent SDK 完成多轮自定义工具调用、状态巡检与审批收紧。
 /// </summary>
 internal static class KernelMicrokernelBoundaryTests
 {
@@ -19,65 +28,94 @@ internal static class KernelMicrokernelBoundaryTests
         var kernelAsm = typeof(PureCSharpAgentEngine).Assembly;
         var protocolsAsm = typeof(OpenAiCompatibleModelClient).Assembly;
         var scriptingAsm = typeof(ScriptCatalog).Assembly;
-        var codingAsm = typeof(CodingToolDispatcher).Assembly;
-        var harnessAsm = typeof(ProductionToolDispatcher).Assembly;
-        var coreAsm = typeof(AppSettingsStore).Assembly;
+        var codingAsm = typeof(global::Fumo.Coding.CodingToolDispatcher).Assembly;
+        var workspaceAsm = typeof(ProductionToolDispatcher).Assembly;
+        var desktopAsm = typeof(global::FuFuCode.Core.Backend.CapabilityRegistry).Assembly;
 
-        checks.Equal("FuFuCode.Fumo.Kernel", kernelAsm.GetName().Name, "引擎与核心机制归属 FuFuCode.Fumo.Kernel");
-        checks.Equal("FuFuCode.Fumo.Protocols", protocolsAsm.GetName().Name, "线协议客户端归属 FuFuCode.Fumo.Protocols");
-        checks.Equal("FuFuCode.Fumo.Scripting", scriptingAsm.GetName().Name, "动态脚本与 Roslyn 方言归属 FuFuCode.Fumo.Scripting");
-        checks.Equal("FuFuCode.Fumo", harnessAsm.GetName().Name, "工作区原语与标准编码底座归属 FuFuCode.Fumo");
+        checks.Equal("Fumo.Kernel", kernelAsm.GetName().Name, "引擎与核心机制归属 Fumo.Kernel");
+        checks.Equal("Fumo.Protocols", protocolsAsm.GetName().Name, "线协议客户端归属 Fumo.Protocols");
+        checks.Equal("Fumo.Scripting", scriptingAsm.GetName().Name, "动态脚本与 Roslyn 方言归属 Fumo.Scripting");
+        checks.Equal("Fumo.Coding", codingAsm.GetName().Name, "编码工具归属 Fumo.Coding");
+        checks.Equal("Fumo", workspaceAsm.GetName().Name, "工作区原语与标准编码底座归属 Fumo");
 
-        // 1. 独立性公理：FuFuCode.Fumo.Kernel 零外部依赖
-        var kernelRefs = kernelAsm.GetReferencedAssemblies().Select(a => a.Name ?? "").ToArray();
+        // 1. 独立性公理：Fumo.Kernel 零外部依赖
+        var kernelRefs = Refs(kernelAsm);
         checks.Check(kernelRefs.All(IsBclAssembly),
-            $"FuFuCode.Fumo.Kernel 仅引用 .NET BCL（实际：{string.Join(", ", kernelRefs)}）");
+            $"Fumo.Kernel 仅引用 .NET BCL（实际：{string.Join(", ", kernelRefs)}）");
 
-        // 2. 独立性公理：Protocols 仅依赖 Kernel + BCL（无编译器/解释器/ReFS/原语依赖）
-        var protocolRefs = protocolsAsm.GetReferencedAssemblies().Select(a => a.Name ?? "").ToArray();
-        checks.Check(protocolRefs.All(n => n == "FuFuCode.Fumo.Kernel" || IsBclAssembly(n)),
-            $"FuFuCode.Fumo.Protocols 仅依赖 FuFuCode.Fumo.Kernel + BCL（实际：{string.Join(", ", protocolRefs)}）");
+        // 2. 独立性公理：Protocols 仅依赖 Kernel + BCL（无编译器/解释器/ReFS/工作区依赖）
+        var protocolRefs = Refs(protocolsAsm);
+        checks.Check(protocolRefs.Contains("Fumo.Kernel") && protocolRefs.All(n => n == "Fumo.Kernel" || IsBclAssembly(n)),
+            $"Fumo.Protocols 仅依赖 Fumo.Kernel + BCL（实际：{string.Join(", ", protocolRefs)}）");
 
-        checks.Equal("FuFuCode.Fumo.Coding", codingAsm.GetName().Name, "七项编码工具可独立加载");
-        var codingRefs = codingAsm.GetReferencedAssemblies().Select(a => a.Name ?? "").ToArray();
-        checks.Check(codingRefs.Contains("FuFuCode.Fumo.Kernel") &&
-                     !codingRefs.Contains("System.Diagnostics.Process") &&
-                     codingRefs.All(n => n == "FuFuCode.Fumo.Kernel" || IsBclAssembly(n)),
-            $"Coding 只依赖 Kernel 和 BCL（实际：{string.Join(", ", codingRefs)}）");
+        // 3. 独立性公理：Coding 仅依赖 Kernel + BCL
+        var codingRefs = Refs(codingAsm);
+        checks.Check(codingRefs.Contains("Fumo.Kernel") && codingRefs.All(n => n == "Fumo.Kernel" || IsBclAssembly(n)),
+            $"Fumo.Coding 只依赖 Fumo.Kernel 和 BCL（实际：{string.Join(", ", codingRefs)}）");
 
-        // 3. 独立性公理：Scripting 与 Protocols / Fumo / FuFuReFS 正交解耦
-        var scriptingRefs = scriptingAsm.GetReferencedAssemblies().Select(a => a.Name ?? "").ToHashSet(StringComparer.OrdinalIgnoreCase);
-        checks.Check(scriptingRefs.Contains("FuFuCode.Fumo.Kernel") &&
-                     !scriptingRefs.Contains("FuFuCode.Fumo.Protocols") &&
-                     !scriptingRefs.Contains("FuFuCode.Fumo") &&
-                     !scriptingRefs.Contains("FuFuReFS"),
-            $"FuFuCode.Fumo.Scripting 与 Protocols / Fumo / FuFuReFS 完全正交（实际：{string.Join(", ", scriptingRefs)}）");
+        // 4. 独立性公理：Scripting 仅依赖 Kernel + BCL + 脚本引擎，与 Protocols / Coding / 工作区 / FuFuReFS 正交
+        var scriptingRefs = Refs(scriptingAsm);
+        checks.Check(scriptingRefs.Contains("Fumo.Kernel") &&
+                     scriptingRefs.All(n => n == "Fumo.Kernel" || IsBclAssembly(n) || IsScriptingEngineAssembly(n)),
+            $"Fumo.Scripting 只依赖 Fumo.Kernel + BCL + 脚本引擎，与 Protocols / Coding / Fumo / FuFuReFS 正交（实际：{string.Join(", ", scriptingRefs)}）");
 
-        // 4. 二进制兼容门面守卫：Kernel / Protocols / Scripting / Coding 全部非嵌套公开类型均可从 FuFuCode.Fumo 精确转发解析
-        var missingForwards = new List<string>();
-        foreach (var asm in new[] { kernelAsm, protocolsAsm, scriptingAsm, codingAsm })
+        // 5. 去掉类型转发后，模型协议只由会话宿主使用。检查程序集实际依赖。
+        var workspaceRefs = Refs(workspaceAsm);
+        checks.Check(new[] { "Fumo.Kernel", "Fumo.Coding", "Fumo.Scripting" }.All(workspaceRefs.Contains) &&
+                     !workspaceRefs.Contains("Fumo.Protocols") &&
+                     !workspaceRefs.Any(n => n.StartsWith("FuFuCode", StringComparison.Ordinal)),
+            $"Fumo 工作区使用 Kernel / Coding / Scripting，无模型协议和桌面依赖（实际：{string.Join(", ", workspaceRefs)}）");
+        var desktopRefs = Refs(desktopAsm);
+        checks.Check(desktopRefs.Contains("Fumo") && desktopRefs.Contains("Fumo.Protocols") &&
+                     !desktopRefs.Any(n => n is "FuFuCode.BrowserRelay" or "FuFuCode.Imports" or "FuFuCode.Updates" or "FuFuCode.Rendering"),
+            $"桌面 {desktopAsm.GetName().Name} 组合工作区和协议，独立功能不回流（实际：{string.Join(", ", desktopRefs)}）");
+        var extensionRefs = Refs(typeof(global::Fumo.Extensions.IExtension).Assembly);
+        var sdkRefs = Refs(typeof(global::FuFuCode.Extensions.Sdk.ExtensionPanel).Assembly);
+        checks.Check(extensionRefs.All(n => IsBclAssembly(n) || n == "Fumo.Kernel") &&
+                     sdkRefs.All(n => IsBclAssembly(n) || n is "Fumo.Kernel" or "Fumo.Extensions"),
+            "扩展契约与产品 SDK 只使用内核及标准库");
+
+        // 6. 类型归属：每层公开类型只归自己的程序集与命名空间根
+        foreach (var (asm, nsRoot) in new[]
+                 {
+                     (kernelAsm, "Fumo.Kernel"), (protocolsAsm, "Fumo.Protocols"), (codingAsm, "Fumo.Coding"),
+                     (scriptingAsm, "Fumo.Scripting"), (workspaceAsm, "Fumo")
+                 })
         {
-            foreach (var exported in asm.GetExportedTypes())
+            var stray = asm.GetExportedTypes()
+                .Where(t => !t.IsNested)
+                .Where(t => t.Namespace is null || (t.Namespace != nsRoot && !t.Namespace.StartsWith(nsRoot + ".", StringComparison.Ordinal)))
+                .Select(t => t.FullName)
+                .ToArray();
+            checks.Check(stray.Length == 0,
+                stray.Length == 0
+                    ? $"{asm.GetName().Name} 的公开类型全部归属命名空间 {nsRoot}"
+                    : $"{asm.GetName().Name} 存在越界命名空间的公开类型：{string.Join(", ", stray)}");
+        }
+
+        // 7. 类型归属：工作区聚合程序集不得再定义下层的同名类型（旧 TypeForwardedTo 门面已撤除，再定义一份即双份类型身份）
+        var shadowed = new List<string>();
+        foreach (var layer in new[] { kernelAsm, protocolsAsm, codingAsm, scriptingAsm })
+        {
+            foreach (var exported in layer.GetExportedTypes())
             {
                 if (exported.IsNested) continue;
-                var resolved = harnessAsm.GetType(exported.FullName!, throwOnError: false);
-                if (!ReferenceEquals(resolved, exported))
-                    missingForwards.Add($"{asm.GetName().Name}:{exported.FullName}");
+                var resolved = workspaceAsm.GetType(exported.FullName!, throwOnError: false);
+                if (resolved is not null && !ReferenceEquals(resolved, exported))
+                    shadowed.Add($"{workspaceAsm.GetName().Name}:{exported.FullName}");
             }
         }
-        checks.Check(missingForwards.Count == 0,
-            missingForwards.Count == 0
-                ? "FuFuCode.Fumo TypeForwardedTo 100% 覆盖全部下沉公开类型"
-                : $"缺少 TypeForwardedTo：{string.Join(", ", missingForwards)}");
+        checks.Check(shadowed.Count == 0,
+            shadowed.Count == 0
+                ? "工作区聚合程序集不重复定义下层的任何公开类型（类型身份唯一归属定义程序集）"
+                : $"工作区聚合程序集与下层重复定义同名类型：{string.Join(", ", shadowed)}");
 
-        // FuFuCode.Core 二级链式转发（Core -> Fumo -> Kernel / Protocols）保持同一类型身份
-        checks.Check(ReferenceEquals(coreAsm.GetType(typeof(PureCSharpAgentEngine).FullName!, throwOnError: true), typeof(PureCSharpAgentEngine)) &&
-                     ReferenceEquals(coreAsm.GetType(typeof(AnthropicMessagesModelClient).FullName!, throwOnError: true), typeof(AnthropicMessagesModelClient)) &&
-                     ReferenceEquals(coreAsm.GetType(typeof(GoogleGeminiModelClient).FullName!, throwOnError: false) ?? typeof(GoogleGeminiModelClient), typeof(GoogleGeminiModelClient)) &&
-                     ReferenceEquals(coreAsm.GetType(typeof(FumoSettings).FullName!, throwOnError: true), typeof(FumoSettings)),
-            "FuFuCode.Core 跨层链式 TypeForwardedTo 保持类型身份唯一");
+        // 8. 桌面保留 FuFuCode.Core.Backend：桌面专属后端类型仍归桌面程序集定义
+        var capabilityRegistry = typeof(global::FuFuCode.Core.Backend.CapabilityRegistry);
+        checks.Check(capabilityRegistry.Assembly == desktopAsm && capabilityRegistry.Namespace == "FuFuCode.Core.Backend",
+            "桌面专属后端类型仍归属 FuFuCode.Core.Backend（不随 SDK 下沉）");
 
-        // 5. 纯 FuFuCode.Fumo.Kernel 独立 SDK 端到端闭环（不借助 Protocols / Scripting / Primitives）
+        // 9. 纯 Fumo.Kernel 独立 SDK 端到端闭环（不借助 Protocols / Scripting / 工作区）
         var log = new KernelEventLog();
         var host = new KernelHost("sdk-embed", Environment.CurrentDirectory, ToolEffect.Read | ToolEffect.Session);
         var authority = new ModelAuthority(() => ModelGrant.Defaults, host.GrantCeiling);
@@ -117,19 +155,26 @@ internal static class KernelMicrokernelBoundaryTests
                      turn.Response.Text == "Order A-42 is SHIPPED." &&
                      turn.ToolResults.Count == 1 &&
                      turn.ToolResults[0].Content == "ORDER:A-42:SHIPPED",
-            "纯 FuFuCode.Fumo.Kernel 独立 SDK 完成自定义工具调度与多轮对话闭环");
+            "纯 Fumo.Kernel 独立 SDK 完成自定义工具调度与多轮对话闭环");
 
         var inspectRes = await bus.DispatchAsync(new PureToolCall("k1", "kernel", """{"action":"inspect"}"""));
         var tightenRes = await bus.DispatchAsync(new PureToolCall("k2", "kernel", """{"action":"tighten_approval","level":"Rules"}"""));
         checks.Check(inspectRes.Success && inspectRes.Content.Contains("\"generation\":", StringComparison.Ordinal) &&
                      tightenRes.Success && host.Permissions.Level == ApprovalLevel.Rules,
-            "纯 FuFuCode.Fumo.Kernel 在无 ScriptCatalog 挂载时正常执行 kernel(inspect/tighten_approval)");
+            "纯 Fumo.Kernel 在无 ScriptCatalog 挂载时正常执行 kernel(inspect/tighten_approval)");
     }
+
+    private static string[] Refs(Assembly assembly) =>
+        assembly.GetReferencedAssemblies().Select(a => a.Name ?? "").ToArray();
 
     private static bool IsBclAssembly(string name) =>
         name.StartsWith("System", StringComparison.Ordinal) ||
         name.StartsWith("Microsoft.Win32", StringComparison.Ordinal) ||
         name is "netstandard" or "mscorlib";
+
+    // Jint = JS 引擎、LuaCSharp 的运行时程序集名是 Lua、Microsoft.CodeAnalysis* = Roslyn 编译器。
+    private static bool IsScriptingEngineAssembly(string name) =>
+        name is "Jint" or "Lua" or "Microsoft.CodeAnalysis" or "Microsoft.CodeAnalysis.CSharp";
 
     private sealed class SdkMockModelClient : IPureModelClient
     {

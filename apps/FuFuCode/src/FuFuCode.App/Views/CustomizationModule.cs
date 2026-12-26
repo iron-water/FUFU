@@ -1,3 +1,4 @@
+using Fumo.Kernel.Diagnostics;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -128,7 +129,7 @@ internal sealed class CustomizationModule(IMainWindowShell shell)
         {
             _shell.DockLayout = WorkbenchLayoutState.Restore(settings.Layout.Serialize(), _shell.WorkbenchPages.KnownPageIds);
             _shell.RenderDockPages();
-            FuFuCode.Core.Diagnostics.StartupProbe.Mark("custom.dock-render", "dock pages rendered from saved layout");
+            Fumo.Kernel.Diagnostics.StartupProbe.Mark("custom.dock-render", "dock pages rendered from saved layout");
         }
         _shell.Window.RequestedThemeVariant = SettingsPageViewModel.ThemeVariantFor(settings.Theme);
         // Popup（ToolTip/Flyout）是独立顶层，不继承窗口主题；同步到应用级，
@@ -204,10 +205,10 @@ internal sealed class CustomizationModule(IMainWindowShell shell)
         _shell.Window.Resources["UiShowAvatars"] = settings.ShowAvatars; _shell.Window.Resources["UiShowMessageTimes"] = settings.ShowMessageTimes;
         _shell.Window.Resources["UiShowChangeSummary"] = settings.ShowChangeSummary; _shell.Window.Resources["UiShowArtifactSummary"] = settings.ShowArtifactSummary;
         ApplyDesignTokenOverrides(settings);
-        FuFuCode.Core.Diagnostics.StartupProbe.Mark("custom.styles", "design tokens updated");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("custom.styles", "design tokens updated");
         _shell.Window.Classes.Set("fluentWorkbench", true);
         ApplyFluentColorOverrides(settings);
-        FuFuCode.Core.Diagnostics.StartupProbe.Mark("custom.skin", "window skin applied");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("custom.skin", "window skin applied");
         _shell.CustomStatusBar.IsVisible = settings.ShowStatusBar;
         _shell.ChromeRoot.RowDefinitions[2].Height = new GridLength(settings.ShowStatusBar ? DesignTokens.StatusBarHeight : 0);
         _shell.ChatPage.ApplyAppearance(settings);
@@ -217,11 +218,11 @@ internal sealed class CustomizationModule(IMainWindowShell shell)
             ? $"用户希望称呼为 {settings.UserName}。助手显示名称为 {settings.AssistantName}。" : "";
         if (_shell.ViewModel is not null) _shell.ViewModel.Input.IdentityContext = identity;
         if (_shell.SideChat.HasPage && _shell.SideChat.Page.DataContext is MainViewModel side) { side.Input.IdentityContext = identity; _shell.SideChat.Page.ApplyAppearance(settings); }
-        FuFuCode.Core.Diagnostics.StartupProbe.Mark("custom.docks", "dock appearances applied");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("custom.docks", "dock appearances applied");
         BuildActionSurfaces(settings);
-        FuFuCode.Core.Diagnostics.StartupProbe.Mark("custom.actions", "action surfaces rebuilt");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("custom.actions", "action surfaces rebuilt");
         _shell.ApplyWorkspaceLayout();
-        FuFuCode.Core.Diagnostics.StartupProbe.Mark("custom.layout", "workspace layout applied");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("custom.layout", "workspace layout applied");
     }
 
     /// <summary>用户定制只改写语义资源令牌（DesignTokens），不再按控件类型注入运行时样式。</summary>

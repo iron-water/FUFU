@@ -1,0 +1,7 @@
+<Project>
+  <!-- A headless test must never be staged as an extension payload. -->
+  <Import Project="$(FufuRoot)Directory.Build.targets" />
+  <Target Name="RequireIsolatedArtifacts" BeforeTargets="PrepareForBuild" Condition="'$(ArtifactsPath)' == ''">
+    <Error Text="Use an explicit artifacts directory for the Chrix App fixture build." />
+  </Target>
+</Project>

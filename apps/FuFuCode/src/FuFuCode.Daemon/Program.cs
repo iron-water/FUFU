@@ -153,13 +153,13 @@ if (!background)
 // FUI/App 退出后它们占用的版本目录会随之解锁，这里就能收掉，不必等下一次部署。
 _ = Task.Run(async () =>
 {
-    var installRoot = FuFuCode.Core.Updates.SelfUpdateInstaller.ResolveInstallRoot();
+    var installRoot = FuFuCode.Updates.SelfUpdateInstaller.ResolveInstallRoot();
     if (string.IsNullOrWhiteSpace(installRoot)) return;
     void Sweep()
     {
         try
         {
-            var pruned = FuFuCode.Core.Updates.SelfUpdateInstaller.PruneStaleVersions(installRoot);
+            var pruned = FuFuCode.Updates.SelfUpdateInstaller.PruneStaleVersions(installRoot);
             if (pruned.Changed)
                 runtime.Log.Write($"版本清理：删除 {string.Join(", ", pruned.Removed.Concat(pruned.TrashRemoved))}");
         }

@@ -1,3 +1,4 @@
+using Fumo.Kernel;
 using FuFuCode.Core.Hosting;
 
 namespace FuFuCode.Fui;
@@ -499,7 +500,7 @@ internal sealed partial record LabmemView
 
         // Build actions list (matching App: Follow, Send, Steer, fork-only Publish/Sync, Override, Subteam toggle, Retire, Stop)
         var foldable = node is { Column: > 0, Descendants: > 0 };
-        var widened = member.Policy?.Approval == FuFuCode.Core.Backend.ApprovalLevel.Full &&
+        var widened = member.Policy?.Approval == Fumo.Kernel.ApprovalLevel.Full &&
             member.Workspace is "fork" or "shared_rw";
         var actions = new List<(string Text, Ink Ink, string Action)>(10)
         {

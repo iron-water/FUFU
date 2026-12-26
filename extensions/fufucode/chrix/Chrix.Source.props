@@ -1,0 +1,18 @@
+<Project InitialTargets="CheckChrixSource">
+  <!-- A direct build is an explicit development checkout. eng/test-chrix.ps1 supplies the pinned snapshot. -->
+  <PropertyGroup Condition="'$(ChrixRoot)' != ''">
+    <_ChrixSource>$([MSBuild]::NormalizeDirectory('$(ChrixRoot)'))</_ChrixSource>
+    <_ChrixUiProject>$([MSBuild]::NormalizePath('$(_ChrixSource)', 'ui/Chrix.Ui/Chrix.Ui.csproj'))</_ChrixUiProject>
+    <_ChrixUiOverrideRoot Condition="'$(ChrixUiRoot)' != ''">$([MSBuild]::NormalizeDirectory('$(ChrixUiRoot)'))</_ChrixUiOverrideRoot>
+    <_ChrixUiOverrideProject Condition="'$(ChrixUiProject)' != ''">$([MSBuild]::NormalizePath('$(ChrixUiProject)'))</_ChrixUiOverrideProject>
+  </PropertyGroup>
+  <Target Name="CheckChrixSource">
+    <Error Condition="'$(ChrixRoot)' == '' or !$([System.IO.Path]::IsPathFullyQualified('$(ChrixRoot)'))"
+           Text="Run pwsh eng/test-chrix.ps1 for pinned Chrix or pass -p:ChrixRoot=&lt;absolute development checkout&gt;." />
+    <Error Condition="'$(_ChrixUiOverrideRoot)' != '' and '$(_ChrixUiOverrideRoot)' != '$(_ChrixSource)'"
+           Text="ChrixUiRoot must refer to the same checkout as ChrixRoot." />
+    <Error Condition="'$(_ChrixUiOverrideProject)' != '' and '$(_ChrixUiOverrideProject)' != '$(_ChrixUiProject)'"
+           Text="ChrixUiProject must be the UI project from ChrixRoot." />
+    <Error Condition="!Exists('$(_ChrixSource)sdk/dotnet/Chrix.Sdk.csproj')" Text="Chrix SDK missing under $(ChrixRoot)." />
+  </Target>
+</Project>

@@ -1,3 +1,4 @@
+using FuFuCode.Extensions.Sdk;
 using System.Globalization;
 using FuFuCode.Core.Extensions;
 using FuFuCode.Core.Hosting;

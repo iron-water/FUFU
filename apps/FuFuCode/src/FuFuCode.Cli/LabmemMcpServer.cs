@@ -1,3 +1,4 @@
+using Fumo.Kernel;
 using System.Text.Json;
 using FuFuCode.Core.Hosting;
 
@@ -139,7 +140,7 @@ internal static class LabmemMcpServer
                     t.SchemaMode is not (null or "Strict" or "Permissive")) == true)
                 return null;
             var tasks = args.Tasks?.Select(t => new TeamTask(t.Prompt, t.Name, t.Workspace, t.Template, t.OutputSchema,
-                t.SchemaMode == null ? null : Enum.Parse<Core.Backend.MemberSchemaMode>(t.SchemaMode))).ToArray()
+                t.SchemaMode == null ? null : Enum.Parse<Fumo.Kernel.MemberSchemaMode>(t.SchemaMode))).ToArray()
                 ?? args.Prompts?.Select(prompt => new TeamTask(prompt)).ToArray();
             return new("summon", Goal: args.Goal, Tasks: tasks, Workspace: args.Workspace, DoneWhen: args.DoneWhen);
         }

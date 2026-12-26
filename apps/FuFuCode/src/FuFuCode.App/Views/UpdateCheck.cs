@@ -2,7 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Threading.Tasks;
 using FuFuCode.App.Integration;
-using FuFuCode.Core.Updates;
+using FuFuCode.Updates;
 
 namespace FuFuCode.App.Views;
 

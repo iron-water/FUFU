@@ -1,6 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
-using FuFuCode.Core.Reading;
+using Fumo.Coding.Reading;
 
 namespace FuFuCode.Fui;
 

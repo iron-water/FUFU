@@ -1,3 +1,4 @@
+using FuFuCode.Extensions.Sdk;
 using System.Text;
 using System.Threading.Channels;
 using FuFuCode.Fui;
@@ -868,7 +869,7 @@ internal static class MouseTests
         public FuFuCode.Core.Extensions.ExtensionRuntime Extensions => _sidebarFixture.Value.Runtime;
         public void AttachExtensionInteraction(FuiExtensionInteraction.ISink sink) { }
         public void DetachExtensionInteraction(FuiExtensionInteraction.ISink sink) { }
-        public IDisposable AttachSidebarStateProvider(FuFuCode.Core.Extensions.ISidebarSessionStateProvider provider) =>
+        public IDisposable AttachSidebarStateProvider(FuFuCode.Extensions.Sdk.ISidebarSessionStateProvider provider) =>
             _sidebarFixture.Value.AttachStateProvider(provider);
         public List<string> Sent { get; } = [];
         public List<(string Id, bool Allow)> Answers { get; } = [];

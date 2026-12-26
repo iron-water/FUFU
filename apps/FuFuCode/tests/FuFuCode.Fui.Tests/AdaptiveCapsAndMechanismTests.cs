@@ -1,7 +1,8 @@
+using Fumo.Kernel;
 using System.Text;
 using FuFuCode.Core;
 using FuFuCode.Core.Backend;
-using FuFuCode.Core.Reading;
+using Fumo.Coding.Reading;
 using FuFuCode.Imaging;
 using SkiaSharp;
 

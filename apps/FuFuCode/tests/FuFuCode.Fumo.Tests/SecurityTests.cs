@@ -1,3 +1,6 @@
+using global::Fumo;
+using global::Fumo.Kernel;
+using global::Fumo.Security;
 using System.Reflection;
 using System.Text.Json;
 using FuFuCode.Core;
@@ -477,7 +480,7 @@ internal static class SecurityTests
             Directory.CreateDirectory(Path.Combine(untrustedProj, ".fumo"));
             File.WriteAllText(Path.Combine(untrustedProj, ".fumo", "workspace.json"), "{}");
             var relayLayout = new AppDataLayout(relayRoot);
-            await using (var relaySvc = new FuFuCode.Core.BrowserRelay.BrowserRelaySessionService(relayLayout))
+            await using (var relaySvc = new FuFuCode.BrowserRelay.BrowserRelaySessionService(relayLayout))
             {
                 relaySvc.RegisterProjectJson(untrustedProj);
                 var trustCheck = new PersistentSessionManager(relayLayout).GetProjectTrustStatus(untrustedProj);

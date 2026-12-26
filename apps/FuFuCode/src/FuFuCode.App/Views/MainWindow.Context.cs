@@ -1,3 +1,4 @@
+using Fumo.Kernel.Diagnostics;
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
@@ -44,10 +45,10 @@ public partial class MainWindow
         _workspaceSession = vm.Session;
         _workspaceSession.Event += OnWorkspaceSessionEvent;
         var key = Path.GetFullPath(path);
-        FuFuCode.Core.Diagnostics.StartupProbe.Mark("workspace.project.begin", key);
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("workspace.project.begin", key);
         _pluginPageHost?.SetProject(key, _options.Mode == AppSessionMode.Mock);
         PluginPages.WindowBridges?.NotifyContextChanged();
-        FuFuCode.Core.Diagnostics.StartupProbe.Mark("workspace.project.pages", "plugin pages project switched");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("workspace.project.pages", "plugin pages project switched");
         if (_layoutContext != key)
         {
             _layoutContext = key;
@@ -62,12 +63,12 @@ public partial class MainWindow
                 _dockLayout = new();
             }
         }
-        FuFuCode.Core.Diagnostics.StartupProbe.Mark("workspace.modules", "layout preferences restored");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("workspace.modules", "layout preferences restored");
         _syncingDockState = true;
         try { vm.SetRightPanelOpen(!_dockLayout.Hidden[DockZone.Right]); }
         finally { _syncingDockState = false; }
         Dock.RenderDockPages();
-        FuFuCode.Core.Diagnostics.StartupProbe.Mark("workspace.dock-render", "dock pages rendered");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("workspace.dock-render", "dock pages rendered");
         vm.Settings.ShortcutsContent = Shortcuts.Page;
         // 快捷键页内部分组下钻 → 同步到设置页子页路由，让面包屑/标题/淡入一起走。
         Shortcuts.Page.GroupOpened += group => vm.Settings.OpenShortcutsGroup(group);
@@ -80,7 +81,7 @@ public partial class MainWindow
                 Shortcuts.Page.SyncGroup(vm.Settings.ShortcutsGroupId);
         };
         vm.Settings.StorageContent = _storagePage;
-        FuFuCode.Core.Diagnostics.StartupProbe.Mark("workspace.attach.end", "workspace context attached");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("workspace.attach.end", "workspace context attached");
     }
 
     private string LayoutPreferenceKey() => "workbench:layout:v1:" + _layoutContext;

@@ -1,3 +1,5 @@
+using global::Fumo;
+using global::Fumo.Kernel;
 using System;
 using System.IO;
 using System.Linq;
@@ -5,7 +7,7 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using FuFuCode.Core;
 using FuFuCode.Core.Backend;
-using FuFuCode.Core.Shell;
+using Fumo.Shell;
 
 namespace FuFuCode.Fumo.Tests;
 

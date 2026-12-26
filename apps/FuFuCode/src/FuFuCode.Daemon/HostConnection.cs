@@ -1,3 +1,4 @@
+using Fumo.Kernel;
 using System.Buffers;
 using System.Collections.Concurrent;
 using System.Net.WebSockets;
@@ -337,13 +338,13 @@ internal sealed partial class HostConnection(HostRuntime runtime, WebSocket sock
             case HostProtocol.Ops.BrowserRelayPair:
                 return (runtime.BrowserRelay ?? throw new InvalidOperationException("浏览器网关未启用。")).GeneratePairingCode();
             case HostProtocol.Ops.BrowserRelayDevices:
-                return runtime.BrowserRelay?.ListDevices() ?? new FuFuCode.Core.BrowserRelay.BrowserRelayDeviceStore(runtime.Options.Layout).ListDevices();
+                return runtime.BrowserRelay?.ListDevices() ?? new FuFuCode.BrowserRelay.BrowserRelayDeviceStore(runtime.Options.Layout).ListDevices();
             case HostProtocol.Ops.BrowserRelayRevoke:
             {
                 var devId = Args<HostBrowserRelayDeviceIdArgs>(request).DeviceId;
                 return runtime.BrowserRelay is { } relay
                     ? relay.RevokeDevice(devId)
-                    : new HostBrowserRelayRevokeResult(new FuFuCode.Core.BrowserRelay.BrowserRelayDeviceStore(runtime.Options.Layout).RevokeDevice(devId), devId);
+                    : new HostBrowserRelayRevokeResult(new FuFuCode.BrowserRelay.BrowserRelayDeviceStore(runtime.Options.Layout).RevokeDevice(devId), devId);
             }
             case HostProtocol.Ops.BrowserRelayClaim:
             {

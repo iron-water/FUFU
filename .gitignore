@@ -15,4 +15,5 @@ build.log
 *.md
 /docs/
 /apps/*/docs/
-/apps/FuFuJiii/app/docs/
+# Retired mobile working directory, including local device state.
+/apps/FuFuJiii/

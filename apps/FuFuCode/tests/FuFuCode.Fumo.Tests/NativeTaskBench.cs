@@ -1,3 +1,6 @@
+using global::Fumo;
+using global::Fumo.Kernel;
+using global::Fumo.Protocols;
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;

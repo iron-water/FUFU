@@ -1,8 +1,10 @@
 <Project>
   <!--
     FUFU 总仓根级构建入口：全仓公共属性。
-    FuFuCode 系（apps/FuFuCode、packages、extensions、build）的专属配置在 build/FuFuCode.props 中，
-    由本文件按项目路径条件导入；FuFuJiii / FuFuBot 不继承 FuFuCode 的版本/许可/开发开关。
+    FuFuCode 系（apps/FuFuCode、packages、extensions/fufucode、build）的专属配置在 build/FuFuCode.props 中，
+    由本文件按项目路径条件导入；Jiii / FuFuBot 不继承 FuFuCode 的版本/许可/开发开关。
+    extensions/shared、extensions/jiii 是其它产品的扩展分区，不默认登记 FuFuCode，也不继承产品属性。
+    extensions/future/ 原地冷封存：沿用产品属性仅为保持只读求值一致，构建目标先报 FUFU001。
   -->
   <PropertyGroup>
     <FufuRoot>$(MSBuildThisFileDirectory)</FufuRoot>
@@ -10,7 +12,7 @@
     <_FufuRootSlash>$([System.String]::Copy('$(FufuRoot)').Replace('\', '/'))</_FufuRootSlash>
     <_FufuProjectPathSlash>$([System.String]::Copy('$(MSBuildProjectFullPath)').Replace('\', '/'))</_FufuProjectPathSlash>
     <_FuFuCodeReferencePrefix>$(_FufuRootSlash)reference/</_FuFuCodeReferencePrefix>
-    <_FufuIsFuFuCodeProduct Condition="$(_FufuProjectPathSlash.StartsWith('$(_FufuRootSlash)apps/FuFuCode/')) or $(_FufuProjectPathSlash.StartsWith('$(_FufuRootSlash)packages/')) or $(_FufuProjectPathSlash.StartsWith('$(_FufuRootSlash)extensions/')) or $(_FufuProjectPathSlash.StartsWith('$(_FufuRootSlash)build/'))">true</_FufuIsFuFuCodeProduct>
+    <_FufuIsFuFuCodeProduct Condition="$(_FufuProjectPathSlash.StartsWith('$(_FufuRootSlash)apps/FuFuCode/')) or $(_FufuProjectPathSlash.StartsWith('$(_FufuRootSlash)packages/')) or $(_FufuProjectPathSlash.StartsWith('$(_FufuRootSlash)extensions/fufucode/')) or $(_FufuProjectPathSlash.StartsWith('$(_FufuRootSlash)extensions/future/')) or $(_FufuProjectPathSlash.StartsWith('$(_FufuRootSlash)build/'))">true</_FufuIsFuFuCodeProduct>
   </PropertyGroup>
   <Import Project="$(FufuRoot)build/FuFuCode.props" Condition="'$(_FufuIsFuFuCodeProduct)' == 'true'" />
 </Project>

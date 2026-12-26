@@ -4,7 +4,12 @@
         'FuFuCode.Core.*'
         'FuFuCode.AutoDev.*'
         'FuFuCode.Store.*'
-        'FuFuCode.Fumo.*'
+        'Fumo.*'
+        'FuFuCode.Extensions.Sdk.*'
+        'FuFuCode.BrowserRelay.*'
+        'FuFuCode.Updates.*'
+        'FuFuCode.Imports.*'
+        'FuFuCode.Rendering.*'
         'FuFuCode.Imaging.*'
         'FuFuReFS.*'
         'Jint.*'
@@ -25,7 +30,7 @@
     Plugins = @(
         @{
             Id = 'agent.browser-use'
-            Project = 'extensions/browser-use/FuFuCode.Extensions.BrowserUse.csproj'
+            Project = 'extensions/fufucode/browser-use/FuFuCode.Extensions.BrowserUse.csproj'
             Dll = 'FuFuCode.Extensions.BrowserUse.dll'
             StageSubdir = 'ext/agent.browser-use'
             BundledInNativeSetup = $true
@@ -34,7 +39,7 @@
         }
         @{
             Id = 'diagram.plantuml'
-            Project = 'extensions/diagram-plantuml/FuFuCode.Extensions.DiagramPlantUml.csproj'
+            Project = 'extensions/fufucode/diagram-plantuml/FuFuCode.Extensions.DiagramPlantUml.csproj'
             Dll = 'FuFuCode.Extensions.DiagramPlantUml.dll'
             StageSubdir = 'ext/diagram.plantuml'
             BundledInNativeSetup = $true
@@ -43,7 +48,7 @@
         }
         @{
             Id = 'diagram.drawio'
-            Project = 'extensions/diagram-drawio/FuFuCode.Extensions.DiagramDrawio.csproj'
+            Project = 'extensions/fufucode/diagram-drawio/FuFuCode.Extensions.DiagramDrawio.csproj'
             Dll = 'FuFuCode.Extensions.DiagramDrawio.dll'
             StageSubdir = 'ext/diagram.drawio'
             BundledInNativeSetup = $true
@@ -52,7 +57,7 @@
         }
         @{
             Id = 'tool.antifufu'
-            Project = 'extensions/antifufu/FuFuCode.Extensions.AntiFuFu.csproj'
+            Project = 'extensions/fufucode/antifufu/FuFuCode.Extensions.AntiFuFu.csproj'
             Dll = 'FuFuCode.Extensions.AntiFuFu.dll'
             StageSubdir = 'ext/tool.antifufu'
             BundledInNativeSetup = $true
@@ -61,7 +66,7 @@
         }
         @{
             Id = 'backend.antigravity'
-            Project = 'extensions/backend-antigravity/FuFuCode.Extensions.Antigravity.csproj'
+            Project = 'extensions/fufucode/backend-antigravity/FuFuCode.Extensions.Antigravity.csproj'
             Dll = 'FuFuCode.Extensions.Antigravity.dll'
             StageSubdir = 'ext/backend.antigravity'
             BundledInNativeSetup = $false
@@ -70,7 +75,7 @@
         }
         @{
             Id = 'tool.headless-ui'
-            Project = 'extensions/headless-ui/FuFuCode.HeadlessUi.csproj'
+            Project = 'extensions/fufucode/headless-ui/FuFuCode.HeadlessUi.csproj'
             Dll = 'FuFuCode.HeadlessUi.dll'
             HostProgram = $true
             StageSubdir = 'ext/tool.headless-ui'
@@ -85,9 +90,9 @@
         }
         @{
             Id = 'sidebar.sessions'
-            Project = 'extensions/sidebar-sessions/Core/FuFuCode.Extensions.SidebarSessions.csproj'
+            Project = 'extensions/fufucode/sidebar-sessions/Core/FuFuCode.Extensions.SidebarSessions.csproj'
             Dll = 'FuFuCode.Extensions.SidebarSessions.dll'
-            ExtraProjects = @('extensions/sidebar-sessions/Avalonia/FuFuCode.Extensions.SidebarSessions.Avalonia.csproj')
+            ExtraProjects = @('extensions/fufucode/sidebar-sessions/Avalonia/FuFuCode.Extensions.SidebarSessions.Avalonia.csproj')
             ExtraDlls = @('FuFuCode.Extensions.SidebarSessions.Avalonia.dll')
             StageSubdir = 'ext/sidebar.sessions'
             BundledInNativeSetup = $true
@@ -96,7 +101,7 @@
         }
         @{
             Id = 'sidebar.info'
-            Project = 'extensions/sidebar-info/FuFuCode.Extensions.SidebarInfo.csproj'
+            Project = 'extensions/fufucode/sidebar-info/FuFuCode.Extensions.SidebarInfo.csproj'
             Dll = 'FuFuCode.Extensions.SidebarInfo.dll'
             StageSubdir = 'ext/sidebar.info'
             BundledInNativeSetup = $true
@@ -105,7 +110,7 @@
         }
         @{
             Id = 'sidebar.context'
-            Project = 'extensions/sidebar-context/FuFuCode.Extensions.SidebarContext.csproj'
+            Project = 'extensions/fufucode/sidebar-context/FuFuCode.Extensions.SidebarContext.csproj'
             Dll = 'FuFuCode.Extensions.SidebarContext.dll'
             StageSubdir = 'ext/sidebar.context'
             BundledInNativeSetup = $true
@@ -114,7 +119,7 @@
         }
         @{
             Id = 'sidebar.plan'
-            Project = 'extensions/sidebar-plan/FuFuCode.Extensions.SidebarPlan.csproj'
+            Project = 'extensions/fufucode/sidebar-plan/FuFuCode.Extensions.SidebarPlan.csproj'
             Dll = 'FuFuCode.Extensions.SidebarPlan.dll'
             StageSubdir = 'ext/sidebar.plan'
             BundledInNativeSetup = $true
@@ -123,7 +128,7 @@
         }
         @{
             Id = 'island.token-meter'
-            Project = 'extensions/island-token-meter/FuFuCode.Extensions.IslandTokenMeter.csproj'
+            Project = 'extensions/fufucode/island-token-meter/FuFuCode.Extensions.IslandTokenMeter.csproj'
             Dll = 'FuFuCode.Extensions.IslandTokenMeter.dll'
             StageSubdir = 'ext/island.token-meter'
             BundledInNativeSetup = $true
@@ -132,7 +137,7 @@
         }
         @{
             Id = 'preview.enhanced'
-            Project = 'extensions/enhanced-preview.local/FuFuCode.Extensions.EnhancedPreview.csproj'
+            Project = 'extensions/fufucode/enhanced-preview.local/FuFuCode.Extensions.EnhancedPreview.csproj'
             Dll = 'FuFuCode.Extensions.EnhancedPreview.dll'
             StageSubdir = 'ext/preview.enhanced'
             BundledInNativeSetup = $false

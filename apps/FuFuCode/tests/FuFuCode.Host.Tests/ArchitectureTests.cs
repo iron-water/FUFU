@@ -1,3 +1,6 @@
+using FuFuCode.Extensions.Sdk;
+using Fumo.Extensions;
+using Fumo.Kernel;
 using System.Buffers;
 using System.Text;
 using System.Text.Json;
@@ -67,7 +70,7 @@ internal static class RemovalCheck
     private static readonly string[] HostSourceRoots = [Path.Combine("apps", "FuFuCode", "src"), "packages"];
 
     /// <summary>扩展源码目录（相对仓库根）：载荷目录名是 ext，源码目录是 extensions。</summary>
-    private const string ExtensionSourceDirectory = "extensions";
+    private const string ExtensionSourceDirectory = "extensions/fufucode";
     private static readonly Regex StringConstant = new(@"\b(?:const|readonly|static)\s+(?:string|(?:global::)?(?:System\.)?String)\b");
 
     public static void Run(string root, string baselinePath, bool shrink)
@@ -122,8 +125,8 @@ internal static class RemovalCheck
 
         public Regex BuildPattern()
         {
-            // 源码路径：新布局 extensions/<slug>，兼容旧布局的 ext/<slug>。
-            var terms = new List<string> { @"(?<![\w.-])(?:extensions|ext)[\\/]+" + Regex.Escape(slug) + @"(?![\w.-])" };
+            // 源码路径：新布局 extensions/fufucode/<slug>，兼容旧布局的 ext/<slug>。
+            var terms = new List<string> { @"(?<![\w.-])(?:extensions[\\/]+fufucode|ext)[\\/]+" + Regex.Escape(slug) + @"(?![\w.-])" };
             foreach (var name in Names)
             {
                 var literal = Regex.Escape(name);
@@ -308,9 +311,9 @@ internal static class RemovalCheckRegression
         try
         {
             // 仓库布局：扩展源码在 extensions/，宿主源码在 apps/FuFuCode/src 与 packages/。
-            Write("extensions/lens/manifest.json", """{"id":"fixture.lens"}""");
-            Write("extensions/lens/Package.csproj", "<Project><AssemblyName>Fixtures.LensPackage</AssemblyName></Project>");
-            Write("extensions/lens/Actions.cs", """
+            Write("extensions/fufucode/lens/manifest.json", """{"id":"fixture.lens"}""");
+            Write("extensions/fufucode/lens/Package.csproj", "<Project><AssemblyName>Fixtures.LensPackage</AssemblyName></Project>");
+            Write("extensions/fufucode/lens/Actions.cs", """
                 class LensKeys
                 {
                     public const string Id = "fixture.lens";
@@ -328,8 +331,8 @@ internal static class RemovalCheckRegression
                 }
                 """);
             Write("extensions/future/lens/Legacy.csproj", "<Project />");
-            Write("extensions/private.local/manifest.json", """{"id":"private.fixture"}""");
-            Write("extensions/lens/scratch.local/Local.csproj", "<Project />");
+            Write("extensions/fufucode/private.local/manifest.json", """{"id":"private.fixture"}""");
+            Write("extensions/fufucode/lens/scratch.local/Local.csproj", "<Project />");
             Write("apps/FuFuCode/src/obj/Generated.cs", "fixture.lens");
             Write("apps/FuFuCode/src/Ids.cs", """
                 class HostKeys
@@ -344,13 +347,13 @@ internal static class RemovalCheckRegression
                 Use("session.lens", "preview.lens", "lens:copy", "lens.select", fixture.lens);
                 """);
             Write("apps/FuFuCode/src/Layout.axaml", "<TextBlock>fixture.lens</TextBlock>");
-            Write("apps/FuFuCode/src/Host.csproj", """<Item Include="..\..\..\..\extensions\lens\**" Link="Fixtures.LensPackage.dll" />""");
+            Write("apps/FuFuCode/src/Host.csproj", """<Item Include="..\..\..\..\extensions\fufucode\lens\**" Link="Fixtures.LensPackage.dll" />""");
             Write("packages/Fixture.Core/Reference.cs", """Use("fixture.lens");""");
             Write("apps/FuFuCode/src/Ignore.cs", """
                 // fixture.lens is only documentation.
                 Use("other.fixture.lens", "fixture.lens-more", "session.lenses", "unrelated.preview.lens");
                 Use("plan", "refresh", "context-refresh", "context", "preview", Id, Shared.Id, Other.Plugin);
-                Use("private.fixture", "extensions/private.local", "extensions/future/lens", "Legacy", "Local");
+                Use("private.fixture", "extensions/fufucode/private.local", "extensions/future/lens", "Legacy", "Local");
                 """);
             var expected = new Dictionary<string, int>
             {

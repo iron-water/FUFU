@@ -3,12 +3,19 @@
     <Project Path="packages/FuFuCode.App.Abstractions/FuFuCode.App.Abstractions.csproj" />
     <Project Path="packages/FuFuCode.App.ExtensionUi/FuFuCode.App.ExtensionUi.csproj" />
     <Project Path="packages/FuFuCode.Core/FuFuCode.Core.csproj" />
-    <Project Path="packages/FuFuCode.Fumo.Coding/FuFuCode.Fumo.Coding.csproj" />
-    <Project Path="packages/FuFuCode.Fumo.Kernel/FuFuCode.Fumo.Kernel.csproj" />
-    <Project Path="packages/FuFuCode.Fumo.Protocols/FuFuCode.Fumo.Protocols.csproj" />
-    <Project Path="packages/FuFuCode.Fumo.Scripting/FuFuCode.Fumo.Scripting.csproj" />
-    <Project Path="packages/FuFuCode.Fumo/FuFuCode.Fumo.csproj" />
+    <Project Path="packages/Fumo.Acp/Fumo.Acp.csproj" />
+    <Project Path="packages/Fumo.Coding/Fumo.Coding.csproj" />
+    <Project Path="packages/Fumo.Kernel/Fumo.Kernel.csproj" />
+    <Project Path="packages/Fumo.Protocols/Fumo.Protocols.csproj" />
+    <Project Path="packages/Fumo.Scripting/Fumo.Scripting.csproj" />
+    <Project Path="packages/Fumo/Fumo.csproj" />
     <Project Path="packages/FuFuCode.Imaging/FuFuCode.Imaging.csproj" />
+    <Project Path="packages/Fumo.Extensions/Fumo.Extensions.csproj" />
+    <Project Path="packages/FuFuCode.Extensions.Sdk/FuFuCode.Extensions.Sdk.csproj" />
+    <Project Path="packages/FuFuCode.Updates/FuFuCode.Updates.csproj" />
+    <Project Path="packages/FuFuCode.Imports/FuFuCode.Imports.csproj" />
+    <Project Path="packages/FuFuCode.BrowserRelay/FuFuCode.BrowserRelay.csproj" />
+    <Project Path="packages/FuFuCode.Rendering/FuFuCode.Rendering.csproj" />
   </Folder>
   <Folder Name="/apps/FuFuCode/">
     <Project Path="apps/FuFuCode/src/FuFuCode.App/FuFuCode.App.csproj" />
@@ -20,24 +27,25 @@
     <Project Path="apps/FuFuCode/tests/FuFuCode.Fui.Tests/FuFuCode.Fui.Tests.csproj" />
     <Project Path="apps/FuFuCode/tests/FuFuCode.Fumo.Tests/FuFuCode.Fumo.Tests.csproj" />
     <Project Path="apps/FuFuCode/tests/FuFuCode.Host.Tests/FuFuCode.Host.Tests.csproj" />
+    <Project Path="apps/FuFuCode/tests/FuFuCode.Rendering.Tests/FuFuCode.Rendering.Tests.csproj" />
   </Folder>
-  <Folder Name="/apps/FuFuJiii/">
-    <Project Path="apps/FuFuJiii/app-dotnet/FuFuJiii.Core.Tests/FuFuJiii.Core.Tests.csproj" />
-    <Project Path="apps/FuFuJiii/app-dotnet/FuFuJiii.Core/FuFuJiii.Core.csproj" />
+  <Folder Name="/apps/Jiii/">
+    <Project Path="apps/Jiii/tests/Jiii.Core.Tests/Jiii.Core.Tests.csproj" />
+    <Project Path="apps/Jiii/src/Jiii.Core/Jiii.Core.csproj" />
   </Folder>
-  <Folder Name="/extensions/">
-    <Project Path="extensions/antifufu/FuFuCode.Extensions.AntiFuFu.csproj" />
-    <Project Path="extensions/backend-antigravity/FuFuCode.Extensions.Antigravity.csproj" />
-    <Project Path="extensions/browser-use/FuFuCode.Extensions.BrowserUse.csproj" />
-    <Project Path="extensions/diagram-drawio/FuFuCode.Extensions.DiagramDrawio.csproj" />
-    <Project Path="extensions/diagram-plantuml/FuFuCode.Extensions.DiagramPlantUml.csproj" />
-    <Project Path="extensions/headless-ui/FuFuCode.HeadlessUi.csproj" />
-    <Project Path="extensions/island-token-meter/FuFuCode.Extensions.IslandTokenMeter.csproj" />
-    <Project Path="extensions/sidebar-context/FuFuCode.Extensions.SidebarContext.csproj" />
-    <Project Path="extensions/sidebar-info/FuFuCode.Extensions.SidebarInfo.csproj" />
-    <Project Path="extensions/sidebar-plan/FuFuCode.Extensions.SidebarPlan.csproj" />
-    <Project Path="extensions/sidebar-sessions/Avalonia/FuFuCode.Extensions.SidebarSessions.Avalonia.csproj" />
-    <Project Path="extensions/sidebar-sessions/Core/FuFuCode.Extensions.SidebarSessions.csproj" />
+  <Folder Name="/extensions/fufucode/">
+    <Project Path="extensions/fufucode/antifufu/FuFuCode.Extensions.AntiFuFu.csproj" />
+    <Project Path="extensions/fufucode/backend-antigravity/FuFuCode.Extensions.Antigravity.csproj" />
+    <Project Path="extensions/fufucode/browser-use/FuFuCode.Extensions.BrowserUse.csproj" />
+    <Project Path="extensions/fufucode/diagram-drawio/FuFuCode.Extensions.DiagramDrawio.csproj" />
+    <Project Path="extensions/fufucode/diagram-plantuml/FuFuCode.Extensions.DiagramPlantUml.csproj" />
+    <Project Path="extensions/fufucode/headless-ui/FuFuCode.HeadlessUi.csproj" />
+    <Project Path="extensions/fufucode/island-token-meter/FuFuCode.Extensions.IslandTokenMeter.csproj" />
+    <Project Path="extensions/fufucode/sidebar-context/FuFuCode.Extensions.SidebarContext.csproj" />
+    <Project Path="extensions/fufucode/sidebar-info/FuFuCode.Extensions.SidebarInfo.csproj" />
+    <Project Path="extensions/fufucode/sidebar-plan/FuFuCode.Extensions.SidebarPlan.csproj" />
+    <Project Path="extensions/fufucode/sidebar-sessions/Avalonia/FuFuCode.Extensions.SidebarSessions.Avalonia.csproj" />
+    <Project Path="extensions/fufucode/sidebar-sessions/Core/FuFuCode.Extensions.SidebarSessions.csproj" />
   </Folder>
   <Folder Name="/third_party/">
     <Project Path="third_party/FuFuReFS/src/FuFuReFS/FuFuReFS.csproj" />

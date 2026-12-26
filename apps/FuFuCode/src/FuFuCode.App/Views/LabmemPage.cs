@@ -1,3 +1,4 @@
+using Fumo.Kernel;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -329,21 +330,21 @@ internal sealed partial class LabmemView : Grid
     private Task ToggleMemberOverrideAsync()
     {
         if (_member is null || _team is null || _member.State == "ended") return Task.CompletedTask;
-        var widened = _member.Policy?.Approval == FuFuCode.Core.Backend.ApprovalLevel.Full &&
+        var widened = _member.Policy?.Approval == Fumo.Kernel.ApprovalLevel.Full &&
             _member.Workspace is "fork" or "shared_rw";
         var patch = widened
             ? new TeamPolicy(
-                Approval: FuFuCode.Core.Backend.ApprovalLevel.Human,
-                Effects: _member.Workspace == "fork" ? null : (FuFuCode.Core.Backend.ToolEffect.Read | FuFuCode.Core.Backend.ToolEffect.Session))
+                Approval: Fumo.Kernel.ApprovalLevel.Human,
+                Effects: _member.Workspace == "fork" ? null : (Fumo.Kernel.ToolEffect.Read | Fumo.Kernel.ToolEffect.Session))
             {
                 Override = true,
                 Workspace = _member.Workspace == "fork" ? null : "shared_ro",
             }
             : new TeamPolicy(
-                Approval: FuFuCode.Core.Backend.ApprovalLevel.Full,
-                Effects: FuFuCode.Core.Backend.ToolEffect.All,
-                Grants: FuFuCode.Core.Backend.AgentGrants.All,
-                Edges: FuFuCode.Core.Backend.AgentEdges.All,
+                Approval: Fumo.Kernel.ApprovalLevel.Full,
+                Effects: Fumo.Kernel.ToolEffect.All,
+                Grants: Fumo.Kernel.AgentGrants.All,
+                Edges: Fumo.Kernel.AgentEdges.All,
                 AllowAttach: true,
                 AllowFork: true,
                 AllowModelOverride: true)

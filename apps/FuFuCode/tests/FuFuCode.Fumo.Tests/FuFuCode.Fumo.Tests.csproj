@@ -8,6 +8,7 @@
     <RootNamespace>FuFuCode.Fumo.Tests</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../../../../packages/FuFuCode.BrowserRelay/FuFuCode.BrowserRelay.csproj" />
     <ProjectReference Include="../../../../packages/FuFuCode.Core/FuFuCode.Core.csproj" />
   </ItemGroup>
 </Project>

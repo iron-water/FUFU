@@ -1,3 +1,8 @@
+using global::Fumo;
+using global::Fumo.Coding;
+using global::Fumo.Kernel;
+using global::Fumo.Scripting;
+using global::Fumo.Security;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
@@ -5,7 +10,7 @@ using FuFuCode.App.Abstractions;
 using FuFuCode.Core;
 using FuFuCode.Core.Backend;
 using FuFuCode.Core.Security;
-using FuFuCode.Core.Shell;
+using Fumo.Shell;
 
 namespace FuFuCode.Fumo.Tests;
 

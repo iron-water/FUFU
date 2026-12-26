@@ -1,0 +1,4 @@
+<metadata>
+  <remove-node path="/api/package[@name='io.jiii.shizuku']/*[not(@name='ShizukuBridge')]" />
+  <attr path="/api/package[@name='io.jiii.shizuku']" name="managedName">Jiii.Android.Shizuku.Interop</attr>
+</metadata>

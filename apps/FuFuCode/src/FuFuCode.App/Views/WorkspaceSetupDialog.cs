@@ -1,3 +1,5 @@
+using Fumo;
+using Fumo.Kernel;
 using System;
 using System.Linq;
 using System.Threading.Tasks;

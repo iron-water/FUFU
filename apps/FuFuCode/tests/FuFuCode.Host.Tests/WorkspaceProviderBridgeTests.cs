@@ -1,9 +1,12 @@
+using Fumo.Extensions;
+using Fumo;
+using Fumo.Kernel;
 using System.Text.Json;
 using FuFuCode.Core;
 using FuFuCode.Core.Backend;
 using FuFuCode.Core.Extensions;
 using FuFuCode.Core.Hosting;
-using FuFuCode.Core.Services;
+using Fumo.Kernel.Services;
 
 namespace FuFuCode.Host.Tests;
 

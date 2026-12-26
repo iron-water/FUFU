@@ -1,3 +1,5 @@
+using Fumo.Kernel;
+using Fumo.Scripting;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using FuFuCode.Core;

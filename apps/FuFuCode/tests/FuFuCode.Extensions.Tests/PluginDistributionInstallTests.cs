@@ -1,3 +1,4 @@
+using Fumo.Extensions;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -72,9 +73,9 @@ internal static class PluginDistributionInstallTests
     {
         foreach (var start in new[] { AppContext.BaseDirectory, Environment.CurrentDirectory })
             for (var dir = new DirectoryInfo(start); dir is not null; dir = dir.Parent)
-                // 仓库根标记：新布局 Fufu.slnx，兼容旧布局 FuFuCode.sln；源码扩展目录是 extensions/。
+                // 仓库根标记：新布局 Fufu.slnx，兼容旧布局 FuFuCode.sln；源码扩展目录是 extensions/fufucode/。
                 if (File.Exists(Path.Combine(dir.FullName, "Fufu.slnx")) ||
-                    File.Exists(Path.Combine(dir.FullName, "FuFuCode.sln"))) return Path.Combine(dir.FullName, "extensions");
+                    File.Exists(Path.Combine(dir.FullName, "FuFuCode.sln"))) return Path.Combine(dir.FullName, "extensions", "fufucode");
         throw new DirectoryNotFoundException("Fufu.slnx not found.");
     }
 

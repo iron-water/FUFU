@@ -1,3 +1,4 @@
+using Fumo.Protocols;
 using System;
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -20,7 +21,7 @@ public sealed partial class EndpointProviderItem : ObservableObject
     [ObservableProperty] private string _name;
     [ObservableProperty] private string _baseUrl;
     [ObservableProperty] private string _apiKeyEnvironmentVariable;
-    /// <summary>线协议 id（<see cref="FuFuCode.Core.Backend.ModelApi"/>）；null 为 Chat Completions。</summary>
+    /// <summary>线协议 id（<see cref="Fumo.Protocols.ModelApi"/>）；null 为 Chat Completions。</summary>
     [ObservableProperty] private string? _api;
 
     /// <summary>该提供商下可选的全部模型。</summary>

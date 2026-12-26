@@ -7,7 +7,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
 using FuFuCode.Core;
-using FuFuCode.Core.Updates;
+using FuFuCode.Updates;
 
 namespace FuFuCode.App.Views;
 

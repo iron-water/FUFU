@@ -1,3 +1,6 @@
+using FuFuCode.Extensions.Sdk;
+using Fumo.Extensions;
+using Fumo.Kernel;
 using System.Buffers.Binary;
 using System.IO.Pipes;
 using System.Net;
@@ -7,7 +10,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using FuFuCode.Core;
-using FuFuCode.Core.BrowserRelay;
+using FuFuCode.BrowserRelay;
 
 namespace FuFuCode.Host.Tests;
 
@@ -560,7 +563,7 @@ internal static class BrowserRelayTests
                 Assert(server.LastPageHost == "github.com" && telemetryEvents.Contains("tabUpdated"), "WS telemetry updates host & emits event");
 
                 // Blocked when AllowEvaluate == false (before calling approval handler)
-                var deniedJson = await server.ExecuteAsync(FuFuCode.Core.Extensions.ExternalBrowserActions.Cdp,
+                var deniedJson = await server.ExecuteAsync(FuFuCode.Extensions.Sdk.ExternalBrowserActions.Cdp,
                     "{\"method\":\"Page.captureScreenshot\"}");
                 Assert(deniedJson.Contains("完整 CDP", StringComparison.Ordinal) && approvalCount == 0,
                     "external cdp refused when full CDP disabled without approval prompt");
@@ -568,7 +571,7 @@ internal static class BrowserRelayTests
                 // Enable full CDP and roundtrip both cdp & upload through approval + WS
                 cdpAllowed = true;
                 var buf = new byte[16 * 1024];
-                var execTask = server.ExecuteAsync(FuFuCode.Core.Extensions.ExternalBrowserActions.Cdp,
+                var execTask = server.ExecuteAsync(FuFuCode.Extensions.Sdk.ExternalBrowserActions.Cdp,
                     "{\"method\":\"Accessibility.getFullAXTree\",\"params\":{\"depth\":2}}");
                 var msg = await ws.ReceiveAsync(buf, CancellationToken.None);
                 using var cmdDoc = JsonDocument.Parse(Encoding.UTF8.GetString(buf, 0, msg.Count));
@@ -588,7 +591,7 @@ internal static class BrowserRelayTests
                 var res = await execTask;
                 Assert(res.Contains("RootWebArea", StringComparison.Ordinal), "cdp returns CDP result");
 
-                var uploadTask = server.ExecuteAsync(FuFuCode.Core.Extensions.ExternalBrowserActions.Upload,
+                var uploadTask = server.ExecuteAsync(FuFuCode.Extensions.Sdk.ExternalBrowserActions.Upload,
                     "{\"selector\":\"input[type=file]\",\"files\":[\"C:/tmp/a.txt\"]}");
                 var msgUp = await ws.ReceiveAsync(buf, CancellationToken.None);
                 using var upDoc = JsonDocument.Parse(Encoding.UTF8.GetString(buf, 0, msgUp.Count));
@@ -646,27 +649,27 @@ internal static class BrowserRelayTests
 
                 // 1) Disabled toggle returns actionable error before touching browser
                 relayEnabled = false;
-                var disabledRes = await ((FuFuCode.Core.Extensions.ExternalBrowserBridge)server)
+                var disabledRes = await ((FuFuCode.Extensions.Sdk.ExternalBrowserBridge)server)
                     .ExecuteAsync("state", "{}", "edge-tools", null, CancellationToken.None);
                 Assert(disabledRes.Contains("externalBrowserEnabled", StringComparison.Ordinal), "disabled error explains setting");
                 relayEnabled = true;
 
                 // 2) Ambient CapabilityBus.CurrentAgentId flows automatically into BrowserRelayServer.ExecuteAsync
-                var host = new FuFuCode.Core.Backend.KernelHost("session-agent-1", temp)
+                var host = new Fumo.Kernel.KernelHost("session-agent-1", temp)
                 {
-                    Agent = new FuFuCode.Core.Backend.AgentIdentity("session-agent-1")
+                    Agent = new Fumo.Kernel.AgentIdentity("session-agent-1")
                 };
-                var extCap = FuFuCode.Core.Extensions.ExtensionToolScopeExtensions.Tool(
+                var extCap = Fumo.Extensions.ExtensionToolScopeExtensions.Tool(
                     "probe_ext_browser",
                     "probe",
                     "{\"type\":\"object\"}",
                     async (call, ct) =>
                     {
-                        var payload = await ((FuFuCode.Core.Extensions.ExternalBrowserBridge)server)
+                        var payload = await ((FuFuCode.Extensions.Sdk.ExternalBrowserBridge)server)
                             .ExecuteAsync("evaluate", "{\"script\":\"1+1\",\"__sessionId\":\"spoofed-ambient\"}", "edge-tools", null, ct);
-                        return new FuFuCode.Core.Backend.PureToolResult(call.Id, true, payload);
+                        return new Fumo.Kernel.PureToolResult(call.Id, true, payload);
                     });
-                var bus = new FuFuCode.Core.Backend.CapabilityBus(() => [extCap], host);
+                var bus = new Fumo.Kernel.CapabilityBus(() => [extCap], host);
                 var busTask = bus.DispatchAsync(new("c1", "probe_ext_browser", "{}"), CancellationToken.None);
                 var recv1 = await ws.ReceiveAsync(buf, CancellationToken.None);
                 var recv1Raw = Encoding.UTF8.GetString(buf, 0, recv1.Count);
@@ -690,12 +693,12 @@ internal static class BrowserRelayTests
                     $"ambient agentId overrides spoofed __sessionId (got {ambientSessionId})");
                 Assert(!recv1Raw.Contains("spoofed-ambient", StringComparison.Ordinal),
                     "spoofed __sessionId value never reaches the extension");
-                Assert(FuFuCode.Core.Backend.CapabilityBus.CurrentAgentId is null, "ambient agentId restored after dispatch");
+                Assert(Fumo.Kernel.CapabilityBus.CurrentAgentId is null, "ambient agentId restored after dispatch");
 
                 // 3) Same-origin SPA route change during approval does not trigger false drift error
                 var spaTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 server.ApprovalHandler = async (_, ct) => await spaTcs.Task.WaitAsync(ct);
-                var evalTask = ((FuFuCode.Core.Extensions.ExternalBrowserBridge)server)
+                var evalTask = ((FuFuCode.Extensions.Sdk.ExternalBrowserBridge)server)
                     .ExecuteAsync("evaluate", "{\"script\":\"document.title\"}", "edge-tools", "session-agent-1", CancellationToken.None);
                 await Task.Delay(30);
                 await ws.SendAsync(Encoding.UTF8.GetBytes("{\"t\":\"tabUpdated\",\"tab\":{\"tabId\":5,\"active\":true,\"url\":\"https://docs.example/page#section-2\"}}"),

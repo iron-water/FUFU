@@ -18,21 +18,26 @@
                 同一行出现「已撤销/不存在/移除/历史」等词视为在描述历史，放行。
       coderef   源码、脚本、构建、测试里出现的 docs/**.md 路径必须存在。
 
-    基线文件 docs/.docs-check-baseline.json 记录存量违规，只允许缩小：
-    -UpdateBaseline 会整体重写，只应在确实清理过存量后手动执行。
+    文档域：总仓 docs/ 为一域；产品文档搬至 docs/products/<产品>/，但源码根仍是
+    apps/FuFuCode 与 apps/Jiii。产品文档内的相对链接按旧 apps/<产品>/docs 逻辑布局
+    回退到应用根与仓根解析，源码里的 docs/**.md 短引用则落到对应的产品文档域。
+    根域扫描排除 docs/products/。基线文件位于各文档域的 .docs-check-baseline.json，
+    记录存量违规，只允许缩小：-UpdateBaseline 会整体重写，只应在确实清理过存量后手动执行。
 
 .PARAMETER Root
-    默认同时检查仓根 docs/ 和 FuFuCode 产品文档，产品源码的相对引用以应用根解析。
-    可传入指定产品根单独验证。
+    默认检查仓根、FuFuCode 与 Jiii。可传入指定源码根单独验证。
+
+.PARAMETER Scope
+    针对指定根选择 Repository、FuFuCode 或 Jiii 的文档和源码规则。
 
 .PARAMETER UpdateBaseline
-    按当前结果重写基线（含存量 error 与 warn）。
+    按当前结果重写指定域的基线。无 -Root 和 -Scope 时沿用 FuFuCode 产品基线。
 
 .PARAMETER Detailed
     打印每条 warn 与放行原因。
 
 .PARAMETER All
-    同时检查总仓根级指令文档、FuFuBot 文档相对链接，并联动运行 apps/FuFuJiii/scripts/check-docs.ps1。
+    另外检查保留原位的 FuFuBot 文档相对链接。
 
 .EXAMPLE
     pwsh eng/check-docs.ps1
@@ -42,32 +47,69 @@
 [CmdletBinding()]
 param(
     [string]$Root,
+    [ValidateSet('Repository', 'FuFuCode', 'Jiii')][string]$Scope,
     [switch]$UpdateBaseline,
     [switch]$Detailed,
     [switch]$All
 )
 
 $ErrorActionPreference = 'Stop'
-# 仓根导航与产品文档可共存。产品的源码引用和存量基线始终相对产品目录解析。
-$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$explicitRoot = -not [string]::IsNullOrWhiteSpace($Root)
-if (-not $Root) {
-    $appDocs = Join-Path $repoRoot 'apps/FuFuCode/docs'
-    $Root = if (Test-Path -LiteralPath $appDocs -PathType Container) { Split-Path -Parent $appDocs }
-            else { $repoRoot }
-}
-$Root = (Resolve-Path $Root).Path
+$repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $repoRootNorm = $repoRoot.TrimEnd('\', '/')
-$rootNorm = $Root.TrimEnd('\', '/')
+# 同一个检查器逐域执行；应用目录是源码根，产品文档物理位置是 docs/products/<产品>。
+$roots = [ordered]@{
+    Repository = $repoRoot
+    FuFuCode = Join-Path $repoRoot 'apps/FuFuCode'
+    Jiii = Join-Path $repoRoot 'apps/Jiii'
+}
+$domainDocs = [ordered]@{
+    Repository = Join-Path $repoRoot 'docs'
+    FuFuCode = Join-Path $repoRoot 'docs/products/fufucode'
+    Jiii = Join-Path $repoRoot 'docs/products/jiii'
+}
+if (!$Root -and !$Scope -and !$UpdateBaseline) {
+    $failed = $false
+    foreach ($area in $roots.Keys) {
+        $docDir = $domainDocs[$area]
+        if ($area -ne 'Repository' -and !(Test-Path -LiteralPath $docDir -PathType Container)) {
+            Write-Host "跳过 $area 的本地文档，未找到 $docDir"
+            continue
+        }
+        & $PSCommandPath -Root $roots[$area] -Scope $area -Detailed:$Detailed -All:$All
+        if ($LASTEXITCODE -ne 0) { $failed = $true }
+    }
+    exit [int]$failed
+}
+if (!$Scope) {
+    $Scope = 'FuFuCode'
+    if ($Root) {
+        $full = (Resolve-Path -LiteralPath $Root).Path
+        foreach ($area in $roots.Keys) {
+            if ($full.Equals($roots[$area], [StringComparison]::OrdinalIgnoreCase)) { $Scope = $area }
+        }
+    }
+}
+if (!$Root) { $Root = $roots[$Scope] }
+$Root = (Resolve-Path -LiteralPath $Root).Path
+$sourceRoot = $Root.TrimEnd('\', '/')
+$docsRoot = if ($Scope -eq 'Repository') { Join-Path $sourceRoot 'docs' } else { $domainDocs[$Scope] }
+$docsRoot = $docsRoot.TrimEnd('\', '/')
 $repoPrefix = $repoRootNorm + [IO.Path]::DirectorySeparatorChar
-$boundaryRoot = if ($rootNorm.Equals($repoRootNorm, [StringComparison]::OrdinalIgnoreCase) -or
-                    $rootNorm.StartsWith($repoPrefix, [StringComparison]::OrdinalIgnoreCase)) {
-    $repoRootNorm
-} else {
-    $rootNorm
+$rootNorm = $sourceRoot
+$boundaryRoot = $repoRootNorm
+if (-not ($sourceRoot.Equals($repoRootNorm, [StringComparison]::OrdinalIgnoreCase) -or
+          $sourceRoot.StartsWith($repoPrefix, [StringComparison]::OrdinalIgnoreCase) -or
+          $docsRoot.StartsWith($repoPrefix, [StringComparison]::OrdinalIgnoreCase))) {
+    $boundaryRoot = $sourceRoot
 }
 $boundaryPrefix = $boundaryRoot + [IO.Path]::DirectorySeparatorChar
-$baselinePath = Join-Path $Root 'docs/.docs-check-baseline.json'
+$baselinePath = Join-Path $docsRoot '.docs-check-baseline.json'
+# 迁移期旧路径别名：旧 apps/<产品>/docs 链接落到新的 docs/products/<产品>。
+$legacyDocsAliases = [ordered]@{
+    (Join-Path $repoRoot 'apps/FuFuCode/docs') = $domainDocs['FuFuCode']
+    (Join-Path $repoRoot 'apps/Jiii/docs') = $domainDocs['Jiii']
+    (Join-Path $repoRoot 'apps/FuFuJiii/docs') = $domainDocs['Jiii']
+}
 
 # ---------------------------------------------------------------- 分类规则
 
@@ -78,9 +120,9 @@ $currentSurface = @(
     'docs/FOR-HUMANS/*.md', 'docs/FOR-HUMANS/**/*.md', 'docs/HUMAN-FEEDBACK/*.md'
 )
 # 证据面：带日期的快照，不改写历史，链接失效只 warn
-$evidenceSurface = @('docs/archive')
+$archivePrefix = 'docs/archive/'
 
-# 入口文件：orphan 检查的起点
+# 入口文件：orphan 检查的起点（docs/... 相对文档域，其余相对源码根）
 $entryFiles = @(
     'AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'README.md',
     'docs/README.md', 'docs/design/README.md', 'docs/operations/README.md',
@@ -101,7 +143,25 @@ $ledgerExclude = @('docs/decisions.md')
 
 # 目录名分隔符统一成字符类，避免尾随反斜杠
 $sep = '[/\\]'
-$skipDirs = "($sep)(bin|obj|node_modules|\.git|\.claude|tmp|out)($sep)"
+$skipDirs = "(^|$sep)(bin|obj|node_modules|\.git|\.claude|tmp|out)($sep)"
+$skipDocs = '^docs/archive/design/ext-remnants/'
+$extraLinkDocs = @()
+$codeDirs = @('src', 'tests', 'scripts', 'build', 'fufucode', 'tools')
+$codePatterns = @('*.cs', '*.ps1', '*.psm1', '*.psd1', '*.csproj', '*.props', '*.targets', '*.axaml')
+if ($Scope -eq 'Jiii') {
+    # Flutter 已退役：源码根只保留 .NET 的 src/tests、共享资产与脚本，不再扫描旧 app/。
+    $bannedPatterns = @('artifacts/releases/FuFuJiii-notification-replies-debug\.apk',
+        'artifacts/current-candidate/FuFuJiii-current-debug\.apk', 'docs/tasks/')
+    $historyWords += '|不在磁盘|archive|归档|歸檔|原为|原為|旧版|舊版|旧路径|舊路徑|未实现|尚未|提案|0 行业务连线|零连线'
+    $ledgerExclude += 'docs/user-directives.md'
+    $skipDirs += "|(^|$sep)(build|\.reference|artifacts)($sep)"
+    $skipDocs = '^docs/archive/design/prototypes/'
+    $codeDirs = @('src', 'tests', 'scripts', 'shared', '.github')
+    $codePatterns += @('*.java', '*.go', '*.xml', '*.py', '*.yml', '*.yaml', '*.md')
+} elseif ($Scope -eq 'Repository') {
+    $currentSurface += 'docs/**.md'
+    $codeDirs = @()
+}
 
 # ---------------------------------------------------------------- 工具函数
 
@@ -115,9 +175,36 @@ function Test-PathCached {
     return $exists
 }
 
-function Get-RelRelative {
+function Test-UnderRoot {
+    param([string]$Full, [string]$Base)
+    if (!$Full -or !$Base) { return $false }
+    $f = $Full.TrimEnd('\', '/')
+    $b = $Base.TrimEnd('\', '/')
+    return $f.Equals($b, [StringComparison]::OrdinalIgnoreCase) -or
+        $f.StartsWith($b + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)
+}
+
+function Get-RepoRelative {
     param([string]$Full)
-    return ([IO.Path]::GetRelativePath($Root, $Full)) -replace '\\', '/'
+    $norm = [IO.Path]::GetFullPath($Full).TrimEnd('\', '/')
+    if ($norm.StartsWith($repoPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+        return ([IO.Path]::GetRelativePath($repoRootNorm, $norm) -replace '\\', '/')
+    }
+    if ($norm.Equals($repoRootNorm, [StringComparison]::OrdinalIgnoreCase)) { return '' }
+    return $norm -replace '\\', '/'
+}
+
+function Get-CheckRel {
+    param([string]$Full)
+    $norm = [IO.Path]::GetFullPath($Full).TrimEnd('\', '/')
+    if (Test-UnderRoot $norm $docsRoot) {
+        $sub = ([IO.Path]::GetRelativePath($docsRoot, $norm) -replace '\\', '/')
+        return "docs/$sub"
+    }
+    if (Test-UnderRoot $norm $sourceRoot) {
+        return ([IO.Path]::GetRelativePath($sourceRoot, $norm) -replace '\\', '/')
+    }
+    return Get-RepoRelative $norm
 }
 
 function Test-InSurface {
@@ -139,45 +226,103 @@ function Get-MarkdownLinks {
 }
 
 function Resolve-DocLink {
-    param([string]$BaseDir, [string]$Target)
+    param([string]$BaseFile, [string]$Target)
     if ($Target -match '^(https?:|mailto:|ftp:|#|//)') { return $null }
     $t = ($Target -split '#')[0]
     if (-not $t) { return $null }
     $t = $t -replace ':\d+(-\d+)?$', ''
     $t = [Uri]::UnescapeDataString($t)
-    return ([IO.Path]::GetFullPath((Join-Path $BaseDir $t))).TrimEnd('\', '/')
+    $baseDir = Split-Path -Parent $BaseFile
+    $candidates = New-Object 'System.Collections.Generic.List[string]'
+    $candidateSet = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $addCandidate = {
+        param([string]$Path)
+        if ([string]::IsNullOrWhiteSpace($Path)) { return }
+        try { $full = [IO.Path]::GetFullPath($Path).TrimEnd('\', '/') } catch { return }
+        if ($candidateSet.Add($full)) { [void]$candidates.Add($full) }
+    }
+    & $addCandidate (Join-Path $baseDir $t)
+    $initial = @($candidates)
+    foreach ($c in $initial) {
+        # 产品文档里的旧相对链接按 apps/<产品>/docs 逻辑布局回退到应用根与仓根。
+        if ($Scope -ne 'Repository' -and (Test-UnderRoot $BaseFile $docsRoot)) {
+            $docSub = [IO.Path]::GetRelativePath($docsRoot, $BaseFile)
+            $legacyDir = Split-Path -Parent (Join-Path (Join-Path $sourceRoot 'docs') $docSub)
+            & $addCandidate (Join-Path $legacyDir $t)
+        }
+        # 应用根入口里仍写 docs/... 的链接指向搬走后的产品文档域。
+        if ($Scope -ne 'Repository' -and (Test-UnderRoot $BaseFile $sourceRoot)) {
+            $legacyDocsRoot = Join-Path $sourceRoot 'docs'
+            if ($c.Equals($legacyDocsRoot, [StringComparison]::OrdinalIgnoreCase) -or
+                $c.StartsWith($legacyDocsRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+                $rest = [IO.Path]::GetRelativePath($legacyDocsRoot, $c)
+                & $addCandidate (Join-Path $docsRoot $rest)
+            }
+        }
+    }
+    # 根域或其他入口遗留的旧 apps/<产品>/docs 路径解析到新文档域。
+    $snapshot = @($candidates)
+    foreach ($c in $snapshot) {
+        foreach ($alias in $legacyDocsAliases.Keys) {
+            $aliasNorm = $alias.TrimEnd('\', '/')
+            if ($c.Equals($aliasNorm, [StringComparison]::OrdinalIgnoreCase)) {
+                & $addCandidate $legacyDocsAliases[$alias]
+            } elseif ($c.StartsWith($aliasNorm + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+                $rest = [IO.Path]::GetRelativePath($aliasNorm, $c)
+                & $addCandidate (Join-Path $legacyDocsAliases[$alias] $rest)
+            }
+        }
+    }
+    foreach ($c in $candidates) {
+        if (Test-PathCached $c) { return $c }
+    }
+    return $candidates[0]
+}
+
+function Resolve-EntryPath {
+    param([string]$Entry)
+    if ($Entry.StartsWith('docs/', [StringComparison]::OrdinalIgnoreCase)) {
+        return Join-Path $docsRoot $Entry.Substring(5)
+    }
+    return Join-Path $sourceRoot $Entry
 }
 
 # ---------------------------------------------------------------- 收集
 
-$docsRoots = @(Join-Path $Root 'docs')
-$sharedDocs = Join-Path $repoRoot 'docs'
-if (!$explicitRoot -and $rootNorm -ne $repoRootNorm -and (Test-Path -LiteralPath $sharedDocs -PathType Container)) {
-    $docsRoots += $sharedDocs
-    $shared = Get-RelRelative $sharedDocs
-    $entryFiles += "$shared/README.md"
-    $currentSurface += @("$shared/*.md", "$shared/design/**.md", "$shared/operations/**.md")
-    $evidenceSurface += "$shared/archive"
-}
-$docsMd = @(foreach ($dir in $docsRoots) {
-    if (Test-Path -LiteralPath $dir -PathType Container) {
-        Get-ChildItem -LiteralPath $dir -Recurse -File -Filter *.md |
-            Where-Object { $_.FullName -notmatch $skipDirs -and $_.FullName -notmatch "($sep)docs($sep)archive($sep)design($sep)ext-remnants($sep)" }
+$docsDir = $docsRoot
+$docsMd = @(if (Test-Path -LiteralPath $docsDir -PathType Container) {
+    Get-ChildItem -LiteralPath $docsDir -Recurse -File -Filter *.md | Where-Object {
+        $checkRel = Get-CheckRel $_.FullName
+        if ($Scope -eq 'Repository' -and $checkRel -like 'docs/products/*') { return $false }
+        $checkRel -notmatch $skipDirs -and $checkRel -notmatch $skipDocs
     }
 })
-$allMd = @(Get-ChildItem -LiteralPath $Root -File -Filter *.md) + $docsMd
+$rootMd = @(Get-ChildItem -LiteralPath $sourceRoot -File -Filter *.md -ErrorAction SilentlyContinue)
+$allMd = $rootMd + $docsMd
+foreach ($pattern in $extraLinkDocs) {
+    $allMd += @(Get-ChildItem -Path (Join-Path $sourceRoot $pattern) -File -ErrorAction SilentlyContinue)
+}
+# 冻结产品只复核现有文档的链接，不扩大其编译或测试范围。
+$linkOnly = @()
+if ($All -and $Scope -eq 'Repository') {
+    $botDocs = Join-Path $repoRoot 'apps/FuFuBot/docs'
+    if (Test-Path -LiteralPath $botDocs -PathType Container) {
+        $linkOnly = @(Get-ChildItem -LiteralPath $botDocs -Recurse -File -Filter *.md |
+            Where-Object { (Get-CheckRel $_.FullName) -notmatch $skipDirs })
+    }
+}
 $errors = New-Object System.Collections.ArrayList
 $warns = New-Object System.Collections.ArrayList
 
 # ---------------------------------------------------------------- 1. links
 
 # 归档导航入口：虽然位于 docs/archive/ 下，仍严格校验链接
-$archiveEntryLinks = @(foreach ($archive in $evidenceSurface) { "$archive/README.md"; "$archive/records/README.md" })
+$archiveEntryLinks = @('docs/archive/README.md', 'docs/archive/records/README.md')
 
-foreach ($f in $allMd) {
-    $rel = Get-RelRelative $f.FullName
-    $isEvidence = @($evidenceSurface | Where-Object { $rel.StartsWith($_ + '/') }).Count -gt 0
-    if ($isEvidence -and ($archiveEntryLinks -notcontains $rel)) { continue }
+foreach ($f in ($allMd + $linkOnly)) {
+    $checkRel = Get-CheckRel $f.FullName
+    $reportRel = Get-RepoRelative $f.FullName
+    if ($checkRel.StartsWith($archivePrefix) -and $checkRel -notin $archiveEntryLinks) { continue }
     $lineNo = 0
     $inFence = $false
     $fenceChar = ''
@@ -196,16 +341,16 @@ foreach ($f in $allMd) {
         if ($inFence) { continue }
         if ($line -notmatch '\]\(' -and $line -notmatch '^\s{0,3}\[[^\]]+\]:\s*') { continue }
         foreach ($link in (Get-MarkdownLinks $line)) {
-            $resolved = Resolve-DocLink -BaseDir $f.DirectoryName -Target $link
+            $resolved = Resolve-DocLink -BaseFile $f.FullName -Target $link
             if (-not $resolved) { continue }
             $inBoundary = $resolved.Equals($boundaryRoot, [StringComparison]::OrdinalIgnoreCase) -or
                           $resolved.StartsWith($boundaryPrefix, [StringComparison]::OrdinalIgnoreCase)
             if (-not $inBoundary) {
-                [void]$warns.Add([pscustomobject]@{ Check='links'; File=$rel; Line=$lineNo; Detail="仓库外目标 $link" })
+                [void]$warns.Add([pscustomobject]@{ Check='links'; File=$reportRel; Line=$lineNo; Detail="仓库外目标 $link" })
                 continue
             }
             if (Test-PathCached $resolved) { continue }
-            [void]$errors.Add([pscustomobject]@{ Check='links'; File=$rel; Line=$lineNo; Detail="失效链接 $link" })
+            [void]$errors.Add([pscustomobject]@{ Check='links'; File=$reportRel; Line=$lineNo; Detail="失效链接 $link" })
         }
     }
 }
@@ -213,17 +358,19 @@ foreach ($f in $allMd) {
 # ---------------------------------------------------------------- 2. header
 
 $dateRe = '20\d\d[-/年]\d\d'
-$statusRe = '(?i)(status|狀態|状态|superseded|historical|evidence|current|paused|草案|意见稿|討論|讨论|参考|历史|歷史|冻結|冻结|派工)'
+$statusRe = '(?i)(status|狀態|状态|superseded|historical|evidence|current|paused|reference|草案|意见稿|討論|讨论|参考|历史|歷史|冻結|冻结|派工)'
 
 foreach ($f in $docsMd) {
-    $rel = Get-RelRelative $f.FullName
-    if (-not (Test-InSurface -Rel $rel -Patterns $currentSurface)) { continue }
+    $checkRel = Get-CheckRel $f.FullName
+    $reportRel = Get-RepoRelative $f.FullName
+    if ($checkRel.StartsWith($archivePrefix)) { continue }
+    if (-not (Test-InSurface -Rel $checkRel -Patterns $currentSurface)) { continue }
     $head = ([IO.File]::ReadAllLines($f.FullName) | Select-Object -First 6) -join "`n"
     if ($head -notmatch $dateRe) {
-        [void]$errors.Add([pscustomobject]@{ Check='header'; File=$rel; Line=0; Detail='头部缺日期' })
+        [void]$errors.Add([pscustomobject]@{ Check='header'; File=$reportRel; Line=0; Detail='头部缺日期' })
     }
     if ($head -notmatch $statusRe) {
-        [void]$errors.Add([pscustomobject]@{ Check='header'; File=$rel; Line=0; Detail='头部缺状态词' })
+        [void]$errors.Add([pscustomobject]@{ Check='header'; File=$reportRel; Line=0; Detail='头部缺状态词' })
     }
 }
 
@@ -232,8 +379,8 @@ foreach ($f in $docsMd) {
 $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
 $queue = New-Object System.Collections.Queue
 foreach ($e in $entryFiles) {
-    $full = Join-Path $Root $e
-    if (Test-Path -LiteralPath $full) { $queue.Enqueue((Resolve-Path -LiteralPath $full).Path) }
+    $full = Resolve-EntryPath $e
+    if (Test-Path -LiteralPath $full) { $queue.Enqueue([IO.Path]::GetFullPath($full).TrimEnd('\', '/')) }
 }
 while ($queue.Count -gt 0) {
     $cur = $queue.Dequeue()
@@ -242,37 +389,46 @@ while ($queue.Count -gt 0) {
     if (-not (Test-PathCached $cur)) { continue }
     $text = [IO.File]::ReadAllText($cur)
     foreach ($link in (Get-MarkdownLinks $text)) {
-        $resolved = Resolve-DocLink -BaseDir (Split-Path $cur -Parent) -Target $link
+        $resolved = Resolve-DocLink -BaseFile $cur -Target $link
         if (-not $resolved) { continue }
+        if (-not ((Test-UnderRoot $resolved $sourceRoot) -or (Test-UnderRoot $resolved $docsRoot))) { continue }
+        if ($Scope -eq 'Repository') {
+            $resRel = Get-CheckRel $resolved
+            if ($resRel -like 'apps/*' -or $resRel -like 'docs/products/*') { continue }
+        }
         if ($resolved -like '*.md' -and (Test-PathCached $resolved) -and -not $seen.Contains($resolved)) {
             $queue.Enqueue($resolved)
         }
     }
 }
 foreach ($f in $docsMd) {
-    $rel = Get-RelRelative $f.FullName
-    if (-not (Test-InSurface -Rel $rel -Patterns $currentSurface)) { continue }
+    $checkRel = Get-CheckRel $f.FullName
+    $reportRel = Get-RepoRelative $f.FullName
+    if ($checkRel.StartsWith($archivePrefix)) { continue }
+    if (-not (Test-InSurface -Rel $checkRel -Patterns $currentSurface)) { continue }
     if ($seen.Contains($f.FullName)) { continue }
-    [void]$errors.Add([pscustomobject]@{ Check='orphan'; File=$rel; Line=0; Detail='无法从入口走到' })
+    [void]$errors.Add([pscustomobject]@{ Check='orphan'; File=$reportRel; Line=0; Detail='无法从入口走到' })
 }
 
 # ---------------------------------------------------------------- 4. dup-name
 
 $groups = $docsMd |
-    Where-Object { (Get-RelRelative $_.FullName) -notmatch '(^|/)docs/archive/' } |
+    Where-Object { !(Get-CheckRel $_.FullName).StartsWith($archivePrefix) } |
     Where-Object { $_.Name -ne 'README.md' } |
     Group-Object Name | Where-Object Count -gt 1
 foreach ($g in $groups) {
-    $files = ($g.Group | ForEach-Object { Get-RelRelative $_.FullName }) -join ' , '
+    $files = ($g.Group | ForEach-Object { Get-RepoRelative $_.FullName }) -join ' , '
     [void]$errors.Add([pscustomobject]@{ Check='dup-name'; File=$files; Line=0; Detail="同名 $($g.Name) x$($g.Count)" })
 }
 
 # ---------------------------------------------------------------- 5. banned
 
 foreach ($f in $allMd) {
-    $rel = Get-RelRelative $f.FullName
-    if (-not (Test-InSurface -Rel $rel -Patterns $currentSurface)) { continue }
-    if ($ledgerExclude -contains $rel) { continue }
+    $checkRel = Get-CheckRel $f.FullName
+    $reportRel = Get-RepoRelative $f.FullName
+    if ($checkRel.StartsWith($archivePrefix)) { continue }
+    if (-not (Test-InSurface -Rel $checkRel -Patterns $currentSurface)) { continue }
+    if ($ledgerExclude -contains $checkRel) { continue }
     $lineNo = 0
     $heading = ''
     foreach ($line in ([IO.File]::ReadAllText($f.FullName) -split "`r?`n")) {
@@ -283,7 +439,7 @@ foreach ($f in $allMd) {
         if ($line -match $historyWords) { continue }
         foreach ($bp in $bannedPatterns) {
             if ($line -match $bp) {
-                [void]$errors.Add([pscustomobject]@{ Check='banned'; File=$rel; Line=$lineNo; Detail="把已撤销结构写成现行：$bp" })
+                [void]$errors.Add([pscustomobject]@{ Check='banned'; File=$reportRel; Line=$lineNo; Detail="把已撤销结构写成现行：$bp" })
             }
         }
     }
@@ -291,28 +447,39 @@ foreach ($f in $allMd) {
 
 # ---------------------------------------------------------------- 6. coderef
 
-$codeRoots = @('src', 'ext', 'tests', 'scripts', 'build', 'fufucode', 'tools') |
-    ForEach-Object { Join-Path $Root $_ }
-# 总仓布局把共享库/扩展/脚本放到了仓根下，这些代码里的 docs/**.md 引用同样要校验。
-$codeRoots += @('packages', 'extensions', 'eng', 'build') |
-    ForEach-Object { Join-Path $repoRoot $_ }
+$codeRoots = @($codeDirs | ForEach-Object { Join-Path $sourceRoot $_ })
+if ($Scope -eq 'FuFuCode' -and $sourceRoot.Equals($roots.FuFuCode, [StringComparison]::OrdinalIgnoreCase)) {
+    # 共享库与工程脚本里的产品文档短路径落到 docs/products/fufucode。
+    $codeRoots += @('packages', 'eng', 'build') | ForEach-Object { Join-Path $repoRoot $_ }
+    $extensions = Join-Path $repoRoot 'extensions'
+    if (Test-Path -LiteralPath $extensions -PathType Container) {
+        $codeRoots += @(Get-ChildItem -LiteralPath $extensions -Directory | Where-Object Name -ne 'future' | ForEach-Object FullName)
+        $codeRoots += @(Get-ChildItem -LiteralPath $extensions -File -Include $codePatterns | ForEach-Object FullName)
+    }
+}
 $codeRoots = @($codeRoots | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -Unique)
 
 foreach ($dir in $codeRoots) {
-    $codeFiles = Get-ChildItem -LiteralPath $dir -Recurse -File -Include *.cs, *.ps1, *.psm1, *.psd1, *.csproj, *.props, *.targets, *.axaml -ErrorAction SilentlyContinue
+    $codeFiles = Get-ChildItem -LiteralPath $dir -Recurse -File -Include $codePatterns -ErrorAction SilentlyContinue
     foreach ($f in $codeFiles) {
-        if ($f.FullName -match $skipDirs) { continue }
-        if ([IO.Path]::GetRelativePath($repoRoot, $f.FullName) -match '^extensions[/\\]future[/\\]') { continue }
-        $rel = Get-RelRelative $f.FullName
+        $checkRel = Get-CheckRel $f.FullName
+        $reportRel = Get-RepoRelative $f.FullName
+        if ($checkRel -match $skipDirs -or $f.FullName.Equals($PSCommandPath, [StringComparison]::OrdinalIgnoreCase) -or $checkRel -eq 'scripts/check-docs.ps1') { continue }
         $lineNo = 0
         foreach ($line in ([IO.File]::ReadAllText($f.FullName) -split "`r?`n")) {
             $lineNo++
             foreach ($m in [regex]::Matches($line, 'docs[/\\][A-Za-z0-9_\-/\\\.]+\.md')) {
                 $idx = $line.IndexOf($m.Value)
                 if ($idx -gt 0 -and $line[$idx - 1] -match '[A-Za-z0-9_\-/\\.]') { continue }  # 形如 app/docs/... 的跨仓路径不校验
-                $target = Join-Path $Root ($m.Value -replace '/', '\')
-                if (-not (Test-PathCached $target)) {
-                    [void]$errors.Add([pscustomobject]@{ Check='coderef'; File=$rel; Line=$lineNo; Detail="引用不存在的文档 $($m.Value)" })
+                $docSub = $m.Value -replace '^docs[/\\]', ''
+                $targets = @(
+                    (Join-Path $docsRoot ($docSub -replace '/', '\')),
+                    (Join-Path $repoRoot ($m.Value -replace '/', '\'))
+                )
+                $found = $false
+                foreach ($target in $targets) { if (Test-PathCached $target) { $found = $true; break } }
+                if (-not $found) {
+                    [void]$errors.Add([pscustomobject]@{ Check='coderef'; File=$reportRel; Line=$lineNo; Detail="引用不存在的文档 $($m.Value)" })
                 }
             }
         }
@@ -343,6 +510,10 @@ $fixedCount = 0
 foreach ($k in $baselineErrorKeys) { if (-not $currentErrorKeys.Contains($k)) { $fixedCount++ } }
 
 if ($UpdateBaseline) {
+    if (!(Test-Path -LiteralPath $docsRoot -PathType Container)) {
+        Write-Host "未找到文档域 $docsRoot，跳过基线写入" -ForegroundColor Yellow
+        exit 0
+    }
     $payload = [ordered]@{
         updated = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
         note    = '存量违规基线，只允许缩小；-UpdateBaseline 手动重写'
@@ -350,15 +521,15 @@ if ($UpdateBaseline) {
         warns   = @($warns  | ForEach-Object { [ordered]@{ Check=$_.Check; File=$_.File; Line=$_.Line; Detail=$_.Detail } })
     }
     ($payload | ConvertTo-Json -Depth 5) | Set-Content -LiteralPath $baselinePath -Encoding utf8
-    Write-Host ("基线已写入 docs/.docs-check-baseline.json ：errors={0} warns={1}" -f $errors.Count, $warns.Count) -ForegroundColor Yellow
+    Write-Host ("{0} 基线已写入 {1}，errors={2} warns={3}" -f $Scope, $baselinePath, $errors.Count, $warns.Count) -ForegroundColor Yellow
     exit 0
 }
 
 # ---------------------------------------------------------------- 报告
 
 Write-Host ''
-Write-Host "docs 检查  root=$Root" -ForegroundColor Cyan
-Write-Host ("  markdown 文件 {0}（docs 下 {1}）" -f $allMd.Count, $docsMd.Count)
+Write-Host "docs 检查  root=$sourceRoot docs=$docsRoot" -ForegroundColor Cyan
+Write-Host ("  markdown 文件 {0}（docs 下 {1}，仅校验链接的冻结文档 {2}）" -f ($allMd.Count + $linkOnly.Count), $docsMd.Count, $linkOnly.Count)
 
 foreach ($c in @('links', 'header', 'orphan', 'dup-name', 'banned', 'coderef')) {
     $items = @($errors | Where-Object Check -eq $c)
@@ -385,71 +556,13 @@ foreach ($w in ($warnToShow | Select-Object -First 40)) {
     Write-Host ("    (warn) [{0}] {1}:{2} {3}" -f $w.Check, $w.File, $w.Line, $w.Detail) -ForegroundColor DarkGray
 }
 
-$extraFailed = $false
-if ($All -and -not $explicitRoot) {
-    $extraFiles = [System.Collections.Generic.List[IO.FileInfo]]::new()
-    foreach ($rootMd in @('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'README.md')) {
-        $p = Join-Path $repoRoot $rootMd
-        if (Test-Path -LiteralPath $p -PathType Leaf) { $extraFiles.Add([IO.FileInfo]::new($p)) }
-    }
-    $botDocs = Join-Path $repoRoot 'apps/FuFuBot/docs'
-    if (Test-Path -LiteralPath $botDocs -PathType Container) {
-        foreach ($bf in Get-ChildItem -LiteralPath $botDocs -Recurse -File -Filter '*.md' -ErrorAction SilentlyContinue) {
-            if ($bf.FullName -notmatch $skipDirs) { $extraFiles.Add($bf) }
-        }
-    }
-    $extraErrors = [System.Collections.Generic.List[object]]::new()
-    foreach ($ef in $extraFiles) {
-        $erel = ([IO.Path]::GetRelativePath($repoRoot, $ef.FullName)) -replace '\\', '/'
-        $ln = 0; $inFence = $false; $fenceChar = ''; $fenceLen = 0
-        foreach ($line in ([IO.File]::ReadAllText($ef.FullName) -split "`r?`n")) {
-            $ln++
-            if ($line -match '^\s*(`{3,}|~{3,})') {
-                $tok = $Matches[1]
-                if (-not $inFence) { $inFence = $true; $fenceChar = $tok[0]; $fenceLen = $tok.Length }
-                elseif ($tok[0] -eq $fenceChar -and $tok.Length -ge $fenceLen -and $line -match '^\s*[`~]+\s*$') { $inFence = $false }
-                continue
-            }
-            if ($inFence) { continue }
-            if ($line -notmatch '\]\(' -and $line -notmatch '^\s{0,3}\[[^\]]+\]:\s*') { continue }
-            foreach ($link in (Get-MarkdownLinks $line)) {
-                $resolved = Resolve-DocLink -BaseDir $ef.DirectoryName -Target $link
-                if (-not $resolved) { continue }
-                $inRepo = $resolved.Equals($repoRootNorm, [StringComparison]::OrdinalIgnoreCase) -or
-                          $resolved.StartsWith($repoPrefix, [StringComparison]::OrdinalIgnoreCase)
-                if (-not $inRepo) { continue }
-                if (-not (Test-PathCached $resolved)) {
-                    $extraErrors.Add([pscustomobject]@{ File=$erel; Line=$ln; Detail="失效链接 $link" })
-                }
-            }
-        }
-    }
-    Write-Host ("总仓补充链接检查（根指令 + FuFuBot）：{0} 个文件，error {1}" -f $extraFiles.Count, $extraErrors.Count) -ForegroundColor $(if ($extraErrors.Count -gt 0) { 'Red' } else { 'Green' })
-    foreach ($ee in $extraErrors) {
-        Write-Host ("    [links] {0}:{1} {2}" -f $ee.File, $ee.Line, $ee.Detail) -ForegroundColor Red
-    }
-    if ($extraErrors.Count -gt 0) { $extraFailed = $true }
-
-    $jiiiCheck = Join-Path $repoRoot 'apps/FuFuJiii/scripts/check-docs.ps1'
-    if (Test-Path -LiteralPath $jiiiCheck -PathType Leaf) {
-        Write-Host ''
-        Write-Host '==> 联动检查：apps/FuFuJiii/scripts/check-docs.ps1' -ForegroundColor Cyan
-        & pwsh -NoProfile -File $jiiiCheck
-        if ($LASTEXITCODE -ne 0) { $extraFailed = $true }
-    }
-}
-
 Write-Host ''
 if ($newErrors.Count -gt 0) {
     Write-Host ("失败：{0} 条新增违规（基线存量 {1} 条）" -f $newErrors.Count, ($errors.Count - $newErrors.Count)) -ForegroundColor Red
     exit 1
 }
-if ($extraFailed) {
-    Write-Host '失败：总仓补充文档检查或 FuFuJiii 文档检查存在违规' -ForegroundColor Red
-    exit 1
-}
 if (-not (Test-Path -LiteralPath $baselinePath)) {
-    Write-Host '通过（尚无基线，建议先执行一次 -UpdateBaseline 记录存量）' -ForegroundColor Yellow
+    Write-Host '通过（未使用存量基线）' -ForegroundColor Green
     exit 0
 }
 Write-Host '通过：无新增违规' -ForegroundColor Green

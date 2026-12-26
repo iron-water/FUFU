@@ -1,3 +1,7 @@
+using Fumo;
+using Fumo.Kernel;
+using Fumo.Scripting;
+using Fumo.Security;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -9,7 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using FuFuCode.App.Abstractions;
 using FuFuCode.Core;
-using FuFuCode.Core.Diagnostics;
+using Fumo.Kernel.Diagnostics;
 
 namespace FuFuCode.Core.Backend;
 
@@ -185,14 +189,14 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
 
     private async Task<bool> AskHumanAsync(PureToolCall call, CancellationToken cancellationToken)
     {
-        var securityRequired = Security.SecurityToolDispatcher.SecurityApprovalRequired;
+        var securityRequired = Fumo.Security.SecurityToolDispatcher.SecurityApprovalRequired;
 
-        var directory = Security.SecurityToolDispatcher.PendingDirectoryApproval;
-        var escalation = Security.SecurityToolDispatcher.PendingEscalationApproval;
-        var arguments = Security.SecurityContentScanner.Redact(call.ArgumentsJson);
+        var directory = Fumo.Security.SecurityToolDispatcher.PendingDirectoryApproval;
+        var escalation = Fumo.Security.SecurityToolDispatcher.PendingEscalationApproval;
+        var arguments = Fumo.Security.SecurityContentScanner.Redact(call.ArgumentsJson);
         var description = ReadCallDescription(call.ArgumentsJson);
-        var redactedDescription = description is null ? null : Security.SecurityContentScanner.Redact(description);
-        var redactedJustification = escalation?.Justification is null ? null : Security.SecurityContentScanner.Redact(escalation.Justification);
+        var redactedDescription = description is null ? null : Fumo.Security.SecurityContentScanner.Redact(description);
+        var redactedJustification = escalation?.Justification is null ? null : Fumo.Security.SecurityContentScanner.Redact(escalation.Justification);
         var prefixRule = escalation?.FormattedPrefix;
         JsonElement payload;
         if (directory is not null)
@@ -209,7 +213,7 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
                 prefixRule,
                 directory = directory.Directory,
                 shell = directory.Shell,
-                command = Security.SecurityContentScanner.Redact(directory.Command),
+                command = Fumo.Security.SecurityContentScanner.Redact(directory.Command),
                 // 应答值 "session"：批准这次调用，并允许本会话之后在该目录树内（及提权前缀，若有）启动命令。
                 allowSession = true
             });
@@ -226,7 +230,7 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
                 description = redactedDescription,
                 justification = redactedJustification,
                 prefixRule,
-                command = Security.SecurityContentScanner.Redact(escalation.Command),
+                command = Fumo.Security.SecurityContentScanner.Redact(escalation.Command),
                 allowSession = escalation.AllowsSession
             });
         }
@@ -267,7 +271,7 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
             title,
             message,
             toolName,
-            arguments = Security.SecurityContentScanner.Redact(arguments)
+            arguments = Fumo.Security.SecurityContentScanner.Redact(arguments)
         });
         var answer = await DispatchConfirmAsync(payload, null, cancellationToken).ConfigureAwait(false);
         return answer.Approved;
@@ -472,7 +476,7 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
     }
 
     /// <summary>首行是实际目录（链接解析后），其后是 shell、可选意图/提权信息与原始命令（已脱敏）。</summary>
-    private static string DirectoryApprovalMessage(Security.CommandDirectoryApproval directory,
+    private static string DirectoryApprovalMessage(Fumo.Security.CommandDirectoryApproval directory,
         string? description = null, string? justification = null, string? prefixRule = null)
     {
         var message = new StringBuilder().Append("工作区外目录：").Append(directory.Directory);
@@ -483,17 +487,17 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
         if (!string.IsNullOrEmpty(description)) message.Append("\n意图：").Append(description);
         if (!string.IsNullOrEmpty(justification)) message.Append("\n提权理由：").Append(justification);
         if (!string.IsNullOrEmpty(prefixRule)) message.Append("\n可复用前缀：").Append(prefixRule);
-        return message.Append("\n命令：").Append(Security.SecurityContentScanner.Redact(directory.Command)).ToString();
+        return message.Append("\n命令：").Append(Fumo.Security.SecurityContentScanner.Redact(directory.Command)).ToString();
     }
 
-    private static string EscalationApprovalMessage(Security.CommandEscalationApproval escalation,
+    private static string EscalationApprovalMessage(Fumo.Security.CommandEscalationApproval escalation,
         string? description, string? justification)
     {
         var message = new StringBuilder().Append("请求在写入隔离之外执行命令。");
         if (!string.IsNullOrEmpty(description)) message.Append("\n意图：").Append(description);
         if (!string.IsNullOrEmpty(justification)) message.Append("\n理由：").Append(justification);
         if (!string.IsNullOrEmpty(escalation.FormattedPrefix)) message.Append("\n可复用前缀：").Append(escalation.FormattedPrefix);
-        return message.Append("\n命令：").Append(Security.SecurityContentScanner.Redact(escalation.Command)).ToString();
+        return message.Append("\n命令：").Append(Fumo.Security.SecurityContentScanner.Redact(escalation.Command)).ToString();
     }
 
     private static string? ReadCallDescription(string argumentsJson)

@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>$(FuFuCodeTargetFramework)</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <Import Project="../Chrix.Source.props" />
+  <ItemGroup>
+    <ProjectReference Include="../../../../packages/FuFuCode.App.ExtensionUi/FuFuCode.App.ExtensionUi.csproj" Private="false" ExcludeAssets="runtime" />
+    <ProjectReference Include="../FuFuCode.Extensions.Chrix.csproj" />
+    <ProjectReference Include="$(_ChrixUiProject)" Condition="'$(_ChrixSource)' != ''" />
+    <ProjectReference Include="$(_ChrixSource)ui/Chrix.Wayland/Avalonia/Chrix.Wayland.Avalonia.csproj" Condition="'$(_ChrixSource)' != ''" />
+    <Compile Remove="tests/**" />
+    <InternalsVisibleTo Include="FuFuCode.Extensions.Chrix.App.Tests" />
+  </ItemGroup>
+  <Target Name="RequireChrixUi" AfterTargets="CheckChrixSource">
+    <Error Condition="!Exists('$(_ChrixUiProject)')" Text="Chrix UI missing under $(ChrixRoot)." />
+    <Error Condition="!Exists('$(_ChrixSource)ui/Chrix.Wayland/Avalonia/Chrix.Wayland.Avalonia.csproj') or !Exists('$(_ChrixSource)ui/Chrix.Wayland/Protocol/Chrix.Wayland.Protocol.csproj')"
+           Text="Chrix Wayland host or protocol missing under $(ChrixRoot)." />
+  </Target>
+</Project>

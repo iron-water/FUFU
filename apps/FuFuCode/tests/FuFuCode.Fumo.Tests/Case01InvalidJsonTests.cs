@@ -1,3 +1,6 @@
+using global::Fumo;
+using global::Fumo.Kernel;
+using global::Fumo.Protocols;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;

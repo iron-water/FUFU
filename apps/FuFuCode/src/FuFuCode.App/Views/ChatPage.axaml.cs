@@ -1,3 +1,4 @@
+using Fumo.Kernel;
 using System;
 using System.Diagnostics;
 using System.IO;
@@ -55,7 +56,7 @@ public partial class ChatPage : UserControl
 
     internal Func<Task>? ChangeProjectRequested { get; set; }
     internal Func<Task>? AddDirectoryRequested { get; set; }
-    internal Func<FuFuCode.Core.SessionDirectoryBinding, Task>? ToggleDirectoryAccessRequested { get; set; }
+    internal Func<Fumo.Kernel.SessionDirectoryBinding, Task>? ToggleDirectoryAccessRequested { get; set; }
     internal Func<string, Task>? RemoveDirectoryRequested { get; set; }
 
     internal void RefreshSessionContext() => SessionContextBar.IsVisible = ChangeProjectRequested is not null;

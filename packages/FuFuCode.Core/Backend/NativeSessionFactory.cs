@@ -1,3 +1,10 @@
+using Fumo.Extensions;
+using Fumo;
+using Fumo.Kernel;
+using Fumo.Protocols;
+using Fumo.Scripting;
+using Fumo.Security;
+using Fumo.Shell;
 using System.Text.Json;
 using FuFuCode.App.Abstractions;
 using FuFuCode.Core.Backend;
@@ -35,7 +42,7 @@ public static class NativeSessionFactory
     {
         ArgumentNullException.ThrowIfNull(settings);
         // run_command 的默认 shell、超时等高级设置按存储实时读取。
-        Shell.FumoRuntimeSettings.Use(() => settings.Current.Fumo);
+        Fumo.Shell.FumoRuntimeSettings.Use(() => settings.Current.Fumo);
         var current = settings.Current;
         IPureModelClient? client = null;
         var modelId = current.ResolveEffectiveModelId();
@@ -108,8 +115,8 @@ public static class NativeSessionFactory
             ? WorkspaceTimeline.ForBackend(checkpointHistory, checkpoints.Shadow, log, host.CheckpointPerRound, host.RoundCheckpoint, checkpoints.Backend)
             : WorkspaceTimeline.Unavailable(log, checkpoints.UnavailableReason!, host.CheckpointPerRound, host.RoundCheckpoint, checkpoints.Backend);
         var parameters = KernelParameters.Load(projectRoot);
-        var directoryGrants = host.ManagedWorkspace ? null : new Security.CommandDirectoryGrants { SessionDirectories = sessionDirectories };
-        var prefixGrants = new Security.CommandPrefixGrants();
+        var directoryGrants = host.ManagedWorkspace ? null : new Fumo.Security.CommandDirectoryGrants { SessionDirectories = sessionDirectories };
+        var prefixGrants = new Fumo.Security.CommandPrefixGrants();
         AgentIdentity CurrentIdentity() => AgentIdentity.Require(host.ResolveAgent is null ? host.Agent : host.ResolveAgent(), agent.MemberId);
         AgentGrants CurrentGrants() => CurrentIdentity().Permissions.Grants;
         string? SharedScriptTeam()
@@ -117,7 +124,7 @@ public static class NativeSessionFactory
             var identity = CurrentIdentity();
             return identity.Permissions.Dispatch.AllowScripts && (baseDispatch?.AllowScripts ?? true) ? identity.TeamId : null;
         }
-        var evaluator = new Security.SecurityPolicyEvaluator(new(settings.DataRoot), workspaceRoot)
+        var evaluator = new Fumo.Security.SecurityPolicyEvaluator(new(settings.DataRoot), workspaceRoot)
         {
             AgentGrantsProvider = CurrentGrants,
             ManagedWorkspaceRoot = host.ManagedWorkspace ? workspaceRoot : null,
@@ -126,7 +133,7 @@ public static class NativeSessionFactory
             CommandPrefixes = prefixGrants
         };
         log.RulesStamp = () => $"1:{host.EffectiveAllowed}:{host.Permissions.Level}:{evaluator.Store.Revision}";
-        var audit = new Security.SecurityAuditStore(settings.DataRoot);
+        var audit = new Fumo.Security.SecurityAuditStore(settings.DataRoot);
         var sessionLocks = new SessionLockTracker(log);
         var sessionElevations = new SessionElevationTracker(log);
         var authority = new ModelAuthority(() => evaluator.Store.Current.GrantsFor(projectRoot), host.GrantCeiling,
@@ -276,12 +283,12 @@ public static class NativeSessionFactory
                     MemberAllowedModels: memberPolicy.AllowedModels);
             },
             governance: governance);
-        Security.SecuritySettings? RequiredIsolation(PureToolCall call)
+        Fumo.Security.SecuritySettings? RequiredIsolation(PureToolCall call)
         {
             var policy = evaluator.Store.Current;
             if (!policy.WriteIsolation || policy.DisableIsolationInFullMode && host.Permissions.Level == ApprovalLevel.Full) return null;
             using var args = JsonDocument.Parse(call.ArgumentsJson);
-            if (Security.CommandPrefixGrants.IsEscalateRequested(args.RootElement))
+            if (Fumo.Security.CommandPrefixGrants.IsEscalateRequested(args.RootElement))
             {
                 var cmd = args.RootElement.TryGetProperty("command", out var cmdElem) && cmdElem.ValueKind == JsonValueKind.String
                     ? cmdElem.GetString() ?? string.Empty
@@ -299,7 +306,7 @@ public static class NativeSessionFactory
                     var security = evaluator.Store.Current;
                     var currentAgent = CurrentIdentity();
                     var allowed = call is null ? host.EffectiveAllowed.HasFlag(ToolEffect.Write) :
-                        host.Allows(ProductionToolDispatcher.Describe(call.Name)) && evaluator.Evaluate(call).Action != Security.SecurityAction.Deny;
+                        host.Allows(ProductionToolDispatcher.Describe(call.Name)) && evaluator.Evaluate(call).Action != Fumo.Security.SecurityAction.Deny;
                     if (projectTrusted?.Invoke() != true || activeEngine?.Mode == PermissionMode.Plan ||
                         !allowed || host.EffectiveDispatch?.AllowExtensions == false ||
                         !currentAgent.Permissions.Dispatch.AllowExtensions || !security.Dispatch.AllowExtensions)
@@ -307,7 +314,7 @@ public static class NativeSessionFactory
                     return (lockStore.ReadPolicyGeneration(), sessionLocks.PolicySequence, evaluator.Store.Revision,
                         JsonSerializer.Serialize(new { Agent = currentAgent, host.EffectiveAllowed, host.EffectiveDispatch }), host.Permissions.Level);
                 }
-                catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or Security.SecurityPolicyException)
+                catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or Fumo.Security.SecurityPolicyException)
                 {
                     throw new SessionExecutionException("lockDenied", "Current provider execution policy could not be verified.");
                 }
@@ -447,7 +454,7 @@ public static class NativeSessionFactory
             Observe = entry => log.Append(entry)
         };
         evaluator.Describe = name => bus.Find(name) ?? ProductionToolDispatcher.Describe(name);
-        var dispatcher = new Security.SecurityToolDispatcher(bus, evaluator, audit);
+        var dispatcher = new Fumo.Security.SecurityToolDispatcher(bus, evaluator, audit);
         var engine = activeEngine = new PureCSharpAgentEngine(dispatcher, client, host.Budget.Rounds)
             { Host = host, Bus = bus, Primitives = builtin, Events = log, Workspace = timeline, Parameters = parameters, CompactionThreshold = parameters.CompactionThreshold };
 

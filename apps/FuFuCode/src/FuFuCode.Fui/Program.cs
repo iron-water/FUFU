@@ -1,3 +1,4 @@
+using Fumo.Kernel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Threading.Channels;
@@ -20,7 +21,7 @@ internal static class Program
         // 启动后台清理历史版本目录（当前 + 上一版保留）：别的实例退出后遗留的版本目录不必等下次部署。
         _ = Task.Run(() =>
         {
-            try { FuFuCode.Core.Updates.SelfUpdateInstaller.PruneStaleVersions(FuFuCode.Core.Updates.SelfUpdateInstaller.ResolveInstallRoot()); }
+            try { FuFuCode.Updates.SelfUpdateInstaller.PruneStaleVersions(FuFuCode.Updates.SelfUpdateInstaller.ResolveInstallRoot()); }
             catch (Exception) { }
         });
 

@@ -5,7 +5,7 @@ using System.Text;
 using System.Threading.Channels;
 using FuFuCode.App.Abstractions;
 using SkiaSharp;
-using FuFuCode.Core.Reading;
+using Fumo.Coding.Reading;
 
 namespace FuFuCode.Fui.Tests;
 

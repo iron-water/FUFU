@@ -1,5 +1,5 @@
 using System.Text;
-using FuFuCode.Core.Reading;
+using Fumo.Coding.Reading;
 
 namespace FuFuCode.Fui;
 

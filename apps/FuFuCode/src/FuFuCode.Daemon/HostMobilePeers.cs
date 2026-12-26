@@ -1,9 +1,11 @@
+using Fumo.Kernel;
+using Fumo.Protocols;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using FuFuCode.Core;
 using FuFuCode.Core.Backend;
-using FuFuCode.Core.BrowserRelay;
+using FuFuCode.BrowserRelay;
 using FuFuCode.Core.Hosting;
 
 namespace FuFuCode.Daemon;
@@ -66,12 +68,12 @@ internal static class HostMobilePeers
 
         var response = await (request.Action switch
         {
-            "overview" => Send("host.overview", new { }, ct),
-            "sessions" => Send("workspace.list", new { }, ct),
-            "snapshot" => Send("session.snapshot", new { sessionId }, ct),
-            "send" => Send("session.send", new { sessionId, text = request.Text }, ct),
-            "stop" => Send("session.stop", new { sessionId }, ct),
-            "status" => Send("tool.invoke", new { sessionId, name = "device.status" }, ct),
+            "overview" => Send(MobilePeerWire.Methods.HostOverview, new { }, ct),
+            "sessions" => Send(MobilePeerWire.Methods.WorkspaceList, new { }, ct),
+            "snapshot" => Send(MobilePeerWire.Methods.SessionSnapshot, new { sessionId }, ct),
+            "send" => Send(MobilePeerWire.Methods.SessionSend, new { sessionId, text = request.Text }, ct),
+            "stop" => Send(MobilePeerWire.Methods.SessionStop, new { sessionId }, ct),
+            "status" => Send(MobilePeerWire.Methods.ToolInvoke, new { sessionId, name = "device.status" }, ct),
             _ => throw new ArgumentException("不支持的手机操作。")
         }).ConfigureAwait(false);
         if (response.ValueKind != JsonValueKind.Object ||

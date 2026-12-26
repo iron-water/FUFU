@@ -1,10 +1,10 @@
 ﻿<#
-Runs the FUFU monorepo's executable offline regression suites (FuFuCode + FuFuJiii .NET + script suites) without live model probes.
+Runs the FUFU monorepo's executable offline regression suites (FuFuCode + Jiii .NET + script suites) without live model probes.
 Runs on Windows and Linux; requires .NET 11 and Git.
 Reads non-.NET script suites from eng/test-map.psd1 (single source of truth).
 Examples: pwsh eng/test-offline.ps1
           pwsh eng/test-offline.ps1 -NoBuild -Suite FuFuCode.Fumo.Tests
-          pwsh eng/test-offline.ps1 -NoBuild -Suite FuFuJiii.Core.Tests
+          pwsh eng/test-offline.ps1 -NoBuild -Suite Jiii.Core.Tests
           pwsh eng/test-offline.ps1 -Configuration Debug -MaxParallel 1
 #>
 param(
@@ -93,7 +93,7 @@ try {
 
     # Discover executable offline test suites from Fufu.slnx:
     #   - FuFuCode custom console suites: apps/FuFuCode/tests/*/*.csproj
-    #   - FuFuJiii xUnit suites:          apps/FuFuJiii/app-dotnet/*.Tests/*.csproj
+    #   - Jiii xUnit suites:          apps/Jiii/tests/*.Tests/*.csproj
     $solutionPath = Join-Path $root 'Fufu.slnx'
     if (!(Test-Path -LiteralPath $solutionPath -PathType Leaf)) { throw "Solution file not found: $solutionPath" }
     try { [xml]$solution = Get-Content -LiteralPath $solutionPath -Raw } catch { throw "Cannot parse ${solutionPath}: $($_.Exception.Message)" }
@@ -102,7 +102,7 @@ try {
         ForEach-Object {
             if ($_ -match '(^|/)apps/FuFuCode/tests/[^/]+/[^/]+\.csproj$') {
                 [pscustomobject]@{ Path = (Join-Path $root $_); Runner = 'console' }
-            } elseif ($_ -match '(^|/)apps/FuFuJiii/app-dotnet/[^/]+\.Tests/[^/]+\.csproj$') {
+            } elseif ($_ -match '(^|/)apps/Jiii/tests/[^/]+\.Tests/[^/]+\.csproj$') {
                 [pscustomobject]@{ Path = (Join-Path $root $_); Runner = 'xunit' }
             }
         } | Where-Object { $_ -ne $null })
@@ -238,9 +238,13 @@ public sealed class FuFuCodeOfflinePipeCapture
         'FuFuCode.Host.Tests (--workspace)' = 2
         'FuFuCode.App.Tests' = 3
         'FuFuCode.Fui.Tests' = 4
-        'FuFuJiii.Core.Tests' = 4
+        'Jiii.Core.Tests' = 4
         'FuFuCode.Host.Tests' = 5
         'FuFuCode.Extensions.Tests' = 6
+    }
+    # Match the short fixture paths in test.ps1. Logs and reports retain the full suite name.
+    for ($i = 0; $i -lt $jobs.Count; $i++) {
+        $jobs[$i] | Add-Member -NotePropertyName FixturePath -NotePropertyValue (Join-Path $fixtures "j$i")
     }
     $queue = [System.Collections.Generic.Queue[object]]::new()
     foreach ($job in ($jobs | Sort-Object { if ($priority.ContainsKey($_.Suite)) { $priority[$_.Suite] } else { 9 } })) {
@@ -250,7 +254,7 @@ public sealed class FuFuCodeOfflinePipeCapture
 
     function Start-OfflineJob([object]$job) {
         $log = Join-Path $output "$($job.Slug).log"
-        $fixtureRoot = [IO.Directory]::CreateDirectory((Join-Path $fixtures $job.Slug)).FullName
+        $fixtureRoot = [IO.Directory]::CreateDirectory($job.FixturePath).FullName
         $fixtureTmp = [IO.Directory]::CreateDirectory((Join-Path $fixtureRoot '_tmp')).FullName
         if ($job.IsDotNet -and !(Test-Path -LiteralPath $job.ProbeBinary)) {
             [IO.File]::WriteAllText($log, "Missing test binary: $($job.ProbeBinary); build before using -NoBuild.`n")

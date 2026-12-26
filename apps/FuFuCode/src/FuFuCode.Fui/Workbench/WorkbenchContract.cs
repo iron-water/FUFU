@@ -1,3 +1,5 @@
+using FuFuCode.Extensions.Sdk;
+using Fumo.Kernel;
 using FuFuCode.Core;
 using FuFuCode.Core.Backend;
 
@@ -64,9 +66,9 @@ internal interface IFuiExtensionSession
     FuFuCode.Core.Hosting.RemoteSurfaceClient? SurfaceClient => null;
     void AttachExtensionInteraction(FuiExtensionInteraction.ISink sink);
     void DetachExtensionInteraction(FuiExtensionInteraction.ISink sink);
-    IDisposable AttachSidebarStateProvider(FuFuCode.Core.Extensions.ISidebarSessionStateProvider provider) => NoopDisposable.Instance;
-    IDisposable AttachSessionHostService(FuFuCode.Core.Extensions.ISessionHostService service) => NoopDisposable.Instance;
-    FuFuCode.Core.Extensions.SessionHostSnapshot ReadOwnProjectSessions() => FuFuCode.Core.Extensions.SessionHostSnapshot.Empty;
+    IDisposable AttachSidebarStateProvider(FuFuCode.Extensions.Sdk.ISidebarSessionStateProvider provider) => NoopDisposable.Instance;
+    IDisposable AttachSessionHostService(FuFuCode.Extensions.Sdk.ISessionHostService service) => NoopDisposable.Instance;
+    FuFuCode.Extensions.Sdk.SessionHostSnapshot ReadOwnProjectSessions() => FuFuCode.Extensions.Sdk.SessionHostSnapshot.Empty;
     void DeleteOwnProjectSession(string sessionId) => throw new NotSupportedException("当前会话不支持删除历史会话。");
     IReadOnlyDictionary<string, FuFuCode.Core.Hosting.HostExtension>? HostExtensionStates => null;
     Task SyncHostExtensionsAsync(CancellationToken ct = default) => Task.CompletedTask;

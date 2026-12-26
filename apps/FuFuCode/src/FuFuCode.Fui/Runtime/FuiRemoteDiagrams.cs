@@ -1,3 +1,4 @@
+using FuFuCode.Extensions.Sdk;
 using System.Security.Cryptography;
 using System.Text;
 using FuFuCode.Core.Extensions;

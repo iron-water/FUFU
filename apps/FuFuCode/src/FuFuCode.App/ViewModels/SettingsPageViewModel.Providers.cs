@@ -1,3 +1,5 @@
+using Fumo.Kernel;
+using Fumo.Protocols;
 using System;
 using System.Collections.ObjectModel;
 using System.Linq;

@@ -1,3 +1,4 @@
+using Fumo.Kernel;
 using System.Buffers.Text;
 using FuFuCode.Core.Backend;
 using FuFuCode.Core.Hosting;

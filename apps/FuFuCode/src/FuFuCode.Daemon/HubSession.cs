@@ -1,9 +1,10 @@
+using Fumo.Kernel;
 using System.Text.Json;
 using FuFuCode.App.Abstractions;
 using FuFuCode.App.Streaming;
 using FuFuCode.Core;
 using FuFuCode.Core.Backend;
-using FuFuCode.Core.BrowserRelay;
+using FuFuCode.BrowserRelay;
 using FuFuCode.Core.Hosting;
 
 namespace FuFuCode.Daemon;
@@ -94,10 +95,12 @@ internal sealed partial class HubSession : IAsyncDisposable, IBrowserSessionComm
         _liveSessionCount = liveSessionCount ?? (() => 1);
         _maxRingBytes = AdaptiveResourceProfile.HostRingBufferMaxBytes(_liveSessionCount());
         Info = Describe(session);
-        foreach (var message in MessageBlockMapper.MapTranscript(session.History.CurrentBranchMessages, session.Chat.CurrentModel))
+        var chat = session.Chat;
+        var suspensions = chat is NativeCSharpChatSession { Host: not null, KernelEvents: KernelEventLog log }
+            ? log.PendingSuspensions : [];
+        foreach (var message in RestoreTimeline(session.History, chat.CurrentModel, suspensions))
             _timeline.RestoreMessage(message);
         _timeline.Flush();
-        var chat = session.Chat;
         _activity = chat.Activity;
         _connection = chat.Connection;
         _lastOutcome = chat.LastOutcome;
@@ -116,6 +119,55 @@ internal sealed partial class HubSession : IAsyncDisposable, IBrowserSessionComm
         AttachInteraction();
         if (_services.Teams?.ReconcileOrphanSuspensions(this) == true) RefreshState();
         _services.Bridges.Attach(Info.Id, this);
+    }
+
+    // 冷启动时历史包含已配对的协议占位结果。只有同批次、同调用的未决审批仍可续写。
+    internal static IEnumerable<ChatMessage> RestoreTimeline(SessionHistory history, string? model,
+        IReadOnlyList<KernelEvent> suspensions)
+    {
+        var approvals = suspensions.Where(e => e is { BatchId: not null, Call: not null, Result.Suspension.BeforeApproval: true })
+            .ToLookup(e => "native_" + e.BatchId, e => e.Call!.Id, StringComparer.Ordinal);
+        var index = 0;
+        for (var n = 0; n < history.Entries.Count; n++)
+        {
+            var entry = history.Entries[n];
+            if (!entry.OnCurrentBranch || entry.Message is not { } source ||
+                MessageBlockMapper.MapMessage(source, model, $"history-{index + 1}") is not { } message) continue;
+            index++;
+            if (approvals.Contains(entry.Id))
+            {
+                var pending = approvals[entry.Id].ToHashSet(StringComparer.Ordinal);
+                // 未封口时整条消息由时间线接管，同批已经落定的调用也要带上结果。
+                var results = new Dictionary<string, PiMessage>(StringComparer.Ordinal);
+                for (var j = n + 1; j < history.Entries.Count; j++)
+                {
+                    if (history.Entries[j] is not { OnCurrentBranch: true, Message: { Role: "toolResult" } result }) break;
+                    if (result.ToolCallId is { } id) results[id] = result;
+                }
+                var blocks = message.Blocks.ToArray();
+                var active = false;
+                for (var i = 0; i < blocks.Length; i++)
+                {
+                    if (blocks[i] is not ToolCallBlock tool) continue;
+                    if (pending.Contains(tool.ToolCallId))
+                    {
+                        blocks[i] = tool with { Status = ToolCallStatus.Running };
+                        active = true;
+                    }
+                    else if (results.TryGetValue(tool.ToolCallId, out var result))
+                    {
+                        blocks[i] = tool with
+                        {
+                            Status = result.IsError == true ? ToolCallStatus.Failed : ToolCallStatus.Completed,
+                            Output = string.Concat(result.Content.OfType<PiTextBlock>().Select(t => t.Text)),
+                            IsErrorOutput = result.IsError == true
+                        };
+                    }
+                }
+                if (active) message = message with { Blocks = blocks, IsComplete = false };
+            }
+            yield return message;
+        }
     }
 
     public PersistentSession Session { get; }

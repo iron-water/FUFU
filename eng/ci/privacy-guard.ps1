@@ -7,15 +7,15 @@ their app prefix instead of assuming "this repo IS the product".
 
 Checks
   1. Local-only private paths must never be tracked or pushed:
-       · at the repo root and directly under each app root (apps/FuFuCode, apps/FuFuJiii, apps/FuFuBot):
+       · at the repo root and directly under each app root (apps/FuFuCode, apps/Jiii, apps/FuFuBot):
            dirs  docs/ fufucode/ labs/ android/ runtime/ reference/ references/ out/ tmp/ logs/ artifacts/
            files AGENTS.md CLAUDE.md GEMINI.md TODO.md local.dev.props adbkey adbkey.pub .maka-workspace.json
            dots  .claude/ .fufucode/ .devin/ .workbuddy/ .playwright-mcp/ .zcodeignore/ .tools/ .reference/ .fumo/
          The rule is anchored at the scope root and is NOT recursive, so public docs stay legal:
            apps/FuFuBot/docs/**            -> public documentation (docs is exempt for FuFuBot)
-           apps/FuFuJiii/app/docs/**       -> public documentation
-           apps/FuFuJiii/app/android/**    -> Flutter/Kotlin sources
-         while the local-only per-product docs (apps/FuFuCode/docs/, apps/FuFuJiii/docs/) are violations.
+
+
+         while the local-only per-product docs (apps/FuFuCode/docs/, apps/Jiii/docs/) are violations.
          fufucode/ is checked under apps/FuFuCode only: at the repo root the name (case-insensitive)
          would collide with the pre-monorepo top-level FuFuCode/ prefix in pushed history.
        · anywhere in the tree: `*.local*` segments (x.local, x.local/…, x.local.cs, x.local.md).
@@ -81,6 +81,7 @@ $privateDotDirs = @('.claude', '.fufucode', '.devin', '.workbuddy', '.playwright
 $privateScopes = @(
     @{ Root = ''; Allow = @('fufucode') }
     @{ Root = 'apps/FuFuCode'; Allow = @() }
+    @{ Root = 'apps/Jiii'; Allow = @() }
     @{ Root = 'apps/FuFuJiii'; Allow = @() }
     @{ Root = 'apps/FuFuBot'; Allow = @('docs') }
 )
@@ -196,7 +197,7 @@ $homePathRegex = [regex]::new('(?:(?<![A-Za-z0-9_])(?i:[A-Z]:\\+Users\\+)([A-Za-
 $licenseKeyRegex = [regex]::new('<AvaloniaUILicenseKey\b[^>]*>([^<$]+)</AvaloniaUILicenseKey>', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::Compiled)
 
 # 守卫脚本自身含规则字面量（路径/正则/示例），不参与内容检查。
-# 两个入口：eng/ci/privacy-guard.ps1 与 apps/FuFuJiii/scripts/ci/privacy-guard.ps1（转调本文件）。
+# 两个入口：eng/ci/privacy-guard.ps1 与 apps/Jiii/scripts/ci/privacy-guard.ps1（转调本文件）。
 $selfPathRegex = '(?i)(?:^|/)ci/privacy-guard\.ps1$'
 
 foreach ($entry in $entries) {

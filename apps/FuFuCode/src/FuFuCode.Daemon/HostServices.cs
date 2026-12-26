@@ -1,3 +1,4 @@
+using Fumo.Kernel;
 using System.Collections.Concurrent;
 using FuFuCode.Core;
 using FuFuCode.Core.Backend;

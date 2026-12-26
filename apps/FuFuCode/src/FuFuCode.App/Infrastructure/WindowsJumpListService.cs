@@ -9,7 +9,7 @@ using System.Text;
 using System.Threading;
 using FuFuCode.App.Integration;
 using FuFuCode.Core;
-using FuFuCode.Core.Updates;
+using FuFuCode.Updates;
 using Microsoft.Win32;
 
 namespace FuFuCode.App.Infrastructure;

@@ -1,5 +1,5 @@
 ﻿<#
-Default Test-Impact-Analysis (TIA) runner for the FUFU monorepo (FuFuCode + FuFuJiii .NET + scripts).
+Default Test-Impact-Analysis (TIA) runner for the FUFU monorepo (FuFuCode + Jiii .NET + scripts).
   T0 (default): changed files -> minimal fast targeted cases (parallel incremental build + parallel execution)
   T1 (-Impact): changed files -> broader impacted & cross-product cases (escalates core contracts to T2)
   T2 (-Full):   full offline regression via eng/test-offline.ps1 (target <= 60s -NoBuild)
@@ -9,7 +9,7 @@ Examples:
   pwsh eng/test.ps1 -Impact -Files apps/FuFuCode/src/FuFuCode.Daemon/Labmem/TeamHooks.cs
   pwsh eng/test.ps1 -Full -NoBuild -ArtifactsPath tmp/artifacts-my-session
   pwsh eng/test.ps1 -Suite FuFuCode.Fumo.Tests -Case elevation,permission-locks
-  pwsh eng/test.ps1 -Suite FuFuJiii.Core.Tests
+  pwsh eng/test.ps1 -Suite Jiii.Core.Tests
   pwsh eng/test.ps1 -List
 #>
 param(
@@ -527,6 +527,10 @@ $projItems
         })
     }
 
+    # Keep the full suite name in logs. A long fixture root can push Git for Windows past its --work-tree limit.
+    for ($i = 0; $i -lt $jobs.Count; $i++) {
+        $jobs[$i] | Add-Member -NotePropertyName FixturePath -NotePropertyValue (Join-Path $fixtures "j$i")
+    }
     $maxOuter = if ($Parallel -gt 0) { $Parallel } else { [Math]::Clamp([int][Math]::Floor($cpu / 2), 1, 6) }
     $outerPar = [Math]::Max(1, [Math]::Min($jobs.Count, $maxOuter))
     $innerPar = if ($Parallel -gt 0 -and $jobs.Count -eq 1) { $Parallel } else { [Math]::Clamp([int][Math]::Ceiling($cpu / [double]$outerPar), 1, 6) }
@@ -541,7 +545,7 @@ $projItems
         foreach ($a in $job.Args) { $runArgs.Add($a) }
 
         $prev = @{}
-        $fRoot = [IO.Directory]::CreateDirectory((Join-Path $fixtures $job.Slug)).FullName
+        $fRoot = [IO.Directory]::CreateDirectory($job.FixturePath).FullName
         $fTmp = [IO.Directory]::CreateDirectory((Join-Path $fRoot '_tmp')).FullName
         $overrides = @{}
         if ($job.Kind -in @('console', 'xunit')) {
@@ -616,7 +620,7 @@ public sealed class FuFuCodeTiaPipeCapture
             while ($queue.Count -gt 0 -and $active.Count -lt $outerPar) {
                 $job = $queue.Dequeue()
                 $log = Join-Path $output "$($job.Slug).log"
-                $fRoot = [IO.Directory]::CreateDirectory((Join-Path $fixtures $job.Slug)).FullName
+                $fRoot = [IO.Directory]::CreateDirectory($job.FixturePath).FullName
                 $fTmp = [IO.Directory]::CreateDirectory((Join-Path $fRoot '_tmp')).FullName
                 $psi = [Diagnostics.ProcessStartInfo]::new($job.Exe)
                 $psi.WorkingDirectory = $job.WorkDir

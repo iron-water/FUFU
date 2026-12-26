@@ -1,3 +1,4 @@
+using Fumo.Kernel;
 namespace FuFuCode.Core.Extensions;
 
 /// <summary>一个已发现的扩展：清单 + 只读载荷目录（原地加载，不拷贝）。</summary>

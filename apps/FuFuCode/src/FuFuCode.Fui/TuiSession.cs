@@ -1,3 +1,4 @@
+using Fumo.Kernel;
 using System.Threading.Channels;
 using FuFuCode.App.Abstractions;
 using FuFuCode.Core;
@@ -172,7 +173,7 @@ internal sealed record FuiSessionInfo(
     string? ExecutionMode = null,
     IReadOnlyList<FuiQueueEntry>? QueueEntries = null,
     IReadOnlyList<string>? RecoverableQueue = null,
-    FuFuCode.Core.Backend.ContextSnapshot? Round = null,
+    Fumo.Kernel.ContextSnapshot? Round = null,
     double? CompactionThreshold = null);
 
 // Optional facts are implemented only where the session can prove them. Commands must fail

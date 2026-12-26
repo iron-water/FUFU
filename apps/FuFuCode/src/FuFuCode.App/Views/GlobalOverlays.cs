@@ -1,3 +1,4 @@
+using Fumo.Kernel.Diagnostics;
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
@@ -123,9 +124,9 @@ internal sealed class GlobalOverlays(IMainWindowShell shell)
         vm.Settings.AttachNotificationPreferences(_notificationPreferences);
         if (_shell.Host is { } host)
         {
-            FuFuCode.Core.Diagnostics.StartupProbe.Mark("global.notifications.begin", "notification context");
+            Fumo.Kernel.Diagnostics.StartupProbe.Mark("global.notifications.begin", "notification context");
             Notifications.Attach(host.Current.Session.Id, host.Current.Coordinator.Snapshot.Generation ?? Guid.Empty, vm.Session);
-            FuFuCode.Core.Diagnostics.StartupProbe.Mark("global.notifications.end", "notification context ready");
+            Fumo.Kernel.Diagnostics.StartupProbe.Mark("global.notifications.end", "notification context ready");
         }
         else
         {
@@ -137,9 +138,9 @@ internal sealed class GlobalOverlays(IMainWindowShell shell)
         _shell.GlobalVmPropertyChanged = (_, args) => { if (args.PropertyName == nameof(MainViewModel.CurrentPage)) _shell.Actions.RefreshCapabilities(); };
         vm.PropertyChanged += _shell.GlobalVmPropertyChanged;
         _shell.Actions.RefreshCapabilities();
-        FuFuCode.Core.Diagnostics.StartupProbe.Mark("global.customization.begin", "customization attach");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("global.customization.begin", "customization attach");
         _shell.Appearance.AttachCustomization(vm);
-        FuFuCode.Core.Diagnostics.StartupProbe.Mark("global.customization.end", "customization attached");
+        Fumo.Kernel.Diagnostics.StartupProbe.Mark("global.customization.end", "customization attached");
     }
 
     /// <summary>打开通知中心页（仅当通知中心扩展已启用并挂载了停靠页时生效）。</summary>

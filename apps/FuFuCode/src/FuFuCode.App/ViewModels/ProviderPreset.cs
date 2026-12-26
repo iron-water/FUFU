@@ -1,3 +1,4 @@
+using Fumo.Protocols;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -39,11 +40,11 @@ public sealed record ProviderPreset(
         new("deepseek", "DeepSeek", "https://api.deepseek.com/v1", "DEEPSEEK_API_KEY",
             "DeepSeek 官方接入", RequiresKey: true),
         new("openai", "OpenAI", "https://api.openai.com/v1", "OPENAI_API_KEY",
-            "OpenAI 官方接入", RequiresKey: true) { Api = FuFuCode.Core.Backend.ModelApi.OpenAiResponses },
+            "OpenAI 官方接入", RequiresKey: true) { Api = Fumo.Protocols.ModelApi.OpenAiResponses },
         new("anthropic", "Anthropic", "https://api.anthropic.com/v1", "ANTHROPIC_API_KEY",
-            "Anthropic 官方接入", RequiresKey: true) { Api = FuFuCode.Core.Backend.ModelApi.AnthropicMessages },
+            "Anthropic 官方接入", RequiresKey: true) { Api = Fumo.Protocols.ModelApi.AnthropicMessages },
         new("google", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta", "GEMINI_API_KEY",
-            "Google Gemini 官方接入", RequiresKey: true) { Api = FuFuCode.Core.Backend.ModelApi.GoogleGenerativeAi },
+            "Google Gemini 官方接入", RequiresKey: true) { Api = Fumo.Protocols.ModelApi.GoogleGenerativeAi },
         new("moonshot", "Moonshot", "https://api.moonshot.cn/v1", "MOONSHOT_API_KEY",
             "月之暗面官方接入", RequiresKey: true),
         new("zhipu", "智谱 GLM", "https://open.bigmodel.cn/api/paas/v4", "ZHIPU_API_KEY",

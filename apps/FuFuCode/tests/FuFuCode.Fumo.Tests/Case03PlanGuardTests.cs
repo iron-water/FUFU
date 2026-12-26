@@ -1,3 +1,6 @@
+using global::Fumo.Extensions;
+using global::Fumo;
+using global::Fumo.Kernel;
 using System.Text.Json;
 using FuFuCode.App.Abstractions;
 using FuFuCode.Core;

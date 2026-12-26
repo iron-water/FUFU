@@ -1,0 +1,11 @@
+{
+  "commit": "7ee3e8d434ef9e6a85d0c55ae6114a29608833ba",
+  "paths": [
+    "sdk/dotnet",
+    "ui/Chrix.Ui",
+    "ui/Chrix.Wayland",
+    "api/machine-v1/openrpc.json",
+    "api/provider-v1/contract.json",
+    "tests/machine-v1"
+  ]
+}

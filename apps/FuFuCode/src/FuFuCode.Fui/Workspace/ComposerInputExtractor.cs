@@ -1,9 +1,11 @@
+using Fumo.Kernel;
+using Fumo.Shell;
 using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
-using FuFuCode.Core.Reading;
+using Fumo.Coding.Reading;
 
 namespace FuFuCode.Fui;
 
@@ -316,9 +318,9 @@ internal static partial class ComposerInputExtractor
             return ("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command]);
         }
         var userShell = Environment.GetEnvironmentVariable("SHELL");
-        if (!string.IsNullOrWhiteSpace(userShell) && FuFuCode.Core.PlatformFs.IsExecutableFile(userShell))
+        if (!string.IsNullOrWhiteSpace(userShell) && Fumo.Kernel.PlatformFs.IsExecutableFile(userShell))
             return (userShell, ["-c", command]);
-        var resolved = FuFuCode.Core.Shell.CommandShells.Resolve(null, out _);
+        var resolved = Fumo.Shell.CommandShells.Resolve(null, out _);
         if (resolved is not null)
             return (resolved.Executable, ["-c", command]);
         return ("/bin/sh", ["-c", command]);

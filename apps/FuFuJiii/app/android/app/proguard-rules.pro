@@ -1,4 +1,0 @@
--keep class androidx.lifecycle.DefaultLifecycleObserver
--keep class com.mindful.android.shizuku.ShizukuPermissionService { *; }
--keepattributes LineNumberTable,SourceFile
--renamesourcefileattribute SourceFile

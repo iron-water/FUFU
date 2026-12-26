@@ -1,3 +1,4 @@
+using FuFuCode.Extensions.Sdk;
 using System.Threading.Channels;
 using FuFuCode.Core;
 using FuFuCode.Fui;
@@ -696,7 +697,7 @@ internal static class InteractiveControlsTests
         public FuFuCode.Core.Extensions.ExtensionRuntime Extensions => _sidebarFixture.Value.Runtime;
         public void AttachExtensionInteraction(FuiExtensionInteraction.ISink sink) { }
         public void DetachExtensionInteraction(FuiExtensionInteraction.ISink sink) { }
-        public IDisposable AttachSidebarStateProvider(FuFuCode.Core.Extensions.ISidebarSessionStateProvider provider) =>
+        public IDisposable AttachSidebarStateProvider(FuFuCode.Extensions.Sdk.ISidebarSessionStateProvider provider) =>
             _sidebarFixture.Value.AttachStateProvider(provider);
         public List<(string Id, PiExtensionUiResponse Response)> DialogResponses { get; } = [];
         public List<(string Action, string Arg)> Executed { get; } = [];

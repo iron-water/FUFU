@@ -1,3 +1,5 @@
+using Fumo.Kernel;
+using Fumo.Shell;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -9,7 +11,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using FuFuCode.App.Abstractions;
 using FuFuCode.Core;
-using FuFuCode.Core.Diagnostics;
+using Fumo.Kernel.Diagnostics;
 
 namespace FuFuCode.Core.Backend;
 
@@ -514,7 +516,7 @@ public sealed partial class NativeCSharpChatSession
             {
                 var messages = BuildTurnMessages(text, images);
                 var toolDefinitions = BuildToolDefinitions();
-                var nativeWebSearch = Shell.FumoRuntimeSettings.Current.NativeWebSearch &&
+                var nativeWebSearch = Fumo.Shell.FumoRuntimeSettings.Current.NativeWebSearch &&
                                       (Host?.EffectiveAllowed.HasFlag(ToolEffect.Network) ?? true);
                 request = new PureModelRequest(
                     messages,

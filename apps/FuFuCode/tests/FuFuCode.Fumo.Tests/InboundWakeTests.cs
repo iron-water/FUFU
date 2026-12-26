@@ -1,3 +1,4 @@
+using global::Fumo.Kernel;
 using System.Collections.Concurrent;
 using FuFuCode.App.Abstractions;
 using FuFuCode.Core.Backend;

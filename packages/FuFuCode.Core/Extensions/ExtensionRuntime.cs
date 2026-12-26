@@ -1,6 +1,10 @@
+using FuFuCode.Extensions.Sdk;
+using Fumo;
+using Fumo.Extensions;
+using Fumo.Kernel;
 using FuFuCode.Core.Backend;
 using System.Text;
-using FuFuCode.Core.Services;
+using Fumo.Kernel.Services;
 
 namespace FuFuCode.Core.Extensions;
 
@@ -62,6 +66,7 @@ public sealed class ExtensionRuntime : IAsyncDisposable
 
     private readonly ExtensionRuntimeOptions _options;
     private readonly PermissionLockStore _locks;
+    private readonly Action<string?> _setProjectPath;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly Dictionary<string, Active> _active = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _errors = new(StringComparer.OrdinalIgnoreCase);
@@ -74,9 +79,10 @@ public sealed class ExtensionRuntime : IAsyncDisposable
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _locks = new PermissionLockStore(options.DataRoot);
+        Project = new ExtensionProject(null, out _setProjectPath);
         State = new ExtensionStateStore(options.DataRoot, options.WatchState);
         _catalog = ExtensionCatalog.Scan(options.Roots ?? ExtensionCatalog.DefaultRoots(AppContext.BaseDirectory));
-        Register(Tools);
+        Register<IExtensionToolRegistry>(Tools);
         Register(Prompts);
         Register(Settings);
         Register(Panels);
@@ -92,7 +98,7 @@ public sealed class ExtensionRuntime : IAsyncDisposable
     public bool LoadsFumoParts => _options.LoadFumoParts;
     public KernelServices Services { get; } = new();
     public ExtensionStateStore State { get; }
-    public ExtensionProject Project { get; } = new(null);
+    public ExtensionProject Project { get; }
     public ExtensionCatalog Catalog => _catalog;
 
     public ExtensionTools Tools { get; } = new();
@@ -130,7 +136,7 @@ public sealed class ExtensionRuntime : IAsyncDisposable
 
     public async Task StartAsync(string? projectPath, CancellationToken cancellationToken = default)
     {
-        Project.Set(projectPath);
+        _setProjectPath(projectPath);
         _started = true;
         await ConvergeAsync(cancellationToken).ConfigureAwait(false);
     }
@@ -138,7 +144,7 @@ public sealed class ExtensionRuntime : IAsyncDisposable
     /// <summary>切换项目只更新 <see cref="ExtensionContext.Project"/>，扩展不重启。</summary>
     public Task SetProjectAsync(string? projectPath)
     {
-        Project.Set(projectPath);
+        _setProjectPath(projectPath);
         return Task.CompletedTask;
     }
 

@@ -1,3 +1,5 @@
+using Fumo.Extensions;
+using Fumo.Kernel;
 using System.Security.Cryptography;
 using FuFuCode.Core;
 using FuFuCode.Core.Backend;

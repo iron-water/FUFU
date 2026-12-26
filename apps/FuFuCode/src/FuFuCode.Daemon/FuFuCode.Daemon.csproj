@@ -9,6 +9,9 @@
     <RootNamespace>FuFuCode.Daemon</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../../../../packages/FuFuCode.Updates/FuFuCode.Updates.csproj" />
+    <ProjectReference Include="../../../../packages/FuFuCode.BrowserRelay/FuFuCode.BrowserRelay.csproj" />
+    <ProjectReference Include="../../../../packages/Fumo.Acp/Fumo.Acp.csproj" />
     <ProjectReference Include="../../../../packages/FuFuCode.Core/FuFuCode.Core.csproj" />
     <ProjectReference Include="../../../../packages/FuFuCode.Imaging/FuFuCode.Imaging.csproj" />
   </ItemGroup>

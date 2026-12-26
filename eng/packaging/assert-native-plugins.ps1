@@ -28,6 +28,12 @@ foreach ($entry in $bundled) {
 
 # A bundled extension must still be a standalone payload, never a static App/CLI/FUI/daemon dependency.
 foreach ($file in Get-ChildItem -LiteralPath $PackageRoot -Recurse -File -Filter '*.dll') {
+    # The SDK is a shared host contract. A second copy inside ext/ would split type identity.
+    $relative = [IO.Path]::GetRelativePath($PackageRoot, $file.FullName).Replace('\', '/')
+    if ($relative -match '^(?:cli|(?:app|fui|host)(?:/versions/[^/]+)?)/FuFuCode\.Extensions\.Sdk\.dll$') { continue }
+    if ($relative -match '^ext/' -and $file.Name -match '^(?:Fumo(?:\..+)?|FuFuCode\.(?:Core|BrowserRelay|Updates|Imports|Rendering))\.dll$') {
+        throw "Unexpected assembly in native package: $($file.FullName)"
+    }
     if ($file.Name -match '^FuFuCode\.(AutoDev|Store)\.' -or $file.Name -like 'Microsoft.Web.WebView2.*' -or $file.Name -eq 'WebView2Loader.dll' -or
         (($file.Name -like 'FuFuCode.Extensions.*' -or $file.Name -eq 'FuFuCode.HeadlessUi.dll') -and !$allowed.Contains($file.FullName))) {
         throw "Unexpected assembly in native package: $($file.FullName)"

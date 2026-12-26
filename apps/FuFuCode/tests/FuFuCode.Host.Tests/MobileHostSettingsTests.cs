@@ -1,7 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using FuFuCode.Core;
-using FuFuCode.Core.BrowserRelay;
+using FuFuCode.BrowserRelay;
 using FuFuCode.Daemon;
 
 namespace FuFuCode.Host.Tests;

@@ -1,0 +1,73 @@
+name: Jiii Android Preview
+
+# Jiii（.NET for Android）预览构建与校验：
+#   - 触发：显式推送 jiii-v* 标签，或手动 workflow_dispatch；
+#   - 只产出经校验的 GitHub Actions 工件 Jiii.apk / Jiii.aab（预览签名，不使用用户真实密钥）；
+#   - 默认禁用商店发布：不上传 Play Console、不创建 Release、不引用任何签名或商店凭据；
+#   - 工具链按 global.json 与 apps/Jiii 工程要求固定：.NET 11 SDK（global.json）、android workload、
+#     JDK 21、Android SDK platform 37.2 / build-tools 37.0.0 / NDK 27.0.12077973、Python（APK 校验脚本）。
+on:
+  push:
+    tags:
+      - 'jiii-v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jiii-android-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  android:
+    name: Verify and package APK + AAB
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Set up .NET SDK from global.json
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Install .NET Android workload
+        shell: pwsh
+        run: |
+          dotnet --version
+          dotnet workload install android
+          dotnet workload list
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install Android SDK platform 37.2, build-tools 37.0.0 and NDK 27.0.12077973
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platforms;android-37.2 build-tools;37.0.0 ndk;27.0.12077973'
+
+      - name: Verify Core tests, signed APK and signed AAB
+        shell: pwsh
+        env:
+          JIII_OUTPUT_DIR: ${{ runner.temp }}/jiii-artifacts
+        run: pwsh -NoProfile -File apps/Jiii/scripts/verify.ps1 -Bundle -OutputDirectory "$env:JIII_OUTPUT_DIR" -AndroidSdk "$env:ANDROID_HOME" -JavaRoot "$env:JAVA_HOME"
+
+      - name: Upload verified APK and AAB (GitHub artifact only)
+        uses: actions/upload-artifact@v7
+        with:
+          name: jiii-android-preview
+          path: |
+            ${{ runner.temp }}/jiii-artifacts/Jiii.apk
+            ${{ runner.temp }}/jiii-artifacts/Jiii.aab
+          if-no-files-found: error
+          retention-days: 7

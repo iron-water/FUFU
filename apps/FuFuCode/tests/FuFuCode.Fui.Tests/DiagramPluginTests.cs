@@ -1,3 +1,4 @@
+using FuFuCode.Extensions.Sdk;
 using System.IO.Compression;
 using System.Security;
 using System.Text;
@@ -653,7 +654,7 @@ internal static class DiagramPluginTests
             var dir = new DirectoryInfo(start);
             for (var depth = 0; depth < 10 && dir is not null; depth++, dir = dir.Parent)
             {
-                if (Directory.Exists(Path.Combine(dir.FullName, "extensions")) &&
+                if (Directory.Exists(Path.Combine(dir.FullName, "extensions", "fufucode")) &&
                     Directory.Exists(Path.Combine(dir.FullName, "apps", "FuFuCode", "src", "FuFuCode.Fui")))
                 {
                     return dir.FullName;

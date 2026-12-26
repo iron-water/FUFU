@@ -1,3 +1,4 @@
+using Fumo.Acp;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO.Pipes;

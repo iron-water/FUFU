@@ -1,3 +1,5 @@
+using FuFuCode.Extensions.Sdk;
+using Fumo.Extensions;
 using System.Text.Json;
 using FuFuCode.Core.Extensions;
 using FuFuCode.Extensions.SidebarContext;

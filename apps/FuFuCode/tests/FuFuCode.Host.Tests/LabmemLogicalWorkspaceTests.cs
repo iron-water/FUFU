@@ -1,3 +1,5 @@
+using Fumo;
+using Fumo.Kernel;
 using System.Text.Json;
 using FuFuCode.Core.Backend;
 using FuFuCode.Core.Hosting;
@@ -25,11 +27,6 @@ internal static class LabmemLogicalWorkspaceTests
         try
         {
             await using var fixture = await Fixture.CreateAsync();
-            if (!LogicalForkAvailable(fixture))
-            {
-                Console.WriteLine("SKIP labmem logical workspace requires the FuFuReFS.Store logical materialization component");
-                return;
-            }
 
             const string baseText = "base-content-7161";
             const string note = "logical-write-4117";
@@ -144,20 +141,6 @@ internal static class LabmemLogicalWorkspaceTests
             }
         }
         finally { Environment.SetEnvironmentVariable(Switch, previous); }
-    }
-
-    /// <summary>
-    /// The logical fork path is compile-time optional (#if FUFUREFS_LOGICAL). A withheld component has to
-    /// skip this case instead of silently passing without ever producing an unmaterialized view.
-    /// </summary>
-    private static bool LogicalForkAvailable(Fixture fixture)
-    {
-        var probe = Path.Combine(fixture.Root, "logical-probe");
-        var source = Directory.CreateDirectory(Path.Combine(probe, "repo")).FullName;
-        File.WriteAllText(Path.Combine(source, "probe.txt"), "probe");
-        var branch = LabmemWorkspace.Open(Path.Combine(probe, "data"), source, "probe");
-        try { return branch.SupportsLogicalFork; }
-        finally { branch.RetireStorage(); }
     }
 
     // Model requests repeat earlier tool arguments and results, so the kernel's own recorded tool

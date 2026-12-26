@@ -1,3 +1,5 @@
+using Fumo.Acp;
+using Fumo.Kernel;
 using System.Collections.Concurrent;
 using System.Text;
 using FuFuCode.Core;

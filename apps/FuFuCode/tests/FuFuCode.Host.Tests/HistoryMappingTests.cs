@@ -1,3 +1,4 @@
+using Fumo.Protocols;
 using System.Text.Json;
 using FuFuCode.App.Abstractions;
 using FuFuCode.Core;
@@ -151,11 +152,11 @@ public static class HistoryMappingTests
         }
 
         // 模型能力缓存有硬上限：大量不同键也不无限增长。
-        FuFuCode.Core.Backend.ModelCapabilityProbe.ClearCache();
-        for (var i = 0; i < FuFuCode.Core.Backend.ModelCapabilityProbe.MaxCacheEntries + 32; i++)
-            FuFuCode.Core.Backend.ModelCapabilityProbe.Remember("test|" + i, true);
-        if (FuFuCode.Core.Backend.ModelCapabilityProbe.CacheCount >
-            FuFuCode.Core.Backend.ModelCapabilityProbe.MaxCacheEntries)
+        Fumo.Protocols.ModelCapabilityProbe.ClearCache();
+        for (var i = 0; i < Fumo.Protocols.ModelCapabilityProbe.MaxCacheEntries + 32; i++)
+            Fumo.Protocols.ModelCapabilityProbe.Remember("test|" + i, true);
+        if (Fumo.Protocols.ModelCapabilityProbe.CacheCount >
+            Fumo.Protocols.ModelCapabilityProbe.MaxCacheEntries)
             throw new Exception("Model capability cache must evict entries beyond its cap.");
 
         Console.WriteLine("PASS session history batch apply, atomic JSON write and bounded capability cache");

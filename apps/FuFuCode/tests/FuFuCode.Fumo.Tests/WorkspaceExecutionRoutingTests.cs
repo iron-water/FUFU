@@ -1,9 +1,13 @@
+using global::Fumo;
+using global::Fumo.Extensions;
+using global::Fumo.Kernel;
+using global::Fumo.Security;
 using System.Diagnostics;
 using System.Text.Json;
 using FuFuCode.Core.Backend;
 using FuFuCode.Core.Extensions;
 using FuFuCode.Core.Security;
-using FuFuCode.Core.Services;
+using Fumo.Kernel.Services;
 
 namespace FuFuCode.Fumo.Tests;
 

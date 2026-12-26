@@ -1,3 +1,7 @@
+using global::Fumo.Extensions;
+using global::Fumo;
+using global::Fumo.Kernel;
+using global::Fumo.Scripting;
 using System.Collections.Concurrent;
 using System.Text.Json;
 using FuFuCode.App.Abstractions;

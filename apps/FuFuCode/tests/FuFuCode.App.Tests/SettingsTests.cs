@@ -1,3 +1,5 @@
+using FuFuCode.Extensions.Sdk;
+using Fumo.Kernel;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -414,11 +416,11 @@ internal static class SettingsTests
                   persistedLocks.IsLocked("fumo.shell") &&
                   persistedLocks.IsLocked(FuFuCode.Core.Backend.PermissionKeyRegistry.SessionApproval),
                 "AdvancedSettingsViewModel 人类锁切换统一持久化到 locks.json");
-            Check(advVm.SavePolicy(s => s with { ModelGrants = s.ModelGrants & ~FuFuCode.Core.Backend.ModelGrant.Parameters }) &&
+            Check(advVm.SavePolicy(s => s with { ModelGrants = s.ModelGrants & ~Fumo.Kernel.ModelGrant.Parameters }) &&
                   persistedLocks.IsLocked("fumo.model-grant.parameters"),
                 "人类撤回 ModelGrant 位自动在 locks.json 锁定对应键（D3）");
             Check(advVm.ResetKernelPolicies() &&
-                  advVm.Policy.ModelGrants == FuFuCode.Core.Backend.ModelGrant.All &&
+                  advVm.Policy.ModelGrants == Fumo.Kernel.ModelGrant.All &&
                   persistedLocks.IsLocked(FuFuCode.Core.Security.SecurityPolicyKeys.ModelGrants) &&
                   persistedLocks.IsLocked("fumo.shell"),
                 "ResetKernelPolicies 恢复 ModelGrant.All 开放默认且保留 locks.json 既有锁（L-03）");

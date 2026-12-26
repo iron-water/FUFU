@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+
+    <FumoSourceDir Condition="'$(FumoSourceDir)' == ''">$(MSBuildThisFileDirectory)../../../../packages</FumoSourceDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(FumoSourceDir)/Fumo.Kernel/Fumo.Kernel.csproj" />
+    <ProjectReference Include="$(FumoSourceDir)/Fumo.Protocols/Fumo.Protocols.csproj" />
+    <ProjectReference Include="$(FumoSourceDir)/Fumo.Coding/Fumo.Coding.csproj" />
+  </ItemGroup>
+  <Target Name="CheckFumoProjects" BeforeTargets="PrepareForBuild">
+    <Error Condition="!Exists('%(ProjectReference.FullPath)')" Text="Missing %(ProjectReference.FullPath). Set FumoSourceDir to the repository packages directory." />
+  </Target>
+</Project>

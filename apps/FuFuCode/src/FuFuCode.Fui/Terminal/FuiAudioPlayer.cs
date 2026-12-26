@@ -1,3 +1,4 @@
+using Fumo.Kernel;
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 
@@ -144,7 +145,7 @@ internal static class FuiAudioPlayer
                 try
                 {
                     var full = Path.Combine(dir.Trim(), name);
-                    if (FuFuCode.Core.PlatformFs.IsExecutableFile(full)) return (full, args);
+                    if (Fumo.Kernel.PlatformFs.IsExecutableFile(full)) return (full, args);
                 }
                 catch (ArgumentException) { }
             }
@@ -160,7 +161,7 @@ internal static class FuiAudioPlayer
         {
             var wav = SynthesizeWav(id);
             var tmp = Path.Combine(Path.GetTempPath(), $"fui-sfx-{Environment.ProcessId}-{Guid.NewGuid():N}.wav");
-            FuFuCode.Core.PlatformFs.WritePrivateBytesAtomic(tmp, wav);
+            Fumo.Kernel.PlatformFs.WritePrivateBytesAtomic(tmp, wav);
             var psi = new System.Diagnostics.ProcessStartInfo(player.Value.Exe)
             {
                 UseShellExecute = false,

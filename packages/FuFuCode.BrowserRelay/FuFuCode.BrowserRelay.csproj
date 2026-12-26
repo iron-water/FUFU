@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>$(FuFuCodeTargetFramework)</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>FuFuCode.BrowserRelay</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../FuFuCode.Core/FuFuCode.Core.csproj" />
+    <ProjectReference Include="../Fumo.Protocols/Fumo.Protocols.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,3 +1,5 @@
+using global::Fumo;
+using global::Fumo.Kernel;
 using FuFuCode.Core.Backend;
 
 namespace FuFuCode.Fumo.Tests;

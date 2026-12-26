@@ -1,3 +1,5 @@
+using Fumo.Kernel;
+using Fumo.Security;
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
@@ -5,7 +7,7 @@ using FuFuCode.App.Abstractions;
 using FuFuCode.Core;
 using FuFuCode.Core.Security;
 using SkiaSharp;
-using FuFuCode.Core.Reading;
+using Fumo.Coding.Reading;
 
 namespace FuFuCode.Fui;
 
@@ -110,7 +112,7 @@ internal sealed class ProjectFiles
         if (string.IsNullOrWhiteSpace(path)) return false;
         try
         {
-            if (!FuFuCode.Core.Backend.KernelPathResolver.TryResolvePath(path, _root, out var full, out _))
+            if (!Fumo.Kernel.KernelPathResolver.TryResolvePath(path, _root, out var full, out _))
                 return false;
             var rel = Path.GetRelativePath(_root, full);
             if (Path.IsPathRooted(rel) || rel == ".." ||
@@ -910,7 +912,7 @@ internal sealed class ProjectFiles
         foreach (var part in parts)
         {
             if (part == ".") continue;
-            if (part.Equals(".git", FuFuCode.Core.PlatformFs.PathComparison)) throw new UnauthorizedAccessException("不能读取 Git 内部目录。");
+            if (part.Equals(".git", Fumo.Kernel.PlatformFs.PathComparison)) throw new UnauthorizedAccessException("不能读取 Git 内部目录。");
             current = Path.Combine(current, part);
             try { if (File.GetAttributes(current).HasFlag(FileAttributes.ReparsePoint)) throw new UnauthorizedAccessException("不能读取链接或联接路径。"); }
             catch (FileNotFoundException) when (allowDeleted) { }

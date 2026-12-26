@@ -1,3 +1,5 @@
+using global::Fumo;
+using global::Fumo.Kernel;
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;

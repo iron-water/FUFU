@@ -1,3 +1,5 @@
+using Fumo.Kernel;
+using Fumo.Security;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -220,6 +222,8 @@ internal static class RuntimeTests
             }
 
             CheckResumeToolSnapshotDedupAndStatus();
+            await CheckApprovalTransferSnapshotsAsync(project, layout, host, endpoint, ct);
+            await CheckPendingApprovalBatchAsync(project, layout, host, endpoint, ct);
 
             await ImageAttachmentTests.RunAsync(project, layout, credential, ct);
 
@@ -359,6 +363,157 @@ internal static class RuntimeTests
         };
         var (fallbackLines, _) = FumoEventProjection.ReadHistoryWithSources(history, native, null, placeholderTimeline);
         Check(fallbackLines.Count(l => l.Kind == "tool") == 1, "placeholder-id fallback must also suppress duplicate in-flight tool entry");
+
+        // Two assistant batches may reuse an ID. Only the new batch owns the suspended placeholder.
+        PureAgentMessage[] reused =
+        [
+            native[0], native[1] with { ToolCalls = [native[1].ToolCalls![0] with { Id = "live_2" }] },
+            native[2] with { ToolCallId = "live_2" }, native[3], native[4],
+            new(PureAgentRole.Tool, "placeholder", ToolCallId: "live_2"),
+            new(PureAgentRole.Tool, "other result", ToolCallId: "live_3") { ToolIsError = true },
+        ];
+        var restored = new SessionHistory();
+        restored.LoadNativeMessages(reused, stableIds: true);
+        var suspension = new KernelEvent("suspended", Call: reused[3].ToolCalls![1],
+            Result: new PureToolResult("live_2", true, "placeholder") { Suspension = new("human") { BeforeApproval = true } })
+            { BatchId = reused[3].EntryId };
+        var rebuilt = new FuFuCode.App.Streaming.MessageRebuilder();
+        foreach (var message in HubSession.RestoreTimeline(restored, "test", [suspension])) rebuilt.RestoreMessage(message);
+        var batch = rebuilt.Timeline.Single(e => e.Message is { IsComplete: false }).Message!;
+        Check(batch.Blocks.OfType<ToolCallBlock>().ToArray() is [
+            { Status: ToolCallStatus.Completed, Output: "alpha" }, { Status: ToolCallStatus.Running, Output: null },
+            { Status: ToolCallStatus.Failed, Output: "other result" }], "cold restore lost sibling status or exposed a placeholder");
+        var replayed = FumoEventProjection.ReadHistoryWithSources(restored, reused, null, rebuilt.Timeline);
+        Check(replayed.Lines.Single(l => l.Kind == "tool").Tool?.Output == "1.0",
+            "pending tool shadowed a previous batch with the same call ID");
+    }
+
+    private static async Task CheckApprovalTransferSnapshotsAsync(string project, AppDataLayout layout, HostRuntime host,
+        Loopback endpoint, CancellationToken ct)
+    {
+        const string prompt = "transfer snapshots";
+        const string path = "pending-transfer.txt";
+        await using var owner = await FumoTuiSession.OpenAsync(project, layout.Root, null, false, ct);
+        var live = host.Hub.FindLive(owner.Id) ?? throw new InvalidOperationException("missing live session");
+        var native = (NativeCSharpChatSession)live.Session.Chat;
+        var transfer = native.SuspendHumanInteraction ?? throw new InvalidOperationException("missing suspension hook");
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        native.SuspendHumanInteraction = async (callId, request, token) =>
+        {
+            entered.TrySetResult();
+            await release.Task.WaitAsync(token);
+            return await transfer(callId, request, token);
+        };
+        try
+        {
+            await owner.ExecuteAsync("mode", FuiPermissionModes.RequestEdit, ct);
+            endpoint.Tool(prompt, path);
+            await owner.SendAsync(prompt, ct);
+            var old = (TuiEvent.Approval)(await Until(owner, e => e is TuiEvent.Approval, ct))[^1];
+            var id = owner.Id;
+            await owner.DisposeAsync();
+            await entered.Task.WaitAsync(ct);
+
+            // Subscribe after the old waiter was claimed, before the durable approval has been published.
+            await using var early = await FumoTuiSession.OpenAsync(project, layout.Root, id, false, ct);
+            Check(!early.History.Any(l => l.Kind == "tool" && l.Text.Contains(path)), "early snapshot duplicated pending tool");
+            release.TrySetResult();
+            var events = await Until(early, e => e is TuiEvent.Approval, ct);
+            var current = (TuiEvent.Approval)events[^1];
+            Check(current.Id != old.Id, "transfer exposed a claimed approval generation");
+            events.AddRange(await Settled(early, ct));
+            Check(!events.OfType<TuiEvent.ApprovalClosed>().Any(a => a.Id == current.Id), "suspension closed its new approval");
+            var progress = events.OfType<TuiEvent.Message>().Where(m => m.Kind == "tool" && m.Text.Contains(path)).ToArray();
+            Check(progress.Length == 1 && progress[0].Tool is { Status: ToolCallStatus.Running, Output: null },
+                "suspension placeholder produced an extra tool progress or a false completion");
+
+            // A second snapshot includes both the persisted protocol placeholder and the active approval.
+            await using var late = await FumoTuiSession.OpenAsync(project, layout.Root, id, false, ct);
+            var snapshot = await Until(late, e => e is TuiEvent.Approval, ct);
+            Check(snapshot[^1] is TuiEvent.Approval a && a.Id == current.Id &&
+                !late.History.Any(l => l.Kind == "tool" && l.Text.Contains(path)) &&
+                snapshot.OfType<TuiEvent.Message>().Single(m => m.Kind == "tool").Id == progress[0].Id,
+                "late snapshot did not preserve exactly one active tool and its approval");
+            await early.StopAsync(ct);
+            var stopped = await Settled(late, ct);
+            Check(stopped.OfType<TuiEvent.ApprovalClosed>().Count(a => a.Id == current.Id) == 1 &&
+                stopped.OfType<TuiEvent.Message>().Any(m => m.Id == progress[0].Id && m.Tool?.Status == ToolCallStatus.Cancelled) &&
+                !File.Exists(Path.Combine(project, path)), "stop failed to close the original tool and approval together");
+        }
+        finally
+        {
+            release.TrySetResult();
+            native.SuspendHumanInteraction = transfer;
+        }
+    }
+
+    private static async Task CheckPendingApprovalBatchAsync(string project, AppDataLayout layout, HostRuntime host,
+        Loopback endpoint, CancellationToken ct)
+    {
+        const string prompt = "two pending approvals";
+        string[] paths = ["pending-first.txt", "pending-second.txt"];
+        endpoint.When(prompt, false, Frame(new
+        {
+            tool_calls = paths.Select((path, index) => new
+            {
+                index, id = $"pending_{index}", type = "function",
+                function = new { name = "write_file", arguments = JsonSerializer.Serialize(new { path, content = "fixture" }) }
+            }).ToArray()
+        }, "tool_calls"));
+        await using var owner = await FumoTuiSession.OpenAsync(project, layout.Root, null, false, ct);
+        await owner.ExecuteAsync("mode", FuiPermissionModes.RequestEdit, ct);
+        var id = owner.Id;
+        var live = host.Hub.FindLive(id) ?? throw new InvalidOperationException("missing batch session");
+        using var pin = live.Pin();
+        var native = (NativeCSharpChatSession)live.Session.Chat;
+        // External confirmations do not support transfer. A failed claim must preserve the original request.
+        var external = native.ConfirmExternalActionAsync("check", "check", "test", "{}", ct);
+        var original = (TuiEvent.Approval)(await Until(owner, e => e is TuiEvent.Approval, ct))[^1];
+        await owner.DisposeAsync();
+        Check(live.PendingInteractionSnapshot().Approvals.Single().ApprovalId == original.Id, "failed transfer lost the original approval");
+        await live.ApproveAsync("test", original.Id, "deny", ct);
+        Check(!await external, "denied external confirmation ran");
+
+        var settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnState(FuFuCode.Core.Hosting.HostSessionState state)
+        {
+            if (!state.Busy && state.BlockedWaitingFor == "human") settled.TrySetResult();
+        }
+        live.BrowserStateChanged += OnState;
+        try
+        {
+            await live.SendAsync("test", new(id, prompt), ct);
+            await settled.Task.WaitAsync(ct);
+        }
+        finally { live.BrowserStateChanged -= OnState; }
+        var pending = ((KernelEventLog)native.KernelEvents).PendingSuspensions;
+        Check(pending.Count == 2 && live.PendingInteractionSnapshot().Approvals.Count == 2, "missing batch approvals");
+        var history = new SessionHistory();
+        history.LoadNativeMessages(native.GetHistoryMessages(), stableIds: true);
+        var cold = HubSession.RestoreTimeline(history, native.CurrentModel, pending).Single(m => !m.IsComplete);
+        Check(cold.Blocks.OfType<ToolCallBlock>().Count(t => t is { Status: ToolCallStatus.Running, Output: null }) == 2,
+            "cold restore treated approval placeholders as completed tool results");
+
+        await using var observer = await FumoTuiSession.OpenAsync(project, layout.Root, id, false, ct);
+        var opened = await Until(observer, e => e is TuiEvent.Approval, ct);
+        opened.AddRange(await Until(observer, e => e is TuiEvent.Approval, ct));
+        var tools = opened.OfType<TuiEvent.Message>().Where(m => m.Kind == "tool").ToArray();
+        Check(tools.Length == 2 && !observer.History.Any(l => l.Kind == "tool"), "batch must seed each tool exactly once");
+        var timeline = new ConcurrentQueue<SessionEvent>();
+        live.TimelineChanged += timeline.Enqueue;
+        try { await observer.StopAsync(ct); }
+        finally { live.TimelineChanged -= timeline.Enqueue; }
+        Check(timeline.Where(e => e is SessionEvent.ToolCallStatusChanged or SessionEvent.MessageFinished).ToArray() is
+            [SessionEvent.ToolCallStatusChanged { Status: ToolCallStatus.Cancelled } first,
+             SessionEvent.ToolCallStatusChanged { Status: ToolCallStatus.Cancelled } second,
+             SessionEvent.MessageFinished { FinalMessage.IsComplete: true } end] &&
+            first.ToolCallId != second.ToolCallId && first.MessageId == end.MessageId && second.MessageId == end.MessageId,
+            "both tools must settle before the batch emits its only MessageFinished");
+        var stopped = await Settled(observer, ct);
+        Check(stopped.OfType<TuiEvent.ApprovalClosed>().Count() == 2 && tools.All(tool =>
+                stopped.OfType<TuiEvent.Message>().Last(m => m.Id == tool.Id).Tool?.Status == ToolCallStatus.Cancelled) &&
+            paths.All(path => !File.Exists(Path.Combine(project, path))), "first cancellation sealed the remaining pending tool");
     }
 
     private static async Task CheckWorkerHandoffAsync(string project, AppDataLayout layout, HostRuntime host, Loopback endpoint, CancellationToken ct)

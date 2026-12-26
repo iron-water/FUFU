@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using FuFuCode.Core;
-using FuFuCode.Core.Updates;
+using FuFuCode.Updates;
 
 namespace FuFuCode.Cli;
 

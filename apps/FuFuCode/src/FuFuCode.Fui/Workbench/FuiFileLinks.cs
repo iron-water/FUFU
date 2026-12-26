@@ -1,3 +1,4 @@
+using Fumo.Kernel;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
@@ -442,7 +443,7 @@ internal static partial class FuiFileLinks
                 try
                 {
                     var full = Path.Combine(dir, name);
-                    if (FuFuCode.Core.PlatformFs.IsExecutableFile(full)) return full;
+                    if (Fumo.Kernel.PlatformFs.IsExecutableFile(full)) return full;
                 }
                 catch { }
             }
@@ -475,7 +476,7 @@ internal static partial class FuiFileLinks
         }
         else if (OperatingSystem.IsWindows())
         {
-            path = FuFuCode.Core.Backend.KernelPathResolver.ConvertWindowsForeignPath(path, projectRoot);
+            path = Fumo.Kernel.KernelPathResolver.ConvertWindowsForeignPath(path, projectRoot);
             if (path.Length >= 3 && char.IsAsciiLetter(path[0]) && path[1] == ':' && path[2] is not ('\\' or '/'))
                 return false;
         }

@@ -1,3 +1,4 @@
+using Fumo.Kernel;
 using Microsoft.Data.Sqlite;
 using System.Globalization;
 
@@ -273,7 +274,7 @@ public sealed class DesktopMetadataStore
             if (messages is null) return null;
             foreach (var message in messages)
             {
-                if (message.Role != Backend.PureAgentRole.User) continue;
+                if (message.Role != Fumo.Kernel.PureAgentRole.User) continue;
                 if (string.IsNullOrWhiteSpace(message.Content)) continue;
                 if (message.Content.StartsWith("[预算提示]", StringComparison.Ordinal)) continue;
                 if (Backend.NativeCSharpChatSession.IsBackgroundNotificationNote(message)) continue;

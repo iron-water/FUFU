@@ -1,3 +1,5 @@
+using Fumo.Kernel;
+using Fumo.Security;
 using System.Diagnostics;
 using System.Text.Json;
 using FuFuCode.Core;
@@ -360,7 +362,9 @@ internal sealed class WorkbenchSurfaceCoordinator : ISurfaceController, IDisposa
                 var baseDir = AppContext.BaseDirectory;
                 var abstractionsDll = Path.Combine(baseDir, "FuFuCode.App.Abstractions.dll");
                 var coreDll = Path.Combine(baseDir, "FuFuCode.Core.dll");
-                var kernelDll = Path.Combine(baseDir, "FuFuCode.Fumo.Kernel.dll");
+                var kernelDll = Path.Combine(baseDir, "Fumo.Kernel.dll");
+                var extensionsSdkDll = Path.Combine(baseDir, "FuFuCode.Extensions.Sdk.dll");
+                var contractsDll = Path.Combine(baseDir, "Fumo.Extensions.dll");
                 if (!File.Exists(coreDll))
                     return (false, $"缺少核心程序集参考 '{coreDll}'，无法执行内联 C# 原生编译。");
 
@@ -375,7 +379,9 @@ internal sealed class WorkbenchSurfaceCoordinator : ISurfaceController, IDisposa
                       <ItemGroup>
                         <Reference Include="FuFuCode.App.Abstractions"><HintPath>{abstractionsDll}</HintPath></Reference>
                         <Reference Include="FuFuCode.Core"><HintPath>{coreDll}</HintPath></Reference>
-                        <Reference Include="FuFuCode.Fumo.Kernel"><HintPath>{kernelDll}</HintPath></Reference>
+                        <Reference Include="Fumo.Kernel"><HintPath>{kernelDll}</HintPath></Reference>
+                        <Reference Include="Fumo.Extensions"><HintPath>{contractsDll}</HintPath></Reference>
+                        <Reference Include="FuFuCode.Extensions.Sdk"><HintPath>{extensionsSdkDll}</HintPath></Reference>
                       </ItemGroup>
                     </Project>
                     """;

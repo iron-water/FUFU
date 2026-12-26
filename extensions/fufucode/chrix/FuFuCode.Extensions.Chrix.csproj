@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>$(FuFuCodeTargetFramework)</TargetFramework>
+    <AssemblyName>FuFuCode.Extensions.Chrix</AssemblyName>
+    <RootNamespace>FuFuCode.Extensions.Chrix</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <Import Project="Chrix.Source.props" />
+  <ItemGroup>
+    <ProjectReference Include="../../../packages/FuFuCode.Extensions.Sdk/FuFuCode.Extensions.Sdk.csproj" Private="false" ExcludeAssets="runtime" />
+    <ProjectReference Include="../../../packages/Fumo/Fumo.csproj" Private="false" ExcludeAssets="runtime" />
+    <ProjectReference Include="$(_ChrixSource)sdk/dotnet/Chrix.Sdk.csproj" Condition="'$(_ChrixSource)' != ''" />
+    <None Update="manifest.json" CopyToOutputDirectory="PreserveNewest" />
+    <Compile Remove="tests/**;App/**" />
+    <InternalsVisibleTo Include="FuFuCode.Extensions.Chrix.Tests" />
+    <InternalsVisibleTo Include="FuFuCode.Extensions.Chrix.App" />
+    <InternalsVisibleTo Include="FuFuCode.Extensions.Chrix.App.Tests" />
+  </ItemGroup>
+</Project>

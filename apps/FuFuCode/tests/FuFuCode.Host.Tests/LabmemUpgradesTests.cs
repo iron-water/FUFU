@@ -1,3 +1,4 @@
+using Fumo.Kernel;
 using System.Text.Json;
 using FuFuCode.Cli;
 using FuFuCode.Core;
@@ -319,6 +320,7 @@ internal static class LabmemUpgradesTests
         // 1. Board tag wakeup (with cooldown): worker posts a "blocker" entry -> idle root wakes once!
         var reqBeforeBoard = fixture.Model.Requests.Count;
         await hub.Teams.ExecuteAsync(new("post", teamId, Title: "API blocked", Body: "Need decision", Tags: ["blocker"]), worker, token);
+        await client.TeamAsync(new("wait", teamId, root), token);
         await UntilAsync(() => fixture.Model.Requests.Count > reqBeforeBoard && !hub.AnyBusy, token);
         checks.Check(fixture.Model.Requests.Skip(reqBeforeBoard).Any(r => r.Contains("API blocked", StringComparison.Ordinal)),
             "matching board tag wakes idle coordinator with entry context");
@@ -337,6 +339,8 @@ internal static class LabmemUpgradesTests
                 OutputSchema: """{"type":"object","required":["n"],"properties":{"n":{"type":"integer"}}}""",
                 SchemaMode: MemberSchemaMode.Strict)]), token)).Teams.Single();
         var failChild = strictTeam.Members.Single(m => m.Name == "fail-child").Id;
+        await client.TeamAsync(new("wait", teamId, failChild), token);
+        await client.TeamAsync(new("wait", teamId, root), token);
         await UntilAsync(() => fixture.Model.Requests.Count >= reqBeforeFail + 2 && !hub.AnyBusy, token);
         checks.Check(fixture.Model.Requests.Skip(reqBeforeFail + 1).Any(r => r.Contains("BAD_SCHEMA", StringComparison.Ordinal) || r.Contains("输出", StringComparison.Ordinal)),
             "WakeOnFailure wakes idle operator when non-root child settles as failed");
@@ -355,6 +359,8 @@ internal static class LabmemUpgradesTests
             }
         ]);
         await UntilAsync(() => scheduleStore.Tasks.Single(t => t.Id == "hb-1").State == "accepted", token);
+        // accepted 只表示心跳已排队，投递线程可能还没钉住根会话。
+        await client.TeamAsync(new("wait", teamId, root), token);
         await UntilAsync(() => !hub.AnyBusy, token);
         checks.Equal(1, hub.Teams.List().Length, "in-team cron heartbeat never creates a duplicate team");
         checks.Equal(2, fixture.Model.Requests.Skip(reqBeforeCron).Count(r => r.Contains("CRON_HEARTBEAT_CHECK", StringComparison.Ordinal)),
@@ -408,7 +414,10 @@ internal static class LabmemUpgradesTests
         await client.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(root, "summon then post on board in turn 1"), token);
         await UntilAsync(() => hub.Teams.List().Length == 1 && !hub.AnyBusy, token);
 
-        var team = (await client.TeamAsync(new("status", hub.Teams.List().Single().Id), token)).Teams.Single();
+        var teamId = hub.Teams.List().Single().Id;
+        await client.TeamAsync(new("wait", teamId, root), token);
+        await client.TeamAsync(new("wait", teamId), token);
+        var team = (await client.TeamAsync(new("status", teamId), token)).Teams.Single();
         checks.Equal(1, team.Board.Length, "fresh root session can post to Labmem board within Turn 1 right after team(summon)");
         checks.Equal("Contract G1", team.Board[0].Title, "mid-turn board post persisted with title");
         var turnRequests = fixture.Model.Requests.Skip(reqStart).ToArray();
@@ -420,23 +429,18 @@ internal static class LabmemUpgradesTests
         var worker = team.Members.Single(m => m.OperatorId == root).Id;
         var settledWorkerTokens = team.Members.Single(m => m.Id == worker).Tokens;
         var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var beforeTool = fixture.Model.Requests.Count;
         fixture.Model.ToolCalls.Enqueue(("team", """{"action":"status"}"""));
-        await client.TeamAsync(new("send", team.Id, worker, Body: "multi-step live token burn"), token);
-        // After the first assistant response (which carries usage) executes team(status), hold the second model call.
-        await UntilAsync(() => fixture.Model.Requests.Count > beforeTool, token);
+        // FakeModelServer 的工具回复直接结束，只有随后的文本流触发 FirstChunkSent 和 Hold。
+        // 发送前布置暂停，避免两次请求在第一次轮询前就全部结束。
+        fixture.Model.ResetFirstChunk();
         fixture.Model.Hold = hold.Task;
         try
         {
-            await UntilAsync(() =>
-            {
-                var liveSnap = hub.Teams.ExecuteAsync(new("status", team.Id), null, token).GetAwaiter().GetResult().Teams.Single();
-                var w = liveSnap.Members.Single(m => m.Id == worker);
-                return w.State == "running" && w.Tokens > settledWorkerTokens;
-            }, token);
+            await client.TeamAsync(new("send", team.Id, worker, Body: "multi-step live token burn"), token);
+            await fixture.Model.FirstChunkSent.Task.WaitAsync(token);
             var runningStatus = (await client.TeamAsync(new("status", team.Id), token)).Teams.Single();
             var runningWorker = runningStatus.Members.Single(m => m.Id == worker);
-            checks.Check(runningWorker.Tokens > settledWorkerTokens && runningStatus.Bill.Tokens > team.Bill.Tokens,
+            checks.Check(runningWorker.State == "running" && runningWorker.Tokens > settledWorkerTokens && runningStatus.Bill.Tokens > team.Bill.Tokens,
                 "running member and team bill expose live in-flight tokens before settlement");
 
             // Set TokenBudget below live bill (but above settled bill!) -> mid-flight budget guard blocks new autonomous summon!
@@ -452,6 +456,7 @@ internal static class LabmemUpgradesTests
             fixture.Model.Hold = null;
             hold.TrySetResult();
         }
+        await client.TeamAsync(new("wait", team.Id, worker), token);
         await UntilAsync(() => !hub.AnyBusy, token);
 
         // 3. Compact list/watch view omits Identity/PolicyPrefill and trims oversized Inbox result bodies while status preserves full data.

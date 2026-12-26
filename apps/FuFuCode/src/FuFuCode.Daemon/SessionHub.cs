@@ -1,6 +1,7 @@
+using Fumo.Kernel;
 using FuFuCode.Core;
 using FuFuCode.Core.Backend;
-using FuFuCode.Core.BrowserRelay;
+using FuFuCode.BrowserRelay;
 using FuFuCode.Core.Hosting;
 
 namespace FuFuCode.Daemon;
@@ -58,15 +59,10 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
 
     public bool TryNotifyFocused(string kind, string text)
     {
-        HubSession? target = null;
         var focused = _focusedSessionId;
-        lock (_live)
-        {
-            if (focused is not null && _live.TryGetValue(focused, out var candidate) && candidate.SubscriberCount > 0)
-                target = candidate;
-            else
-                target = _live.Values.FirstOrDefault(s => s.SubscriberCount > 0);
-        }
+        var sessions = SnapshotLive();
+        var target = sessions.FirstOrDefault(s => s.Info.Id == focused && s.SubscriberCount > 0)
+            ?? sessions.FirstOrDefault(s => s.SubscriberCount > 0);
         if (target is null) return false;
         target.EmitNotice(kind, text);
         return true;
@@ -255,19 +251,20 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
             .ToArray();
     }
 
-    public IReadOnlyList<HostLiveSession> Live()
+    // HubSession 在持有会话锁时会通过 LiveSessionCount 读取 _live（结算、发帧）。
+    // _live 锁只保护成员表，读取 Busy、State、SubscriberCount 等会话属性前必须释放它。
+    private HubSession[] SnapshotLive()
     {
-        HubSession[] sessions;
-        lock (_live) sessions = [.. _live.Values];
-        return sessions.Select(s => new HostLiveSession(s.Info.Id, s.State.Activity, s.SubscriberCount, s.Busy)).ToArray();
+        lock (_live) return [.. _live.Values];
     }
+
+    public IReadOnlyList<HostLiveSession> Live() =>
+        SnapshotLive().Select(s => new HostLiveSession(s.Info.Id, s.State.Activity, s.SubscriberCount, s.Busy)).ToArray();
 
     public IReadOnlyList<HostLiveSessionOverview> LiveOverviews(
         IReadOnlyDictionary<string, List<HostSessionTeamRef>> teamIndex)
     {
-        HubSession[] sessions;
-        lock (_live) sessions = [.. _live.Values];
-        return sessions
+        return SnapshotLive()
             .Select(s => s.ReadOverview(teamIndex.TryGetValue(s.Info.Id, out var refs) ? refs : []))
             .OrderByDescending(s => s.Busy)
             .ThenByDescending(s => s.PendingApprovals + s.PendingDialogs)
@@ -305,25 +302,20 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
 
     internal HubSession? FindActiveLive()
     {
-        lock (_live)
+        var sessions = SnapshotLive();
+        HubSession? singleRunning = null;
+        var runningCount = 0;
+        foreach (var session in sessions)
         {
-            HubSession? singleRunning = null;
-            var runningCount = 0;
-            foreach (var session in _live.Values)
+            if (session.State.Activity == FuFuCode.App.Abstractions.SessionActivity.Running)
             {
-                if (session.State.Activity == FuFuCode.App.Abstractions.SessionActivity.Running)
-                {
-                    singleRunning = session;
-                    runningCount++;
-                }
+                singleRunning = session;
+                runningCount++;
             }
-            if (runningCount == 1 && singleRunning is not null)
-                return singleRunning;
-            if (!string.IsNullOrWhiteSpace(_focusedSessionId) &&
-                _live.TryGetValue(_focusedSessionId, out var focused))
-                return focused;
-            return singleRunning ?? _live.Values.FirstOrDefault();
         }
+        if (runningCount == 1) return singleRunning;
+        var focused = _focusedSessionId;
+        return sessions.FirstOrDefault(s => s.Info.Id == focused) ?? singleRunning ?? sessions.FirstOrDefault();
     }
 
     internal Task UnloadIfIdleAsync(string sessionId) =>
@@ -375,26 +367,16 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (_disposed) return;
-            lock (_live)
-            {
-                if (!_live.TryGetValue(sessionId, out var current) || !ReferenceEquals(current, live))
-                    return;
-                if (live.Busy) throw new InvalidOperationException("busy");
-                _live.Remove(sessionId);
-            }
+            // _gate 串行化装卸与 Pin 准入，复核实例和忙态时无需嵌套 _live 与会话锁。
+            if (_disposed || !ReferenceEquals(FindLive(sessionId), live)) return;
+            if (live.Busy) throw new InvalidOperationException("busy");
+            lock (_live) _live.Remove(sessionId);
             await live.DisposeAsync().ConfigureAwait(false);
         }
         finally { _gate.Release(); }
     }
 
-    public bool AnyBusy
-    {
-        get
-        {
-            lock (_live) return _live.Values.Any(s => s.Busy);
-        }
-    }
+    public bool AnyBusy => SnapshotLive().Any(s => s.Busy);
 
     /// <summary>
     /// 移动 / 分叉产生的会话已经打开，直接交给宿主持有。<paramref name="replacing"/> 是同一会话 ID 的旧活实例，

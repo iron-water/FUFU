@@ -1,7 +1,8 @@
+using global::Fumo.Kernel;
 using System.Reflection;
 using System.Runtime.Loader;
 using FuFuCode.Core.Backend;
-using FuFuCode.Core.Services;
+using Fumo.Kernel.Services;
 
 namespace FuFuCode.Fumo.Tests;
 

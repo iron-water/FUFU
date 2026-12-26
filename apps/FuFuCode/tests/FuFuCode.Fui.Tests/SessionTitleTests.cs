@@ -1,3 +1,5 @@
+using Fumo.Kernel;
+using Fumo.Protocols;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;

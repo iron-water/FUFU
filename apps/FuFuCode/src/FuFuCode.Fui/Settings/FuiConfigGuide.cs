@@ -1,3 +1,4 @@
+using Fumo.Kernel;
 using System.Globalization;
 using System.Text;
 
@@ -95,7 +96,7 @@ internal static class FuiConfigGuide
     }
 
     internal static string BuildOverviewSummary(string configPath, FuiSettings settings,
-        string? appSettingsPath = null, FuFuCode.Core.FumoSettings? fumoSettings = null,
+        string? appSettingsPath = null, Fumo.Kernel.FumoSettings? fumoSettings = null,
         FuFuCode.Core.TeamReportSettings? teamReports = null)
     {
         var sb = new StringBuilder(1024);

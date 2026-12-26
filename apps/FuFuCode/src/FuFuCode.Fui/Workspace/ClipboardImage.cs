@@ -1,5 +1,5 @@
 using System.Security.Cryptography;
-using FuFuCode.Core.Reading;
+using Fumo.Coding.Reading;
 
 namespace FuFuCode.Fui;
 

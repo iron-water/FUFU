@@ -6,16 +6,17 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../../../../packages/FuFuCode.Updates/FuFuCode.Updates.csproj" />
     <ProjectReference Include="../../src/FuFuCode.Fui/FuFuCode.Fui.csproj" />
     <Using Include="FuFuCode.Imaging" />
     <ProjectReference Include="../../src/FuFuCode.Daemon/FuFuCode.Daemon.csproj" />
     <!-- Loaded from their own output directories by the plugin integration fixtures. -->
-    <ProjectReference Include="../../../../extensions/diagram-plantuml/FuFuCode.Extensions.DiagramPlantUml.csproj" ReferenceOutputAssembly="false" />
-    <ProjectReference Include="../../../../extensions/diagram-drawio/FuFuCode.Extensions.DiagramDrawio.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../../../../extensions/fufucode/diagram-plantuml/FuFuCode.Extensions.DiagramPlantUml.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../../../../extensions/fufucode/diagram-drawio/FuFuCode.Extensions.DiagramDrawio.csproj" ReferenceOutputAssembly="false" />
     <!-- Pure-core sidebar plugins exercised end-to-end by FUI sidebar integration suites. -->
-    <ProjectReference Include="../../../../extensions/sidebar-info/FuFuCode.Extensions.SidebarInfo.csproj" />
-    <ProjectReference Include="../../../../extensions/sidebar-context/FuFuCode.Extensions.SidebarContext.csproj" />
-    <ProjectReference Include="../../../../extensions/sidebar-plan/FuFuCode.Extensions.SidebarPlan.csproj" />
-    <ProjectReference Include="../../../../extensions/sidebar-sessions/Core/FuFuCode.Extensions.SidebarSessions.csproj" />
+    <ProjectReference Include="../../../../extensions/fufucode/sidebar-info/FuFuCode.Extensions.SidebarInfo.csproj" />
+    <ProjectReference Include="../../../../extensions/fufucode/sidebar-context/FuFuCode.Extensions.SidebarContext.csproj" />
+    <ProjectReference Include="../../../../extensions/fufucode/sidebar-plan/FuFuCode.Extensions.SidebarPlan.csproj" />
+    <ProjectReference Include="../../../../extensions/fufucode/sidebar-sessions/Core/FuFuCode.Extensions.SidebarSessions.csproj" />
   </ItemGroup>
 </Project>

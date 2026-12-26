@@ -1,3 +1,6 @@
+using Fumo;
+using Fumo.Kernel;
+using Fumo.Protocols;
 using System.Diagnostics;
 using System.Globalization;
 using FuFuCode.App.Abstractions;
@@ -5,7 +8,7 @@ using FuFuCode.Core;
 using FuFuCode.Core.Backend;
 using FuFuCode.Core.Extensions;
 using FuFuCode.Core.Hosting;
-using FuFuCode.Core.Updates;
+using FuFuCode.Updates;
 
 namespace FuFuCode.Fui;
 
@@ -529,7 +532,7 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
         if (TryFormatDrive(dataPath, "数据卷", out var dataLine, out dataMount))
             entries.Add(dataLine);
         if (TryFormatDrive(projectPath, "项目卷", out var projLine, out var projMount) &&
-            !string.Equals(projMount, dataMount, FuFuCode.Core.PlatformFs.PathComparison))
+            !string.Equals(projMount, dataMount, Fumo.Kernel.PlatformFs.PathComparison))
         {
             entries.Add(projLine);
         }

@@ -6,7 +6,11 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../FuFuCode.App.Abstractions/FuFuCode.App.Abstractions.csproj" />
-    <ProjectReference Include="../FuFuCode.Fumo/FuFuCode.Fumo.csproj" />
+    <ProjectReference Include="../Fumo/Fumo.csproj" />
+    <ProjectReference Include="../Fumo.Protocols/Fumo.Protocols.csproj" />
+    <ProjectReference Include="../FuFuCode.Extensions.Sdk/FuFuCode.Extensions.Sdk.csproj" />
+    <InternalsVisibleTo Include="FuFuCode.Updates" />
+    <InternalsVisibleTo Include="FuFuCode.BrowserRelay" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" />
