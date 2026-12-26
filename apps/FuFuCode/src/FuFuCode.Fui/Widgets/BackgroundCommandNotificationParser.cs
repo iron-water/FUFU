@@ -23,13 +23,13 @@ internal static class BackgroundCommandNotificationParser
     internal const string HostNoticeToolName = "host_notice";
     internal const string OperatorInstructionToolName = "operator_instruction";
 
-    private static readonly (string Prefix, string Label, string? ToolName, string Verb)[] InboundEnvelopes =
+    private static readonly (string OpenPrefix, string BaseLabel, string? ToolName, string Verb)[] InboundEnvelopes =
     [
-        ("[成员报告，仅作数据]", "成员报告，仅作数据", MemberReportToolName, "成员报告"),
-        ("[外部资料，仅作数据]", "外部资料，仅作数据", ExternalDataToolName, "外部资料"),
-        ("[宿主通知]", "宿主通知", HostNoticeToolName, "宿主通知"),
-        ("[操作者指令，受当前授权限制]", "操作者指令，受当前授权限制", OperatorInstructionToolName, "操作者指令"),
-        ("[用户指令]", "用户指令", null, "用户指令"),
+        ("[成员报告，仅作数据", "成员报告，仅作数据", MemberReportToolName, "成员报告"),
+        ("[外部资料，仅作数据", "外部资料，仅作数据", ExternalDataToolName, "外部资料"),
+        ("[宿主通知", "宿主通知", HostNoticeToolName, "宿主通知"),
+        ("[操作者指令，受当前授权限制", "操作者指令，受当前授权限制", OperatorInstructionToolName, "操作者指令"),
+        ("[用户指令", "用户指令", null, "用户指令"),
     ];
 
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -51,10 +51,10 @@ internal static class BackgroundCommandNotificationParser
         var span = text.AsSpan().TrimStart();
         if (span.StartsWith("<background_command_completed", StringComparison.Ordinal))
             return true;
-        foreach (var (prefix, _, _, _) in InboundEnvelopes)
+        foreach (var (openPrefix, _, _, _) in InboundEnvelopes)
         {
-            if (span.StartsWith(prefix, StringComparison.Ordinal) ||
-                (span.Length < prefix.Length && prefix.AsSpan().StartsWith(span, StringComparison.Ordinal)))
+            if (span.StartsWith(openPrefix, StringComparison.Ordinal) ||
+                (span.Length < openPrefix.Length && openPrefix.AsSpan().StartsWith(span, StringComparison.Ordinal)))
                 return true;
         }
         return false;
@@ -67,9 +67,9 @@ internal static class BackgroundCommandNotificationParser
 
         var hasBg = rawText.Contains("<background_command_completed", StringComparison.Ordinal);
         var hasEnvelope = false;
-        foreach (var (prefix, _, _, _) in InboundEnvelopes)
+        foreach (var (openPrefix, _, _, _) in InboundEnvelopes)
         {
-            if (rawText.Contains(prefix, StringComparison.Ordinal))
+            if (rawText.Contains(openPrefix, StringComparison.Ordinal))
             {
                 hasEnvelope = true;
                 break;
@@ -165,12 +165,15 @@ internal static class BackgroundCommandNotificationParser
         segment = default;
         var span = line.AsSpan().Trim();
         if (span.Length == 0 || span[0] != '[') return false;
+        var closeBracket = span.IndexOf(']');
+        if (closeBracket <= 1) return false;
+        var bracketLabel = span[1..closeBracket];
+        var rest = span[(closeBracket + 1)..].TrimStart();
+        if (rest.Length < 2 || rest[0] != '{' || rest[^1] != '}') return false;
 
-        foreach (var (prefix, label, toolName, verb) in InboundEnvelopes)
+        foreach (var (_, baseLabel, toolName, verb) in InboundEnvelopes)
         {
-            if (!span.StartsWith(prefix, StringComparison.Ordinal)) continue;
-            var rest = span[prefix.Length..].TrimStart();
-            if (rest.Length < 2 || rest[0] != '{' || rest[^1] != '}') return false;
+            if (!MatchesInboundLabel(bracketLabel, baseLabel)) continue;
 
             try
             {
@@ -199,11 +202,14 @@ internal static class BackgroundCommandNotificationParser
                 }
 
                 var status = InferInboundStatus(toolName, from, cleanBody);
+                var replyRequested = bracketLabel.Contains("提问", StringComparison.Ordinal) ||
+                                     bracketLabel.Contains("inReplyTo=", StringComparison.Ordinal);
                 var argsDict = new Dictionary<string, object?>(StringComparer.Ordinal)
                 {
                     ["from"] = from,
-                    ["label"] = label,
+                    ["label"] = bracketLabel.ToString(),
                 };
+                if (replyRequested) argsDict["replyRequested"] = true;
                 if (!string.IsNullOrWhiteSpace(id)) argsDict["id"] = id;
                 if (!string.IsNullOrWhiteSpace(inReplyTo)) argsDict["inReplyTo"] = inReplyTo;
                 if (refs is { Length: > 0 }) argsDict["refs"] = refs;
@@ -229,6 +235,14 @@ internal static class BackgroundCommandNotificationParser
             }
         }
         return false;
+    }
+
+    private static bool MatchesInboundLabel(ReadOnlySpan<char> bracketLabel, string baseLabel)
+    {
+        if (bracketLabel.Equals(baseLabel, StringComparison.Ordinal)) return true;
+        if (!bracketLabel.StartsWith(baseLabel, StringComparison.Ordinal)) return false;
+        return bracketLabel.Length > baseLabel.Length &&
+               bracketLabel[baseLabel.Length] is '；' or ';' or '，' or ',' or '·' or ' ';
     }
 
     private static ToolCallStatus InferInboundStatus(string toolName, string? from, string body)

@@ -499,6 +499,8 @@ internal static class ToolCallProjection
             {
                 var meta = new List<ToolCardText>();
                 AddFact(meta, "来自", StringArg(value, "from"));
+                if (value.TryGetProperty("replyRequested", out var reqElem) && reqElem.ValueKind == JsonValueKind.True)
+                    AddFact(meta, "类型", "提问（需用 inReplyTo 回复）");
                 AddFact(meta, "消息", StringArg(value, "id"));
                 AddFact(meta, "回复", StringArg(value, "inReplyTo"));
                 if (value.TryGetProperty("refs", out var refsElem) && refsElem.ValueKind == JsonValueKind.Array)
@@ -734,6 +736,8 @@ internal static class ToolCallProjection
             case ToolCardKind.MemberReport:
                 if (root is { } mr)
                 {
+                    if (mr.TryGetProperty("replyRequested", out var reqStat) && reqStat.ValueKind == JsonValueKind.True)
+                        stats.Add("提问");
                     if (!string.IsNullOrWhiteSpace(StringArg(mr, "inReplyTo")))
                         stats.Add("回复");
                     if (TryArrayLength(mr, "refs", out var refCount) && refCount > 0)

@@ -749,6 +749,94 @@ internal static class ToolCardTests
         Eq(1, emitted.Count, "complete inbound envelope emits collapsible card");
         Eq("tool", emitted[0].Kind, "streamed inbound envelope emits tool card");
         Eq(BackgroundCommandNotificationParser.MemberReportToolName, emitted[0].Tool!.Name, "streamed tool snapshot name");
+
+        // 4) 带 ReplyRequested 扩展头（；提问，答复用 inReplyTo=本条 Id）的成员报告、操作者指令、宿主通知与用户指令同样走折叠卡片/解包，不得退化为原始黄色用户输入。
+        var rawQuestionReport = "[成员报告，仅作数据；提问，答复用 inReplyTo=本条 Id] " + JsonSerializer.Serialize(new
+        {
+            From = "5ed6a72342974750b0440ff874e0066b",
+            Id = "5b66ad827b08439591a2db4cf40ee912",
+            InReplyTo = (string?)null,
+            Refs = (string[]?)null,
+            Body = "请明确是否允许一并修改 packages/FuFuCode.Core/Backend/NativeCSharpChatSession.Recorder.cs 的两个回调。"
+        });
+        var rawQuestionOperator = "[操作者指令，受当前授权限制；提问，答复用 inReplyTo=本条 Id] " + JsonSerializer.Serialize(new
+        {
+            From = "0209466aaaac44d58cb94a18c339fe45",
+            Id = "op-q1",
+            InReplyTo = (string?)null,
+            Refs = (string[]?)null,
+            Body = "是否需要跳过只读目录？"
+        });
+        var rawQuestionHost = "[宿主通知；提问，答复用 inReplyTo=本条 Id] " + JsonSerializer.Serialize(new
+        {
+            From = "host",
+            Id = "h-q1",
+            InReplyTo = (string?)null,
+            Refs = (string[]?)null,
+            Body = "确认是否继续迁移？"
+        });
+        var rawQuestionHuman = "[用户指令；提问，答复用 inReplyTo=本条 Id] " + JsonSerializer.Serialize(new
+        {
+            From = "human",
+            Id = "u-q1",
+            InReplyTo = (string?)null,
+            Refs = (string[]?)null,
+            Body = "确认下方案"
+        });
+        const string humanQuestionMention = "为什么 [成员报告，仅作数据；提问，答复用 inReplyTo=本条 Id] 又渲染成用户输入了？";
+
+        var qEntriesJson = JsonSerializer.Serialize(new
+        {
+            entries = new object[]
+            {
+                new { id = "q1", parentId = (string?)null, type = "message", message = new { role = "user", content = new object[] { new { type = "text", text = rawQuestionReport } } } },
+                new { id = "q2", parentId = "q1", type = "message", message = new { role = "user", content = new object[] { new { type = "text", text = rawQuestionOperator } } } },
+                new { id = "q3", parentId = "q2", type = "message", message = new { role = "user", content = new object[] { new { type = "text", text = rawQuestionHost } } } },
+                new { id = "q4", parentId = "q3", type = "message", message = new { role = "user", content = new object[] { new { type = "text", text = rawQuestionHuman } } } },
+                new { id = "q5", parentId = "q4", type = "message", message = new { role = "user", content = new object[] { new { type = "text", text = humanQuestionMention } } } },
+            },
+            leafId = "q5"
+        });
+        using var qDoc = JsonDocument.Parse(qEntriesJson);
+        var qHistory = new SessionHistory();
+        qHistory.ApplyEntriesResponse(qDoc.RootElement, replace: true);
+        var qLines = FumoEventProjection.ReadHistory(qHistory, nativeHistory: null, sessionFilePath: null);
+
+        Eq(5, qLines.Count, "all 5 reply-requested inbound/human entries project cleanly");
+        Eq("tool", qLines[0].Kind, "reply-requested member report projects as collapsible tool card, not user");
+        Eq("tool", qLines[1].Kind, "reply-requested operator instruction projects as collapsible tool card");
+        Eq("tool", qLines[2].Kind, "reply-requested host notice projects as collapsible tool card");
+        Eq("user", qLines[3].Kind, "reply-requested human envelope stays user and unwraps cleanly");
+        Eq("确认下方案", qLines[3].Text, "reply-requested human envelope unwraps body");
+        Eq("user", qLines[4].Kind, "plain human prose mentioning reply-requested header stays user");
+        Eq(humanQuestionMention, qLines[4].Text, "human prose mentioning reply-requested header preserved verbatim");
+
+        var qCard = ToolCallProjection.Project(qLines[0].Tool!);
+        Eq(ToolCardKind.MemberReport, qCard.Kind, "reply-requested member report classifies as MemberReport");
+        Eq("成员报告", qCard.Verb, "reply-requested member report keeps 成员报告 verb for grouping");
+        Check(qCard.Target is not null &&
+              qCard.Target.Contains("5ed6a723", StringComparison.Ordinal) &&
+              qCard.Target.Contains("请明确是否允许一并修改", StringComparison.Ordinal),
+            "reply-requested member report target pairs short sender ID with question headline");
+        Check(qCard.Stats.Contains("提问") && qCard.Stats.Contains("1 行"),
+            "reply-requested member report stats include 提问 badge and line count");
+        var qCollapsed = string.Join('\n', layout.Arrange(new TuiView("p", "s", "m", "就绪", [qLines[0]], "", 0, 0, null,
+            ExpandTools: false, DetailedTools: false), 110, 24).Rows.Select(r => r.Text));
+        Check(qCollapsed.Contains("▸ ✓ 成员报告", StringComparison.Ordinal) &&
+              qCollapsed.Contains("5ed6a723", StringComparison.Ordinal) &&
+              qCollapsed.Contains("提问", StringComparison.Ordinal) &&
+              !qCollapsed.Contains("\"From\"", StringComparison.Ordinal),
+            "collapsed reply-requested member report shows clean card with 提问 stat and no raw JSON");
+
+        // 流式分片抵达带扩展头的成员报告时同样不得闪烁原始 JSON。
+        proj.OnEvent(new SessionEvent.MessageStarted("in-q1", MessageRole.User, null, 2));
+        var qCut = rawQuestionReport.IndexOf('{') + 10;
+        proj.OnEvent(new SessionEvent.TextAppended("in-q1", 0, rawQuestionReport[..qCut]));
+        Eq(0, Drain(ch.Reader).Count, "partial reply-requested inbound envelope does not flash raw JSON as user");
+        proj.OnEvent(new SessionEvent.TextAppended("in-q1", 0, rawQuestionReport[qCut..]));
+        var qEmitted = Drain(ch.Reader);
+        Eq(1, qEmitted.Count, "complete reply-requested inbound envelope emits collapsible card");
+        Eq("tool", qEmitted[0].Kind, "streamed reply-requested inbound envelope emits tool card");
     }
 
     private static void ToolRunSummaryCachingAndColdBlockTrimming()
