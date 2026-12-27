@@ -98,7 +98,7 @@ internal static class DynamicSourcesTests
         [
             "kernel", "script", "workspace", "recall",
             "kernel_rollback",
-            "skill", "mcp", "team", "msg", "board", "surface"
+            "skill", "mcp", "ext", "team", "msg", "board", "surface"
         ];
         checks.Equal(expectedMeta.Length, CapabilityNames.Meta.Count,
             "CapabilityNames.Meta 精确覆盖内核和宿主保留名");

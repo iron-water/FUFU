@@ -18,6 +18,18 @@ public sealed class RenderPolicySlot
     private IReadOnlyList<PureAgentMessage> _fallback = [];
     public void Stage(IContextRenderer? candidate) { _explicit = true; _pending = candidate; if (candidate is not null) _rejected.Remove(candidate); }
 
+    /// <summary>供内核自省与按需手册活反射的当前渲染槽状态摘要。</summary>
+    public string DescribeStatus()
+    {
+        if (_explicit && !ReferenceEquals(_pending, _active))
+            return _pending is null ? "已暂存：下次换代恢复 default" : $"已暂存候选渲染器（{_pending.GetType().Name}），下次换代生效";
+        if (_active is not null)
+            return _observe > 0
+                ? $"候选渲染器生效中（{_active.GetType().Name}，剩余观察回合：{_observe}）"
+                : $"候选渲染器生效中（{_active.GetType().Name}）";
+        return "default";
+    }
+
     internal PureAgentMessage RenderInbound(KernelEventLog log, KernelInbound input)
     {
         var body = input.Body;
@@ -64,6 +76,10 @@ public sealed class RenderPolicySlot
             var view = render.WaitAsync(TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
             if (view.Length == 0 && normal.Count != 0 || view.Any(m => m is null || m.Content is null) || view.Skip(1).Any(m => m.Role == PureAgentRole.System))
                 throw new InvalidDataException("候选渲染返回了无效的前缀。");
+            var baselineSystem = normal.FirstOrDefault(m => m.Role == PureAgentRole.System);
+            var candidateSystem = view.FirstOrDefault(m => m.Role == PureAgentRole.System);
+            if (!PromptSectionEngine.PreservesRing0Constitution(baselineSystem, candidateSystem, out var ring0Violation))
+                throw new InvalidDataException(ring0Violation ?? "候选渲染篡改或丢失了内核 Ring 0 宪法分节。");
             var verified = view.ToList(); PureCSharpAgentEngine.RepairToolCallPairing(verified, log);
             if (!verified.SequenceEqual(view)) throw new InvalidDataException("候选渲染破坏了工具调用配对。");
             foreach (var id in log.ProtectedEntries())
@@ -80,7 +96,16 @@ public sealed class RenderPolicySlot
             return JsonSerializer.Deserialize<PureAgentMessage[]>(JsonSerializer.SerializeToUtf8Bytes(view))!;
         }
         catch (Exception e)
-        { _rejected.Add(candidate); _active = null; _observe = 0; log.Append(new("renderer-rejected", Detail: e.Message)); return normal; }
+        {
+            _rejected.Add(candidate); _active = null; _observe = 0;
+            log.Append(new("renderer-rejected", Detail: e.Message));
+            if (normal.Count == 0) return normal;
+            var fact = PromptSectionEngine.BuildKernelFactNote(
+                PromptSectionEngine.SectionIdRendererFact,
+                "候选渲染器已拒收",
+                $"候选上下文渲染器（{candidate.GetType().Name}）校验未通过，已回落默认渲染（原因：{e.Message}）。请勿假设候选渲染器已生效。");
+            return [.. normal, fact];
+        }
     }
     internal IReadOnlyList<PureAgentMessage>? ObserveTurn(KernelEventLog log, long rounds, IReadOnlyList<PureUsage> usage)
     {
@@ -97,7 +122,16 @@ public sealed class RenderPolicySlot
     internal IReadOnlyList<PureAgentMessage>? Rollback(KernelEventLog log, string reason)
     {
         if (_active is null) return null;
+        var name = _active.GetType().Name;
         _rejected.Add(_active); _active = null; _observe = 0; log.Append(new("renderer-rollback", Detail: reason));
-        return _fallback.Concat(ContextRenderer.Transcript(log.Read(_since))).ToArray();
+        var restored = _fallback.Concat(ContextRenderer.Transcript(log.Read(_since))).ToList();
+        if (restored.Count > 0)
+        {
+            restored.Add(PromptSectionEngine.BuildKernelFactNote(
+                PromptSectionEngine.SectionIdRendererFact,
+                "渲染策略已退回默认",
+                $"候选上下文渲染器（{name}）已退回默认渲染（原因：{reason}）。当前已恢复默认渲染，请勿假设候选渲染器仍在生效。"));
+        }
+        return restored.ToArray();
     }
 }

@@ -461,7 +461,7 @@ public sealed partial class PureCSharpAgentEngine
             history.AddRange(kept);
             _lastPromptTokens = 0;
             ActivatePendingClient();
-            NewGeneration("compact", history, _requestedFrame ?? Events.Frame);
+            NewGeneration("compact", history, BuildNextGenerationFrame(_requestedFrame ?? Events.Frame));
         }
         return new(true);
     }
@@ -582,7 +582,7 @@ public sealed partial class PureCSharpAgentEngine
             liveHistory.AddRange(pruned);
             _lastPromptTokens = 0;
             ActivatePendingClient();
-            NewGeneration("compact", liveHistory, _requestedFrame ?? Events.Frame);
+            NewGeneration("compact", liveHistory, BuildNextGenerationFrame(_requestedFrame ?? Events.Frame));
         }
         return true;
     }

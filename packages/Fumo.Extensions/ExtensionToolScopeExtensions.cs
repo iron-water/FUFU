@@ -24,10 +24,13 @@ public static class ExtensionToolScopeExtensions
 
     /// <summary>外部效应未知的工具：内核按双向屏障调度。</summary>
     public static Capability Tool(string name, string description, string parametersJsonSchema,
-        Func<PureToolCall, CancellationToken, Task<PureToolResult>> execute, ToolEffect effects = ToolEffect.Unknown, string? origin = null) =>
+        Func<PureToolCall, CancellationToken, Task<PureToolResult>> execute, ToolEffect effects = ToolEffect.Unknown,
+        string? origin = null, CapabilityPromptMetadata? prompt = null, bool deferred = false) =>
         new(new CapabilityDescriptor(new PureToolDefinition(name, description, parametersJsonSchema), effects, TrustTier.External)
         {
             Source = ToolSource.Extension,
-            Origin = origin
+            Origin = origin,
+            Prompt = prompt,
+            Deferred = deferred,
         }, execute);
 }

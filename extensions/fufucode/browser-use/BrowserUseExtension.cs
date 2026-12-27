@@ -172,6 +172,14 @@ public sealed class BrowserUseTools : ICapabilityProvider
         ExternalBridge = externalBridge;
         var tools = new List<PureToolDefinition>();
         var capabilities = new List<Capability>();
+        var browserGuide = new CapabilityPromptMetadata(
+            Group: "ext:browser",
+            GroupTitle: "浏览器扩展",
+            GuideKey: "ext.browser",
+            GuideTitle: "浏览器控制（browser-use）",
+            BuildGuide: _ =>
+                (bridge is not null ? "内置浏览器：先用 `browser_get_state` / `browser_get_dom` 确认地址与元素，再用 `browser_navigate` / `browser_click` / `browser_type` / `browser_wait` / `browser_screenshot` / `browser_cdp` 操作；`browser_key` 按 Enter 会触发敏感确认。\n" : "") +
+                (externalBridge is not null ? "设备浏览器（Chrome/Edge）：先 `external_browser_state` 查标签页与可交互元素，再用 `external_browser_action`（navigate/click/type/collect/screenshot/aria 等，多浏览器可传 `browserId`/`tabId`），底层调试用 `external_browser_cdp`。" : ""));
         if (bridge is not null)
         {
             PureToolDefinition[] builtinDefs =
@@ -194,24 +202,24 @@ public sealed class BrowserUseTools : ICapabilityProvider
             foreach (var d in builtinDefs)
             {
                 capabilities.Add(ExtensionToolScopeExtensions.Tool(
-                    d.Name, d.Description, d.ParametersJsonSchema, ExecuteAsync, origin: ExtensionOrigin));
+                    d.Name, d.Description, d.ParametersJsonSchema, ExecuteAsync, origin: ExtensionOrigin, prompt: browserGuide));
             }
         }
         if (externalBridge is not null)
         {
             PureToolDefinition[] externalDefs =
             [
-                new(ExternalStateTool, "读取设备浏览器（Chrome/Edge）当前标签页、URL、标题与可交互元素状态（支持 tabId/aria/browserId）。", ExternalStateSchema),
+                new(ExternalStateTool, "读取设备浏览器（Chrome/Edge）标签页、URL、标题与可交互元素状态。", ExternalStateSchema),
                 new(ExternalActionTool,
-                    "控制设备浏览器（导航、点击/输入/按键/拖拽/上传/弹窗、ARIA 树/DOM/截图/PDF、控制台/网络/Cookie/存储/仿真、JS 执行与多标签页管理）。用 collect 提取正文、选区或指定元素。",
+                    "控制设备浏览器（导航、交互、ARIA/DOM/collect/截图、控制台/网络/Cookie、JS 与标签页管理）。",
                     ExternalActionSchema),
-                new(ExternalCdpTool, "在设备浏览器标签页或子帧直接调用底层 CDP 方法。", ExternalCdpSchema),
+                new(ExternalCdpTool, "在设备浏览器标签页或子帧调用底层 CDP 方法。", ExternalCdpSchema),
             ];
             tools.AddRange(externalDefs);
             foreach (var d in externalDefs)
             {
                 var baseCap = ExtensionToolScopeExtensions.Tool(
-                    d.Name, d.Description, d.ParametersJsonSchema, ExecuteAsync, origin: ExtensionOrigin);
+                    d.Name, d.Description, d.ParametersJsonSchema, ExecuteAsync, origin: ExtensionOrigin, prompt: browserGuide);
                 capabilities.Add(baseCap with
                 {
                     Descriptor = baseCap.Descriptor with

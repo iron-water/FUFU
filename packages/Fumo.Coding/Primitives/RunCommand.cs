@@ -20,7 +20,7 @@ public abstract partial class CodingToolSet
             ? ",\n                    \"timeout_seconds\": { \"type\": \"integer\", \"description\": \"单次超时秒数（1–3600）；普通命令请直接省略，非必要不改\" }"
             : "";
         return new PureToolDefinition("run_command",
-            "在工作区根执行命令并返回退出码与输出头尾，无需前缀 cd；读写检索优先用文件工具。建议提供简短 description。",
+            "在工作区根执行命令并返回退出码与输出，支持 cwd、shell、escalate 与简短 description。",
             $$"""
             {
                 "type": "object",
@@ -47,6 +47,14 @@ public abstract partial class CodingToolSet
             SuspendOnSteer = new("后台命令", Blocking: false),
             MaxResultChars = RunCommandMaxResultChars,
             DefaultTimeout = static call => CommandTimeout(call, DefaultCommandSettings),
+            Prompt = new CapabilityPromptMetadata(
+                Group: "shell",
+                GroupTitle: "命令执行",
+                Snippet: "运行 Shell 命令",
+                GuideKey: "shell",
+                GuideTitle: "命令执行与 Shell 语法（run_command）",
+                BuildGuide: static ctx =>
+                    $"run_command 默认在工作区根运行（当前默认解释器：{ctx.DefaultShell ?? "默认 Shell"}），无需先 cd；附简短 description 便于审批展示。写入隔离阻断时可传 escalate=true 与 justification 请求放开；文件读写检索优先用专用文件工具。"),
         },
         static (d, c, t) => d.ExecuteRunCommandAsync(c, t));
 

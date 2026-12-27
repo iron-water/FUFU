@@ -158,6 +158,13 @@ public sealed record PureAgentMessage(
     /// <summary>命令类工具执行进程的真实退出码（仅 <see cref="PureAgentRole.Tool"/> 使用）。</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public int? ToolExitCode { get; init; }
+
+    /// <summary>
+    /// 结构化提示词分节快照/补丁（仅 [0] System 与 <see cref="OriginKernelNote"/> 使用）。
+    /// 落盘后支持重启、回滚、压缩与分叉时 100% 确定性重放当前代已送达分节，同时供 Ring 0 宪法校验使用。
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<PromptSectionPatch>? SectionPatches { get; init; }
 }
 
 /// <summary>一次模型响应的用量（未知字段保持 null，不补零）。</summary>

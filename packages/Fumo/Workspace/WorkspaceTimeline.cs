@@ -52,12 +52,12 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
 
     public static PureToolDefinition WorkspaceDefinition { get; } = new(
         ToolName,
-        "查看、对比或还原工作区检查点（默认 list）：list 列检查点；diff 对比 from/to（省略则首尾对比）；restore 按 id 还原。" + ShadowGitHistory.RestoreNotice,
+        "查看、对比或还原工作区检查点（默认 list）：list | diff | restore。",
         """{"type":"object","properties":{"action":{"type":"string","enum":["list","diff","restore"],"description":"操作（默认 list）：list | diff | restore"},"from":{"type":"string","description":"[diff] 起始检查点 ID（省略取最早）"},"to":{"type":"string","description":"[diff] 结束检查点 ID（省略取最新）"},"id":{"type":"string","description":"[restore] 目标检查点 ID"}}}""");
 
     public static PureToolDefinition RecallDefinition { get; } = new(
         RecallToolName,
-        "取回历史事件原始输出：可指定 from..to 或用 last 取最近事件，支持 kind 筛选与 offset/limit 分页。",
+        "按事件序号区间（from..to）或最近条数（last）分页取回历史事件原始输出。",
         """{"type":"object","properties":{"from":{"type":"integer","description":"起始事件序号（1 起）"},"to":{"type":"integer","description":"结束事件序号（含）"},"last":{"type":"integer","description":"最近事件条数（省略 from/to 时使用，默认 20）"},"kind":{"type":["string","array"],"items":{"type":"string"},"description":"按事件类型筛选（如 result/message/checkpoint）"},"offset":{"type":"integer","description":"起始字符偏移，默认 0"},"limit":{"type":"integer","description":"单页字符数（1–32000，默认 16000）"}}}""");
 
     /// <summary><c>workspace(action="list"|"diff")</c>（含省略/空 action）只读；<c>restore</c> 或无效参数均视为变更。</summary>
@@ -268,6 +268,15 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
 
     public IEnumerable<Capability> Tools()
     {
+        var timelineGuide = new CapabilityPromptMetadata(
+            Group: "meta",
+            GroupTitle: "内核与时间线",
+            Snippet: "检查点回溯与原文召回",
+            GuideKey: "timeline",
+            GuideTitle: "工作区检查点与事件召回（workspace / recall）",
+            BuildGuide: _ =>
+                $"workspace（当前后端：{Backend}，{(IsAvailable ? "可用" : "不可用：" + UnavailableReason)}）：`list` 查检查点，`diff(from, to)` 对比快照，`restore(id)` 会先自动拍撤销点再还原文件。{ShadowGitHistory.RestoreNotice}\n" +
+                "recall：当工具输出被截断或上下文压缩后需要原始细节时，按折叠提示给出的 `from`/`to` 事件序号（或 `last` + `kind`）配合 `offset`/`limit` 分页取回事件日志全文。");
         yield return new(CapabilityDescriptor.Meta(WorkspaceDefinition, ToolEffect.Write) with
         {
             MaxResultChars = 48 * 1024,
@@ -276,6 +285,7 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
             CustomClaim = static (call, _) => IsReadOnlyWorkspaceCall(call)
                 ? new("workspace", ResourceAccess.Read)
                 : new("*", ResourceAccess.Barrier),
+            Prompt = timelineGuide,
         },
             async (call, ct) =>
             {
@@ -359,7 +369,11 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
                             $"未知 action '{action}'；支持 list / diff / restore。");
                 }
             });
-        yield return new(CapabilityDescriptor.Meta(RecallDefinition, ToolEffect.Read) with { MaxResultChars = 48 * 1024 },
+        yield return new(CapabilityDescriptor.Meta(RecallDefinition, ToolEffect.Read) with
+        {
+            MaxResultChars = 48 * 1024,
+            Prompt = timelineGuide with { Snippet = null },
+        },
             (call, ct) =>
             {
                 ct.ThrowIfCancellationRequested();

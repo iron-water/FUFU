@@ -27,7 +27,7 @@ public abstract partial class CodingToolSet
     private static readonly Regex ReadLinePrefixRegex = new(@"^[ ]*\d+\t", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private static readonly CodingPrimitive EditFile = new(new(new("edit_file",
-            "精准或批量修改文件（返回 diff）。支持 old_string/new_string、同文件按序原子 edits[]、可选 start_line/end_line 行范围（可省 old_string）、regex 正则（$1/$2）与多文件 files[] 原子批改；自动兼容空白/缩进/换行/编码差异。勿复制 read_file 的 '行号\\t' 前缀。",
+            "精准或原子批量修改文件并返回 diff（支持 old_string/edits[]/files[]）；勿复制 '行号\\t' 前缀。",
             """
             {
                 "type": "object",
@@ -94,6 +94,14 @@ public abstract partial class CodingToolSet
     {
         MaxResultChars = EditFileMaxResultChars,
         CustomClaims = BuildEditFileClaims,
+        Prompt = new CapabilityPromptMetadata(
+            Group: "files",
+            GroupTitle: "文件与检索",
+            GuideKey: "file_edit",
+            GuideTitle: "文件编辑与写入（edit_file / write_file）",
+            BuildGuide: static _ =>
+                "edit_file：已有文件局部修改优先用它；支持 old_string/new_string、同文件按序原子 edits[]、跨文件原子 files[]、start_line/end_line 行范围替换（可省 old_string）与 regex（$1/$2）。严禁把 read_file 输出的 '行号\\t' 前缀复制进 old_string/new_string。\n" +
+                "write_file：用于新建、整文件覆盖或 append=true 追加，自动建父目录；多文件可批量传 files[]。"),
     },
         static (d, c, t) => d.ExecuteEditFileAsync(c, t));
 

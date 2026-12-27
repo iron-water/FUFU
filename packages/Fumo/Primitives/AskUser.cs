@@ -88,7 +88,7 @@ public sealed partial class ProductionToolDispatcher
     public Func<UserQuestionRequest, CancellationToken, Task<UserQuestionResponse>>? AskUserHandler { get; set; }
 
     private static readonly Primitive AskUser = new(new(new(AskUserToolName,
-            "发起结构化交互提问（单选/多选/自由输入，1–10 题）与/或权限提权确认（elevations，1–8 项；人类批准后宿主直接提权/解锁/放宽并立即生效，未获批绝不变更）。",
+            "发起结构化交互提问（questions）或向人类申请权限提权（elevations）。",
             """
             {
                 "type": "object",
@@ -151,6 +151,15 @@ public sealed partial class ProductionToolDispatcher
             MaxResultChars = 16 * 1024,
             Suspendable = true,
             CustomClaim = static (_, _) => new("ui", ResourceAccess.Exclusive),
+            Prompt = new CapabilityPromptMetadata(
+                Group: "meta",
+                GroupTitle: "内核与时间线",
+                Snippet: "提问与提权确认",
+                GuideKey: "interaction",
+                GuideTitle: "交互提问与计划（ask_user / update_plan）",
+                BuildGuide: static _ =>
+                    "ask_user：支持结构化多选题 questions（1–10 题）与权限提权 elevations（1–8 项，action=grant/unlock/widen，指定 CapabilityRegistry key 与 suggested scope）；人类批准后宿主立即生效，未获批绝不变更。\n" +
+                    "update_plan：维护多步任务进度，每次调用传完整有序 steps（title + status=pending/in_progress/completed）整体覆盖，推进或完成步骤时同步更新。"),
         },
         static (d, c, t) => d.ExecuteAskUserAsync(c, t));
 

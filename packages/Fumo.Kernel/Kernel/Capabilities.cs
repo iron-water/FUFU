@@ -25,6 +25,7 @@ public static class CapabilityNames
     public const string Msg = "msg";
     public const string Board = "board";
     public const string Surface = "surface";
+    public const string Ext = "ext";
     public static bool IsLabmem(string name) => name is Team or Msg or Board;
 
     public static IReadOnlySet<string> Meta { get; } = new HashSet<string>(StringComparer.Ordinal)
@@ -36,6 +37,7 @@ public static class CapabilityNames
         KernelRollback,
         Skill,
         Mcp,
+        Ext,
         Team,
         Msg,
         Board,
@@ -74,6 +76,10 @@ public sealed record CapabilityDescriptor(PureToolDefinition Definition, ToolEff
     public bool TracksOwnCheckpoints { get; init; }
     /// <summary>按单次调用参数解析调度器默认超时（在容量池、检查点锁与启动流程之前即武装；null 表示不设默认超时）。</summary>
     public Func<PureToolCall, TimeSpan?>? DefaultTimeout { get; init; }
+    /// <summary>工具自描述提示词与按需详说元数据（开局目录、红线与 OnDemand 动态手册）。</summary>
+    public CapabilityPromptMetadata? Prompt { get; init; }
+    /// <summary>是否显式延迟到 <c>ext</c> 门面后方而不展开进开局顶层工具表。</summary>
+    public bool Deferred { get; init; }
     private bool AllowsCustomClaims => Source != ToolSource.Extension;
     public IReadOnlyList<ResourceClaim> Claims(PureToolCall call, string root) =>
         CustomClaims is { } customClaims && AllowsCustomClaims

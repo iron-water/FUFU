@@ -34,8 +34,8 @@ public static class KernelCapability
 
     public static PureToolDefinition Definition { get; } = new(
         ToolName,
-        "查询或调整会话内核与权限（默认 inspect）：inspect 查状态；models 查模型/档位；context 查上下文预算；permissions / search 查全量开放权限（含默认值/schema/locked/bound/layer/setBy/风险建议）；get 查单项详情；set / set_permission 按三闸门与范围锁规则改未锁权限；lock 在当前会话自锁或收窄范围锁（只紧不可解）；configure 按授权改参；tighten_approval 单向收紧审批。",
-        """{"type":"object","properties":{"action":{"type":"string","enum":["inspect","models","context","permissions","get","search","set_permission","set","lock","configure","tighten_approval"],"description":"操作（默认 inspect）：inspect | models | context | permissions | get | search | set_permission | set | lock | configure | tighten_approval"},"key":{"type":"string","description":"[permissions / search / get] 键或关键字过滤；[set_permission / set / lock] 目标权限键"},"category":{"type":"string","description":"[permissions / search] 按分类过滤（session/fumo/security/team/ext/agent/ui）"},"setting":{"type":"string","enum":["timeout","skip_writes_after_failure","compaction_threshold","renderer"],"description":"[configure] 目标项"},"id":{"type":"string","description":"[configure:timeout] 在途工具调用 ID"},"value":{"description":"[configure / set_permission / set] 目标新值（布尔、整数、小数、字符串或数组）"},"bound":{"type":"object","description":"[lock] 可选范围锁边界（仅支持 minimum / maximum / enum）；省略表示硬锁"},"level":{"type":"string","enum":["Automatic","Rules","Human"],"description":"[tighten_approval] 更严格的审批档位"}}}""");
+        "查询或调整会话内核状态、模型、上下文、权限三闸门、策略配置与工具手册（默认 inspect，动作见 action 枚举）。",
+        """{"type":"object","properties":{"action":{"type":"string","enum":["inspect","models","context","permissions","get","search","set_permission","set","lock","configure","tighten_approval","guide"],"description":"操作（默认 inspect）；guide 主动列出或读取精简工具手册"},"target":{"type":"string","description":"[guide] 目标工具名或手册键（省略则列出全部可用手册）"},"key":{"type":"string","description":"[permissions / search / get / set_permission / set / lock] 目标权限键或过滤字；[guide] 兼容 target"},"category":{"type":"string","description":"[permissions / search] 按分类过滤（session/fumo/security/team/ext/agent/ui）"},"setting":{"type":"string","enum":["timeout","skip_writes_after_failure","compaction_threshold","renderer"],"description":"[configure] 目标项"},"id":{"type":"string","description":"[configure:timeout] 在途工具调用 ID"},"value":{"description":"[configure / set_permission / set] 目标新值（布尔、整数、小数、字符串或数组）"},"bound":{"type":"object","description":"[lock] 可选范围锁边界（仅支持 minimum / maximum / enum）；省略表示硬锁"},"level":{"type":"string","enum":["Automatic","Rules","Human"],"description":"[tighten_approval] 更严格的审批档位"}}}""");
 
     public static bool IsReadOnlyCall(PureToolCall call)
     {
@@ -48,7 +48,7 @@ public static class KernelCapability
             if (action.ValueKind != JsonValueKind.String) return false;
             var raw = action.GetString();
             if (string.IsNullOrWhiteSpace(raw)) return true;
-            return raw.Trim().ToLowerInvariant() is "inspect" or "models" or "context" or "permissions" or "get" or "search";
+            return raw.Trim().ToLowerInvariant() is "inspect" or "models" or "context" or "permissions" or "get" or "search" or "guide" or "help";
         }
         catch (JsonException)
         {
@@ -64,7 +64,8 @@ public static class KernelCapability
         IKernelInspector? scripts = null,
         Func<double>? compactionThreshold = null,
         Func<KernelModelSnapshot?>? models = null,
-        IPermissionGovernance? governance = null)
+        IPermissionGovernance? governance = null,
+        Func<string?, (bool Ok, string Content)>? resolveGuide = null)
     {
         ArgumentNullException.ThrowIfNull(log);
         return new(
@@ -75,6 +76,24 @@ public static class KernelCapability
                 CustomClaim = static (call, _) => IsReadOnlyCall(call)
                     ? new("session", ResourceAccess.Read)
                     : new("session", ResourceAccess.Exclusive),
+                Prompt = new CapabilityPromptMetadata(
+                    Group: "meta",
+                    GroupTitle: "内核与时间线",
+                    Snippet: "内核状态、权限三闸门、配置与查手册",
+                    GuideKey: "kernel",
+                    GuideTitle: "内核控制（kernel）",
+                    BuildGuide: ctx =>
+                    {
+                        var sb = new System.Text.StringBuilder();
+                        var approval = permissions?.Level ?? ctx.ApprovalLevel;
+                        var locked = permissions?.Locked == true || ctx.ApprovalLocked;
+                        var grants = authority?.Effective ?? ctx.EffectiveGrants;
+                        var rendererStatus = TryEngine(engine)?.Rendering.DescribeStatus() ?? "default";
+                        sb.AppendLine($"实时状态：当前代 Gen {log.CurrentGeneration}；审批={approval}（{(locked ? "已锁" : "未锁")}）；ModelGrant={grants}；渲染槽={rendererStatus}。");
+                        sb.AppendLine("权限三闸门：`permissions`/`search`/`get` 查开放权限与 bound/locked；未锁且界内用 `set_permission` 修改或 `lock` 本会话单向收紧；已锁/越界/缺授权一律调 `ask_user(elevations=...)` 请人类批准。");
+                        sb.AppendLine("策略调整：`configure` 支持 `timeout`(需 id)、`skip_writes_after_failure`、`compaction_threshold`、`renderer`(default/provided，暂存至下次换代生效，观察 3 回合超阈值自动退回)；`guide` 主动查阅任意工具精简手册。");
+                        return sb.ToString().TrimEnd();
+                    }),
             },
             async (call, ct) =>
             {
@@ -324,9 +343,24 @@ public static class KernelCapability
                         var ok = permissions.Tighten(level);
                         return new PureToolResult(call.Id, ok, ok ? $"当前审批强度：{permissions.Level}" : "模型不能放宽审批。");
                     }
+                    case "guide":
+                    case "help":
+                    {
+                        var target = args.TryGetProperty("target", out var tElem) && tElem.ValueKind == JsonValueKind.String
+                            ? tElem.GetString()?.Trim()
+                            : (args.TryGetProperty("key", out var kElem) && kElem.ValueKind == JsonValueKind.String
+                                ? kElem.GetString()?.Trim()
+                                : null);
+                        if (resolveGuide is not null)
+                        {
+                            var (ok, content) = resolveGuide(target);
+                            return new PureToolResult(call.Id, ok, content);
+                        }
+                        return ResolveFallbackGuide(call.Id, target, TryEngine(engine), permissions, authority);
+                    }
                     default:
                         return new PureToolResult(call.Id, false,
-                            $"未知 action '{action}'；支持 inspect / models / context / permissions / get / search / set_permission / set / lock / configure / tighten_approval。");
+                            $"未知 action '{action}'；支持 inspect / models / context / permissions / get / search / set_permission / set / lock / configure / tighten_approval / guide。");
                 }
             });
     }
@@ -354,11 +388,67 @@ public static class KernelCapability
         description = e.Description
     };
 
-    private static KernelHost? TryHost(Func<PureCSharpAgentEngine>? engine)
+    private static PureCSharpAgentEngine? TryEngine(Func<PureCSharpAgentEngine>? engine)
     {
         if (engine is null) return null;
-        try { return engine().Host; }
+        try { return engine(); }
         catch (InvalidOperationException) { return null; }
+    }
+
+    private static KernelHost? TryHost(Func<PureCSharpAgentEngine>? engine) => TryEngine(engine)?.Host;
+
+    private static PureToolResult ResolveFallbackGuide(
+        string callId,
+        string? target,
+        PureCSharpAgentEngine? activeEngine,
+        IKernelPermissions? permissions,
+        ModelAuthority? authority)
+    {
+        var catalog = activeEngine?.Bus?.Catalog();
+        if (catalog is null || catalog.Count == 0)
+            return new PureToolResult(callId, true, "当前会话暂无已注册工具手册。");
+        var guides = PromptSectionEngine.CollectGuideCatalog(catalog);
+        if (string.IsNullOrWhiteSpace(target))
+        {
+            if (guides.Count == 0) return new PureToolResult(callId, true, "当前会话暂无可用的按需工具手册。");
+            var lines = guides.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
+                .Select(kv => $"- `{kv.Key}`：{kv.Value.Title}");
+            return new PureToolResult(callId, true, "可用工具手册（传入 target 读取）：\n" + string.Join("\n", lines));
+        }
+
+        var normalized = target.Trim();
+        if (normalized.StartsWith("guide:", StringComparison.OrdinalIgnoreCase))
+            normalized = normalized["guide:".Length..];
+        if (!guides.TryGetValue(normalized, out var entry))
+        {
+            var matchedTool = catalog.FirstOrDefault(d => string.Equals(d.Name, normalized, StringComparison.OrdinalIgnoreCase));
+            if (matchedTool?.Prompt?.GuideKey is { } gk && guides.TryGetValue(gk, out var byTool))
+            {
+                normalized = gk;
+                entry = byTool;
+            }
+            else
+            {
+                var keys = string.Join(", ", guides.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase));
+                return new PureToolResult(callId, false, $"未找到工具手册 '{target}'。可用：{keys}");
+            }
+        }
+
+        var ctx = new PromptGuideContext(
+            ToolName: entry.PrimaryTool,
+            WorkspaceRoot: activeEngine?.Host?.Workspace,
+            IsPlanMode: activeEngine?.Mode == PermissionMode.Plan,
+            AvailableTools: catalog.Select(d => d.Name).ToHashSet(StringComparer.Ordinal),
+            EffectiveGrants: authority?.Effective ?? ModelGrant.None,
+            ApprovalLevel: permissions?.Level ?? ApprovalLevel.Full,
+            ApprovalLocked: permissions?.Locked == true);
+        var maxChars = PromptSectionBudget.ResolveGuideMaxChars(activeEngine?.LastResolvedContextTokens, activeEngine?.Parameters);
+        var text = PromptSectionEngine.EvaluateGuide(normalized, entry.Ring, entry.Meta.BuildGuide!, ctx, maxChars, null, out var err, out _);
+        if (err is not null)
+            return new PureToolResult(callId, false, $"生成工具手册 '{normalized}' 失败：{err}");
+        return new PureToolResult(callId, true, string.IsNullOrWhiteSpace(text)
+            ? $"工具手册 '{normalized}' 当前无补充说明。"
+            : $"【工具手册：{entry.Title}】\n{text}");
     }
 
     private static IReadOnlyList<PolicyEntry> BuildFallbackEntries(IKernelPermissions? permissions, ModelAuthority? authority,

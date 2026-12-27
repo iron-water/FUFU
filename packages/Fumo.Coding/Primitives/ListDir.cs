@@ -16,7 +16,7 @@ namespace Fumo.Coding;
 public abstract partial class CodingToolSet
 {
     private static readonly CodingPrimitive ListDir = new(new(new("list_dir",
-            "列出目录直接子项（[DIR]/[FILE]，不递归），支持单目录 path 或批量并行 paths[]。找文件用 glob_files，搜内容用 grep_search。",
+            "列出目录直接子项（不递归），支持单目录 path 或批量 paths[]。",
             """
             {
                 "type": "object",
@@ -34,6 +34,11 @@ public abstract partial class CodingToolSet
             """), ToolEffect.Read, PathArgument: "path")
     {
         CustomClaims = BuildListDirClaims,
+        Prompt = new CapabilityPromptMetadata(
+            Group: "files",
+            GroupTitle: "文件与检索",
+            GuideKey: "file_read",
+            GuideTitle: "文件读取与检索（read_file / grep_search / glob_files / list_dir）"),
     },
         static (d, c, t) => d.ExecuteListDirAsync(c, t));
 

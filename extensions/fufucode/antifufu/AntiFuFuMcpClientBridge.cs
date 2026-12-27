@@ -189,10 +189,19 @@ public sealed class AntiFuFuMcpClientBridge : ICapabilityProvider, IAsyncDisposa
         }
     }
 
-    /// <summary>执行一次已注册工具调用；工具名不在清单中时如实拒绝，不透传给其它调度器。</summary>
+    private static readonly CapabilityPromptMetadata AntiFuFuPrompt = new(
+        Group: "ext:antifufu",
+        GroupTitle: "AntifuFu 逆向工作台",
+        GuideKey: "ext.antifufu",
+        GuideTitle: "AntifuFu 逆向工作台（af_*）",
+        BuildGuide: static _ =>
+            "AntifuFu 逆向工具集统一以 `af_*` 命名并由 MCP 子进程提供：先通过 `ext(action=\"list\", extension=\"agent.antifufu\", filter=\"...\")` 或 `describe` 查精确参数，再经 `ext(action=\"call\", tool=\"af_...\", arguments={...})` 调用；操作设备/进程前先确认目标与权限。");
+
     /// <summary>当前工具清单对应的外部能力；停止后为空。</summary>
     public IEnumerable<Capability> Capabilities =>
-        Definitions.Select(d => ExtensionToolScopeExtensions.Tool(d.Name, d.Description, d.ParametersJsonSchema, ExecuteAsync));
+        Definitions.Select(d => ExtensionToolScopeExtensions.Tool(
+            d.Name, d.Description, d.ParametersJsonSchema, ExecuteAsync,
+            origin: "agent.antifufu", prompt: AntiFuFuPrompt));
 
     public async Task<PureToolResult> ExecuteAsync(PureToolCall call, CancellationToken cancellationToken)
     {

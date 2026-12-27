@@ -72,6 +72,8 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
     private GenerationFrame? _requestedFrame;
     private IPureModelClient? _pendingClient;
     public Func<PureAgentMessage?>? GenerationPrefix { get; set; }
+    /// <summary>批次收敛安全点回调：在整批工具结果按序回填后、下一次模型请求前，按需产出单条尾部 OriginKernelNote（OnDemand 手册与 Live 差量）。</summary>
+    public Func<IReadOnlyList<PureToolCall>, IReadOnlyList<PureToolResult>, PureAgentMessage?>? OnAfterToolBatch { get; set; }
     private void ActivatePendingClient()
     {
         if (_pendingClient is null) return;
@@ -102,6 +104,22 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
         return entry;
     }
 
+    private GenerationFrame? BuildNextGenerationFrame(GenerationFrame? fallback)
+    {
+        var baseFrame = _requestedFrame ?? fallback ?? Events.Frame;
+        if (Bus is null || baseFrame is null) return baseFrame;
+        var planOnly = Mode == PermissionMode.Plan;
+        var activeCatalog = Bus.Catalog()
+            .Where(d => !planOnly || d.PlanSafe || d.IsReadOnlyCall is not null)
+            .ToArray();
+        var (eagerCatalog, _) = PromptSectionEngine.PartitionTools(activeCatalog, Parameters.DeferredExtensionToolThreshold);
+        var nextDefs = eagerCatalog.Select(d => d.Definition).ToArray();
+        var nextNames = nextDefs.Select(d => d.Name).ToArray();
+        var refreshed = baseFrame with { Names = nextNames, Tools = nextDefs };
+        if (_requestedFrame is not null) _requestedFrame = refreshed;
+        return refreshed;
+    }
+
     public void ReloadGeneration()
     {
         lock (_gate)
@@ -110,6 +128,7 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
             ActivatePendingClient();
             if (GenerationPrefix?.Invoke() is { } prefix && _history.Count > 0 && _history[0].Role == PureAgentRole.System)
                 _history[0] = prefix;
+            // 换代清帧：下一回合按最新工具分区与系统前缀重新建立 GenerationFrame（让代内热挂脚本/扩展在新代晋升）。
             NewGeneration("reload", _history);
         }
     }
@@ -343,8 +362,10 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
         Bus?.Find(name) ?? _toolDispatcher?.DescribeTool(name) ?? Primitives?.DescribeTool(name) ?? KernelToolDefaults.Describe(name);
 
     /// <summary>
-    /// 回合中工具面发生变化时（例如根会话调用 team(summon) 后新增 msg/board、人类 policy --override 放开/收紧工具或脚本热挂载），
-    /// 自动追加新 frame 事件以便本回合下一轮模型请求立即看到最新工具定义；工具集合未变时零开销、不破坏前缀缓存。
+    /// 回合中工具面发生变化时的严格保缓存策略：
+    /// - 权限收紧/进入 Plan 模式/信任撤回导致已有工具被移除，或 Labmem 角色升级（team(summon) 新增 msg/board）/退出 Plan 模式恢复内置能力时，立即更新帧；
+    /// - 代内热挂载的动态脚本（ToolSource.Script）或热加载/热重载的新增扩展（ToolSource.Extension）不改写顶层 Frame.Tools，
+    ///   保留 KV 前缀缓存，由 script(call) / ext(call) 与尾部 Live 分节增量交付，待自然换代时统一晋升。
     /// </summary>
     private void RefreshToolFrameIfChanged()
     {
@@ -353,13 +374,28 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
         {
             if (!_isRunning || _requestedFrame is null || Events.Frame is not { } prior) return;
             var planOnly = Mode == PermissionMode.Plan;
-            var currentDefs = Bus.Catalog()
+            var activeCatalog = Bus.Catalog()
                 .Where(d => !planOnly || d.PlanSafe || d.IsReadOnlyCall is not null)
+                .ToArray();
+            var (eagerCatalog, _) = PromptSectionEngine.PartitionTools(activeCatalog, Parameters.DeferredExtensionToolThreshold);
+            var eagerByName = eagerCatalog.ToDictionary(d => d.Name, StringComparer.Ordinal);
+            var priorSet = new HashSet<string>(prior.Names, StringComparer.Ordinal);
+
+            var hasRemoval = prior.Names.Any(name => !eagerByName.ContainsKey(name));
+            var hasCoreOrRoleAddition = eagerCatalog.Any(d =>
+                !priorSet.Contains(d.Name) &&
+                d.Source is not (ToolSource.Script or ToolSource.Extension));
+
+            if (!hasRemoval && !hasCoreOrRoleAddition) return;
+
+            // 保住缓存：即使因移除或角色升级不得不刷新顶层帧，也不把代内新挂的脚本/扩展提前挤进顶层（仍留给门面，换代时晋升）。
+            var nextDefs = eagerCatalog
+                .Where(d => priorSet.Contains(d.Name) || d.Source is not (ToolSource.Script or ToolSource.Extension))
                 .Select(d => d.Definition)
                 .ToArray();
-            var currentNames = currentDefs.Select(d => d.Name).ToArray();
-            if (prior.Names.SequenceEqual(currentNames, StringComparer.Ordinal)) return;
-            _requestedFrame = prior with { Names = currentNames, Tools = currentDefs };
+            var nextNames = nextDefs.Select(d => d.Name).ToArray();
+            if (prior.Names.SequenceEqual(nextNames, StringComparer.Ordinal)) return;
+            _requestedFrame = prior with { Names = nextNames, Tools = nextDefs };
             Events.Append(new("frame") { Frame = _requestedFrame, Agent = Host?.EffectiveAgent });
         }
     }
@@ -530,7 +566,8 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
                 Workspace = Host?.Workspace ?? Primitives?.WorkspaceRoot ?? Environment.CurrentDirectory,
                 Budget = Host?.Budget ?? new(),
                 RecordEvent = e => Events.Append(e).Sequence,
-                HistorySync = _gate
+                HistorySync = _gate,
+                OnAfterToolBatch = OnAfterToolBatch
             }, cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
             if (result.Status == PureAgentTurnStatus.Completed && Rendering.ObserveTurn(Events, _loop.CompletedModelCalls - callsBefore,

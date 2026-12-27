@@ -22,7 +22,7 @@ public abstract partial class CodingToolSet
     internal static readonly UTF8Encoding Utf8NoBom = TextFileEncoding.Utf8NoBom;
 
     private static readonly CodingPrimitive WriteFile = new(new(new("write_file",
-            "新建、覆盖或追加写入文件（自动建父目录，返回 diff；已有文件局部修改优先 edit_file）。支持单文件 path/content 或批量 files[]。",
+            "新建、覆盖或追加写入文件（自动建父目录），支持单文件或批量 files[]。",
             """
             {
                 "type": "object",
@@ -49,6 +49,14 @@ public abstract partial class CodingToolSet
     {
         MaxResultChars = WriteFileMaxResultChars,
         CustomClaims = BuildWriteFileClaims,
+        Prompt = new CapabilityPromptMetadata(
+            Group: "files",
+            GroupTitle: "文件与检索",
+            GuideKey: "file_edit",
+            GuideTitle: "文件编辑与写入（edit_file / write_file）",
+            BuildGuide: static _ =>
+                "edit_file：已有文件局部修改优先用它；支持 old_string/new_string、同文件按序原子 edits[]、跨文件原子 files[]、start_line/end_line 行范围替换（可省 old_string）与 regex（$1/$2）。严禁把 read_file 输出的 '行号\\t' 前缀复制进 old_string/new_string。\n" +
+                "write_file：用于新建、整文件覆盖或 append=true 追加，自动建父目录；多文件可批量传 files[]。"),
     },
         static (d, c, t) => d.ExecuteWriteFileAsync(c, t));
 

@@ -103,6 +103,16 @@ public sealed partial class ProductionToolDispatcher : CodingToolSet, IPureToolD
         {
             Definition = definition,
             DefaultTimeout = call => ResolveDefaultCommandTimeout(call, provider?.Invoke()),
+            Prompt = (descriptor.Prompt ?? new CapabilityPromptMetadata(Group: "shell", GroupTitle: "命令执行", Snippet: "运行 Shell 命令", GuideKey: "shell", GuideTitle: "命令执行与 Shell 语法（run_command）")) with
+            {
+                BuildGuide = ctx =>
+                {
+                    var liveSettings = provider is not null ? provider() : Shell.FumoRuntimeSettings.Current;
+                    var shell = CommandShells.Resolve(liveSettings?.Shell, out _);
+                    return CommandShellPrompt.BuildGuidance(shell).TrimEnd() +
+                           "\n- 写入隔离阻断时可传 escalate=true 与 justification 请求放开；文件读写检索优先用内置文件工具。";
+                }
+            }
         };
     }
 

@@ -44,6 +44,9 @@ public interface ISurfaceController
 {
     Task<SurfaceMutationResult> ExecuteAsync(SurfaceCommand command, SurfaceEvalContext context,
         bool isModelCall, CancellationToken ct = default);
+
+    /// <summary>可选实时读取当前 <c>ui.*</c> 表面门控快照（供 <c>surface</c> 按需手册活反射）。</summary>
+    SurfaceControlConfig? GetControls() => null;
 }
 
 /// <summary>
@@ -53,6 +56,7 @@ public interface ISurfaceController
 public class LocalSurfaceController : ISurfaceController
 {
     private readonly SurfaceStore _store;
+    public SurfaceControlConfig? GetControls() => _store.LoadControls();
     private readonly SurfaceScriptRunner _runner = new();
     private readonly IPermissionLocks _locks;
     private readonly Func<bool>? _projectTrusted;

@@ -364,6 +364,13 @@ public sealed class NativeAgentLoop
                 cancellationToken.ThrowIfCancellationRequested();
                 if (options.IsBlocked?.Invoke() ?? results.Any(r => r.Suspension?.Blocking == true))
                     return new(PureAgentTurnStatus.Suspended, response, allToolResults, Usage: lastUsage);
+                // 批次收敛安全点：确认本回合未被取消/挂起且即将进入下一轮模型请求时，
+                // 合并产出本批次新点亮的 OnDemand 手册与 Live 分节差量（不干扰取消终态与阻塞挂起）。
+                if (options.OnAfterToolBatch?.Invoke(callList, results) is { } batchNote)
+                {
+                    AppendHistory(batchNote);
+                    options.OnMessageAppended?.Invoke(batchNote);
+                }
             }
 
             // 4. 结果已全部按序回填，继续进入下一轮循环，再次请求模型！

@@ -229,17 +229,48 @@ public sealed class ExtensionRuntime : IAsyncDisposable
 
     public bool IsActive(string id) => Status(id)?.IsActive == true;
 
-    /// <summary>当前激活扩展的 System 片段：清单 prompt 与动态段，按扩展 id 稳定排序，供会话尾部拉取。</summary>
-    public string? ComposePrompt()
+    /// <summary>单条激活扩展的命名提示词入口（延迟求值、按扩展 ID 隔离，不跨作用域持有旧委托）。</summary>
+    public sealed record ExtensionPromptEntry(string ExtensionId, string DisplayName, Func<string?> Build);
+
+    /// <summary>列出当前全部激活扩展的独立命名提示词入口，按扩展 id 稳定排序。</summary>
+    public IReadOnlyList<ExtensionPromptEntry> ComposePromptEntries()
     {
         var active = List().Where(s => s.IsActive).ToDictionary(s => s.Id, StringComparer.OrdinalIgnoreCase);
-        var parts = new List<(string Id, string Name, string Text)>();
-        foreach (var status in active.Values)
-            if (!string.IsNullOrWhiteSpace(status.Manifest.Prompt)) parts.Add((status.Id, status.Manifest.Name, status.Manifest.Prompt));
+        var entries = new List<ExtensionPromptEntry>();
+        foreach (var status in active.Values.OrderBy(s => s.Id, StringComparer.OrdinalIgnoreCase))
+        {
+            if (!string.IsNullOrWhiteSpace(status.Manifest.Prompt))
+            {
+                var staticPrompt = status.Manifest.Prompt;
+                entries.Add(new ExtensionPromptEntry(status.Id, status.Manifest.Name, () => staticPrompt));
+            }
+        }
         foreach (var (id, section) in Prompts.Entries)
-            if (active.TryGetValue(id, out var owner) && section.Build() is { Length: > 0 } text) parts.Add((id, owner.Manifest.Name, text));
+        {
+            if (active.TryGetValue(id, out var owner))
+                entries.Add(new ExtensionPromptEntry(id, owner.Manifest.Name, section.Build));
+        }
+        entries.Sort((a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.ExtensionId, b.ExtensionId));
+        return entries;
+    }
+
+    /// <summary>当前激活扩展的 System 片段：清单 prompt 与动态段，按扩展 id 稳定排序，单扩展故障隔离。</summary>
+    public string? ComposePrompt()
+    {
+        var entries = ComposePromptEntries();
+        if (entries.Count == 0) return null;
+        var parts = new List<(string Id, string Name, string Text)>();
+        foreach (var entry in entries)
+        {
+            string? text = null;
+            try { text = entry.Build(); }
+            catch (Exception error)
+            {
+                System.Diagnostics.Trace.TraceError("扩展提示段 '{0}' 求值失败：{1}", entry.ExtensionId, error.Message);
+            }
+            if (!string.IsNullOrWhiteSpace(text)) parts.Add((entry.ExtensionId, entry.DisplayName, text));
+        }
         if (parts.Count == 0) return null;
-        parts.Sort((a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.Id, b.Id));
         if (parts.Count == 1) return parts[0].Text;
         var builder = new StringBuilder();
         foreach (var (_, name, text) in parts)

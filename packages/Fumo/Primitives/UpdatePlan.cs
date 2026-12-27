@@ -43,6 +43,11 @@ public sealed partial class ProductionToolDispatcher
         {
             MaxResultChars = 8 * 1024,
             CustomClaim = static (_, _) => new("plan", ResourceAccess.Exclusive),
+            Prompt = new CapabilityPromptMetadata(
+                Group: "meta",
+                GroupTitle: "内核与时间线",
+                GuideKey: "interaction",
+                GuideTitle: "交互提问与计划（ask_user / update_plan）"),
         },
         static (d, c, t) => Task.FromResult(d.ExecuteUpdatePlan(c)));
 

@@ -39,4 +39,9 @@ public sealed record LoopOptions
     public Func<KernelEvent, long>? RecordEvent { get; init; }
     /// <summary>同步引擎实时历史列表追加的可选锁对象，避免并发读取快照（GetState）读到扩容半写状态。</summary>
     public object? HistorySync { get; init; }
+    /// <summary>
+    /// 一整批工具结果全部按序回填后、下一次请求模型之前的批次收敛安全点。
+    /// 用于同族去重点亮 OnDemand 工具手册与交付代内 Live/自进化分节差量（返回 null 表示无新增）。
+    /// </summary>
+    public Func<IReadOnlyList<PureToolCall>, IReadOnlyList<PureToolResult>, PureAgentMessage?>? OnAfterToolBatch { get; init; }
 }

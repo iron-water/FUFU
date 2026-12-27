@@ -38,15 +38,16 @@ public static class NativeSessionFactory
         KernelHost? host = null, Func<bool>? projectTrusted = null,
         Extensions.ExtensionRuntime? extensions = null,
         Extensions.ISidebarPanelRegistry? sidebarPanels = null,
-        Surfaces.ISurfaceController? surfaces = null)
+        Surfaces.ISurfaceController? surfaces = null,
+        IPureModelClient? modelClientOverride = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
         // run_command 的默认 shell、超时等高级设置按存储实时读取。
         Fumo.Shell.FumoRuntimeSettings.Use(() => settings.Current.Fumo);
         var current = settings.Current;
-        IPureModelClient? client = null;
+        IPureModelClient? client = modelClientOverride;
         var modelId = current.ResolveEffectiveModelId();
-        if (current.Endpoint is { } endpoint)
+        if (client is null && current.Endpoint is { } endpoint)
         {
             var key = apiKey ?? Environment.GetEnvironmentVariable(endpoint.ApiKeyEnvironmentVariable);
             // 线协议由端点配置决定；未知协议直接报错，不悄悄退回 Chat Completions。
@@ -282,7 +283,10 @@ public static class NativeSessionFactory
                     MemberDefaultEffort: memberPolicy.DefaultEffort,
                     MemberAllowedModels: memberPolicy.AllowedModels);
             },
-            governance: governance);
+            governance: governance,
+            resolveGuide: target => activeChat is not null
+                ? activeChat.ResolveAndActivateGuide(target)
+                : (false, "会话尚未初始化，暂时无法读取工具手册。"));
         Fumo.Security.SecuritySettings? RequiredIsolation(PureToolCall call)
         {
             var policy = evaluator.Store.Current;
@@ -388,6 +392,13 @@ public static class NativeSessionFactory
                 }
             };
         }
+        ICapabilityBus? activeBus = null;
+        IPureToolDispatcher? activeDispatcher = null;
+        var extGatewayTool = ExtensionGatewayCapability.For(
+            () => activeBus,
+            () => activeDispatcher,
+            () => activeChat?.DeclaredTools.Select(d => d.Name).ToHashSet(StringComparer.Ordinal)
+                  ?? new HashSet<string>(StringComparer.Ordinal));
         IEnumerable<Capability> BaseRoutes()
         {
             yield return kernelTool;
@@ -435,6 +446,7 @@ public static class NativeSessionFactory
                 MaxResultChars = 48 * 1024,
                 IsReadOnlyCall = SkillRegistry.IsReadOnlyCall,
                 CustomClaim = SkillRegistry.BuildClaim,
+                Prompt = SkillRegistry.PromptMetadata,
             }, skills.DispatchAsync);
             yield return Materialized(new(CapabilityDescriptor.External(McpGatewayDispatcher.Definition, ToolSource.Meta, "gateway:mcp") with
             {
@@ -442,19 +454,21 @@ public static class NativeSessionFactory
                 MaxResultChars = 48 * 1024,
                 IsReadOnlyCall = McpGatewayDispatcher.IsReadOnlyCall,
                 CustomClaim = McpGatewayDispatcher.BuildClaim,
+                Prompt = McpGatewayDispatcher.PromptMetadata,
             }, gateway.DispatchAsync));
+            yield return Materialized(extGatewayTool, ExtensionGatewayCapability.IsReadOnlyCall);
         }
         IEnumerable<Capability> Routes()
         {
             foreach (var c in BaseRoutes()) yield return c;
             foreach (var capability in host.GetLabmemCapabilities()) yield return capability;
         }
-        var bus = new CapabilityBus(() => Routes().Select(timeline.Track), host)
+        var bus = activeBus = new CapabilityBus(() => Routes().Select(timeline.Track), host)
         {
             Observe = entry => log.Append(entry)
         };
         evaluator.Describe = name => bus.Find(name) ?? ProductionToolDispatcher.Describe(name);
-        var dispatcher = new Fumo.Security.SecurityToolDispatcher(bus, evaluator, audit);
+        var dispatcher = activeDispatcher = new Fumo.Security.SecurityToolDispatcher(bus, evaluator, audit);
         var engine = activeEngine = new PureCSharpAgentEngine(dispatcher, client, host.Budget.Rounds)
             { Host = host, Bus = bus, Primitives = builtin, Events = log, Workspace = timeline, Parameters = parameters, CompactionThreshold = parameters.CompactionThreshold };
 
@@ -500,6 +514,8 @@ public static class NativeSessionFactory
             })
         {
             Governance = governance,
+            ExtensionPromptEntries = extensions is not null ? extensions.ComposePromptEntries : null,
+            ModelAuthority = authority,
             WorkspaceExecutionPolicy = IssueWorkspaceMutation,
             WorkspaceExecutionPolicySnapshot = () => CaptureExecutionPolicy(null),
             WorkspaceProviderTarget = DescribeWorkspaceProvider

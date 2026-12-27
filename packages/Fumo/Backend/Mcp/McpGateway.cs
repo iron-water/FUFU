@@ -34,6 +34,7 @@ public sealed class McpGatewayDispatcher(IPureToolDispatcher inner, McpManager m
                 MaxResultChars = 48 * 1024,
                 IsReadOnlyCall = IsReadOnlyCall,
                 CustomClaim = BuildClaim,
+                Prompt = PromptMetadata,
             }
             : inner.DescribeTool(name);
 
@@ -49,7 +50,7 @@ public sealed class McpGatewayDispatcher(IPureToolDispatcher inner, McpManager m
 
     public static PureToolDefinition Definition { get; } = new(
         ToolName,
-        "访问并热管理 MCP 服务器（默认 list_servers）：list_servers 查状态；list_tools 查工具（可省 server 并用 filter）；call 调用；upsert_server/remove_server/toggle_server 增量变更（默认 session）；reload 重载。",
+        "查询、调用并热管理 MCP 服务器与工具（默认 list_servers，动作见 action 枚举）。",
         """
         {
             "type": "object",
@@ -65,6 +66,16 @@ public sealed class McpGatewayDispatcher(IPureToolDispatcher inner, McpManager m
             }
         }
         """);
+
+    public static CapabilityPromptMetadata PromptMetadata { get; } = new(
+        Group: "gateways",
+        GroupTitle: "技能、MCP 与扩展门面",
+        Snippet: "按需发现与调用 MCP",
+        GuideKey: "mcp",
+        GuideTitle: "MCP 门面（mcp）",
+        BuildGuide: static _ =>
+            "流程：先用 `mcp(action=\"list_servers\")` 查服务器状态，再用 `list_tools`（可省 server 并传 filter 关键字）按需拉取工具 Schema，最后用 `call(server, tool, arguments)` 执行。\n" +
+            "热管理：`upsert_server`/`remove_server`/`toggle_server` 支持增量生效且不断开未改动服务器（默认 `session`，落盘需 ModelGrant，禁止修改 trustProjectConfig）。");
 
     /// <summary>
     /// list_servers / list_tools / call 声明共享读锁（并发度由 <c>Pools = [new("mcp", 4)]</c> 限流，不阻断文件工具）；

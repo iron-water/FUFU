@@ -34,7 +34,7 @@ public sealed class SkillRegistry : IPureToolDispatcher
 
     public static PureToolDefinition Definition { get; } = new(
         ToolName,
-        "管理并加载技能（SKILL.md）：list 列出；get 读全文（省略 action 且给 name 时默认 get）；upsert/delete 热增删改（默认 session）；reload 重扫。",
+        "管理并读取技能（SKILL.md）：list | get | upsert | delete | reload。",
         """
         {
             "type": "object",
@@ -48,6 +48,16 @@ public sealed class SkillRegistry : IPureToolDispatcher
             }
         }
         """);
+
+    public static CapabilityPromptMetadata PromptMetadata { get; } = new(
+        Group: "gateways",
+        GroupTitle: "技能、MCP 与扩展门面",
+        Snippet: "按需读取与管理技能",
+        GuideKey: "skill",
+        GuideTitle: "技能门面（skill）",
+        BuildGuide: static ctx =>
+            "流程：开局目录仅列技能名与简述，匹配任务时调 `skill(action=\"get\", name=\"<名>\")` 按需拉取正文（省略 action 且给 name 时默认 get）。\n" +
+            "热管理：`upsert`/`delete` 默认作用于 `session`（无需 /reload），保存到 `project`/`global` 需对应 ModelGrant 与项目信任；`reload` 重扫磁盘变更。");
 
     private readonly Lock _gate = new();
     private readonly string? _workspaceRoot;

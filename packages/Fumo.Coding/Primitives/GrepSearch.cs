@@ -13,7 +13,7 @@ namespace Fumo.Coding;
 public abstract partial class CodingToolSet
 {
     private static readonly CodingPrimitive GrepSearch = new(new(new("grep_search",
-            "按 ripgrep 语义检索内容（默认区分大小写并遵守 .gitignore；显式路径照常搜）。output_mode 可选 files_with_matches/count 省 token；分页用 cursor=next_cursor。",
+            "按 ripgrep 语义检索文件内容，支持正则、类型/通配过滤、output_mode 与 cursor 续页。",
             """
             {
                 "type": "object",
@@ -38,7 +38,14 @@ public abstract partial class CodingToolSet
                 },
                 "required": ["pattern"]
             }
-            """), ToolEffect.Read, PathArgument: "path"),
+            """), ToolEffect.Read, PathArgument: "path")
+    {
+        Prompt = new CapabilityPromptMetadata(
+            Group: "files",
+            GroupTitle: "文件与检索",
+            GuideKey: "file_read",
+            GuideTitle: "文件读取与检索（read_file / grep_search / glob_files / list_dir）"),
+    },
         static (d, c, t) => d.ExecuteGrepSearchAsync(c, t));
 
     /// <summary>接受的全部参数名；改名或移除的参数会命中 <see cref="GrepParameterHints"/> 的迁移提示而不是被静默忽略。</summary>

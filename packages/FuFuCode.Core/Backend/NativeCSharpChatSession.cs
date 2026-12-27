@@ -24,6 +24,10 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
     private readonly IPureCSharpAgentEngine _engine;
     private readonly Func<string?>? _extensionPrompt;
     private readonly Func<IEnumerable<Capability>>? _extensionTools;
+    /// <summary>按扩展 ID 隔离的提示词提供方（来自 ExtensionRuntime.ComposePromptEntries）。</summary>
+    internal Func<IReadOnlyList<Extensions.ExtensionRuntime.ExtensionPromptEntry>>? ExtensionPromptEntries { get; init; }
+    /// <summary>当前会话模型授权（供 OnDemand 手册活反射可用脚本语言与落盘作用域）。</summary>
+    internal ModelAuthority? ModelAuthority { get; init; }
     private SkillRegistry? _skills;
     private McpManager? _mcp;
     internal Func<CancellationToken, Task>? RefreshSources { get; set; }
@@ -52,10 +56,14 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
     private readonly Dictionary<Guid, Task> _detachedTasks = [];
     private readonly List<CancellationTokenSource> _retiredBackgroundCts = [];
     private readonly List<string> _pendingContextNotes = [];
+    private volatile PureAgentMessage? _stablePrefixMessage;
     private volatile string? _stablePrompt;
-    private readonly Dictionary<string, string?> _contextSections = new(StringComparer.Ordinal);
-    /// <summary>差量注记是否武装。恢复会话的首轮关闭一次，避免把已有段落当成新增重发。</summary>
-    private bool _contextNotesArmed = true;
+    private readonly ExtensionPromptCircuitBreaker _promptBreaker = new();
+    private readonly Dictionary<string, PromptSectionPatch> _sectionBaseline = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (long Generation, PromptSectionPatch Patch)> _inlineDeliveredGuides = new(StringComparer.Ordinal);
+    private IReadOnlySet<string> _openingDeferredOrigins = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    /// <summary>兼容恢复无 SectionPatches 的旧日志：首轮静默记账一次，避免把历史里已有的段落当新增重发。</summary>
+    private bool _legacyBaselineSeeded;
     private string? _modelId;
     private CancellationTokenSource? _activeCts;
     private Task _activeTurn = Task.CompletedTask;
@@ -152,7 +160,7 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
             pureEngine.Mode = ToPermissionMode(mode);
             if (changed)
             {
-                _stablePrompt = null;
+                InvalidateStablePrefix();
                 if (Activity is not (SessionActivity.Running or SessionActivity.Retrying or SessionActivity.Cancelling))
                 {
                     try { pureEngine.ReloadGeneration(); }
@@ -530,7 +538,7 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
         // 空闲时直接换代；运行中只置空缓存，等本轮结束后的换代（压缩或 /reload）生效。
         if (_engine is PureCSharpAgentEngine kernel && !string.Equals(previous, mode, StringComparison.Ordinal))
         {
-            _stablePrompt = null;
+            InvalidateStablePrefix();
             if (Activity is not (SessionActivity.Running or SessionActivity.Retrying or SessionActivity.Cancelling))
             {
                 try { kernel.ReloadGeneration(); }
@@ -612,7 +620,7 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
             {
                 if (syncMode && !string.Equals(ExecutionMode, "plan", StringComparison.Ordinal))
                     pureEngine.Mode = ToPermissionMode(ExecutionMode);
-                _stablePrompt = null;
+                InvalidateStablePrefix();
                 if (changed && Activity is not (SessionActivity.Running or SessionActivity.Retrying or SessionActivity.Cancelling))
                 {
                     try { pureEngine.ReloadGeneration(); }
@@ -893,8 +901,17 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
             bound.Events.Bind(persistFilePath);
             if (bound.Host?.ApplicationServices is { } services) _retiredResources.Add(bound.Events.Observe(services));
             bound.RefreshView();
-            bound.GenerationPrefix = () => new(PureAgentRole.System, _stablePrompt = BuildGenerationPrompt());
-            _stablePrompt = bound.GetState().History?.FirstOrDefault(m => m.Role == PureAgentRole.System)?.Content;
+            bound.GenerationPrefix = () =>
+            {
+                var prefix = BuildGenerationPrefixMessage();
+                _stablePrefixMessage = prefix;
+                _stablePrompt = prefix.Content;
+                return prefix;
+            };
+            bound.OnAfterToolBatch = HandleAfterToolBatch;
+            var existingSys = bound.GetState().History?.FirstOrDefault(m => m.Role == PureAgentRole.System);
+            _stablePrefixMessage = existingSys;
+            _stablePrompt = existingSys?.Content;
             RestoreSelection(bound.Events.LastSelection);
             SyncDiskWatermark();
         }

@@ -28,7 +28,14 @@ public abstract partial class CodingToolSet
                     "include_ignored": { "type": "boolean", "description": "true 含 .gitignore 与 bin/obj/node_modules，默认 false" }
                 }
             }
-            """), ToolEffect.Read, PathArgument: "path"),
+            """), ToolEffect.Read, PathArgument: "path")
+    {
+        Prompt = new CapabilityPromptMetadata(
+            Group: "files",
+            GroupTitle: "文件与检索",
+            GuideKey: "file_read",
+            GuideTitle: "文件读取与检索（read_file / grep_search / glob_files / list_dir）"),
+    },
         static (d, c, t) => Task.Run(() => d.ExecuteGlobFiles(c, t), t));
 
     private PureToolResult ExecuteGlobFiles(PureToolCall call, CancellationToken ct)

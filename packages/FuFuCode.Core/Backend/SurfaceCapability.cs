@@ -12,14 +12,7 @@ public static class SurfaceCapability
 {
     private static readonly PureToolDefinition Definition = new(
         CapabilityNames.Surface,
-        "检查、调整与热挂载 FuFuCode 元侧边栏及灵动岛界面（双端语义同步）。\n" +
-        "动作：\n" +
-        "- inspect：读取当前侧栏页签目录、语义布局（zone/hidden/active）、ui.* 总控状态与已挂载表面；\n" +
-        "- layout：调节页签分区（Left/Right/Bottom）、显隐或激活页签（遵循 ui.sidebar.control 与 protected-tabs）；\n" +
-        "- mount / update：热挂载或更新动态界面（语言支持 json / js / lua / csharp；默认 scope=session，会话结束自动清理）；\n" +
-        "- test：无副作用干跑验证脚本返回结构；\n" +
-        "- unmount：卸载动态表面；\n" +
-        "- compile_native：高风险，在信任项目且开启 ui.surface.native-compile + SessionCSharp 时编译原生扩展并重载。",
+        "探测、排版并热挂载 FuFuCode 元侧栏与灵动岛界面（双端同步，动作见 action 枚举）。",
         """
         {
           "type": "object",
@@ -80,6 +73,26 @@ public static class SurfaceCapability
         {
             IsReadOnlyCall = IsReadOnlyCall,
             MaxResultChars = 32 * 1024,
+            Prompt = new CapabilityPromptMetadata(
+                Group: "self_evolve",
+                GroupTitle: "自进化热插拔",
+                Snippet: "热挂载侧栏/灵动岛界面",
+                GuideKey: "surface",
+                GuideTitle: "动态界面表面（surface）",
+                BuildGuide: _ =>
+                {
+                    var controls = controller.GetControls();
+                    var sb = new System.Text.StringBuilder();
+                    if (controls is not null)
+                    {
+                        sb.AppendLine($"实时门控：sidebar={controls.SidebarControl}，scripts={controls.SidebarScripts}，island={controls.IslandControl}（chip={(controls.IslandChip ? "开" : "关")}），native_compile={(controls.NativeCompile ? "开" : "关")}。");
+                        if (controls.ProtectedTabs.Any())
+                            sb.AppendLine("受保护页签（禁覆写）：" + string.Join("、", controls.ProtectedTabs) + "。");
+                    }
+                    sb.AppendLine("流程：先 `inspect` 看当前页签布局与已挂载表面 → `layout` 调停靠区/显隐/激活 → 挂载动态表面前用 `test` 干跑验证 `source`（声明式 JSON 或 `render(ctx)`/`onAction(ev,ctx)` 脚本）→ `mount`/`update`（默认 `scope=session`，会话结束自动清理）→ `unmount` 卸载。");
+                    sb.Append("目标槽位：`sidebar.left/right/bottom`、`island.card/chip/action`；触发器：`turn_settled/tool_result/file_changed/interval:5s/manual`；`compile_native` 需开启 `ui.surface.native-compile`、信任项目与 `SessionCSharp`。");
+                    return sb.ToString();
+                }),
         };
 
         return new Capability(descriptor, async (call, ct) =>

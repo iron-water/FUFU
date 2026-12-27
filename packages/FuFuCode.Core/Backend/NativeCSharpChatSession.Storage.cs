@@ -70,10 +70,11 @@ public sealed partial class NativeCSharpChatSession
             if (_engine is not PureCSharpAgentEngine kernel) return false;
             kernel.Events.Refresh();
             kernel.RefreshView();
-            _stablePrompt = kernel.GetState().History?.FirstOrDefault(m => m.Role == PureAgentRole.System)?.Content;
-            // 恢复的历史里已经带着各段落内容，_contextSections 却是空的。
-            // 不武装的话，首轮会把技能/MCP/团队成员/工作区全当成“新增”重复注入一遍。
-            _contextNotesArmed = false;
+            var syncedSys = kernel.GetState().History?.FirstOrDefault(m => m.Role == PureAgentRole.System);
+            _stablePrefixMessage = syncedSys;
+            _stablePrompt = syncedSys?.Content;
+            // 有结构化 SectionPatches 的日志将直接从历史确定性重放；旧格式无补丁日志允许首轮静默建基线一次。
+            _legacyBaselineSeeded = false;
             RestoreSelection(kernel.Events.LastSelection);
             _lastDiskWriteUtc = info.LastWriteTimeUtc;
             _lastDiskLength = info.Length;

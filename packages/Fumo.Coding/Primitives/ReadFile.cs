@@ -20,7 +20,7 @@ public abstract partial class CodingToolSet
     private const int BatchReadMaxConcurrency = 8;
 
     private static readonly CodingPrimitive ReadFile = new(new(new("read_file",
-            "读取文件或目录，支持单文件 path 或批量并行 files[]。文本支持 path:A-B / -N 行选区或 start_line/end_line、offset/limit 分页（带行号）；自动兼容 UTF-8/UTF-16/GBK，支持图片、PDF pages 与目录树。",
+            "读取文件、目录、图片或 PDF，支持单文件 path 或批量并行 files[]。",
             """
             {
                 "type": "object",
@@ -53,6 +53,16 @@ public abstract partial class CodingToolSet
     {
         MaxResultChars = ReadFileMaxResultChars,
         CustomClaims = BuildReadFileClaims,
+        Prompt = new CapabilityPromptMetadata(
+            Group: "files",
+            GroupTitle: "文件与检索",
+            Snippet: "读写检索文件",
+            GuideKey: "file_read",
+            GuideTitle: "文件读取与检索（read_file / grep_search / glob_files / list_dir）",
+            BuildGuide: static _ =>
+                "read_file：支持 path:A-B、:A+C、:-N 选区或 start_line/end_line/offset/limit 分页，多文件优先批量 files[] 并行读；PDF 用 pages（如 \"1-5\"），自动识别编码与图片。\n" +
+                "grep_search：ripgrep 语义（默认区分大小写并遵守 .gitignore）；大范围初筛先用 output_mode=\"files_with_matches\" 或 \"count\" 省上下文，续页只传上页返回的 cursor。\n" +
+                "glob_files / list_dir：按通配符找文件用 glob_files，看单层子项用 list_dir（支持 paths[] 批量），优先专用工具勿用 shell 代替。"),
     },
         static (d, c, t) => d.ExecuteReadFileAsync(c, t));
 

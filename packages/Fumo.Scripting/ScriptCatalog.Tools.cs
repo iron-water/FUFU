@@ -12,7 +12,7 @@ public sealed partial class ScriptCatalog
 
     public static PureToolDefinition Definition { get; } = new(
         ToolName,
-        "管理并调用动态脚本（JSON/JS/Lua/C#，默认 list）：list 列已挂载；scaffold 模板；test 试跑；mount 挂载；unmount 卸载；call 执行。JS/Lua 注入 args 对象与 input。",
+        "管理并调用动态脚本工具（默认 list）：list | scaffold | test | mount | unmount | call。",
         """{"type":"object","properties":{"action":{"type":"string","enum":["list","scaffold","test","mount","unmount","call"],"description":"操作（默认 list）：list | scaffold | test | mount | unmount | call"},"language":{"type":"string","enum":["json","js","lua","csharp"],"description":"[scaffold] 语言，默认 js"},"tool":{"type":["object","string"],"description":"[test/mount] 工具定义（含 name/description/source 等，language/parameters 可省）"},"sample":{"type":["object","string"],"description":"[test/scaffold] 样例参数对象或 JSON 字符串"},"scope":{"type":"string","enum":["session","team","project","global"],"description":"[mount/unmount] 默认 session；[list/call] 可选过滤。team 仅限获 ShareTools 的当前团队成员，支持纯 JSON/JS/Lua"},"name":{"type":"string","description":"[unmount/call] 目标脚本名"},"arguments":{"type":["object","string"],"description":"[call] 参数对象或 JSON 字符串"}}}""");
 
     /// <summary><c>list</c> 与 <c>scaffold</c>（含省略/空 action）严格只读，可在 Plan 模式执行且不触发检查点。</summary>
@@ -69,6 +69,13 @@ public sealed partial class ScriptCatalog
             MaxResultChars = 48 * 1024,
             IsReadOnlyCall = IsReadOnlyCall,
             CustomClaim = BuildClaim,
+            Prompt = new CapabilityPromptMetadata(
+                Group: "self_evolve",
+                GroupTitle: "自进化热插拔",
+                Snippet: "热挂载动态脚本工具",
+                GuideKey: "script",
+                GuideTitle: "动态脚本自进化（script）",
+                BuildGuide: _ => BuildLiveScriptGuide()),
         },
         async (call, ct) =>
         {
@@ -492,6 +499,28 @@ public sealed partial class ScriptCatalog
         (s.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(s.GetString()))
             ? null
             : ResolveScope(s.GetString()!.Trim().ToLowerInvariant());
+
+    private string BuildLiveScriptGuide()
+    {
+        var grants = authority.Effective;
+        var langs = new List<string> { "json" };
+        if (grants.HasFlag(ModelGrant.SessionScripts)) { langs.Add("js"); langs.Add("lua"); }
+        if (grants.HasFlag(ModelGrant.SessionCSharp)) langs.Add("csharp");
+
+        var scopes = new List<string> { "session" };
+        if (CurrentTeam() is not null && (AgentGrantsProvider?.Invoke().HasFlag(AgentGrants.ShareTools) ?? false))
+            scopes.Add("team");
+        if (grants.HasFlag(ModelGrant.SaveProject) && IsProjectTrusted) scopes.Add("project");
+        if (grants.HasFlag(ModelGrant.SaveGlobal)) scopes.Add("global");
+
+        var sb = new StringBuilder();
+        sb.AppendLine($"实时授权：DynamicTools={(DynamicToolsAllowed ? "开启" : "禁用")}；可用语言=[{string.Join("/", langs)}]；可挂载作用域=[{string.Join("/", scopes)}]。");
+        sb.AppendLine("标准流程：`script(action=\"scaffold\", language=...)` 取精确模板与宿主类型定义 → `test` 传真实样例 `sample` 试跑 → `mount` 挂载（默认 `session`）→ 本代经 `script(action=\"call\", name=..., arguments=...)` 调用，换代后晋升顶层工具表；`unmount` 撤回。");
+        sb.AppendLine("契约：JS/Lua 注入 `args` 与 `input`（JSON 字符串），须返回 JSON 字符串；`service(...)`/`emit(...)` 仅声明 `requires`/`optional` 后可用；返回值不会自动当 shell 执行。");
+        if (grants.HasFlag(ModelGrant.SessionCSharp))
+            sb.Append("C# 沙箱：`source` 仅写返回 JSON 字符串的方法体，读 `input` 并经 `services.Read/Emit` 交互，禁新类型/反射/外部库/裸线程，循环与局部函数用块语法。");
+        return sb.ToString().TrimEnd();
+    }
 }
 
 internal static class ScriptTypes

@@ -20,14 +20,14 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
     };
 
     private static readonly Surface Team = new(CapabilityNames.Team,
-        "召集用 summon + goal 或 tasks[]，每项可选 model/effort。list/status 查团队，send/steer 发消息，wait 等待（可设 timeoutSeconds），reply 用 inReplyTo 答复。model 切换空闲或已失败下属的 model/effort（保留完整历史上下文，便于渠道限流或配额耗尽时热切换）。publish 发布，sync 将最新分支更新同步到 fork 工作区，stop 停止指定 memberId（省略则停止当前操作者的全部在途下属），retire 退役空闲下属并回收其隔离工作区。connect 需 memberId 和 otherId，attach 将空闲同项目会话接入（需 memberId）。policy 在宿主授权内调整空闲下属未锁项，未指定项保持，标志用逗号分隔。",
+        "编排与管理 Labmem 团队成员、模型、策略与工作区分叉（动作见 action 枚举）。",
         ["summon", "send", "steer", "wait", "stop", "retire", "status", "list", "read_result", "connect", "attach", "observe", "bill", "policy", "model", "reply", "publish", "sync"],
         ["memberId", "goal", "tasks", "workspace", "doneWhen", "body", "inReplyTo", "otherId", "timeoutSeconds", "refs", "policy", "model", "effort"]);
     private static readonly Surface Msg = new(CapabilityNames.Msg,
-        "沿连接边给 memberId 发 body。ask 默认阻塞，可设 blocking=false。reply 用 inReplyTo 关联问题。",
+        "沿连接边与团队成员通信：send | ask | reply。",
         ["send", "ask", "reply"], ["memberId", "body", "inReplyTo", "blocking", "refs"]);
     private static readonly Surface Board = new(CapabilityNames.Board,
-        "共享事实板。post 追加 title 和 body，不唤醒成员。list 查标题，read 按 id 读全文。",
+        "读写团队共享事实板（不唤醒成员）：post | list | read。",
         ["post", "list", "read"], ["title", "body", "id", "refs", "tags", "supersedes"]);
 
     public IEnumerable<Capability> Capabilities
@@ -69,6 +69,19 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
             IsReadOnlyCall = IsReadOnly,
             CustomClaim = (call, _) => new("labmem:" + sessionId,
                 IsReadOnly(call) ? ResourceAccess.Read : ResourceAccess.Exclusive),
+            Prompt = new CapabilityPromptMetadata(
+                Group: "labmem",
+                GroupTitle: "多智能体协作（Labmem）",
+                Snippet: surface == Team ? "团队召集、调度与工作区分叉" : null,
+                GuideKey: "labmem",
+                GuideTitle: "Labmem 协作（team / msg / board）",
+                BuildGuide: ctx =>
+                {
+                    var roleNote = member ? "当前为团队成员（已具备 msg / board）" : "当前为普通/根会话（首次 team(summon) 后本回合即开放 msg / board）";
+                    return $"{roleNote}。\n" +
+                           "team：召集用 `summon` + `goal` 或 `tasks[]`（每项可指定 `workspace=shared_ro/fork/none`、`model`/`effort`；Plan 模式须用 `shared_ro` 或 `none`）；`list`/`status`/`observe`/`bill`/`read_result` 只读巡检；`send`/`steer` 通信，`wait` 等待（可设 `timeoutSeconds`），`reply` 需 `inReplyTo`；`model` 可热切换空闲/失败下属的模型并保留上下文；`policy` 在授权界内调空闲下属未锁项；`publish`/`sync` 管 fork 分支发布与同步；`stop`/`retire` 停止或退役回收；`connect`/`attach` 建立连接或接入空闲会话。\n" +
+                           "msg / board：`msg` 沿连接边 `send`/`ask`(默认阻塞)/`reply`；`board` 为共享事实板（`post`/`list`/`read`，不唤醒成员）。";
+                }),
         };
         return new(descriptor, async (call, token) =>
         {

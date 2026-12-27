@@ -70,6 +70,7 @@ internal static class Program
         new("logical-workspace", Heavy: false, ParallelSafe: true),
         new("session-directories", Heavy: false, ParallelSafe: true),
         new("adaptive-mechanisms", Heavy: false, ParallelSafe: true),
+        new("prompt-sections", Heavy: false, ParallelSafe: true),
     ];
 
     private static async Task<int> Main(string[] args)
@@ -338,6 +339,7 @@ internal static class Program
         "logical-workspace" => LogicalWorkspaceToolTests.RunAsync(checks),
         "session-directories" => SessionDirectoriesTests.RunAsync(checks),
         "adaptive-mechanisms" => AdaptiveMechanismsTests.RunAsync(checks),
+        "prompt-sections" => PromptSectionEngineTests.RunAsync(checks),
         _ => throw new InvalidOperationException("unknown case " + name),
     };
 
