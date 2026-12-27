@@ -53,6 +53,51 @@ internal static class EnterProtocolTests
         var winAltEnter = Parse("\x1b[13;28;13;1;2;1_");
         Eq(ConsoleKey.Enter, winAltEnter.Key, "win32 Alt+Enter key");
         Eq(ConsoleModifiers.Alt, winAltEnter.Modifiers, "win32 Alt+Enter modifier");
+
+        // Win32 Input Mode must populate ConsoleKey for plain letters, shifted/CapsLock letters,
+        // digits, numpad, and OEM punctuation so command-mode shortcuts (Labmem / Inbox / tabs) work in WT.
+        var winPlainF = Parse("\x1b[70;33;102;1;0;1_");
+        Eq(ConsoleKey.F, winPlainF.Key, "win32 plain 'f' populates ConsoleKey.F");
+        Eq('f', winPlainF.KeyChar, "win32 plain 'f' preserves lowercase KeyChar");
+        Eq((ConsoleModifiers)0, winPlainF.Modifiers, "win32 plain 'f' has no modifiers");
+
+        var winShiftF = Parse("\x1b[70;33;70;1;16;1_");
+        Eq(ConsoleKey.F, winShiftF.Key, "win32 Shift+F populates ConsoleKey.F");
+        Eq('F', winShiftF.KeyChar, "win32 Shift+F preserves uppercase KeyChar");
+        Eq(ConsoleModifiers.Shift, winShiftF.Modifiers, "win32 Shift+F preserves Shift");
+
+        var winCapsF = Parse("\x1b[70;33;70;1;128;1_");
+        Eq(ConsoleKey.F, winCapsF.Key, "win32 CapsLock+F populates ConsoleKey.F");
+        Eq('F', winCapsF.KeyChar, "win32 CapsLock+F preserves uppercase KeyChar");
+        Eq((ConsoleModifiers)0, winCapsF.Modifiers, "win32 CapsLock+F does not set Shift modifier");
+
+        var winDigit2 = Parse("\x1b[50;3;50;1;0;1_");
+        Eq(ConsoleKey.D2, winDigit2.Key, "win32 plain '2' populates ConsoleKey.D2");
+        Eq('2', winDigit2.KeyChar, "win32 plain '2' preserves KeyChar");
+
+        var winNumPad0 = Parse("\x1b[96;82;48;1;32;1_");
+        Eq(ConsoleKey.NumPad0, winNumPad0.Key, "win32 NumPad0 populates ConsoleKey.NumPad0");
+        Eq('0', winNumPad0.KeyChar, "win32 NumPad0 preserves digit KeyChar");
+
+        var winOemMinus = Parse("\x1b[189;12;45;1;0;1_");
+        Eq(ConsoleKey.OemMinus, winOemMinus.Key, "win32 '-' populates ConsoleKey.OemMinus");
+        Eq('-', winOemMinus.KeyChar, "win32 '-' preserves KeyChar");
+
+        var winCtrlSlash = Parse("\x1b[191;53;0;1;8;1_");
+        Eq(ConsoleKey.Oem2, winCtrlSlash.Key, "win32 Ctrl+/ populates ConsoleKey.Oem2 even with uc=0");
+        Eq(ConsoleModifiers.Control, winCtrlSlash.Modifiers, "win32 Ctrl+/ preserves Control");
+
+        // Dead key (uc=0 without Ctrl/Alt) must be ignored cleanly rather than firing a bogus shortcut.
+        var deadParser = new PasteKeys();
+        long deadNow = 0;
+        foreach (var ch in "\x1b[219;26;0;1;0;1_")
+            deadParser.Feed(new(ch, ch == '\x1b' ? ConsoleKey.Escape : (ConsoleKey)0, false, false, false), ++deadNow);
+        Eq((ConsoleKeyInfo?)null, deadParser.Read(), "win32 dead key with uc=0 and no Ctrl/Alt is ignored");
+
+        // Non-Win32 VT Alt+1 also populates ConsoleKey.D1 for tab switching.
+        var vtAlt1 = Parse("\u001b" + "1");
+        Eq(ConsoleKey.D1, vtAlt1.Key, "VT Alt+1 populates ConsoleKey.D1");
+        Eq(ConsoleModifiers.Alt, vtAlt1.Modifiers, "VT Alt+1 preserves Alt");
     }
 
     private static void ProfilesAndPersistence()

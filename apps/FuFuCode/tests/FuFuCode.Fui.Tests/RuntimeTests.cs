@@ -706,12 +706,26 @@ internal static class RuntimeTests
                 var array = packet.RootElement.GetProperty("messages");
                 MessageArrays.Enqueue(array.Clone());
                 var messages = array.EnumerateArray().ToArray();
-                var latest = messages.LastOrDefault(m => m.GetProperty("role").GetString() == "user");
-                var content = latest.GetProperty("content");
-                var prompt = content.ValueKind == JsonValueKind.Array
-                    ? string.Concat(content.EnumerateArray().Where(b => b.GetProperty("type").GetString() == "text").Select(b => b.GetProperty("text").GetString()))
-                    : content.GetString()!;
-                var afterTool = messages[^1].GetProperty("role").GetString() == "tool";
+                static string ReadMessageText(JsonElement msg)
+                {
+                    if (!msg.TryGetProperty("content", out var c)) return string.Empty;
+                    return c.ValueKind == JsonValueKind.Array
+                        ? string.Concat(c.EnumerateArray().Where(b => b.GetProperty("type").GetString() == "text").Select(b => b.GetProperty("text").GetString()))
+                        : c.ValueKind == JsonValueKind.String ? c.GetString()! : string.Empty;
+                }
+                static bool IsKernelNoteMessage(JsonElement msg)
+                {
+                    if (msg.GetProperty("role").GetString() != "user") return false;
+                    var text = ReadMessageText(msg);
+                    return text.StartsWith("【", StringComparison.Ordinal) &&
+                        (text.Contains("<section ", StringComparison.Ordinal) ||
+                         text.Contains("已更新】", StringComparison.Ordinal) ||
+                         text.Contains("已移除】", StringComparison.Ordinal));
+                }
+                var nonNoteMessages = messages.Where(m => !IsKernelNoteMessage(m)).ToArray();
+                var latest = nonNoteMessages.LastOrDefault(m => m.GetProperty("role").GetString() == "user");
+                var prompt = ReadMessageText(latest);
+                var afterTool = nonNoteMessages.Length > 0 && nonNoteMessages[^1].GetProperty("role").GetString() == "tool";
                 Choices.Enqueue((prompt, packet.RootElement.GetProperty("model").GetString()!,
                     packet.RootElement.TryGetProperty("reasoning_effort", out var effort) ? effort.GetString() : null));
                 Requests.Enqueue($"{prompt[..Math.Min(40, prompt.Length)]}/{messages[^1].GetProperty("role").GetString()}");

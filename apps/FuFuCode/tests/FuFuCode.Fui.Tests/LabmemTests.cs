@@ -609,6 +609,55 @@ internal static class LabmemTests
             Press(ConsoleKey.Y);
             Check(watch.View().Labmem is { EditingLifetime: false, Team.KeepAlive: "suspend" } && watch.LabmemConversationId == null,
                 "Manual refresh discards the old review and keeps observation read-only");
+
+            // End-to-end Windows Terminal Win32 Input Mode sequences through PasteKeys -> TuiController.Key:
+            // plain letter/digit shortcuts (S/T/N/X/E/C/B/I/L+2/D/Esc) must all fire without synthetic ConsoleKey injection.
+            var win32Parser = new PasteKeys();
+            long win32Now = 0;
+            void FeedWin32(TuiController target, int vk, char uc, int state = 0)
+            {
+                var seq = $"\x1b[{vk};0;{(int)uc};1;{state};1_\x1b[{vk};0;{(int)uc};0;{state};1_";
+                foreach (var ch in seq)
+                    win32Parser.Feed(new(ch, ch == '\x1b' ? ConsoleKey.Escape : (ConsoleKey)0, false, false, false), ++win32Now);
+                while (win32Parser.Read() is { } decoded)
+                    target.Key(decoded, 22, 0);
+            }
+            var wtSession = new Session("wt-live");
+            var wtUi = new TuiController(wtSession, CancellationToken.None);
+            wtUi.ApplyLabmem(new(wtSession, new("list"), new([team])));
+            FeedWin32(wtUi, 83, 's'); // S -> Send inline edit
+            Check(wtUi.View().InlineEditHint is { } sHint && sHint.Contains("发送给", StringComparison.Ordinal),
+                "Win32 Input Mode plain 's' triggers Labmem Send inline edit");
+            FeedWin32(wtUi, 27, '\x1b'); // Esc closes inline edit
+            FeedWin32(wtUi, 84, 't'); // T -> Steer inline edit
+            Check(wtUi.View().InlineEditHint is { } tHint && tHint.Contains("插话给", StringComparison.Ordinal),
+                "Win32 Input Mode plain 't' triggers Labmem Steer inline edit");
+            FeedWin32(wtUi, 27, '\x1b');
+            FeedWin32(wtUi, 78, 'n'); // N -> Summon inline edit
+            Check(wtUi.View().InlineEditHint is { } nHint && nHint.Contains("调集目标", StringComparison.Ordinal),
+                "Win32 Input Mode plain 'n' triggers Labmem Summon inline edit");
+            FeedWin32(wtUi, 27, '\x1b');
+            FeedWin32(wtUi, 88, 'x'); // X -> arm stop confirmation
+            Check(wtUi.View().Labmem is { ConfirmStop: true },
+                "Win32 Input Mode plain 'x' arms Labmem stop confirmation");
+            FeedWin32(wtUi, 76, 'l'); // L -> lifetime picker
+            Check(wtUi.View().Labmem is { EditingLifetime: true },
+                "Win32 Input Mode plain 'l' opens Labmem lifetime picker");
+            FeedWin32(wtUi, 50, '2'); // '2' -> select finish lifetime
+            Check(wtUi.View().Labmem?.Pending is { Action: "lifetime", Body: "finish" },
+                "Win32 Input Mode plain '2' picks lifetime option in Labmem");
+            FeedWin32(wtUi, 27, '\x1b'); // Esc clears confirmation
+            FeedWin32(wtUi, 66, 'b'); // B -> Bill popover
+            Check(wtUi.View().Labmem is { BillOpen: true },
+                "Win32 Input Mode plain 'b' opens Labmem Bill popover");
+            FeedWin32(wtUi, 27, '\x1b');
+            FeedWin32(wtUi, 68, 'D', state: 0x10); // Shift+D -> arm delete
+            Check(wtUi.View().Labmem?.Pending is { Action: "delete" },
+                "Win32 Input Mode Shift+D arms Labmem delete confirmation");
+            FeedWin32(wtUi, 27, '\x1b');
+            FeedWin32(wtUi, 73, 'i'); // I -> open right sidebar inbox
+            Check(wtUi.View().RightPanel is { ActiveId: TuiController.InboxSidebarPanelId, Focused: true },
+                "Win32 Input Mode plain 'i' opens Right Sidebar Inbox");
         }
         finally
         {

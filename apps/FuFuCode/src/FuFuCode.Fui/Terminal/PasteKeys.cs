@@ -275,19 +275,60 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
             case 40: return new('\0', ConsoleKey.DownArrow, shift, alt, ctrl);
             case 45: return new('\0', ConsoleKey.Insert, shift, alt, ctrl);
             case 46: return new('\0', ConsoleKey.Delete, shift, alt, ctrl);
-            case >= 112 and <= 123:
+            case >= 112 and <= 134:
                 return new('\0', ConsoleKey.F1 + (vk - 112), shift, alt, ctrl);
         }
 
-        if ((ctrl || alt) && vk is >= 65 and <= 90)
+        var hasScalarChar = uc is > 0 and <= 0xFFFF && !char.IsSurrogate((char)uc);
+        if (vk is >= 65 and <= 90 && (ctrl || alt || hasScalarChar))
         {
-            var c = uc is > 0 and <= 0xFFFF ? (char)uc : (char)(shift ? vk : vk + 32);
+            var c = hasScalarChar ? (char)uc : (char)(shift ? vk : vk + 32);
             return new(c, ConsoleKey.A + (vk - 65), shift, alt, ctrl);
         }
-        if ((ctrl || alt) && vk is >= 48 and <= 57)
+        if (vk is >= 48 and <= 57 && (ctrl || alt || hasScalarChar))
         {
-            var c = uc is > 0 and <= 0xFFFF ? (char)uc : (char)vk;
+            var c = hasScalarChar ? (char)uc : (char)vk;
             return new(c, ConsoleKey.D0 + (vk - 48), shift, alt, ctrl);
+        }
+        if (vk is >= 96 and <= 111 && (ctrl || alt || hasScalarChar))
+        {
+            var padKey = vk switch
+            {
+                <= 105 => ConsoleKey.NumPad0 + (vk - 96),
+                106 => ConsoleKey.Multiply,
+                107 => ConsoleKey.Add,
+                108 => ConsoleKey.Separator,
+                109 => ConsoleKey.Subtract,
+                110 => ConsoleKey.Decimal,
+                _ => ConsoleKey.Divide
+            };
+            var c = hasScalarChar ? (char)uc : '\0';
+            return new(c, padKey, shift, alt, ctrl);
+        }
+        if (ctrl || alt || hasScalarChar)
+        {
+            ConsoleKey? oem = vk switch
+            {
+                186 => ConsoleKey.Oem1,
+                187 => ConsoleKey.OemPlus,
+                188 => ConsoleKey.OemComma,
+                189 => ConsoleKey.OemMinus,
+                190 => ConsoleKey.OemPeriod,
+                191 => ConsoleKey.Oem2,
+                192 => ConsoleKey.Oem3,
+                219 => ConsoleKey.Oem4,
+                220 => ConsoleKey.Oem5,
+                221 => ConsoleKey.Oem6,
+                222 => ConsoleKey.Oem7,
+                223 => ConsoleKey.Oem8,
+                226 => ConsoleKey.Oem102,
+                _ => null
+            };
+            if (oem is { } oemKey)
+            {
+                var c = hasScalarChar ? (char)uc : '\0';
+                return new(c, oemKey, shift, alt, ctrl);
+            }
         }
         return null;
     }
@@ -650,9 +691,28 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
     private static ConsoleKeyInfo CharacterKey(char c, bool alt)
     {
         if (c == '\0') return new(c, ConsoleKey.Spacebar, false, alt, true);
-        var key = c switch { '\r' => ConsoleKey.Enter, '\t' => ConsoleKey.Tab, '\b' or '\x7f' => ConsoleKey.Backspace,
-            >= '\u0001' and <= '\u001a' => ConsoleKey.A + (c - 1), >= 'a' and <= 'z' => ConsoleKey.A + (c - 'a'),
-            >= 'A' and <= 'Z' => ConsoleKey.A + (c - 'A'), _ => (ConsoleKey)0 };
+        var key = c switch
+        {
+            '\r' => ConsoleKey.Enter,
+            '\t' => ConsoleKey.Tab,
+            '\b' or '\x7f' => ConsoleKey.Backspace,
+            >= '\u0001' and <= '\u001a' => ConsoleKey.A + (c - 1),
+            >= '0' and <= '9' => ConsoleKey.D0 + (c - '0'),
+            >= 'a' and <= 'z' => ConsoleKey.A + (c - 'a'),
+            >= 'A' and <= 'Z' => ConsoleKey.A + (c - 'A'),
+            '-' => ConsoleKey.OemMinus,
+            '+' or '=' => ConsoleKey.OemPlus,
+            ',' => ConsoleKey.OemComma,
+            '.' => ConsoleKey.OemPeriod,
+            '/' or '?' => ConsoleKey.Oem2,
+            ';' or ':' => ConsoleKey.Oem1,
+            '[' or '{' => ConsoleKey.Oem4,
+            '\\' or '|' => ConsoleKey.Oem5,
+            ']' or '}' => ConsoleKey.Oem6,
+            '\'' or '"' => ConsoleKey.Oem7,
+            '`' or '~' => ConsoleKey.Oem3,
+            _ => (ConsoleKey)0
+        };
         return new(c, key, c is >= 'A' and <= 'Z', alt, c is >= '\u0001' and <= '\u001a' && c is not ('\r' or '\t' or '\b'));
     }
 

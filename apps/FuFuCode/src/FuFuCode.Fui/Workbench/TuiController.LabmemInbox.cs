@@ -353,10 +353,11 @@ internal sealed partial class TuiController
         if (!string.Equals(activeId, InboxSidebarPanelId, StringComparison.OrdinalIgnoreCase))
             return false;
 
+        var cmdKey = ResolveCommandKey(key);
         var entries = CollectHumanInboxEntries();
         if (entries.Count == 0)
         {
-            if (key.Key is ConsoleKey.R)
+            if (cmdKey is ConsoleKey.R)
             {
                 ActivateInboxSidebarAction(InboxActionPrefix + "refresh");
                 return true;
@@ -367,7 +368,7 @@ internal sealed partial class TuiController
         var idx = entries.FindIndex(e => e.Key == _inboxSelectedKey);
         if (idx < 0) idx = 0;
 
-        switch (key.Key)
+        switch (cmdKey)
         {
             case ConsoleKey.UpArrow when idx > 0:
                 _inboxSelectedKey = entries[idx - 1].Key;

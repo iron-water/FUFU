@@ -93,12 +93,7 @@ internal sealed partial class TuiController
         }
         if (_approvals.FirstOrDefault() is { } approval)
         {
-            if (ctrl && !alt && !shift && key.Key == ConsoleKey.B && _picker is null && _dialog is null && IsWaitingForCollaborator)
-        {
-            BackgroundWait();
-            return;
-        }
-        if (ctrl && key.Key == ConsoleKey.C) { Stop(); return; }
+            if (ctrl && key.Key == ConsoleKey.C) { Stop(); return; }
             // A buffered key must not approve a newly arrived or newly revealed request before it was painted.
             // F4 grants an outside command start directory for the session; it exists only on such requests.
             if (key.Modifiers == 0 && key.Key is (ConsoleKey.F2 or ConsoleKey.F3 or ConsoleKey.F4 or ConsoleKey.Escape) &&
@@ -362,4 +357,15 @@ internal sealed partial class TuiController
             PrepareComposerMutation();
         return _composer.HandleVimKey(key, Math.Max(1, viewportRows - 1));
     }
+
+    internal static ConsoleKey ResolveCommandKey(ConsoleKeyInfo keyInfo) =>
+        keyInfo.Key != 0
+            ? keyInfo.Key
+            : keyInfo.KeyChar switch
+            {
+                >= 'a' and <= 'z' => ConsoleKey.A + (keyInfo.KeyChar - 'a'),
+                >= 'A' and <= 'Z' => ConsoleKey.A + (keyInfo.KeyChar - 'A'),
+                >= '0' and <= '9' => ConsoleKey.D0 + (keyInfo.KeyChar - '0'),
+                _ => (ConsoleKey)0
+            };
 }

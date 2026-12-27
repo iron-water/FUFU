@@ -410,7 +410,7 @@ internal sealed partial class TuiController
         var ctrl = keyInfo.Modifiers.HasFlag(ConsoleModifiers.Control);
         var alt = keyInfo.Modifiers.HasFlag(ConsoleModifiers.Alt);
         var shift = keyInfo.Modifiers.HasFlag(ConsoleModifiers.Shift);
-        var key = keyInfo.Key;
+        var key = ResolveCommandKey(keyInfo);
 
         // Ctrl+F1 toggles command bar visibility (matches App Ctrl+F1).
         if (ctrl && !alt && key == ConsoleKey.F1)
