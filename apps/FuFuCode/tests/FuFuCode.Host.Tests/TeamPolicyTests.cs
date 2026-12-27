@@ -570,7 +570,7 @@ internal static class TeamPolicyTests
             CliSettingsCommands.RunAsync(["set", "unknown.bogus.locked", "true"], store, creds, json: false, new StringWriter()),
             "CLI rejects unknown lock key explicitly (D8)");
         await checks.ThrowsAsync<ArgumentException>(() =>
-            CliSettingsCommands.RunAsync(["set", "project.trusted.locked", "true"], store, creds, json: false, new StringWriter()),
+            CliSettingsCommands.RunAsync(["set", "security.rules.summary.locked", "true"], store, creds, json: false, new StringWriter()),
             "CLI rejects read-only lock key explicitly (D8)");
     }
 }

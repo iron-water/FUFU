@@ -11,13 +11,14 @@ using FuFuCode.Core.Security;
 
 namespace FuFuCode.App.ViewModels;
 
-/// <summary>安全中心视图模型；与高级页、FUI、CLI 共享同一个 security.json 与 approval-rules.json 真源。</summary>
+/// <summary>安全防护视图模型；与智能体/团队页、FUI、CLI 共享同一 security.json、approval-rules.json 与审计账本。</summary>
 public sealed class SecurityCenterViewModel : ObservableObject
 {
     private SecurityPolicyStore? _store;
     private SecurityAuditStore? _audit;
     private PermissionLockStore? _locks;
     private string? _dataRoot;
+    private string? _projectRoot;
     private SecuritySettings _settings = new();
     private string _status = "";
     private bool _hasError;
@@ -28,12 +29,14 @@ public sealed class SecurityCenterViewModel : ObservableObject
     public bool IsAvailable => _store is not null;
     public IPermissionLocks? PermissionLocks => _locks;
     public string? DataRoot => _dataRoot;
+    public string? ProjectRoot => _projectRoot;
     public Action<string>? Navigate { get; set; }
     public Action<string>? OpenFolder { get; set; }
 
-    public void Attach(string? dataRoot, Action<string>? openFolder = null)
+    public void Attach(string? dataRoot, Action<string>? openFolder = null, string? projectRoot = null)
     {
         _dataRoot = dataRoot;
+        _projectRoot = projectRoot;
         OpenFolder = openFolder;
         if (string.IsNullOrWhiteSpace(dataRoot))
         {
@@ -49,7 +52,7 @@ public sealed class SecurityCenterViewModel : ObservableObject
             {
                 _store = new SecurityPolicyStore(dataRoot);
                 _audit = new SecurityAuditStore(dataRoot);
-                _locks = new PermissionLockStore(dataRoot);
+                _locks = new PermissionLockStore(dataRoot, projectRoot);
                 Settings = _store.Current;
                 HasError = false;
                 Status = "";
@@ -57,13 +60,23 @@ public sealed class SecurityCenterViewModel : ObservableObject
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or System.Text.Json.JsonException or SecurityPolicyException)
             {
                 _store = null;
-                _audit = null;
-                _locks = null;
+                _audit = new SecurityAuditStore(dataRoot);
+                _locks = new PermissionLockStore(dataRoot, projectRoot);
                 HasError = true;
                 Status = "无法读取安全策略：" + error.Message;
             }
         }
         OnPropertyChanged(nameof(IsAvailable));
+        OnPropertyChanged(nameof(PermissionLocks));
+    }
+
+    public void SetProjectRoot(string? projectRoot)
+    {
+        if (string.Equals(_projectRoot, projectRoot, StringComparison.OrdinalIgnoreCase)) return;
+        _projectRoot = projectRoot;
+        _locks = !string.IsNullOrWhiteSpace(_dataRoot) ? new PermissionLockStore(_dataRoot, projectRoot) : null;
+        OnPropertyChanged(nameof(PermissionLocks));
+        OnPropertyChanged(nameof(Settings));
     }
 
     public bool IsLocked(string key) => _locks?.IsLocked(key) == true;
@@ -89,22 +102,30 @@ public sealed class SecurityCenterViewModel : ObservableObject
         }
     }
 
-    public bool Save(Func<SecuritySettings, SecuritySettings> change)
+    public bool Save(Func<SecuritySettings, SecuritySettings> change, string? tightenedKey = null)
     {
         if (_store is null) { Fail("安全策略存储不可用"); return false; }
         try
         {
-            var beforeGrants = ModelGrant.None;
-            var afterGrants = ModelGrant.None;
+            SecuritySettings before = Settings;
+            SecuritySettings after = Settings;
             Settings = _store.Update(current =>
             {
-                beforeGrants = current.ModelGrants;
-                var next = change(current);
-                afterGrants = next.ModelGrants;
-                return next;
+                before = current;
+                after = change(current);
+                return after;
             });
-            if (_locks is not null && (beforeGrants & ~afterGrants) != ModelGrant.None)
-                PermissionLockStore.LockRevokedModelGrants(_locks, beforeGrants, afterGrants);
+            if (_locks is not null)
+            {
+                if ((before.ModelGrants & ~after.ModelGrants) != ModelGrant.None)
+                    PermissionLockStore.LockRevokedModelGrants(_locks, before.ModelGrants, after.ModelGrants);
+                if (!string.IsNullOrWhiteSpace(tightenedKey))
+                {
+                    var beforeVal = SecurityPolicyKeys.Read(before, tightenedKey);
+                    var afterVal = SecurityPolicyKeys.Read(after, tightenedKey);
+                    PermissionLockStore.AutoLockOnHumanTighten(_locks, tightenedKey, beforeVal, afterVal);
+                }
+            }
             HasError = false;
             Status = "";
             return true;
@@ -116,34 +137,60 @@ public sealed class SecurityCenterViewModel : ObservableObject
         }
     }
 
-    /// <summary>仅重置安全中心字段（保留高级页的写入隔离与模型授权）。</summary>
+    public bool SetSecurityKey(string canonicalKey, string rawText) =>
+        Save(s => SecurityPolicyKeys.Apply(s, canonicalKey, rawText), tightenedKey: canonicalKey);
+
+    public bool AddWritableRoot(string rawPath)
+    {
+        if (string.IsNullOrWhiteSpace(rawPath)) { Fail("请输入完整目录路径"); return false; }
+        string full;
+        try
+        {
+            var trimmed = rawPath.Trim();
+            if (!Path.IsPathFullyQualified(trimmed)) { Fail("可写目录必须为完整路径"); return false; }
+            full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(trimmed));
+        }
+        catch (Exception ex) { Fail("路径无效：" + ex.Message); return false; }
+        return Save(s =>
+        {
+            if (s.WritableRoots.Any(p => string.Equals(p, full, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)))
+                return s;
+            return s with { WritableRoots = [.. s.WritableRoots, full] };
+        });
+    }
+
+    public bool RemoveWritableRoot(string path) => Save(s =>
+        s with { WritableRoots = s.WritableRoots.Where(p => !string.Equals(p, path, StringComparison.OrdinalIgnoreCase)).ToArray() },
+        tightenedKey: SecurityPolicyKeys.WritableRoots);
+
+    /// <summary>仅重置安全防护规则字段（保留智能体模型授权与团队派发边界）；兼容损坏文件恢复。</summary>
     public bool ResetSecurityRules()
     {
         if (_dataRoot is null) return false;
         try
         {
-            _store ??= new SecurityPolicyStore(_dataRoot);
-            var defaults = new SecuritySettings();
-            Settings = _store.Update(s => s with
+            if (_store is null)
             {
-                Enabled = defaults.Enabled,
-                BehaviorReviewEnabled = defaults.BehaviorReviewEnabled,
-                InjectionProtectionEnabled = defaults.InjectionProtectionEnabled,
-                SensitiveDataProtectionEnabled = defaults.SensitiveDataProtectionEnabled,
-                AuditEnabled = defaults.AuditEnabled,
-                RemoteHttpAction = defaults.RemoteHttpAction,
-                LocalHttpAction = defaults.LocalHttpAction,
-                FileRules = defaults.FileRules,
-                CommandRules = defaults.CommandRules,
-                NetworkRules = defaults.NetworkRules,
-                BlockedPrograms = defaults.BlockedPrograms,
-                ReviewInstructions = defaults.ReviewInstructions,
-                SecretRules = defaults.SecretRules
-            });
+                // security.json 损坏时备份并重建默认，不死锁。
+                var path = Path.Combine(_dataRoot, "security.json");
+                if (File.Exists(path))
+                {
+                    try { File.Move(path, path + ".corrupt-" + DateTime.UtcNow.ToString("yyyyMMddHHmmss"), overwrite: true); }
+                    catch (IOException) { }
+                }
+                _store = new SecurityPolicyStore(_dataRoot);
+                Settings = _store.Update(_ => new SecuritySettings());
+            }
+            else
+            {
+                Settings = _store.Update(SecurityPolicyKeys.ResetSecurityRulesOnly);
+            }
             _audit ??= new SecurityAuditStore(_dataRoot);
+            _locks ??= new PermissionLockStore(_dataRoot, _projectRoot);
             HasError = false;
             Status = "";
             OnPropertyChanged(nameof(IsAvailable));
+            OnPropertyChanged(nameof(PermissionLocks));
             return true;
         }
         catch (Exception error) { Fail("恢复默认失败：" + error.Message); return false; }
@@ -154,12 +201,23 @@ public sealed class SecurityCenterViewModel : ObservableObject
         if (_dataRoot is null) return false;
         try
         {
-            _store ??= new SecurityPolicyStore(_dataRoot);
+            if (_store is null)
+            {
+                var path = Path.Combine(_dataRoot, "security.json");
+                if (File.Exists(path))
+                {
+                    try { File.Move(path, path + ".corrupt-" + DateTime.UtcNow.ToString("yyyyMMddHHmmss"), overwrite: true); }
+                    catch (IOException) { }
+                }
+                _store = new SecurityPolicyStore(_dataRoot);
+            }
             Settings = _store.Update(_ => new SecuritySettings());
             _audit ??= new SecurityAuditStore(_dataRoot);
+            _locks ??= new PermissionLockStore(_dataRoot, _projectRoot);
             HasError = false;
             Status = "";
             OnPropertyChanged(nameof(IsAvailable));
+            OnPropertyChanged(nameof(PermissionLocks));
             return true;
         }
         catch (Exception error) { Fail("恢复默认失败：" + error.Message); return false; }
@@ -208,14 +266,31 @@ public sealed class SecurityCenterViewModel : ObservableObject
         catch (Exception error) { Fail("读取失败：" + error.Message); }
     }
 
-    public IReadOnlyList<string> AuditLines()
+    public IReadOnlyList<SecurityAuditEntry> AuditEntries()
     {
         try
         {
-            return _audit?.ReadRecent(100).Select(entry =>
-                $"{entry.At.ToLocalTime():MM-dd HH:mm:ss}  [{entry.Category}] {entry.Action}  {entry.Summary}").ToArray() ?? [];
+            return _audit?.ReadRecent(100) ?? [];
         }
         catch (Exception error) { Fail("读取审计失败：" + error.Message); return []; }
+    }
+
+    public IReadOnlyList<string> AuditLines() =>
+        AuditEntries().Select(FormatAuditLine).ToArray();
+
+    internal static string FormatAuditLine(SecurityAuditEntry entry)
+    {
+        var parts = new List<string>
+        {
+            entry.At.ToLocalTime().ToString("MM-dd HH:mm:ss"),
+            $"[{entry.Category}]",
+            entry.Action,
+        };
+        if (!string.IsNullOrWhiteSpace(entry.Key)) parts.Add(entry.Key);
+        else if (!string.IsNullOrWhiteSpace(entry.Tool)) parts.Add(entry.Tool);
+        if (!string.IsNullOrWhiteSpace(entry.Scope)) parts.Add($"({entry.Scope})");
+        if (entry.BypassedByFull == true) parts.Add("[Full]");
+        return string.Join(" ", parts);
     }
 
     public void ExportAudit(string path)

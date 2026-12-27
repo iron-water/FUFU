@@ -217,10 +217,13 @@ public sealed partial class PermissionCatalogService
         r.SetBy is "invalid-lock-event" or "invalid-bound" or "invalid-lock-state" ||
         r.SetBy?.StartsWith("corrupt-locks-file:", StringComparison.Ordinal) == true;
 
-    public async ValueTask<PolicyMutationResult> SetValueAsync(string key, JsonElement value, CancellationToken ct = default)
+    public async ValueTask<PolicyMutationResult> SetValueAsync(string key, JsonElement value, CancellationToken ct = default) =>
+        await SetValueAsync(key, value, scope: null, ct).ConfigureAwait(false);
+
+    public async ValueTask<PolicyMutationResult> SetValueAsync(string key, JsonElement value, string? scope, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
-        if (ExtensionKey(key) is not { } def) return SetValue(key, value);
+        if (ExtensionKey(key) is not { } def) return SetValue(key, value, human: false, scope);
         try
         {
             var target = CurrentExtensionTarget() ?? throw new UnauthorizedAccessException("No verified extension setting target.");

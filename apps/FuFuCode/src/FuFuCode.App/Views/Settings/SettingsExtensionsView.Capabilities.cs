@@ -101,14 +101,6 @@ public sealed partial class SettingsExtensionsView
             : "已停用";
         var subtitle = $"{server.Transport} · {statusTag} · {server.RedactedSummary}";
 
-        var state = new TextBlock
-        {
-            Text = server.Enabled ? "开" : "关",
-            VerticalAlignment = VerticalAlignment.Center,
-            MinWidth = 18,
-        };
-        state.Classes.Add("settingsRowDesc");
-
         var toggle = new ToggleSwitch
         {
             OnContent = "",
@@ -120,7 +112,6 @@ public sealed partial class SettingsExtensionsView
         toggle.IsCheckedChanged += (_, _) =>
         {
             var isChecked = toggle.IsChecked == true;
-            state.Text = isChecked ? "开" : "关";
             if (!_syncing && isChecked != server.Enabled)
                 vm.SetMcpServerEnabled(server, isChecked);
         };
@@ -135,7 +126,6 @@ public sealed partial class SettingsExtensionsView
             Spacing = 8,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        controls.Children.Add(state);
         controls.Children.Add(toggle);
         controls.Children.Add(chevron);
 
@@ -457,6 +447,16 @@ public sealed partial class SettingsExtensionsView
                 };
                 controls.Children.Add(trustBtn);
                 controls.Children.Add(denyBtn);
+                if (vm.ResolveExtensionLockStore() is { } projLocks &&
+                    CapabilityRegistry.TryResolve(CapabilityRegistry.ProjectTrusted, out var trustDef))
+                {
+                    controls.Children.Add(SettingsLockControl.Create(
+                        trustDef,
+                        projLocks,
+                        readCurrentValue: () => System.Text.Json.JsonSerializer.SerializeToElement(snap.Trust.Decision == ProjectTrustDecision.Trust),
+                        onChanged: vm.RefreshStaticCapabilities,
+                        automationId: "marketplace-project-trust-lock"));
+                }
                 var trustIcon = snap.Trust.Decision == ProjectTrustDecision.Trust ? "ShieldCheckmark" : "ShieldError";
                 trustRows.Add(SettingsLayout.Row("项目信任", trustDesc, controls, trustIcon));
             }
@@ -578,8 +578,24 @@ public sealed partial class SettingsExtensionsView
                     continue;
                 var parts = new List<string> { stateLabel, lk.SetBy };
                 if (!string.IsNullOrWhiteSpace(lk.BoundJson)) parts.Add(lk.BoundJson);
-                if (lk.At is { } at) parts.Add(at.ToLocalTime().ToString("yyyy-MM-dd HH:mm"));
-                lockRows.Add(SettingsLayout.Row(lk.Key, string.Join(" · ", parts), null, "Key"));
+                var capturedKey = lk.Key;
+                var unlockIcon = new PathIcon { Width = 14, Height = 14 };
+                IconResources.Apply(unlockIcon, "Icon.LockOpen");
+                var unlockBtn = new Button
+                {
+                    Width = 28,
+                    Height = 28,
+                    Padding = new Avalonia.Thickness(4),
+                    Content = unlockIcon,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                unlockBtn.Classes.Add("iconButton");
+                unlockBtn.Classes.Add("subtle");
+                ToolTip.SetTip(unlockBtn, "清除项目锁");
+                AutomationProperties.SetName(unlockBtn, "清除项目锁：" + capturedKey);
+                AutomationProperties.SetAutomationId(unlockBtn, "marketplace-project-lock-clear-" + capturedKey);
+                unlockBtn.Click += (_, _) => vm.UnlockProjectLock(capturedKey);
+                lockRows.Add(SettingsLayout.Row(lk.Key, string.Join(" · ", parts), unlockBtn, "Key"));
             }
 
             if (lockRows.Count > 0 || string.IsNullOrWhiteSpace(search))

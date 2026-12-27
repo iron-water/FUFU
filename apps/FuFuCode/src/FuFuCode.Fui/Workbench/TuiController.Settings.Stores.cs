@@ -64,16 +64,20 @@ internal sealed partial class TuiController
     {
         try
         {
-            var def = FuFuCode.Core.Backend.PermissionKeyRegistry.RequireLockable(key);
+            var locks = TryGetPermissionLockStore();
+            var def = locks is not null
+                ? locks.RequireLockable(key)
+                : FuFuCode.Core.Backend.CapabilityRegistry.RequireLockable(key);
             var layerNote = "";
-            if (TryGetPermissionLockStore() is { } locks)
+            if (locks is not null)
             {
                 if (projectScope && string.IsNullOrWhiteSpace(locks.ProjectFilePath))
                 {
                     Error("当前没有打开项目，无法写入项目层锁。");
                     return false;
                 }
-                var spec = new FuFuCode.Core.Backend.LockSpec(state, bound, SetBy: "human");
+                var currentVal = state != Fumo.Kernel.PermissionLockState.Free ? ReadCurrentValueJson(def.Key) : null;
+                var spec = new FuFuCode.Core.Backend.LockSpec(state, bound, SetBy: "human", CurrentValue: currentVal);
                 var result = state == Fumo.Kernel.PermissionLockState.Free
                     ? (projectScope ? locks.ClearProject(def.Key) : locks.ClearHuman(def.Key))
                     : (projectScope ? locks.SetProject(def.Key, spec) : locks.SetHuman(def.Key, spec));
@@ -178,34 +182,52 @@ internal sealed partial class TuiController
         return _ephemeralSecuritySettings;
     }
 
+    private System.Text.Json.JsonElement? ReadCurrentValueJson(string canonicalKey)
+    {
+        try
+        {
+            if (FuiFumoSettingsCatalog.Find(canonicalKey) is { } fumoDef)
+                return System.Text.Json.JsonSerializer.SerializeToElement(fumoDef.Read(CurrentFumoSettings()));
+            if (FuiTeamSettingsCatalog.Find(canonicalKey) is { } teamDef)
+                return System.Text.Json.JsonSerializer.SerializeToElement(teamDef.Read(CurrentTeamReportSettings()));
+            if (FuFuCode.Core.Security.SecurityPolicyKeys.IsKnown(canonicalKey))
+                return System.Text.Json.JsonSerializer.SerializeToElement(
+                    FuFuCode.Core.Security.SecurityPolicyKeys.Read(CurrentSecuritySettings(), canonicalKey));
+            if (FuiBrowserSettingsCatalog.Find(canonicalKey) is { } browserDef)
+                return System.Text.Json.JsonSerializer.SerializeToElement(
+                    FuiBrowserSettingsCatalog.ReadRawValue(FuiBrowserSettingsCatalog.ReadDocument(EffectiveDataRoot()), browserDef));
+            if (FuFuCode.Core.Backend.CapabilityRegistry.TryResolve(canonicalKey, out var reg) &&
+                reg.Kind == FuFuCode.Core.Backend.EntryKind.SurfaceControl)
+                return System.Text.Json.JsonSerializer.SerializeToElement(CurrentSurfaceControls().Read(reg.Key));
+        }
+        catch { }
+        return null;
+    }
+
     private bool ApplySecuritySettings(Func<Fumo.Security.SecuritySettings, Fumo.Security.SecuritySettings> change,
         string? notice, bool statusOnly = false)
     {
         try
         {
-            var beforeGrants = Fumo.Kernel.ModelGrant.None;
-            var afterGrants = Fumo.Kernel.ModelGrant.None;
+            Fumo.Security.SecuritySettings before = new();
+            Fumo.Security.SecuritySettings after = new();
             if (TryGetSecurityPolicyStore() is { } store)
             {
                 store.Update(current =>
                 {
-                    beforeGrants = current.ModelGrants;
-                    var next = change(current);
-                    afterGrants = next.ModelGrants;
-                    return next;
+                    before = current;
+                    after = change(current);
+                    return after;
                 });
-                if ((beforeGrants & ~afterGrants) != Fumo.Kernel.ModelGrant.None &&
-                    TryGetPermissionLockStore() is { } lockStore)
-                {
-                    FuFuCode.Core.Backend.PermissionLockStore.LockRevokedModelGrants(lockStore, beforeGrants, afterGrants);
-                }
+                if (TryGetPermissionLockStore() is { } lockStore)
+                    AutoLockTightenedSecuritySettings(lockStore, before, after);
             }
             else
             {
-                beforeGrants = _ephemeralSecuritySettings.ModelGrants;
+                before = _ephemeralSecuritySettings;
                 _ephemeralSecuritySettings = change(_ephemeralSecuritySettings);
-                afterGrants = _ephemeralSecuritySettings.ModelGrants;
-                var revoked = beforeGrants & ~afterGrants;
+                after = _ephemeralSecuritySettings;
+                var revoked = before.ModelGrants & ~after.ModelGrants;
                 if (revoked != Fumo.Kernel.ModelGrant.None)
                 {
                     foreach (var flag in Fumo.Kernel.ModelAuthority.Labels.Keys)
@@ -230,6 +252,25 @@ internal sealed partial class TuiController
         return true;
     }
 
+    private static void AutoLockTightenedSecuritySettings(
+        FuFuCode.Core.Backend.PermissionLockStore lockStore,
+        Fumo.Security.SecuritySettings before,
+        Fumo.Security.SecuritySettings after)
+    {
+        if ((before.ModelGrants & ~after.ModelGrants) != Fumo.Kernel.ModelGrant.None)
+            FuFuCode.Core.Backend.PermissionLockStore.LockRevokedModelGrants(lockStore, before.ModelGrants, after.ModelGrants);
+        FuFuCode.Core.Backend.PermissionLockStore.AutoLockOnHumanTighten(lockStore, FuFuCode.Core.Security.SecurityPolicyKeys.SecurityEnabled, before.Enabled, after.Enabled);
+        FuFuCode.Core.Backend.PermissionLockStore.AutoLockOnHumanTighten(lockStore, FuFuCode.Core.Security.SecurityPolicyKeys.WriteIsolation, before.WriteIsolation, after.WriteIsolation);
+        FuFuCode.Core.Backend.PermissionLockStore.AutoLockOnHumanTighten(lockStore, FuFuCode.Core.Security.SecurityPolicyKeys.DisableIsolationInFull, before.DisableIsolationInFullMode, after.DisableIsolationInFullMode);
+        FuFuCode.Core.Backend.PermissionLockStore.AutoLockOnHumanTighten(lockStore, FuFuCode.Core.Security.SecurityPolicyKeys.SecurityHighRiskCommand, before.BehaviorReviewEnabled, after.BehaviorReviewEnabled);
+        FuFuCode.Core.Backend.PermissionLockStore.AutoLockOnHumanTighten(lockStore, FuFuCode.Core.Security.SecurityPolicyKeys.SecurityInjectionProtection, before.InjectionProtectionEnabled, after.InjectionProtectionEnabled);
+        FuFuCode.Core.Backend.PermissionLockStore.AutoLockOnHumanTighten(lockStore, FuFuCode.Core.Security.SecurityPolicyKeys.SecuritySensitiveData, before.SensitiveDataProtectionEnabled, after.SensitiveDataProtectionEnabled);
+        FuFuCode.Core.Backend.PermissionLockStore.AutoLockOnHumanTighten(lockStore, FuFuCode.Core.Security.SecurityPolicyKeys.SecurityAudit, before.AuditEnabled, after.AuditEnabled);
+        FuFuCode.Core.Backend.PermissionLockStore.AutoLockOnHumanTighten(lockStore, FuFuCode.Core.Security.SecurityPolicyKeys.SecurityRemoteHttp, before.RemoteHttpAction.ToString(), after.RemoteHttpAction.ToString());
+        FuFuCode.Core.Backend.PermissionLockStore.AutoLockOnHumanTighten(lockStore, FuFuCode.Core.Security.SecurityPolicyKeys.SecurityLocalHttp, before.LocalHttpAction.ToString(), after.LocalHttpAction.ToString());
+        FuFuCode.Core.Backend.PermissionLockStore.AutoLockOnHumanTighten(lockStore, FuFuCode.Core.Security.SecurityPolicyKeys.DispatchEnabled, before.Dispatch.Enabled, after.Dispatch.Enabled);
+    }
+
     private Fumo.Kernel.FumoSettings CurrentFumoSettings()
     {
         if (TryGetAppSettingsStore() is { } store)
@@ -245,13 +286,25 @@ internal sealed partial class TuiController
     {
         try
         {
+            Fumo.Kernel.FumoSettings before = new();
+            Fumo.Kernel.FumoSettings after = new();
             if (TryGetAppSettingsStore() is { } store)
             {
                 store.Update(settings =>
                 {
-                    var next = change(settings.Fumo ?? new Fumo.Kernel.FumoSettings());
-                    return settings with { Fumo = next == new Fumo.Kernel.FumoSettings() ? null : next };
+                    before = settings.Fumo ?? new Fumo.Kernel.FumoSettings();
+                    after = change(before);
+                    return settings with { Fumo = after == new Fumo.Kernel.FumoSettings() ? null : after };
                 });
+                if (TryGetPermissionLockStore() is { } lockStore)
+                {
+                    FuFuCode.Core.Backend.PermissionLockStore.AutoLockOnHumanTighten(lockStore, FuFuCode.Core.SettingKeys.FumoDefaultApproval, before.EffectiveDefaultApproval.ToString(), after.EffectiveDefaultApproval.ToString());
+                    FuFuCode.Core.Backend.PermissionLockStore.AutoLockOnHumanTighten(lockStore, "fumo.native-web-search", before.NativeWebSearch, after.NativeWebSearch);
+                    FuFuCode.Core.Backend.PermissionLockStore.AutoLockOnHumanTighten(lockStore, "fumo.allow-command-timeout-override", before.AllowCommandTimeoutOverride, after.AllowCommandTimeoutOverride);
+                    FuFuCode.Core.Backend.PermissionLockStore.AutoLockOnHumanTighten(lockStore, "fumo.command-timeout", before.CommandTimeoutSeconds, after.CommandTimeoutSeconds);
+                    FuFuCode.Core.Backend.PermissionLockStore.AutoLockOnHumanTighten(lockStore, "fumo.project-doc-max-chars", before.ProjectDocMaxChars, after.ProjectDocMaxChars);
+                    FuFuCode.Core.Backend.PermissionLockStore.AutoLockOnHumanTighten(lockStore, "fumo.rules-max-chars", before.RulesMaxChars, after.RulesMaxChars);
+                }
             }
             else
             {

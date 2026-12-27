@@ -345,8 +345,15 @@ internal sealed partial class LabmemView : Grid
                 Effects: Fumo.Kernel.ToolEffect.All,
                 Grants: Fumo.Kernel.AgentGrants.All,
                 Edges: Fumo.Kernel.AgentEdges.All,
+                Workspaces: Fumo.Kernel.MemberWorkspaceFlags.All,
+                Enabled: true,
                 AllowAttach: true,
                 AllowFork: true,
+                AllowMcp: true,
+                AllowSkills: true,
+                AllowScripts: true,
+                AllowExtensions: true,
+                ModelGrants: Fumo.Kernel.ModelGrant.All,
                 AllowModelOverride: true)
             {
                 Override = true,

@@ -120,7 +120,7 @@ public sealed class SettingsSystemView : UserControl
 
         var bgDef = CapabilityRegistry.TryResolve("background.close-to-tray", out var resolvedBg) ? resolvedBg : null;
         section.Children.Add(SettingsLayout.Group(
-            SettingsLayout.ToggleRow(bgDef?.Title ?? "关闭窗口时最小化到托盘", bgDef?.Description, closeToTray, bgDef?.Ui?.Icon ?? "WindowNew")));
+            SettingsLayout.ToggleRow(bgDef?.Title ?? "关闭窗口时最小化到托盘", null, closeToTray, bgDef?.Ui?.Icon ?? "WindowNew")));
 
         var error = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(2, 8, 0, 0) };
         error.Classes.Add("meta");
@@ -136,7 +136,7 @@ public sealed class SettingsSystemView : UserControl
         var def = CapabilityRegistry.TryResolve(key, out var resolved) ? resolved : null;
         return SettingsLayout.ToggleRow(
             def?.Title ?? fallbackTitle,
-            def?.Description,
+            null,
             TwoWayToggle(property),
             def?.Ui?.Icon ?? fallbackIcon);
     }

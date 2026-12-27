@@ -315,7 +315,14 @@ internal sealed partial class TeamRuntime
             }
 
             var nextOverride = ReadValues(overrideBasis, effectivePatch);
-            nextOverride = nextOverride with { Dispatch = InWorkspace(nextOverride.Dispatch, targetWorkspace) };
+            var dispatchInWs = InWorkspace(nextOverride.Dispatch, targetWorkspace);
+            if (targetWorkspace == "shared_rw" && effectivePatch.Workspaces is null &&
+                (dispatchInWs.AllowedWorkspaces == MemberWorkspaceFlags.Empty ||
+                 dispatchInWs.AllowedWorkspaces == (MemberWorkspaceFlags.None | MemberWorkspaceFlags.SharedRo)))
+            {
+                dispatchInWs = dispatchInWs with { AllowedWorkspaces = MemberWorkspaceFlags.All };
+            }
+            nextOverride = nextOverride with { Dispatch = dispatchInWs };
             overrideTools = patch.Tools ?? overrideTools;
             if (overrideTools?.Any(string.IsNullOrWhiteSpace) == true) throw new ArgumentException("工具名不能为空。");
             if (patch.Locks is { } overrideLocks)
@@ -323,11 +330,15 @@ internal sealed partial class TeamRuntime
                 overrideLocks.Validate();
                 nextOverride = nextOverride with { Locks = overrideLocks };
             }
+            // 若人类显式放开到全效应或切换至 shared_rw，清除静态 Excluded 封锁以防隐藏墙继续拦截。
+            var nextExcluded = (effectivePatch.Effects == ToolEffect.All || patch.Workspace == "shared_rw")
+                ? null : m.Excluded;
             var overridden = m with
             {
                 Workspace = targetWorkspace,
                 Identity = identity with { Permissions = nextOverride },
                 Tools = overrideTools?.Distinct().ToArray(),
+                Excluded = nextExcluded,
                 HumanOverridden = true,
             };
             return overridden with
@@ -523,6 +534,100 @@ internal sealed partial class TeamRuntime
         finally { _creation.Release(); }
     }
 
+    /// <summary>
+    /// 人类批准子成员经 ask_user(elevations) 发起的提权后，直接对活成员应用 override 热升级（支持只读→可写/全权、退出 Plan、扩展 ModelGrants/Grants/Edges）。
+    /// </summary>
+    internal ElevationApplyResult? ElevateMemberFromHumanAsk(string sessionId, string key, System.Text.Json.JsonElement? value)
+    {
+        TeamMember updated;
+        bool syncMode = false;
+        bool exitPlan = false;
+        lock (_gate)
+        {
+            if (_shutdown.IsCancellationRequested || _store.ForMember(sessionId) is not { } team)
+                return null;
+            var member = team.Members.FirstOrDefault(m => m.Id == sessionId);
+            if (member == null || IsTerminated(member) || member.Identity is not { } ident)
+                return null;
+            var parent = member.OperatorId is { } op ? Member(team, op) : null;
+            var raw = value is { ValueKind: System.Text.Json.JsonValueKind.String } s ? (s.GetString() ?? "").Trim()
+                : value?.GetRawText().Trim() ?? "";
+
+            TeamPolicy patch;
+            if (string.Equals(key, CapabilityRegistry.SessionApproval, StringComparison.OrdinalIgnoreCase))
+            {
+                if (!Enum.TryParse<ApprovalLevel>(raw, ignoreCase: true, out var approval) || !Enum.IsDefined(approval))
+                    return new("elev", key, ElevationDecisionScope.Session, false, $"无效审批档位：{raw}");
+                // 若成员原先受限于只读/none 工作区且请求升级为 Full，顺带放开执行效应与工作区以便真正具备完全权限。
+                var upgradeFull = approval == ApprovalLevel.Full && member.Workspace is "none" or "shared_ro";
+                patch = upgradeFull
+                    ? new TeamPolicy(Approval: approval, Effects: ToolEffect.All, ModelGrants: ModelGrant.All,
+                        AllowMcp: true, AllowSkills: true, AllowScripts: true, AllowExtensions: true)
+                    { Override = true, Workspace = "shared_rw" }
+                    : new TeamPolicy(Approval: approval) { Override = true };
+                syncMode = true;
+                exitPlan = approval == ApprovalLevel.Full;
+            }
+            else if (string.Equals(key, CapabilityRegistry.SessionPlan, StringComparison.OrdinalIgnoreCase))
+            {
+                var enablePlan = raw.Equals("true", StringComparison.OrdinalIgnoreCase);
+                exitPlan = !enablePlan;
+                if (!enablePlan && member.Workspace is "none" or "shared_ro")
+                {
+                    patch = new TeamPolicy(Effects: ToolEffect.All, Approval: ApprovalLevel.Full) { Override = true, Workspace = "shared_rw" };
+                    syncMode = true;
+                }
+                else
+                {
+                    return new("elev", key, ElevationDecisionScope.Session, true, enablePlan ? "已保持只读规划。" : "已退出只读规划。");
+                }
+            }
+            else if (string.Equals(key, CapabilityRegistry.AgentEffects, StringComparison.OrdinalIgnoreCase))
+            {
+                var effects = string.IsNullOrWhiteSpace(raw) ? ToolEffect.All : FuFuCode.Core.Security.SecurityPolicyKeys.ParseEffects(raw);
+                var needRw = member.Workspace is "none" or "shared_ro" && (effects & ~(ToolEffect.Read | ToolEffect.Session)) != 0;
+                patch = new TeamPolicy(Effects: effects) { Override = true, Workspace = needRw ? "shared_rw" : null };
+                exitPlan = needRw;
+            }
+            else if (string.Equals(key, CapabilityRegistry.AgentWorkspace, StringComparison.OrdinalIgnoreCase))
+            {
+                var ws = string.IsNullOrWhiteSpace(raw) ? "shared_rw" : raw.ToLowerInvariant();
+                patch = new TeamPolicy(Effects: ws == "shared_rw" ? ToolEffect.All : null) { Override = true, Workspace = ws };
+                exitPlan = ws == "shared_rw";
+            }
+            else if (string.Equals(key, CapabilityRegistry.AgentGrantsKey, StringComparison.OrdinalIgnoreCase))
+            {
+                var grants = string.IsNullOrWhiteSpace(raw) || raw.Equals("all", StringComparison.OrdinalIgnoreCase)
+                    ? AgentGrants.All
+                    : Enum.TryParse<AgentGrants>(raw, ignoreCase: true, out var g) ? (ident.Permissions.Grants | g) : AgentGrants.All;
+                patch = new TeamPolicy(Grants: grants) { Override = true };
+            }
+            else if (string.Equals(key, CapabilityRegistry.AgentEdgesKey, StringComparison.OrdinalIgnoreCase))
+            {
+                var edges = string.IsNullOrWhiteSpace(raw) || raw.Equals("all", StringComparison.OrdinalIgnoreCase)
+                    ? AgentEdges.All
+                    : Enum.TryParse<AgentEdges>(raw, ignoreCase: true, out var e) ? (ident.Permissions.Edges | e) : AgentEdges.All;
+                patch = new TeamPolicy(Edges: edges) { Override = true };
+            }
+            else if (FuFuCode.Core.Security.SecurityPolicyKeys.TryParseModelGrantKey(key, out var flag))
+            {
+                var enable = string.IsNullOrWhiteSpace(raw) || !raw.Equals("false", StringComparison.OrdinalIgnoreCase);
+                var nextGrants = enable ? (ident.Permissions.ModelGrants | flag) : (ident.Permissions.ModelGrants & ~flag);
+                patch = new TeamPolicy(ModelGrants: nextGrants) { Override = true };
+            }
+            else
+            {
+                return null;
+            }
+
+            updated = ApplyPolicy(member, patch, human: true, parent, launch: _services.Launches.Of(sessionId));
+            Save(Replace(team, updated), "policy");
+        }
+        if (_hub.FindLive(sessionId) is { } liveSession)
+            liveSession.ApplyLabmemPolicyOverride(updated, syncMode, exitPlan);
+        return new("elev", key, ElevationDecisionScope.Session, true, $"已为当前成员热升级 '{key}'。");
+    }
+
     internal void SyncHumanModeOverride(string sessionId, ApprovalLevel approval)
     {
         lock (_gate)
@@ -594,7 +699,8 @@ internal sealed partial class TeamRuntime
                     saved = Save(team, "policy");
                 }
                 if (_hub.FindLive(id) is { } liveSession)
-                    liveSession.ApplyLabmemPolicyOverride(updatedTarget, syncMode: patch.Approval != null);
+                    liveSession.ApplyLabmemPolicyOverride(updatedTarget, syncMode: patch.Approval != null,
+                        exitPlan: patch.Approval == ApprovalLevel.Full || patch.Workspace == "shared_rw" || patch.Effects == ToolEffect.All);
                 return new([View(saved, null)], Policy: Issued(updatedTarget));
             }
 
@@ -614,6 +720,8 @@ internal sealed partial class TeamRuntime
                     foreach (var key in ids)
                     {
                         var m = updated[key];
+                        // 保护已由人类显式 override 放宽的子孙节点，避免上级后续普通 team policy 悄悄把其重新压回旧天花板。
+                        if (key != id && m.HumanOverridden) continue;
                         if (key == id && m.State != "idle" || Unsettled(m) || m.WaitCall != null || m.WaitingFor != null)
                             throw new InvalidOperationException("只有成员及其下属均空闲时才能调整权限。");
                         var parent = key == id ? upper : updated[m.OperatorId!];

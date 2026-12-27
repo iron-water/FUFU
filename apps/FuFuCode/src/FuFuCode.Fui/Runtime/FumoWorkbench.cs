@@ -187,6 +187,29 @@ internal sealed partial class FumoTuiSession
         }
     }
 
+    public async Task<HostSessionState> SetPlanAsync(bool enabled, CancellationToken ct)
+    {
+        using var operation = BeginOperation(ct);
+        return await FuiHostCalls.Run(() => _remote.SetPlanAsync(enabled, operation.Token));
+    }
+
+    public async Task<HostSessionPermissionsSnapshot> ListPermissionsAsync(CancellationToken ct)
+    {
+        using var operation = BeginOperation(ct);
+        return await FuiHostCalls.Run(() => _remote.ListPermissionsAsync(operation.Token));
+    }
+
+    public async Task<HostSessionPermissionMutationResult> OverridePermissionAsync(
+        string key,
+        string action,
+        JsonElement? value = null,
+        JsonElement? bound = null,
+        CancellationToken ct = default)
+    {
+        using var operation = BeginOperation(ct);
+        return await FuiHostCalls.Run(() => _remote.OverridePermissionAsync(key, action, value, bound, operation.Token));
+    }
+
     /// <summary>切换到别的会话前要求本会话空闲，与改模型等工作台操作一致。</summary>
     private void EnsureIdleForSwitch()
     {
@@ -485,12 +508,15 @@ internal sealed partial class FumoTuiSession
     private IReadOnlyList<FuiChoice> ModeChoices()
     {
         var current = _remote.State.ExecutionMode ?? "manual";
+        var isPlan = _remote.State.IsPlanMode;
+        var approval = (_remote.State.ApprovalLevel ?? current).ToLowerInvariant();
         return
         [
-            new("plan", "只读规划 · Plan", current == "plan" ? "当前 · 只允许只读工具和 update_plan" : "只读探索与计划；禁止写入和执行命令"),
-            new("manual", "请求编辑 · 逐项确认", current == "manual" ? "当前 · 变更工具逐项确认" : "所有变更工具执行前确认"),
-            new("auto", "自动批准 · Shell 确认", current == "auto" ? "当前 · 文件变更自动，Shell 确认" : "文件变更自动执行；命令仍需确认"),
-            new("full", "完全访问 · 不弹确认", current == "full" ? "当前 · 不受工具确认阻挡" : "不弹工具确认；安全中心显式拒绝仍生效")
+            new("manual", "人工确认 · manual", !isPlan && approval == "manual" ? "当前" : "所有变更工具逐项确认"),
+            new("rules", "规则放行 · rules", !isPlan && approval == "rules" ? "当前" : "命中始终允许放行表自动放行，其余确认"),
+            new("auto", "自动审批 · auto", !isPlan && approval == "auto" ? "当前" : "文件变更自动执行，命令仍需确认"),
+            new("full", "完全访问 · full", !isPlan && approval == "full" ? "当前" : "自动放行确认项，显式拒绝与隔离仍生效"),
+            new("plan", "只读规划 · plan", isPlan ? "当前已开启 · 与审批档位正交（可用 /plan off 关闭）" : "临时切入只读规划模式，保留原审批档位")
         ];
     }
 

@@ -83,6 +83,7 @@ internal sealed partial class TuiController
         if (c.Kind == CommandKind.Session)
         {
             if (c.Id == "team") { OpenLabmem(argument); return; }
+            if (c.Id == "perms") { RunSessionPermsCommand(argument); return; }
             if (c.Id == "rename")
             {
                 var renameArg = argument.Trim();
@@ -402,12 +403,10 @@ internal sealed partial class TuiController
         var decision = Files().EvaluateShellCommand(shellCommand);
         if (decision.Action == SecurityAction.Deny)
         {
-            Error($"安全中心阻止执行命令：{decision.Summary}");
+            Error($"安全防护阻止执行命令：{decision.Summary}");
             return;
         }
         if (decision.Action == SecurityAction.Ask &&
-            !string.IsNullOrWhiteSpace(executionMode) &&
-            !string.Equals(executionMode, "unknown", StringComparison.OrdinalIgnoreCase) &&
             !string.Equals(executionMode, FuiPermissionModes.FullAccess, StringComparison.OrdinalIgnoreCase))
         {
             Error($"当前权限模式（{FuiPermissionModes.Label(executionMode)}）禁止直接执行需确认的 Shell 命令（{decision.Summary}）；可按 Shift+Tab 切换到完全访问。");
@@ -496,6 +495,18 @@ internal sealed partial class TuiController
         }
         switch (arg)
         {
+            case "on" or "enable" or "enter" or "true":
+                SetSessionPlanMode(true);
+                break;
+            case "off" or "disable" or "exit" or "false":
+                SetSessionPlanMode(false);
+                break;
+            case "toggle":
+                if (_active is IFuiSessionPermissionsSession permSession)
+                    SetSessionPlanMode(!permSession.IsPlanMode);
+                else
+                    Error("当前会话不支持实时切换规划模式。");
+                break;
             case "expand" or "expanded":
                 SetSetting("plan-dock", "expanded", announce: false);
                 _status = "待办底栏：已展开";
@@ -506,15 +517,29 @@ internal sealed partial class TuiController
                 _status = "待办底栏：紧凑显示";
                 Dirty = true;
                 break;
-            case "hide" or "off":
+            case "hide":
                 SetSetting("plan-dock", "hide", announce: false);
                 _status = "待办底栏：已隐藏";
                 Dirty = true;
                 break;
             default:
-                Error($"未知 /plan 参数：{argument}。可选：expand、collapse、hide、show。");
+                Error($"未知 /plan 参数：{argument}。可选：on、off、toggle、expand、collapse、hide、show。");
                 break;
         }
+    }
+
+    private void SetSessionPlanMode(bool enabled)
+    {
+        if (_active is not IFuiSessionPermissionsSession permSession)
+        {
+            Error("当前会话不支持实时切换只读规划模式。");
+            return;
+        }
+        Begin("plan-mode", async ct =>
+        {
+            await permSession.SetPlanAsync(enabled, ct).ConfigureAwait(false);
+            return new Result(Action: new(enabled ? "只读规划模式：已开启" : "只读规划模式：已关闭"));
+        });
     }
 
     private void TryDequeueLastBusyPrompt()

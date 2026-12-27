@@ -14,7 +14,11 @@ internal sealed partial class TuiController
         }
         try
         {
+            var beforeRaw = FuiBrowserSettingsCatalog.ReadRawValue(FuiBrowserSettingsCatalog.ReadDocument(root), def);
             var formatted = FuiBrowserSettingsCatalog.WriteValue(root, def, rawValue);
+            var afterRaw = FuiBrowserSettingsCatalog.ReadRawValue(FuiBrowserSettingsCatalog.ReadDocument(root), def);
+            if (TryGetPermissionLockStore() is { } lockStore)
+                FuFuCode.Core.Backend.PermissionLockStore.AutoLockOnHumanTighten(lockStore, def.Key, beforeRaw, afterRaw);
             var msg = $"{def.Label}：{formatted}";
             if (statusOnly) _status = msg;
             else Info(msg);
@@ -174,7 +178,7 @@ internal sealed partial class TuiController
             RefreshSettingsPickerInPlace();
             return true;
         }
-        if (string.Equals(key, FuFuCode.Core.Backend.PermissionKeyRegistry.SessionApproval, StringComparison.OrdinalIgnoreCase))
+        if (IsSessionLockKey(key))
         {
             var currentLocked = IsKeyLocked(key);
             var targetLocked = direction == 0 ? !currentLocked : direction > 0;
@@ -336,6 +340,9 @@ internal sealed partial class TuiController
     {
         switch (action)
         {
+            case "view-audit":
+                OpenSecurityAuditPicker(query, categoryId);
+                return;
             case "load-presets":
                 ApplySecuritySettings(s =>
                 {
@@ -353,7 +360,7 @@ internal sealed partial class TuiController
                 }
                 break;
             case "reset-security":
-                ApplySecuritySettings(_ => new Fumo.Security.SecuritySettings(), "已重置安全策略为默认");
+                ApplySecuritySettings(FuFuCode.Core.Security.SecurityPolicyKeys.ResetSecurityRulesOnly, "已重置安全防护规则（保留授权与隔离）");
                 break;
             default:
                 return;

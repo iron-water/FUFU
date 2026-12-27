@@ -1,12 +1,17 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Fumo.Kernel;
 using FuFuCode.App.Infrastructure;
 using FuFuCode.App.ViewModels;
+using FuFuCode.Core;
+using FuFuCode.Core.Backend;
+using FuFuCode.Core.Surfaces;
 
 namespace FuFuCode.App.Views;
 
@@ -66,7 +71,48 @@ public sealed partial class WorkbenchSectionsView
 
         var arrangeEntry = SettingsLayout.ChevronRow("前端功能排布", null,
             () => PageRequested?.Invoke("appearance.arrange"), "PanelLeft");
-        rows.Children.Add(SettingsLayout.Group(arrangeEntry));
+        var workspaceEntry = SettingsLayout.ChevronRow("工作台与动态界面", null,
+            () => PageRequested?.Invoke("appearance.workspace"), "PanelRight");
+        rows.Children.Add(SettingsLayout.Group(arrangeEntry, workspaceEntry));
+    }
+
+    private void RenderWorkspaceControls(StackPanel rows)
+    {
+        var dataRoot = _dataRootProvider?.Invoke();
+        if (string.IsNullOrWhiteSpace(dataRoot))
+        {
+            Group(rows, "工作台与动态界面", SettingsLayout.Row("配置存储不可用", null, null));
+            return;
+        }
+        var locks = new PermissionLockStore(dataRoot, _projectRootProvider?.Invoke());
+        var controls = new List<Control>();
+        foreach (var entry in CapabilityRegistry.EntriesForPage(SettingsSections.Appearance)
+                     .Where(e => e.Kind == EntryKind.SurfaceControl))
+        {
+            var rendered = SettingsEntryRenderer.Render(new SettingEntryBinding(
+                entry,
+                ReadValue: () => SurfaceControlsFile.Load(dataRoot).Read(entry.Key),
+                WriteValue: v =>
+                {
+                    var json = v switch
+                    {
+                        null => JsonSerializer.SerializeToElement<string?>(null),
+                        JsonElement je => je,
+                        string[] arr => JsonSerializer.SerializeToElement(arr),
+                        IEnumerable<string> seq => JsonSerializer.SerializeToElement(seq.ToArray()),
+                        _ => JsonSerializer.SerializeToElement(v),
+                    };
+                    SurfaceControlsFile.Update(dataRoot, current => current.Apply(entry.Key, json));
+                },
+                Locks: locks,
+                ControlAutomationId: "appearance-" + entry.Key,
+                LockAutomationId: "appearance-lock-" + entry.Key,
+                AfterChange: Refresh));
+            controls.Add(rendered.Row);
+            _bindings.Add(_ => rendered.Refresh());
+        }
+        if (controls.Count > 0)
+            Group(rows, "元侧边栏与灵动岛", controls.ToArray());
     }
 
     private void RenderArrangement(WorkbenchCustomizationViewModel vm, StackPanel rows)

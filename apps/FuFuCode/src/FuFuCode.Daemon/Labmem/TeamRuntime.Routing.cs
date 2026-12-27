@@ -8,7 +8,7 @@ internal sealed partial class TeamRuntime
 {
     private readonly Dictionary<(string Team, string Sender, string Receiver), Queue<long>> _routeTimes = [];
 
-    private Task<TeamResult> RouteAsync(string teamId, TeamCommand command, string? actor, CancellationToken token, bool external = false)
+    private Task<TeamResult> RouteAsync(string teamId, TeamCommand command, string? actor, CancellationToken token, bool external = false, bool forceHuman = false)
     {
         var body = Require(command.Body, "body");
         var ask = command.Action == "ask";
@@ -34,13 +34,13 @@ internal sealed partial class TeamRuntime
             else if (!string.IsNullOrWhiteSpace(command.InReplyTo)) throw new ArgumentException("只有 reply 可以指定 inReplyTo。");
 
             var to = question?.From ?? Require(command.MemberId, "memberId");
-            if (to == "human" && sender?.OperatorId is { } upstream && !Allowed(sender, AgentGrants.Escalate))
+            if (!forceHuman && to == "human" && sender?.OperatorId is { } upstream && !Allowed(sender, AgentGrants.Escalate))
                 to = upstream;
             var target = to == "human" ? null : Member(team, to);
             if (from == to) throw new InvalidOperationException("不能向自己发送消息。");
             if (sender != null && CannotAct(sender) || target != null && CannotAct(target))
                 throw new InvalidOperationException("成员已结束。");
-            if (sender != null && !CanRoute(team, sender, target))
+            if (sender != null && !(forceHuman && to == "human") && !CanRoute(team, sender, target))
                 throw new UnauthorizedAccessException("没有有效的通讯连接。");
 
             if (ask && sender != null && target != null && !CanRoute(team, target, sender))

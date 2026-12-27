@@ -9,112 +9,132 @@ using System.Threading;
 namespace FuFuCode.App.Features.SettingsExperience;
 
 /// <summary>
-/// 交互式升降级的持久化偏好：
+/// 统一面包屑页面固定偏好（v2）：
+/// 任何在面包屑中可作为独立页面出现的路由（含顶级分类、二级/三级子页、快捷键分组、大型扩展设置页）
+/// 均可自由固定到一级侧栏，或从默认侧栏取消固定收纳进「其他」。
 /// <list type="bullet">
-/// <item><c>Promoted</c>：从「其他」升级到一级侧栏（大功能组）的小功能 id。</item>
-/// <item><c>Demoted</c>：从「大功能」降级收纳进「其他」的大功能 id。</item>
+/// <item><c>Pinned</c>：用户手动固定到侧栏的路由 ID（默认未固定项、子页或扩展设置页）。</item>
+/// <item><c>Unpinned</c>：用户从默认侧栏取消固定、收纳进「其他」的默认固定路由 ID（如外观、关于等）。</item>
 /// </list>
-/// 两个集合按目录原始层级互斥：一个条目只可能出现在其中一个集合里。
+/// 侧栏顺序 = (默认固定 \ Unpinned) + Pinned + 「其他」。
 /// </summary>
 public sealed record SettingsNavPreference
 {
-    public IReadOnlyList<string> Promoted { get; init; } = Array.Empty<string>();
-    public IReadOnlyList<string> Demoted { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<string> Pinned { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<string> Unpinned { get; init; } = Array.Empty<string>();
 
     public static SettingsNavPreference Empty { get; } = new();
 
-    /// <summary>
-    /// 按集合内容比较：record 自动生成的相等性对 <see cref="IReadOnlyList{T}"/> 只比引用，
-    /// 同一份内容重读两次会永远判为“变了”（导致每次进设置页都白重建、每次保存都重写文件）。
-    /// </summary>
     public bool Equals(SettingsNavPreference? other) =>
         other is not null &&
-        Promoted.SequenceEqual(other.Promoted, StringComparer.Ordinal) &&
-        Demoted.SequenceEqual(other.Demoted, StringComparer.Ordinal);
+        Pinned.SequenceEqual(other.Pinned, StringComparer.Ordinal) &&
+        Unpinned.SequenceEqual(other.Unpinned, StringComparer.Ordinal);
 
     public override int GetHashCode() =>
-        HashCode.Combine(string.Join('\u0001', Promoted), string.Join('\u0001', Demoted));
+        HashCode.Combine(string.Join('\u0001', Pinned), string.Join('\u0001', Unpinned));
 
-    /// <summary>去掉未知 id、重复项与跨层级的非法项，保持输入顺序。</summary>
+    /// <summary>是否属于默认固定在侧栏的顶级分类。</summary>
+    public static bool IsDefaultPinned(string? routeId) =>
+        !string.IsNullOrWhiteSpace(routeId) &&
+        SettingsNavCatalog.TierOf(routeId) is SettingsNavTier.Basic or SettingsNavTier.Features;
+
+    /// <summary>任意非「其他」桶本身的有效路由均可固定/取消固定。</summary>
+    public static bool CanPin(string? routeId) =>
+        !string.IsNullOrWhiteSpace(routeId) &&
+        !string.Equals(routeId.Trim(), "other", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>去重、去除非法占位项，并保留未知扩展路由（避免扩展暂未加载时丢掉固定偏好）。</summary>
     public SettingsNavPreference Normalize()
     {
-        var promoted = Clean(Promoted, SettingsNavTier.Other);
-        var demoted = Clean(Demoted, SettingsNavTier.Features);
-        if (promoted.Count == Promoted.Count && demoted.Count == Demoted.Count &&
-            promoted.SequenceEqual(Promoted, StringComparer.Ordinal) &&
-            demoted.SequenceEqual(Demoted, StringComparer.Ordinal))
+        var pinned = CleanPinned(Pinned);
+        var unpinned = CleanUnpinned(Unpinned);
+        if (pinned.Count == Pinned.Count && unpinned.Count == Unpinned.Count &&
+            pinned.SequenceEqual(Pinned, StringComparer.Ordinal) &&
+            unpinned.SequenceEqual(Unpinned, StringComparer.Ordinal))
             return this;
-        return new SettingsNavPreference { Promoted = promoted, Demoted = demoted };
+        return new SettingsNavPreference { Pinned = pinned, Unpinned = unpinned };
     }
 
-    private static IReadOnlyList<string> Clean(IReadOnlyList<string> source, SettingsNavTier requiredOrigin)
+    private static IReadOnlyList<string> CleanPinned(IReadOnlyList<string> source)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var result = new List<string>(source.Count);
         foreach (var raw in source)
         {
             var id = raw?.Trim();
-            if (string.IsNullOrEmpty(id) || !seen.Add(id)) continue;
-            if (SettingsNavCatalog.TierOf(id) != requiredOrigin) continue;
+            if (string.IsNullOrEmpty(id) || !CanPin(id) || IsDefaultPinned(id)) continue;
+            if (!seen.Add(id)) continue;
             result.Add(id);
         }
         return result;
     }
 
-    /// <summary>某条目的当前生效层级（目录层级叠加偏好）。</summary>
-    public SettingsNavTier EffectiveTier(string id)
+    private static IReadOnlyList<string> CleanUnpinned(IReadOnlyList<string> source)
     {
-        if (Promoted.Contains(id, StringComparer.Ordinal)) return SettingsNavTier.Features;
-        if (Demoted.Contains(id, StringComparer.Ordinal)) return SettingsNavTier.Other;
-        return SettingsNavCatalog.TierOf(id) ?? SettingsNavTier.Other;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var result = new List<string>(source.Count);
+        foreach (var raw in source)
+        {
+            var id = raw?.Trim();
+            if (string.IsNullOrEmpty(id) || !IsDefaultPinned(id)) continue;
+            if (!seen.Add(id)) continue;
+            result.Add(id);
+        }
+        return result;
     }
 
-    /// <summary>条目能否参与升降级（基础类固定，不能移动）。</summary>
-    public static bool CanMove(string id) =>
-        SettingsNavCatalog.TierOf(id) is SettingsNavTier.Features or SettingsNavTier.Other;
-
-    /// <summary>
-    /// 在「其他」与「大功能」之间翻转某条目：生效层级为大功能时收纳进「其他」，
-    /// 生效层级为「其他」时升级到一级侧栏。基础类或未知 id 原样返回。
-    /// </summary>
-    public SettingsNavPreference Toggle(string id)
+    /// <summary>指定路由当前是否固定在侧栏。</summary>
+    public bool IsPinned(string? routeId)
     {
-        var origin = SettingsNavCatalog.TierOf(id);
-        if (origin is not (SettingsNavTier.Features or SettingsNavTier.Other)) return this;
-        var toFeatures = EffectiveTier(id) == SettingsNavTier.Other;
-        var promoted = new List<string>(Promoted);
-        var demoted = new List<string>(Demoted);
-        if (toFeatures)
+        if (!CanPin(routeId)) return false;
+        var id = routeId!.Trim();
+        return IsDefaultPinned(id)
+            ? !Unpinned.Contains(id, StringComparer.Ordinal)
+            : Pinned.Contains(id, StringComparer.Ordinal);
+    }
+
+    /// <summary>顶级目录项的生效层级（固定在侧栏 = Features，收纳在「其他」= Other）。</summary>
+    public SettingsNavTier EffectiveTier(string id) =>
+        IsPinned(id) ? SettingsNavTier.Features : SettingsNavTier.Other;
+
+    /// <summary>翻转任意面包屑路由的侧栏固定状态。</summary>
+    public SettingsNavPreference TogglePin(string routeId)
+    {
+        if (!CanPin(routeId)) return this;
+        var id = routeId.Trim();
+        var pinned = new List<string>(Pinned);
+        var unpinned = new List<string>(Unpinned);
+
+        if (IsDefaultPinned(id))
         {
-            demoted.RemoveAll(x => string.Equals(x, id, StringComparison.Ordinal));
-            if (origin == SettingsNavTier.Other && !promoted.Contains(id, StringComparer.Ordinal)) promoted.Add(id);
+            pinned.RemoveAll(x => string.Equals(x, id, StringComparison.Ordinal));
+            if (unpinned.Contains(id, StringComparer.Ordinal))
+                unpinned.RemoveAll(x => string.Equals(x, id, StringComparison.Ordinal));
+            else
+                unpinned.Add(id);
         }
         else
         {
-            promoted.RemoveAll(x => string.Equals(x, id, StringComparison.Ordinal));
-            if (origin == SettingsNavTier.Features && !demoted.Contains(id, StringComparer.Ordinal)) demoted.Add(id);
+            unpinned.RemoveAll(x => string.Equals(x, id, StringComparison.Ordinal));
+            if (pinned.Contains(id, StringComparer.Ordinal))
+                pinned.RemoveAll(x => string.Equals(x, id, StringComparison.Ordinal));
+            else
+                pinned.Add(id);
         }
-        return new SettingsNavPreference { Promoted = promoted, Demoted = demoted }.Normalize();
+
+        return new SettingsNavPreference { Pinned = pinned, Unpinned = unpinned }.Normalize();
     }
 }
 
 /// <summary>
-/// 升降级偏好的落盘存储：<c>&lt;dataRoot&gt;/settings-nav.json</c>。原子写入，损坏文件不覆盖。
-/// dataRoot 为空（mock / 无活动会话）时退化为内存态，只读不落盘。
-///
-/// settings-nav.json 与 settings.json 同处数据根，会被扫描器/备份/另一实例短暂独占，
-/// 因此读取失败时绝不返回空偏好（那等于把用户收纳的功能全弹回一级侧栏），
-/// 而是保留上一次成功读取的结果，并由 <see cref="Reload"/> 在下次进入设置页时再试。
+/// 侧栏固定偏好的落盘存储：<c>&lt;dataRoot&gt;/settings-nav.json</c>（v2，兼容读取 v1）。
+/// 原子写入，读取被占用时回退到 last-good 快照，绝不覆盖损坏文件。
 /// </summary>
 public sealed class SettingsNavPreferenceStore
 {
     public const string FileName = "settings-nav.json";
-
-    /// <summary>读取占用类失败的尝试次数；内容错误（JSON 损坏）不重试。</summary>
-    private const int ReadAttempts = 4;
-
-    /// <summary>上次成功读取的快照：进程启动时主文件就被占用时用它，不至于把侧栏弹回平铺。</summary>
     public const string LastGoodFileName = "settings-nav.last-good.json";
+    private const int ReadAttempts = 4;
 
     private readonly string? _path;
     private readonly string? _lastGoodPath;
@@ -130,18 +150,11 @@ public sealed class SettingsNavPreferenceStore
 
     public SettingsNavPreference Current { get { lock (_gate) return _current; } }
     public string? LastLoadError { get; private set; }
-
-    /// <summary>最近一次读取是否沿用了上一次成功结果（文件被占用/损坏时为 true）。</summary>
     public bool UsedLastGood { get; private set; }
     public bool IsPersistent => _path is not null;
 
-    /// <summary>偏好变化（保存或重新读盘）后触发；订阅方须自行切到 UI 线程再动界面集合。</summary>
     public event Action<SettingsNavPreference>? Changed;
 
-    /// <summary>
-    /// 重新读盘：外部改动（另一实例、手工编辑）或上次读取失败时用来自愈。
-    /// 返回偏好是否真的变了。
-    /// </summary>
     public bool Reload()
     {
         SettingsNavPreference previous, next;
@@ -156,10 +169,6 @@ public sealed class SettingsNavPreferenceStore
         return true;
     }
 
-    /// <summary>
-    /// 读盘。<paramref name="fallback"/> 是读不到时的兜底（首次加载传空偏好，
-    /// 之后传当前生效值），保证“这次没读到”不会被当成“用户没有任何收纳”。
-    /// </summary>
     private SettingsNavPreference Load(SettingsNavPreference fallback)
     {
         LastLoadError = null;
@@ -175,8 +184,6 @@ public sealed class SettingsNavPreferenceStore
             or FormatException or ArgumentException)
         {
             LastLoadError = error.GetType().Name;
-            // 先试跨进程的兜底快照（主文件启动时就被占用也能拿起上次的收纳），
-            // 再退回本次进程内的上一次结果；两者都没有才真是“没有偏好”。
             if (ReadLastGood() is { } lastGood)
             {
                 UsedLastGood = true;
@@ -187,20 +194,27 @@ public sealed class SettingsNavPreferenceStore
         }
     }
 
-    private SettingsNavPreference Parse(string json)
+    private static SettingsNavPreference Parse(string json)
     {
         var root = JsonNode.Parse(json) as JsonObject
             ?? throw new FormatException("设置侧栏偏好必须是 JSON 对象");
         var version = root["version"] is JsonValue value && value.TryGetValue(out int parsed) ? parsed : 1;
-        if (version > 1) throw new FormatException($"不支持的侧栏偏好版本 {version}");
+        if (version > 2) throw new FormatException($"不支持的侧栏偏好版本 {version}");
+        if (version == 1)
+        {
+            return new SettingsNavPreference
+            {
+                Pinned = ReadIds(root["promoted"]),
+                Unpinned = ReadIds(root["demoted"]),
+            }.Normalize();
+        }
         return new SettingsNavPreference
         {
-            Promoted = ReadIds(root["promoted"]),
-            Demoted = ReadIds(root["demoted"]),
+            Pinned = ReadIds(root["pinned"]),
+            Unpinned = ReadIds(root["unpinned"]),
         }.Normalize();
     }
 
-    /// <summary>上次成功读取的快照；不存在或同样读不到时返回 null（不影响主文件的诊断记录）。</summary>
     private SettingsNavPreference? ReadLastGood()
     {
         if (_lastGoodPath is null) return null;
@@ -215,7 +229,6 @@ public sealed class SettingsNavPreferenceStore
         }
     }
 
-    /// <summary>成功读取/保存后刷新兜底快照；写不成不影响主流程。</summary>
     private void WriteLastGood(SettingsNavPreference preference)
     {
         if (_lastGoodPath is null) return;
@@ -235,12 +248,11 @@ public sealed class SettingsNavPreferenceStore
     private static string Serialize(SettingsNavPreference preference) =>
         new JsonObject
         {
-            ["version"] = 1,
-            ["promoted"] = new JsonArray(preference.Promoted.Select(x => (JsonNode)JsonValue.Create(x)!).ToArray()),
-            ["demoted"] = new JsonArray(preference.Demoted.Select(x => (JsonNode)JsonValue.Create(x)!).ToArray()),
+            ["version"] = 2,
+            ["pinned"] = new JsonArray(preference.Pinned.Select(x => (JsonNode)JsonValue.Create(x)!).ToArray()),
+            ["unpinned"] = new JsonArray(preference.Unpinned.Select(x => (JsonNode)JsonValue.Create(x)!).ToArray()),
         }.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
 
-    /// <summary>读取文件；只对占用这类瞬时失败重试，内容错误直接抛出。</summary>
     private string ReadJson()
     {
         for (var attempt = 1; ; attempt++)
@@ -264,7 +276,6 @@ public sealed class SettingsNavPreferenceStore
         return ids;
     }
 
-    /// <summary>保存并返回规范化后的偏好；无 dataRoot 时只更新内存态。</summary>
     public SettingsNavPreference Save(SettingsNavPreference next)
     {
         ArgumentNullException.ThrowIfNull(next);

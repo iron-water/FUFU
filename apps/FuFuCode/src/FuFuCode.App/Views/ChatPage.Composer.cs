@@ -3,15 +3,20 @@ using System;
 using System.IO;
 using System.ComponentModel;
 using System.Linq;
+using System.Text.Json;
+using System.Threading.Tasks;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Platform.Storage;
 using Avalonia.VisualTree;
+using Fumo.Kernel;
 using FuFuCode.App.Infrastructure;
 using FuFuCode.App.ViewModels;
 using FuFuCode.App.Features.Plugins;
+using FuFuCode.Core.Hosting;
 
 namespace FuFuCode.App.Views;
 
@@ -19,10 +24,11 @@ public partial class ChatPage
 {
     // 统一字阶：辅助下拉 11 归入 12（该控件只承载选项，不进入可视树）。
     private readonly ComboBox _executionMode = new() { MinWidth = 112, MinHeight = 28, FontSize = 12 };
-    private readonly string[] _modes = ["manual", "auto", "full", "plan"];
+    private readonly string[] _modes = ["manual", "rules", "auto", "full"];
     private bool _updatingComposer;
     private Button? _executionModeButton;
     private MenuFlyout? _executionModeMenu;
+    private Button? _sessionPermissionsButton;
     /// <summary>边写边渲染：预览与编辑器同时显示，随每次输入更新。</summary>
     private bool _livePreview;
 
@@ -41,13 +47,13 @@ public partial class ChatPage
             if (e.Key != Key.V || !e.KeyModifiers.HasFlag(KeyModifiers.Control)) return;
             if (await TryPasteAttachmentsAsync()) e.Handled = true;
         }, RoutingStrategies.Tunnel, handledEventsToo: true);
-        _executionMode.ItemsSource = new[] { "人工确认", "自动审批", "完全访问", "规划模式" };
-        Avalonia.Automation.AutomationProperties.SetHelpText(_executionMode, "自动审批允许内置文件编辑，Shell/未知工具仍需确认；规划模式只允许内置读取工具。不是系统沙箱。");
+        _executionMode.ItemsSource = new[] { "人工确认", "规则放行", "自动审批", "完全访问" };
+        Avalonia.Automation.AutomationProperties.SetHelpText(_executionMode, "切换当前会话审批档位，运行中可实时生效。");
         _executionMode.SelectionChanged += async (_, _) =>
         {
             if (_updatingComposer || _executionMode.SelectedIndex < 0 || DataContext is not MainViewModel vm) return;
             var mode = _modes[_executionMode.SelectedIndex];
-            if (mode == vm.Input.ExecutionMode) return;
+            if (mode == vm.Input.ApprovalLevel && !vm.Input.IsPlanMode) return;
             _executionMode.IsEnabled = false;
             try
             {
@@ -132,21 +138,32 @@ public partial class ChatPage
             catch (Exception error) { ReportActionError("权限模式切换失败：" + error.Message); }
             finally { RefreshComposerTools(); }
         };
-        // 权限模式：小图标保持原点击菜单，状态由局部自绘气泡显示。
+        // 权限模式 + 本会话权限面板入口
         var modeButton = WorkbenchUi.IconButton("ShieldCheckmark", "权限模式", 30);
         var modeMenu = new MenuFlyout { Placement = PlacementMode.TopEdgeAlignedRight };
         modeButton.Flyout = modeMenu;
         _executionModeMenu = modeMenu;
         _executionModeButton = modeButton;
         ComposerModes.Children.Insert(0, modeButton);
+
+        var sessionPermsButton = WorkbenchUi.IconButton("Sliders", "当前会话权限", 30);
+        sessionPermsButton.Click += async (_, _) => await OpenSessionPermissionsPopoverAsync(sessionPermsButton);
+        _sessionPermissionsButton = sessionPermsButton;
+        ComposerModes.Children.Insert(1, sessionPermsButton);
+
         Avalonia.Automation.AutomationProperties.SetName(AttachContextButton, "添加附件");
         Avalonia.Automation.AutomationProperties.SetName(ModelButton, "选择模型");
         Avalonia.Automation.AutomationProperties.SetName(ThinkingButton, "思考强度");
         Avalonia.Automation.AutomationProperties.SetName(modeButton, "权限模式");
         Avalonia.Automation.AutomationProperties.SetAutomationId(modeButton, "composer-permission");
+        Avalonia.Automation.AutomationProperties.SetName(sessionPermsButton, "当前会话权限");
+        Avalonia.Automation.AutomationProperties.SetAutomationId(sessionPermsButton, "composer-session-perms");
         InitializeAttachmentReferences();
         _ = new ChatInfoBubble(modeButton, () => ("权限模式", DataContext is MainViewModel current
-            ? current.Input.ExecutionMode switch { "manual" => "人工确认", "auto" => "自动审批", "full" => "完全访问", "plan" => "规划模式", var mode => mode }
+            ? FormatComposerModeText(current.Input)
+            : "暂无会话"));
+        _ = new ChatInfoBubble(sessionPermsButton, () => ("当前会话权限", DataContext is MainViewModel current
+            ? (current.Input.ActiveSessionOverrides > 0 ? $"已有 {current.Input.ActiveSessionOverrides} 项本会话覆写" : "仅作用于本次会话")
             : "暂无会话"));
         _ = new ChatInfoBubble(SessionProjectChip, () => ("会话目录", (DataContext as MainViewModel)?.Conversation.ProjectSummary ?? "无项目"));
         _ = new ChatInfoBubble(ModelButton, () => ("当前模型", DataContext is MainViewModel current
@@ -218,9 +235,23 @@ public partial class ChatPage
         return string.Empty;
     }
 
+    private static string FormatComposerModeText(InputViewModel input)
+    {
+        var baseLabel = input.ApprovalLevel switch
+        {
+            "manual" => "人工确认",
+            "rules" => "规则放行",
+            "auto" => "自动审批",
+            "full" => "完全访问",
+            var m => m,
+        };
+        return input.IsPlanMode ? $"{baseLabel} · 规划只读" : baseLabel;
+    }
+
     private void BuildExecutionModeMenu(MenuFlyout menu)
     {
         menu.Items.Clear();
+        var vm = DataContext as MainViewModel;
         var labels = _executionMode.ItemsSource as System.Collections.IEnumerable;
         if (labels is null) return;
         var index = 0;
@@ -242,6 +273,180 @@ public partial class ChatPage
             item.Click += (_, _) => _executionMode.SelectedIndex = captured;
             menu.Items.Add(item);
         }
+
+        if (vm is not null)
+        {
+            menu.Items.Add(new Separator());
+            var planItem = new MenuItem
+            {
+                Header = vm.Input.IsPlanMode ? "✓ 规划模式（只读）" : "规划模式（只读）",
+                FontFamily = InputBox.FontFamily,
+                FontSize = 14,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(4),
+                IsEnabled = _executionMode.IsEnabled,
+            };
+            planItem.Classes.Add("pickerItem");
+            planItem.Classes.Set("permissionSelected", vm.Input.IsPlanMode);
+            planItem.Click += async (_, _) =>
+            {
+                try { await vm.Input.SetPlanModeAsync(!vm.Input.IsPlanMode); }
+                catch (Exception error) { ReportActionError("切换规划模式失败：" + error.Message); }
+                finally { RefreshComposerTools(); }
+            };
+            menu.Items.Add(planItem);
+        }
+    }
+
+    private async Task OpenSessionPermissionsPopoverAsync(Button anchor)
+    {
+        if (DataContext is not MainViewModel vm || !vm.Input.SupportsSessionPermissions) return;
+        HostSessionPermissionsSnapshot snap;
+        try
+        {
+            snap = await vm.Input.ListSessionPermissionsAsync();
+        }
+        catch (Exception error)
+        {
+            ReportActionError("读取会话权限失败：" + error.Message);
+            return;
+        }
+
+        var root = new StackPanel { Spacing = 10, MinWidth = 320, MaxWidth = 380 };
+        var flyout = new Flyout { Content = root, Placement = PlacementMode.TopEdgeAlignedRight };
+
+        void Rebuild(HostSessionPermissionsSnapshot current)
+        {
+            root.Children.Clear();
+
+            var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+            var title = new TextBlock { Text = "当前会话权限", VerticalAlignment = VerticalAlignment.Center };
+            title.Classes.Add("bodyStrong");
+            var modeBadge = new TextBlock
+            {
+                Text = FormatComposerModeText(vm.Input),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            modeBadge.Classes.Add("caption");
+            header.Children.Add(title);
+            Grid.SetColumn(modeBadge, 1);
+            header.Children.Add(modeBadge);
+            root.Children.Add(header);
+
+            // 1. 下属成员快捷提权
+            if (current.IsSubordinate)
+            {
+                var subInfo = new TextBlock
+                {
+                    Text = $"子会话 · 工作区 {current.MemberWorkspace ?? "unknown"} · 效应 {current.MemberEffects ?? "unknown"}",
+                    TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+                };
+                subInfo.Classes.Add("caption");
+                var elevateBtn = new Button { Content = "本会话放开全权", HorizontalAlignment = HorizontalAlignment.Left };
+                elevateBtn.Classes.Add("accent");
+                elevateBtn.Click += async (_, _) =>
+                {
+                    try
+                    {
+                        await vm.Input.OverrideSessionPermissionAsync("session.approval", "unlock", JsonSerializer.SerializeToElement("Full"));
+                        await vm.Input.OverrideSessionPermissionAsync("agent.workspace", "set", JsonSerializer.SerializeToElement("shared_rw"));
+                        var res = await vm.Input.OverrideSessionPermissionAsync("agent.effects", "set", JsonSerializer.SerializeToElement("all"));
+                        if (res.Snapshot is { } next) Rebuild(next);
+                        RefreshComposerTools();
+                    }
+                    catch (Exception ex) { ReportActionError("提权失败：" + ex.Message); }
+                };
+                root.Children.Add(subInfo);
+                root.Children.Add(elevateBtn);
+            }
+
+            // 2. 已生效的本会话覆写 / 自锁（一键撤销）
+            if (current.Overrides.Count > 0)
+            {
+                var ovTitle = new TextBlock { Text = $"本会话覆写 ({current.Overrides.Count})" };
+                ovTitle.Classes.Add("caption");
+                root.Children.Add(ovTitle);
+
+                foreach (var ov in current.Overrides)
+                {
+                    var key = ov.Key;
+                    var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
+                    var label = new TextBlock
+                    {
+                        Text = $"{ov.Key} · {ov.Action ?? ov.Kind}",
+                        VerticalAlignment = VerticalAlignment.Center,
+                        TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis,
+                    };
+                    var revoke = new Button { Content = "撤销", Padding = new Thickness(8, 2) };
+                    revoke.Classes.Add("subtle");
+                    revoke.Click += async (_, _) =>
+                    {
+                        try
+                        {
+                            var res = await vm.Input.OverrideSessionPermissionAsync(key, "revoke");
+                            if (res.Snapshot is { } next) Rebuild(next);
+                            RefreshComposerTools();
+                        }
+                        catch (Exception ex) { ReportActionError("撤销失败：" + ex.Message); }
+                    };
+                    row.Children.Add(label);
+                    Grid.SetColumn(revoke, 1);
+                    row.Children.Add(revoke);
+                    root.Children.Add(row);
+                }
+            }
+
+            // 3. 当前被全局/项目锁定的权限项：仅本会话临时解锁（零全局落盘）
+            var locked = current.Entries
+                .Where(e => e.Locked || e.Bound is not null)
+                .Take(12)
+                .ToArray();
+            if (locked.Length > 0)
+            {
+                var lockTitle = new TextBlock { Text = "已锁项（仅本会话临时解锁）" };
+                lockTitle.Classes.Add("caption");
+                root.Children.Add(lockTitle);
+
+                foreach (var entry in locked)
+                {
+                    var key = entry.Key;
+                    var stateText = entry.Locked ? "已锁" : "范围锁";
+                    var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
+                    var label = new TextBlock
+                    {
+                        Text = $"{entry.Label} ({stateText})",
+                        VerticalAlignment = VerticalAlignment.Center,
+                        TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis,
+                    };
+                    var unlockBtn = new Button { Content = "本会话解锁", Padding = new Thickness(8, 2) };
+                    unlockBtn.Classes.Add("subtle");
+                    unlockBtn.Click += async (_, _) =>
+                    {
+                        try
+                        {
+                            var res = await vm.Input.OverrideSessionPermissionAsync(key, "unlock");
+                            if (res.Snapshot is { } next) Rebuild(next);
+                            RefreshComposerTools();
+                        }
+                        catch (Exception ex) { ReportActionError("解锁失败：" + ex.Message); }
+                    };
+                    row.Children.Add(label);
+                    Grid.SetColumn(unlockBtn, 1);
+                    row.Children.Add(unlockBtn);
+                    root.Children.Add(row);
+                }
+            }
+
+            if (!current.IsSubordinate && current.Overrides.Count == 0 && locked.Length == 0)
+            {
+                var empty = new TextBlock { Text = "无活动覆写或锁定项" };
+                empty.Classes.Add("caption");
+                root.Children.Add(empty);
+            }
+        }
+
+        Rebuild(snap);
+        flyout.ShowAt(anchor);
     }
 
     /// <summary>思考等级菜单：预构建可选档位（不支持的置灰）。</summary>
@@ -371,13 +576,17 @@ public partial class ChatPage
         _updatingComposer = true;
         try
         {
-            _executionMode.SelectedIndex = Array.IndexOf(_modes, vm.Input.ExecutionMode);
+            _executionMode.SelectedIndex = Array.IndexOf(_modes, vm.Input.ApprovalLevel);
             _executionMode.IsEnabled = vm.Input.CanChangeExecutionMode;
-            // 后端不支持执行模式（例如 FUMO 原生内核）时隐藏入口，不留死按钮。
             if (_executionModeButton is not null)
             {
                 _executionModeButton.IsEnabled = vm.Input.CanChangeExecutionMode;
                 _executionModeButton.IsVisible = vm.Input.ShowsExecutionMode;
+            }
+            if (_sessionPermissionsButton is not null)
+            {
+                _sessionPermissionsButton.IsEnabled = vm.Input.SupportsSessionPermissions;
+                _sessionPermissionsButton.IsVisible = vm.Input.SupportsSessionPermissions;
             }
             ThinkingButton.IsEnabled = vm.Settings.CanChangeModel;
             if (_executionModeMenu is not null) BuildExecutionModeMenu(_executionModeMenu);

@@ -30,7 +30,8 @@ internal sealed partial class HostConnection(HostRuntime runtime, WebSocket sock
         HostProtocol.Ops.Send, HostProtocol.Ops.Stop, HostProtocol.Ops.BackgroundWait, HostProtocol.Ops.Approve, HostProtocol.Ops.RespondDialog,
         HostProtocol.Ops.DequeueLast, HostProtocol.Ops.ContextNote, HostProtocol.Ops.RetryLast, HostProtocol.Ops.History,
         HostProtocol.Ops.Models, HostProtocol.Ops.ThinkingLevels, HostProtocol.Ops.SetModel, HostProtocol.Ops.SetThinking,
-        HostProtocol.Ops.SetMode, HostProtocol.Ops.SetDirectories, HostProtocol.Ops.AddDirectory, HostProtocol.Ops.RemoveDirectory,
+        HostProtocol.Ops.SetMode, HostProtocol.Ops.SetPlan, HostProtocol.Ops.PermissionsList, HostProtocol.Ops.PermissionsOverride,
+        HostProtocol.Ops.SetDirectories, HostProtocol.Ops.AddDirectory, HostProtocol.Ops.RemoveDirectory,
         HostProtocol.Ops.Reconnect, HostProtocol.Ops.Rename, HostProtocol.Ops.Compact,
         HostProtocol.Ops.Kernel, HostProtocol.Ops.Inspect, HostProtocol.Ops.GenerateTitle,
         HostProtocol.Ops.Runtime, HostProtocol.Ops.ManageDynamic,
@@ -429,6 +430,13 @@ internal sealed partial class HostConnection(HostRuntime runtime, WebSocket sock
                 case HostProtocol.Ops.SetMode:
                     await session.SetModeAsync(Args<HostTextArgs>(request).Text, token).ConfigureAwait(false);
                     return session.State;
+                case HostProtocol.Ops.SetPlan:
+                    await session.SetPlanAsync(Args<HostSetPlanArgs>(request).Enabled, token).ConfigureAwait(false);
+                    return session.State;
+                case HostProtocol.Ops.PermissionsList:
+                    return session.ListPermissionsSnapshot();
+                case HostProtocol.Ops.PermissionsOverride:
+                    return session.ApplyPermissionOverride(Args<HostSessionPermissionOverrideArgs>(request));
                 case HostProtocol.Ops.SetDirectories:
                     session.SetDirectories(Args<HostSetDirectoriesArgs>(request).Directories);
                     return session.State;

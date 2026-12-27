@@ -17,7 +17,8 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     IFuiPlanSession, IFuiSessionInspector, IFuiStatusProvider, IFuiRuntimeCatalogManagement, IFuiProviderSession,
     IFuiBusyPromptSession, IFuiBusyAttachmentSession, IFuiQueueControlSession, IFuiContextNoteSession,
     IFuiSessionSyncSession, IFuiDialogSession, IFuiBackgroundWaitSession, IFuiExtensionSession,
-    IFuiAppSettingsSession, IFuiTabSession, IFuiHostControlSession, IFuiDirectoriesSession
+    IFuiAppSettingsSession, IFuiTabSession, IFuiHostControlSession, IFuiDirectoriesSession,
+    IFuiSessionPermissionsSession
 {
     private static readonly string NativeBackend = BackendCapabilities.StorageId(BackendId.NativeCSharp);
 
@@ -91,6 +92,9 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     public string? Model => _remote.State.Model;
     public string? CurrentPlanSnippet => _remote.State.PlanSnippet;
     public string ExecutionMode => _remote.State.ExecutionMode ?? "unknown";
+    public bool IsPlanMode => _remote.State.IsPlanMode;
+    public string? ApprovalLevel => _remote.State.ApprovalLevel;
+    public int ActiveSessionOverrides => _remote.State.ActiveSessionOverrides;
     public string? ThinkingLevel => _remote.State.ThinkingLevel;
     public long? ContextWindow => _remote.State.ContextWindow;
     public long? ContextTokens => _remote.State.ContextTokens;
@@ -208,9 +212,10 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         var hadMessages = selected is not null && CheckPersistedHistory(runtime.Layout, selected);
         ct.ThrowIfCancellationRequested();
         var options = runtime.RemoteForTab(clientId);
+        var defaultMode = FuiPermissionModes.FromApprovalLevel((runtime.Settings.Current.Fumo ?? new FumoSettings()).EffectiveDefaultApproval);
         var remote = await FuiHostCalls.Run(() => selected is null
             ? RemoteSession.CreateAsync(options,
-                new HostCreateArgs(project, Backend: NativeBackend, ExecutionMode: FuiPermissionModes.FullAccess,
+                new HostCreateArgs(project, Backend: NativeBackend, ExecutionMode: defaultMode,
                     AdditionalDirectories: additionalDirs), ct)
             : RemoteSession.OpenAsync(options, selected.Id, ct));
         try
@@ -228,7 +233,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
                 var missingFile = !File.Exists(NativeSessionFactory.SessionFilePath(runtime.Layout, selected.ProjectId, selected.Id));
                 if ((missingFile || reusedEmpty) && !IsTeamMember(await runtime.Teams.TeamAsync(new("list"), ct), selected.Id))
                 {
-                    if (missingFile) await FuiHostCalls.Run(() => remote.SetModeAsync(FuiPermissionModes.FullAccess, ct));
+                    if (missingFile) await FuiHostCalls.Run(() => remote.SetModeAsync(defaultMode, ct));
                     if (reusedEmpty) startupNotice = await SyncReusedEmptyDefaultsAsync(runtime.Settings.Current, remote, ct);
                 }
             }

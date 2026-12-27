@@ -43,7 +43,24 @@ public static class SessionForks
             Require(await child.Coordinator.SetThinkingLevelAsync(level, cancellationToken).ConfigureAwait(false));
         if (child.Chat is not IExecutionModeSession childModes)
             throw new InvalidOperationException("分叉无法确认原生权限模式。");
-        var mode = (parent.Chat as IExecutionModeSession)?.ExecutionMode == "plan" ? "plan" : childModes.ExecutionMode;
+        var parentMode = (parent.Chat as IExecutionModeSession)?.ExecutionMode;
+        string mode;
+        if (parentMode == "plan")
+        {
+            mode = "plan";
+        }
+        else if (!string.IsNullOrWhiteSpace(parentMode))
+        {
+            // 保留不高于父会话的审批档位，避免父会话处于 manual / rules / auto 时被静默提权成 full。
+            var parentApproval = Backend.NativeCSharpChatSession.ApprovalForMode(parentMode);
+            var childApproval = Backend.NativeCSharpChatSession.ApprovalForMode(childModes.ExecutionMode);
+            mode = Backend.NativeCSharpChatSession.ModeForApproval(
+                (Fumo.Kernel.ApprovalLevel)Math.Max((int)parentApproval, (int)childApproval));
+        }
+        else
+        {
+            mode = childModes.ExecutionMode;
+        }
         await childModes.SetExecutionModeAsync(mode, cancellationToken).ConfigureAwait(false);
     }
 

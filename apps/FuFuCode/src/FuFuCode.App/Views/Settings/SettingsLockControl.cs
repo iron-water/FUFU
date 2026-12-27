@@ -1,7 +1,6 @@
 using Fumo.Kernel;
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 using System.Text.Json;
 using Avalonia;
@@ -9,14 +8,16 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
+using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
+using FuFuCode.App.Infrastructure;
 using FuFuCode.Core.Backend;
 
 namespace FuFuCode.App.Views;
 
 /// <summary>
-/// 统一权限锁控件（支持三态：未锁 Free / 完全锁定 Locked / 范围锁 Bounded），
-/// 供安全中心、高级、浏览器、扩展等设置页共用，底层读写直连 <see cref="IPermissionLocks"/>。
+/// 统一权限锁图标控件（三态：自由 LockOpen / 锁定 LockClosed / 范围锁 LockBounded）。
+/// 极简图标态，点击弹出轻浮层切换开关锁/范围锁与项目层锁，底层直连 <see cref="IPermissionLocks"/>。
 /// </summary>
 internal static class SettingsLockControl
 {
@@ -28,73 +29,81 @@ internal static class SettingsLockControl
         Action? onChanged = null,
         string? automationId = null)
     {
+        var icon = new PathIcon
+        {
+            Width = 14,
+            Height = 14,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
         var button = new Button
         {
-            Padding = new Thickness(8, 3),
+            Width = 28,
+            Height = 28,
+            MinWidth = 28,
+            MinHeight = 28,
+            Padding = new Thickness(4),
             VerticalAlignment = VerticalAlignment.Center,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            Content = icon,
             IsEnabled = locks is not null && entry.Lockable,
         };
+        button.Classes.Add("iconButton");
+        button.Classes.Add("subtle");
         if (!string.IsNullOrWhiteSpace(automationId))
             AutomationProperties.SetAutomationId(button, automationId);
-
-        void Sync()
-        {
-            if (locks is null || !entry.Lockable)
-            {
-                button.Content = entry.Lockable ? "未就绪" : "只读";
-                ToolTip.SetTip(button, entry.Lockable ? "权限锁存储不可用" : "只读条目不支持上锁");
-                return;
-            }
-            var res = locks.Resolve(entry.Key);
-            button.Content = res.State switch
-            {
-                PermissionLockState.Locked => "已锁",
-                PermissionLockState.Bounded => "受限",
-                _ => "未锁",
-            };
-            var tip = BuildTooltip(entry, res);
-            ToolTip.SetTip(button, tip);
-            AutomationProperties.SetName(button, $"{entry.Title} 权限锁（当前：{button.Content}）");
-        }
 
         if (locks is not null && entry.Lockable)
         {
             button.Click += (_, _) => ShowFlyout(button, entry, locks, readCurrentValue, onError, () =>
             {
-                Sync();
+                Refresh(button, entry, locks);
                 onChanged?.Invoke();
             });
         }
 
-        Sync();
+        Refresh(button, entry, locks);
         return button;
     }
 
     public static void Refresh(Button button, RegistryEntry entry, IPermissionLocks? locks)
     {
-        if (locks is null || !entry.Lockable) return;
-        var res = locks.Resolve(entry.Key);
-        button.Content = res.State switch
+        if (button.Content is not PathIcon icon)
         {
-            PermissionLockState.Locked => "已锁",
-            PermissionLockState.Bounded => "受限",
-            _ => "未锁",
+            icon = new PathIcon { Width = 14, Height = 14, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            button.Content = icon;
+        }
+        if (locks is null || !entry.Lockable)
+        {
+            IconResources.Apply(icon, "Icon.LockOpen");
+            icon.Bind(PathIcon.ForegroundProperty, new DynamicResourceExtension("AppTextDim"));
+            ToolTip.SetTip(button, entry.Lockable ? "不可用" : "只读");
+            AutomationProperties.SetName(button, $"{entry.Title} 锁不可用");
+            return;
+        }
+        var res = locks.Resolve(entry.Key);
+        var (iconKey, brushKey, stateLabel) = res.State switch
+        {
+            PermissionLockState.Locked => ("Icon.LockClosed", "AppAccent", "已锁"),
+            PermissionLockState.Bounded => ("Icon.LockBounded", "AppCautionForeground", "范围锁"),
+            _ => ("Icon.LockOpen", "AppTextSecondary", "自由"),
         };
-        ToolTip.SetTip(button, BuildTooltip(entry, res));
+        IconResources.Apply(icon, iconKey);
+        icon.Bind(PathIcon.ForegroundProperty, new DynamicResourceExtension(brushKey));
+        ToolTip.SetTip(button, BuildTooltip(res));
+        AutomationProperties.SetName(button, $"{entry.Title} {stateLabel}");
     }
 
-    private static string BuildTooltip(RegistryEntry entry, PermissionLockResolution res)
+    private static string BuildTooltip(PermissionLockResolution res)
     {
-        var stateText = res.State switch
+        var layer = string.IsNullOrWhiteSpace(res.Layer) ? "" : $" · {res.Layer}";
+        return res.State switch
         {
-            PermissionLockState.Locked => "已完全锁定（模型不可修改，仅人类可解锁）",
-            PermissionLockState.Bounded => $"范围受限（{(res.Bound is { } b ? PermissionLockBound.Format(b) : "自定义")}）",
-            _ => "未锁定（模型可在规则边界内修改）",
+            PermissionLockState.Locked => $"已锁{layer}",
+            PermissionLockState.Bounded => res.Bound is { } b ? $"范围：{PermissionLockBound.Format(b)}{layer}" : $"范围锁{layer}",
+            _ => "自由",
         };
-        var source = string.IsNullOrWhiteSpace(res.Layer) && string.IsNullOrWhiteSpace(res.SetBy)
-            ? ""
-            : $"\n来源：{res.Layer ?? "default"}/{res.SetBy ?? "human"}";
-        return $"{entry.Key}\n{stateText}{source}\n点击可切换 Free / Locked / Bounded";
     }
 
     private static void ShowFlyout(
@@ -106,19 +115,16 @@ internal static class SettingsLockControl
         Action refreshAll)
     {
         var res = locks.Resolve(entry.Key);
-        var panel = new StackPanel { Spacing = 8, MaxWidth = 320 };
+        var panel = new StackPanel { Spacing = 8, MaxWidth = 280 };
 
-        var header = new TextBlock
-        {
-            Text = $"{entry.Title} ({entry.Key})",
-            TextWrapping = TextWrapping.Wrap,
-        };
+        var header = new TextBlock { Text = entry.Title, TextWrapping = TextWrapping.Wrap };
         header.Classes.Add("bodyStrong");
         panel.Children.Add(header);
 
         var detail = new TextBlock
         {
-            Text = $"当前：{FormatStateText(res)}",
+            Text = FormatStateText(res),
+            IsVisible = !res.IsFree,
             TextWrapping = TextWrapping.Wrap,
         };
         detail.Classes.Add("caption");
@@ -129,7 +135,7 @@ internal static class SettingsLockControl
 
         var projectCheck = new CheckBox
         {
-            Content = "写入当前项目锁（仅影响本项目 .fumo/locks.json）",
+            Content = "仅当前项目",
             IsChecked = string.Equals(res.Layer, "project", StringComparison.OrdinalIgnoreCase),
             IsVisible = locks is PermissionLockStore store && !string.IsNullOrWhiteSpace(store.ProjectFilePath),
         };
@@ -153,7 +159,8 @@ internal static class SettingsLockControl
         var useProject = () => projectCheck.IsChecked == true;
         var currentVal = readCurrentValue?.Invoke();
 
-        var freeBtn = new Button { Content = "未锁 (Free)", HorizontalAlignment = HorizontalAlignment.Stretch };
+        var freeBtn = new Button { Content = "自由", HorizontalAlignment = HorizontalAlignment.Stretch };
+        if (res.IsFree) freeBtn.Classes.Add("accent");
         freeBtn.Click += (_, _) =>
         {
             var targetProject = useProject();
@@ -167,17 +174,16 @@ internal static class SettingsLockControl
             if (!after.IsFree)
             {
                 refreshAll();
-                detail.Text = $"当前：{FormatStateText(after)}（已清除{(targetProject ? "项目" : "全局")}层锁，但上/下层锁仍生效）";
-                errorText.Text = targetProject
-                    ? "全局层锁仍生效；如需完全解锁，请取消勾选项目锁后再点「未锁」。"
-                    : "项目或会话层锁仍生效。";
+                detail.Text = FormatStateText(after);
+                detail.IsVisible = true;
+                errorText.Text = targetProject ? "全局锁仍生效" : "项目或会话锁仍生效";
                 errorText.IsVisible = true;
                 return;
             }
             ApplyResult(r);
         };
 
-        var lockBtn = new Button { Content = "完全锁定 (Locked)", HorizontalAlignment = HorizontalAlignment.Stretch };
+        var lockBtn = new Button { Content = "锁定", HorizontalAlignment = HorizontalAlignment.Stretch };
         if (res.IsLocked) lockBtn.Classes.Add("accent");
         lockBtn.Click += (_, _) =>
         {
@@ -208,15 +214,9 @@ internal static class SettingsLockControl
         Action<PermissionLockResult> applyResult,
         TextBlock errorText)
     {
-        if (entry.Schema is not { ValueKind: JsonValueKind.Object } schema)
-        {
-            var noBound = new TextBlock { Text = "锁类型：仅开关锁（Free / Locked）", TextWrapping = TextWrapping.Wrap };
-            noBound.Classes.Add("caption");
-            panel.Children.Add(noBound);
-            return;
-        }
+        if (entry.Schema is not { ValueKind: JsonValueKind.Object } schema) return;
 
-        // 1. 枚举型（enum）白名单勾选
+        // 1. 枚举白名单范围锁
         if (schema.TryGetProperty("enum", out var enumEl) && enumEl.ValueKind == JsonValueKind.Array)
         {
             var allowedSet = ReadEnumBoundSet(res.Bound);
@@ -226,7 +226,7 @@ internal static class SettingsLockControl
                 .ToArray();
             if (options.Length < 2) return;
 
-            var sectionTitle = new TextBlock { Text = "范围锁（勾选允许模型切换的值）：" };
+            var sectionTitle = new TextBlock { Text = "允许值" };
             sectionTitle.Classes.Add("caption");
             panel.Children.Add(sectionTitle);
 
@@ -244,13 +244,13 @@ internal static class SettingsLockControl
                 panel.Children.Add(box);
             }
 
-            var applyBtn = new Button { Content = "应用枚举范围锁", HorizontalAlignment = HorizontalAlignment.Left };
+            var applyBtn = new Button { Content = "应用", HorizontalAlignment = HorizontalAlignment.Left };
             applyBtn.Click += (_, _) =>
             {
                 var selected = boxes.Where(x => x.Box.IsChecked == true).Select(x => x.Value).ToArray();
                 if (selected.Length == 0)
                 {
-                    errorText.Text = "至少需保留 1 个允许值；若想完全禁止修改，请点「完全锁定」。";
+                    errorText.Text = "至少勾选 1 项";
                     errorText.IsVisible = true;
                     return;
                 }
@@ -263,7 +263,7 @@ internal static class SettingsLockControl
             return;
         }
 
-        // 2. 数值区间型（minimum / maximum）
+        // 2. 数值区间范围锁
         var kind = ReadSchemaPrimaryType(schema);
         if (kind is "integer" or "number")
         {
@@ -272,7 +272,7 @@ internal static class SettingsLockControl
             var curMin = res.Bound is { ValueKind: JsonValueKind.Object } rb && rb.TryGetProperty("minimum", out var rmn) && rmn.TryGetDouble(out var rmnv) ? rmnv : schemaMin;
             var curMax = res.Bound is { ValueKind: JsonValueKind.Object } rb2 && rb2.TryGetProperty("maximum", out var rmx) && rmx.TryGetDouble(out var rmxv) ? rmxv : schemaMax;
 
-            var sectionTitle = new TextBlock { Text = "范围锁（允许模型修改的数值上下限）：" };
+            var sectionTitle = new TextBlock { Text = "允许范围" };
             sectionTitle.Classes.Add("caption");
             panel.Children.Add(sectionTitle);
 
@@ -281,7 +281,7 @@ internal static class SettingsLockControl
                 Minimum = (decimal)schemaMin,
                 Maximum = (decimal)schemaMax,
                 Value = (decimal)Math.Clamp(curMin, schemaMin, schemaMax),
-                Width = 128,
+                Width = 112,
                 FormatString = kind == "integer" ? "0" : "0.##",
             };
             var maxBox = new NumericUpDown
@@ -289,24 +289,24 @@ internal static class SettingsLockControl
                 Minimum = (decimal)schemaMin,
                 Maximum = (decimal)schemaMax,
                 Value = (decimal)Math.Clamp(curMax, schemaMin, schemaMax),
-                Width = 128,
+                Width = 112,
                 FormatString = kind == "integer" ? "0" : "0.##",
             };
             panel.Children.Add(new StackPanel
             {
                 Orientation = Orientation.Horizontal,
                 Spacing = 6,
-                Children = { minBox, new TextBlock { Text = "…", VerticalAlignment = VerticalAlignment.Center }, maxBox },
+                Children = { minBox, new TextBlock { Text = "–", VerticalAlignment = VerticalAlignment.Center }, maxBox },
             });
 
-            var applyBtn = new Button { Content = "应用区间范围锁", HorizontalAlignment = HorizontalAlignment.Left };
+            var applyBtn = new Button { Content = "应用", HorizontalAlignment = HorizontalAlignment.Left };
             applyBtn.Click += (_, _) =>
             {
                 var lo = (double)(minBox.Value ?? (decimal)schemaMin);
                 var hi = (double)(maxBox.Value ?? (decimal)schemaMax);
                 if (lo > hi)
                 {
-                    errorText.Text = "最小值不能大于最大值。";
+                    errorText.Text = "下限不能大于上限";
                     errorText.IsVisible = true;
                     return;
                 }
@@ -318,18 +318,7 @@ internal static class SettingsLockControl
                 applyResult(useProject() ? locks.SetProject(entry.Key, spec) : locks.SetHuman(entry.Key, spec));
             };
             panel.Children.Add(applyBtn);
-            return;
         }
-
-        var onlyToggle = new TextBlock
-        {
-            Text = kind == "boolean"
-                ? "锁类型：仅开关锁（布尔项无范围概念）"
-                : "锁类型：仅开关锁（文本/列表项不支持数值或枚举范围锁）",
-            TextWrapping = TextWrapping.Wrap,
-        };
-        onlyToggle.Classes.Add("caption");
-        panel.Children.Add(onlyToggle);
     }
 
     private static HashSet<string>? ReadEnumBoundSet(JsonElement? bound)
@@ -359,8 +348,8 @@ internal static class SettingsLockControl
 
     private static string FormatStateText(PermissionLockResolution res) => res.State switch
     {
-        PermissionLockState.Locked => $"已完全锁定（{res.Layer ?? "global"}/{res.SetBy ?? "human"}）",
-        PermissionLockState.Bounded => $"范围锁（{(res.Bound is { } b ? PermissionLockBound.Format(b) : "")} · {res.Layer ?? "global"}/{res.SetBy ?? "human"}）",
-        _ => "未锁定",
+        PermissionLockState.Locked => $"已锁 · {res.Layer ?? "global"}",
+        PermissionLockState.Bounded => $"范围：{(res.Bound is { } b ? PermissionLockBound.Format(b) : "")} · {res.Layer ?? "global"}",
+        _ => "自由",
     };
 }

@@ -532,6 +532,23 @@ public sealed partial class RemoteSession : IAsyncDisposable
     public Task<HostSessionState> SetModeAsync(string mode, CancellationToken cancellationToken = default) =>
         Request<HostSessionState>(HostProtocol.Ops.SetMode, new HostTextArgs(Id, mode), cancellationToken);
 
+    public Task<HostSessionState> SetPlanAsync(bool enabled, CancellationToken cancellationToken = default) =>
+        Request<HostSessionState>(HostProtocol.Ops.SetPlan, new HostSetPlanArgs(Id, enabled), cancellationToken);
+
+    public Task<HostSessionPermissionsSnapshot> ListPermissionsAsync(CancellationToken cancellationToken = default) =>
+        Request<HostSessionPermissionsSnapshot>(HostProtocol.Ops.PermissionsList, new HostSessionArgs(Id), cancellationToken);
+
+    public Task<HostSessionPermissionMutationResult> OverridePermissionAsync(
+        string key,
+        string action,
+        JsonElement? value = null,
+        JsonElement? bound = null,
+        CancellationToken cancellationToken = default) =>
+        Request<HostSessionPermissionMutationResult>(
+            HostProtocol.Ops.PermissionsOverride,
+            new HostSessionPermissionOverrideArgs(Id, key, action, value, bound),
+            cancellationToken);
+
     public async Task<HostSessionState> SetDirectoriesAsync(IReadOnlyList<SessionDirectoryBinding> directories, CancellationToken cancellationToken = default)
     {
         var state = await Request<HostSessionState>(HostProtocol.Ops.SetDirectories,

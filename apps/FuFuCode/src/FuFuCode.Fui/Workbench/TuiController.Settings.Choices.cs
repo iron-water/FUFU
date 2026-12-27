@@ -155,14 +155,14 @@ internal sealed partial class TuiController
             {
                 var lockRes = ResolveKeyLockResolution(item.Value);
                 permissions.TryGetValue(item.Value, out var entry);
-                var title = string.Equals(item.Value, FuFuCode.Core.Backend.PermissionKeyRegistry.SessionApproval, StringComparison.OrdinalIgnoreCase)
-                    ? "会话审批档位锁"
-                    : item.Value;
+                var reg = FuFuCode.Core.Backend.CapabilityRegistry.TryResolve(item.Value, out var resolved) ? resolved : null;
+                var title = reg?.Title ?? item.Value;
+                var desc = reg?.Description ?? "会话权限锁：锁定后模型无法自行更改此项。";
                 var choice = new FuiChoice(
                     item.Value,
                     $"{title}  {(lockRes.IsLocked ? "已锁" : lockRes.IsBounded ? "受限" : "未锁")}",
-                    "全局锁（未附着会话审批档位读取接口）：锁定后模型不得通过 kernel(set_permission / tighten_approval) 修改会话审批档位；支持开关锁 + 范围锁（Full / Automatic / Rules / Human）。",
-                    SearchText: $"{item.Value} approval.level {title} 审批 锁 lock bounded")
+                    desc,
+                    SearchText: $"{item.Value} {title} 锁 lock bounded")
                 {
                     Control = new FuiChoiceControl(FuiChoiceControlKind.Toggle, BoolValue: lockRes.IsLocked, SettingKey: item.Value)
                 };
@@ -187,9 +187,10 @@ internal sealed partial class TuiController
                 var alwaysAllowCount = EffectiveDataRoot() is { Length: > 0 } r ? FuFuCode.Core.Security.ApprovalRuleStore.List(r).Count : 0;
                 return
                 [
+                    new(FuiSecuritySettingsCatalog.ActionPrefix + "view-audit", "查看近期权限与安全审计账本"),
                     new(FuiSecuritySettingsCatalog.ActionPrefix + "load-presets", $"载入常用敏感路径预设  当前 {sec.FileRules.Count} 条"),
                     new(FuiSecuritySettingsCatalog.ActionPrefix + "clear-always-allow", $"清空始终允许放行表  当前 {alwaysAllowCount} 条"),
-                    new(FuiSecuritySettingsCatalog.ActionPrefix + "reset-security", "重置安全策略为默认"),
+                    new(FuiSecuritySettingsCatalog.ActionPrefix + "reset-security", "重置安全防护规则（保留授权与隔离）"),
                 ];
             }
             case FuiSettingsSections.BlockConfigMeta:
@@ -316,8 +317,13 @@ internal sealed partial class TuiController
                 var alwaysAllowCount = EffectiveDataRoot() is { Length: > 0 } r ? FuFuCode.Core.Security.ApprovalRuleStore.List(r).Count : 0;
                 return FuiSecuritySettingsCatalog.SecurityCategoryPreview(CurrentSecuritySettings(), alwaysAllowCount);
             }
-            case FuFuCode.Core.SettingsSections.Advanced:
-                return $"{FuiFumoSettingsCatalog.CategoryPreview(CurrentFumoSettings())} · {FuiSecuritySettingsCatalog.KernelExtrasPreview(CurrentSecuritySettings())}";
+            case FuFuCode.Core.SettingsSections.Agent:
+                return $"{FuiFumoSettingsCatalog.CategoryPreview(CurrentFumoSettings())} · {FuiSecuritySettingsCatalog.AgentGrantsPreview(CurrentSecuritySettings())}";
+            case FuFuCode.Core.SettingsSections.Team:
+            {
+                var d = CurrentSecuritySettings().Dispatch;
+                return $"派发 {(d.Enabled ? "开" : "关")} · 并发 {(d.MaxConcurrency?.ToString() ?? "不限")} · 汇报 {CurrentTeamReportSettings().EffectiveCompletionDelivery}";
+            }
             case FuFuCode.Core.SettingsSections.Extensions:
             {
                 var parts = new List<string>(3);
@@ -413,13 +419,13 @@ internal sealed partial class TuiController
             : "锁型：不可锁");
         if (lockable)
         {
-            var rangeHint = supportsRange ? " · Ctrl+B 设范围锁" : "";
+            var rangeHint = supportsRange ? " · Ctrl+B 范围" : "";
             if (locked)
-                lines.Add($"锁：已锁定（来源：{lockRes.Layer ?? "global"}/{lockRes.SetBy ?? "human"} · Ctrl+L 解锁{(supportsRange ? " · Ctrl+B 改范围" : "")}）");
+                lines.Add($"锁：已锁（{lockRes.Layer ?? "global"}/{lockRes.SetBy ?? "human"} · Ctrl+L 解锁 · Alt+L 项目锁{rangeHint}）");
             else if (bounded)
-                lines.Add($"锁：范围受限 [{boundText}]（来源：{lockRes.Layer ?? "global"}/{lockRes.SetBy ?? "human"} · Ctrl+B 改范围 · Ctrl+L 全锁/解锁）");
+                lines.Add($"锁：范围 [{boundText}]（{lockRes.Layer ?? "global"}/{lockRes.SetBy ?? "human"} · Ctrl+B 改范围 · Ctrl+L 锁/解 · Alt+L 项目锁）");
             else
-                lines.Add($"锁：未锁定（模型可改 · Ctrl+L 锁定{rangeHint}）");
+                lines.Add($"锁：自由（AI 可调 · Ctrl+L 锁定 · Alt+L 项目锁{rangeHint}）");
         }
 
         var badge = locked ? " [锁]" : bounded ? $" [界:{boundText}]" : "";

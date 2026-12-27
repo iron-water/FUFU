@@ -63,9 +63,8 @@ public sealed partial class WorkbenchSectionsView
 
         if (browser.HasLoadError)
             rows.Children.Add(SettingsLayout.Note("browser-settings.json 加载失败：" + browser.LoadError, warning: true));
-        if (!string.IsNullOrWhiteSpace(browser.Status))
-            rows.Children.Add(SettingsLayout.Note(browser.Status));
-        rows.Children.Add(SettingsLayout.Note("配置文件：" + browser.SettingsPath));
+        if (!string.IsNullOrWhiteSpace(browser.Status) && browser.Status.Contains("失败", StringComparison.Ordinal))
+            rows.Children.Add(SettingsLayout.Note(browser.Status, warning: true));
     }
 
     private Control BuildCdpRow(WorkbenchCustomizationViewModel vm)
@@ -85,8 +84,6 @@ public sealed partial class WorkbenchSectionsView
             finally { applying = false; }
         };
 
-        var state = new TextBlock { VerticalAlignment = VerticalAlignment.Center, MinWidth = 20 };
-        state.Classes.Add("settingsRowDesc");
         var note = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) };
         note.Classes.Add("settingsRowDesc");
         AutomationProperties.SetAutomationId(note, "settings-browser-cdp-note");
@@ -98,7 +95,6 @@ public sealed partial class WorkbenchSectionsView
             applying = true;
             try { toggle.IsChecked = enabled && (browser?.EnableFullCdpAccess == true); }
             finally { applying = false; }
-            state.Text = enabled ? (browser?.EnableFullCdpAccess == true ? "开" : "关") : "不可用";
             note.Text = PluginAccess.Status(vm);
             note.IsVisible = !enabled;
         }
@@ -106,16 +102,12 @@ public sealed partial class WorkbenchSectionsView
         _bindings.Add(_ => Sync());
         Sync();
 
-        var host = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
-        host.Children.Add(state);
+        var host = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
         host.Children.Add(toggle);
-        if (browser is not null) host.Children.Add(BrowserLockButton(browser, "browser.full-cdp"));
+        if (browser is not null) host.Children.Add(BrowserLockButton(browser, "browser.full-cdp", () => browser.EnableFullCdpAccess));
         var cdpDef = CapabilityRegistry.TryResolve(CapabilityRegistry.BrowserFullCdp, out var resolvedCdp) ? resolvedCdp : null;
-        var cdpDesc = cdpDef is null
-            ? "仅开关锁"
-            : $"{cdpDef.Description}（仅开关锁）";
         var layout = new StackPanel();
-        layout.Children.Add(SettingsLayout.Row(cdpDef?.Title ?? "启用完整 CDP 访问权限 (Chrome DevTools Protocol)", cdpDesc, host, cdpDef?.Ui?.Icon ?? "Code"));
+        layout.Children.Add(SettingsLayout.Row(cdpDef?.Title ?? "完整 CDP 访问权限", null, host, cdpDef?.Ui?.Icon ?? "Code"));
         layout.Children.Add(note);
         return layout;
     }
@@ -160,25 +152,32 @@ public sealed partial class WorkbenchSectionsView
         return control;
     }
 
-    private Control BrowserLockButton(BrowserSettingsViewModel browser, string key)
+    private Control BrowserLockButton(BrowserSettingsViewModel browser, string key, Func<object?>? readCurrent = null)
     {
         if (CapabilityRegistry.TryResolve(key, out var entry) && browser.PermissionLocks is { } locks)
         {
             var ctrl = SettingsLockControl.Create(
                 entry,
                 locks,
+                readCurrentValue: readCurrent is null
+                    ? null
+                    : () => readCurrent() is { } v ? System.Text.Json.JsonSerializer.SerializeToElement(v) : null,
                 onChanged: browser.RefreshLocks,
                 automationId: "browser-lock-" + key);
             _bindings.Add(_ => SettingsLockControl.Refresh(ctrl, entry, locks));
             return ctrl;
         }
-        var btn = new Button { Padding = new Thickness(8, 3), VerticalAlignment = VerticalAlignment.Center };
+        var icon = new PathIcon { Width = 14, Height = 14 };
+        IconResources.Apply(icon, "Icon.LockOpen");
+        var btn = new Button { Width = 28, Height = 28, Padding = new Thickness(4), Content = icon, VerticalAlignment = VerticalAlignment.Center };
+        btn.Classes.Add("iconButton");
         btn.Classes.Add("subtle");
         AutomationProperties.SetAutomationId(btn, "browser-lock-" + key);
         void Sync()
         {
             var locked = browser.IsLocked(key);
-            btn.Content = locked ? "已锁" : "未锁";
+            IconResources.Apply(icon, locked ? "Icon.LockClosed" : "Icon.LockOpen");
+            ToolTip.SetTip(btn, locked ? "已锁" : "自由");
             AutomationProperties.SetName(btn, locked ? $"解锁 {key}" : $"锁定 {key}");
         }
         btn.Click += (_, _) => { browser.ToggleLock(key); Sync(); };

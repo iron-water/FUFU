@@ -598,7 +598,12 @@ internal sealed partial class TuiController
                     string? error = null;
                     try
                     {
+                        var beforeTrusted = trust.Decision == FuFuCode.Core.ProjectTrustDecision.Trust;
                         var updated = FuFuCode.Core.Backend.StaticCapabilitiesCatalog.SetProjectTrust(projectPath, dataRoot, decision);
+                        var afterTrusted = updated.Decision == FuFuCode.Core.ProjectTrustDecision.Trust;
+                        if (TryGetPermissionLockStore() is { } lockStore)
+                            FuFuCode.Core.Backend.PermissionLockStore.AutoLockOnHumanTighten(
+                                lockStore, FuFuCode.Core.Backend.CapabilityRegistry.ProjectTrusted, beforeTrusted, afterTrusted, projectLayer: true);
                         notice = $"项目信任 · {FuiRuntimeCatalogWorkbench.TrustStatusLabel(updated.Decision)} · {updated.ProjectPath}";
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
@@ -638,6 +643,21 @@ internal sealed partial class TuiController
         if (lockEntry is null || choice.Value == "back")
         {
             OpenProjectCapabilitiesPicker(selectedValue: lockEntry is null ? null : FuiStaticCapabilitiesWorkbench.LockChoiceKey(lockEntry));
+            return;
+        }
+        if (choice.Value == "action:unlock-project-lock")
+        {
+            if (TryGetPermissionLockStore() is { } locks && !string.IsNullOrWhiteSpace(locks.ProjectFilePath))
+            {
+                var res = locks.ClearProject(lockEntry.Key);
+                if (res.Success) Info($"已清除项目权限锁：{lockEntry.Key}");
+                else Error(res.Message);
+            }
+            else
+            {
+                Error("当前无法访问项目权限锁存储。");
+            }
+            OpenProjectCapabilitiesPicker();
             return;
         }
         if (choice.Value.StartsWith("fact:", StringComparison.Ordinal))

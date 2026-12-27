@@ -1,6 +1,8 @@
 using Fumo.Kernel;
 using Fumo.Security;
+using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using FuFuCode.Core;
 using FuFuCode.Core.Backend;
 using FuFuCode.Core.Hosting;
@@ -22,18 +24,31 @@ public static class CliSettingsCommands
     public const string FumoNativeWebSearchKey = "fumo.native-web-search";
     public const string FumoProjectDocMaxCharsKey = "fumo.project-doc-max-chars";
     public const string FumoRulesMaxCharsKey = "fumo.rules-max-chars";
+    public const string FumoAdditionalDirInstructionsKey = SettingKeys.FumoAdditionalDirInstructions;
+    public const string FumoDefaultApprovalKey = SettingKeys.FumoDefaultApproval;
     public const string SecurityResetKey = "security.reset";
     public const string ClearAlwaysAllowKey = "security.clear-always-allow";
 
+    private static readonly Dictionary<string, (string JsonField, bool IsToggle, object DefaultValue)> BrowserKeys =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            [CapabilityRegistry.BrowserEnabled] = ("browserUseEnabled", true, true),
+            [CapabilityRegistry.BrowserSiteTools] = ("enableSiteTools", true, true),
+            [CapabilityRegistry.BrowserDefaultBrowse] = ("defaultBrowsePermission", false, "allow"),
+            [CapabilityRegistry.BrowserDefaultDownload] = ("defaultDownloadPermission", false, "allow"),
+            [CapabilityRegistry.BrowserFullCdp] = ("enableFullCdpAccess", true, true),
+        };
+
     public const string SupportedKeys =
         "selectedModel, thinkingLevel, theme, proxyUrl, endpoint, endpointCredential, " +
-        "fumo.checkpoints, fumo.shell, fumo.shell-profile, fumo.command-timeout, fumo.allow-command-timeout-override, fumo.native-web-search, fumo.project-doc-max-chars, fumo.rules-max-chars, " +
+        "fumo.checkpoints, fumo.shell, fumo.shell-profile, fumo.command-timeout, fumo.allow-command-timeout-override, fumo.native-web-search, fumo.project-doc-max-chars, fumo.rules-max-chars, fumo.additional-dir-instructions, fumo.default-approval, " +
         "team.completion-delivery, team.busy-operator-send, team.idle-root-send, " +
         "fumo.write-isolation, fumo.disable-isolation-in-full, fumo.writable-roots, fumo.model-grants, fumo.model-grant.<flag>, " +
         "security.enabled, security.high-risk-command, security.injection-protection, " +
-        "security.sensitive-data, security.audit, security.remote-http, security.local-http, " +
+        "security.sensitive-data, security.audit, security.remote-http, security.local-http, security.rules.*, " +
+        "browser.enabled, browser.site-tools, browser.default-browse, browser.default-download, browser.full-cdp, " +
         "ui.sidebar.control, ui.sidebar.scripts, ui.sidebar.protected-tabs, ui.island.control, ui.island.chip, ui.surface.native-compile, " +
-        "<lockableKey>.locked, <lockableKey>.bound (session.approval, security.*, fumo.*, team.*, browser.*, ui.*, ext.<id>, registered extension keys); " +
+        "<lockableKey>.locked, <lockableKey>.bound (session.approval, session.plan, session.directories, project.trusted, security.*, fumo.*, team.*, browser.*, ui.*, ext.<id>, registered extension keys); " +
         "endpointCredentialConfigured is read-only";
 
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
@@ -80,7 +95,7 @@ public static class CliSettingsCommands
             {
                 if (!SecurityPolicyKeys.ParseBool(value, key))
                     throw new ArgumentException($"{key} requires true.");
-                new SecurityPolicyStore(settings.DataRoot).Update(_ => new SecuritySettings());
+                new SecurityPolicyStore(settings.DataRoot).Update(SecurityPolicyKeys.ResetSecurityRulesOnly);
                 await output.WriteLineAsync(json ? JsonSerializer.Serialize(new { key, updated = true }) : $"{key}=true");
                 return;
             }
@@ -162,6 +177,15 @@ public static class CliSettingsCommands
                 }
                 return;
             }
+            if (BrowserKeys.TryGetValue(key, out var browserSpec))
+            {
+                var beforeVal = ReadBrowserSetting(settings.DataRoot, key, browserSpec);
+                var afterVal = WriteBrowserSetting(settings.DataRoot, key, browserSpec, value);
+                PermissionLockStore.AutoLockOnHumanTighten(locks, key, beforeVal, afterVal);
+                if (json) await output.WriteLineAsync(JsonSerializer.Serialize(new { key, updated = true, value = afterVal }));
+                else await output.WriteLineAsync($"{key}={Format(afterVal)}");
+                return;
+            }
             if (CapabilityRegistry.TryResolve(key, out var surfaceEntry) && surfaceEntry.Kind == EntryKind.SurfaceControl)
             {
                 var jsonVal = value.StartsWith('[') || value.StartsWith('{')
@@ -178,24 +202,33 @@ public static class CliSettingsCommands
                 var policyStore = new SecurityPolicyStore(settings.DataRoot);
                 var beforeGrants = ModelGrant.None;
                 var afterGrants = ModelGrant.None;
+                object? beforeVal = null;
+                object? afterVal = null;
                 var updatedPolicy = policyStore.Update(current =>
                 {
                     beforeGrants = current.ModelGrants;
+                    beforeVal = SecurityPolicyKeys.Read(current, key);
                     var next = SecurityPolicyKeys.Apply(current, key, value);
                     afterGrants = next.ModelGrants;
+                    afterVal = SecurityPolicyKeys.Read(next, key);
                     return next;
                 });
+                var globalLocks = new PermissionLockStore(settings.DataRoot);
                 if ((beforeGrants & ~afterGrants) != ModelGrant.None)
-                    PermissionLockStore.LockRevokedModelGrants(new PermissionLockStore(settings.DataRoot), beforeGrants, afterGrants);
+                    PermissionLockStore.LockRevokedModelGrants(globalLocks, beforeGrants, afterGrants);
+                PermissionLockStore.AutoLockOnHumanTighten(globalLocks, key, beforeVal, afterVal);
                 if (json) await output.WriteLineAsync(JsonSerializer.Serialize(new { key, updated = true }));
                 else await output.WriteLineAsync($"{key}={Format(SecurityPolicyKeys.Read(updatedPolicy, key))}");
                 return;
             }
             ValidateWritableKey(key);
             // Validation and persistence are atomic in AppSettingsStore.Update.
+            object? beforeAppVal = Value(settings.Current, key);
             var updated = settings.Update(current => Change(current, key, value));
+            object? afterAppVal = Value(updated, key);
+            PermissionLockStore.AutoLockOnHumanTighten(new PermissionLockStore(settings.DataRoot), key, beforeAppVal, afterAppVal);
             if (json) await output.WriteLineAsync(JsonSerializer.Serialize(new { key, updated = true }));
-            else await output.WriteLineAsync($"{key}={Format(Value(updated, key))}");
+            else await output.WriteLineAsync($"{key}={Format(afterAppVal)}");
             return;
         }
         throw new ArgumentException("Usage: settings get [key] [--project [dir]] | settings set <key> <value> [--project [dir]].");
@@ -300,6 +333,10 @@ public static class CliSettingsCommands
         {
             return new Dictionary<string, object?> { [lockBaseKey + ".locked"] = locks.IsLocked(lockBaseKey) };
         }
+        if (key is not null && BrowserKeys.TryGetValue(key, out var readBrowserSpec))
+        {
+            return new Dictionary<string, object?> { [key] = ReadBrowserSetting(store.DataRoot, key, readBrowserSpec) };
+        }
         if (key is not null && CapabilityRegistry.TryResolve(key, out var surfaceEntry) && surfaceEntry.Kind == EntryKind.SurfaceControl)
         {
             var controls = SurfaceControlsFile.Load(store.DataRoot);
@@ -321,6 +358,7 @@ public static class CliSettingsCommands
                 SettingKeys.ProxyUrl, SettingKeys.Endpoint,
                 SettingKeys.FumoCheckpoints, FumoShellKey, FumoShellProfileKey,
                 FumoCommandTimeoutKey, FumoAllowCommandTimeoutOverrideKey, FumoNativeWebSearchKey,
+                FumoAdditionalDirInstructionsKey, FumoDefaultApprovalKey,
                 SettingKeys.TeamCompletionDelivery, SettingKeys.TeamBusyOperatorSend, SettingKeys.TeamIdleRootSend,
                 CredentialStatusKey
             }.Concat(SecurityPolicyKeys.AllKeys).ToArray()
@@ -359,6 +397,8 @@ public static class CliSettingsCommands
         FumoNativeWebSearchKey => (settings.Fumo ?? new FumoSettings()).NativeWebSearch,
         FumoProjectDocMaxCharsKey => (settings.Fumo ?? new FumoSettings()).ProjectDocMaxChars,
         FumoRulesMaxCharsKey => (settings.Fumo ?? new FumoSettings()).RulesMaxChars,
+        FumoAdditionalDirInstructionsKey => (settings.Fumo ?? new FumoSettings()).LoadAdditionalDirectoryInstructions,
+        FumoDefaultApprovalKey => (settings.Fumo ?? new FumoSettings()).EffectiveDefaultApproval.ToString(),
         SettingKeys.TeamCompletionDelivery => settings.EffectiveTeamReports.EffectiveCompletionDelivery,
         SettingKeys.TeamBusyOperatorSend => settings.EffectiveTeamReports.EffectiveBusyOperatorSend,
         SettingKeys.TeamIdleRootSend => settings.EffectiveTeamReports.EffectiveIdleRootSend,
@@ -369,7 +409,7 @@ public static class CliSettingsCommands
     {
         if (key is not (SettingKeys.Model or SettingKeys.ThinkingLevel or SettingKeys.Theme or SettingKeys.ProxyUrl or SettingKeys.Endpoint
             or SettingKeys.FumoCheckpoints or FumoShellKey or FumoShellProfileKey or FumoCommandTimeoutKey or FumoAllowCommandTimeoutOverrideKey or FumoNativeWebSearchKey
-            or FumoProjectDocMaxCharsKey or FumoRulesMaxCharsKey
+            or FumoProjectDocMaxCharsKey or FumoRulesMaxCharsKey or FumoAdditionalDirInstructionsKey or FumoDefaultApprovalKey
             or SettingKeys.TeamCompletionDelivery or SettingKeys.TeamBusyOperatorSend or SettingKeys.TeamIdleRootSend))
             throw new ArgumentException("Unsupported or read-only setting key. Supported: " + SupportedKeys);
     }
@@ -392,11 +432,66 @@ public static class CliSettingsCommands
             FumoNativeWebSearchKey => UpdateFumo(current, f => f with { NativeWebSearch = SecurityPolicyKeys.ParseBool(value, key) }),
             FumoProjectDocMaxCharsKey => UpdateFumo(current, f => f with { ProjectDocMaxChars = SecurityPolicyKeys.ParseOptionalPositiveInt(value, key) ?? new FumoSettings().ProjectDocMaxChars }),
             FumoRulesMaxCharsKey => UpdateFumo(current, f => f with { RulesMaxChars = SecurityPolicyKeys.ParseOptionalPositiveInt(value, key) ?? new FumoSettings().RulesMaxChars }),
+            FumoAdditionalDirInstructionsKey => UpdateFumo(current, f => f with { LoadAdditionalDirectoryInstructions = SecurityPolicyKeys.ParseBool(value, key) }),
+            FumoDefaultApprovalKey => UpdateFumo(current, f => f with { DefaultApproval = optional is null ? FumoSettings.DefaultApprovalFull : FumoSettings.NormalizeDefaultApproval(optional) }),
             SettingKeys.TeamCompletionDelivery => UpdateTeamReports(current, r => r with { CompletionDelivery = optional is null ? TeamReportSettings.DeliveryPull : TeamReportSettings.NormalizeCompletionDelivery(optional) }),
             SettingKeys.TeamBusyOperatorSend => UpdateTeamReports(current, r => r with { BusyOperatorSend = optional is null ? TeamReportSettings.SendInTurn : TeamReportSettings.NormalizeBusyOperatorSend(optional) }),
             SettingKeys.TeamIdleRootSend => UpdateTeamReports(current, r => r with { IdleRootSend = optional is null ? TeamReportSettings.IdleRootPassive : TeamReportSettings.NormalizeIdleRootSend(optional) }),
             _ => throw new ArgumentException("Unsupported setting key.")
         };
+    }
+
+    private static object ReadBrowserSetting(string dataRoot, string key, (string JsonField, bool IsToggle, object DefaultValue) spec)
+    {
+        var path = Path.Combine(Path.GetFullPath(dataRoot), "browser-settings.json");
+        if (!File.Exists(path)) return spec.DefaultValue;
+        try
+        {
+            if (JsonNode.Parse(File.ReadAllText(path)) is JsonObject obj &&
+                obj.TryGetPropertyValue(spec.JsonField, out var node) && node is JsonValue val)
+            {
+                if (spec.IsToggle && val.TryGetValue<bool>(out var b)) return b;
+                if (!spec.IsToggle && val.TryGetValue<string>(out var s) && !string.IsNullOrWhiteSpace(s)) return s.Trim().ToLowerInvariant();
+            }
+        }
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException) { }
+        return spec.DefaultValue;
+    }
+
+    private static object WriteBrowserSetting(string dataRoot, string key, (string JsonField, bool IsToggle, object DefaultValue) spec, string rawValue)
+    {
+        var path = Path.Combine(Path.GetFullPath(dataRoot), "browser-settings.json");
+        var dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir)) PlatformFs.EnsurePrivateDirectory(dir);
+        JsonObject doc;
+        try
+        {
+            doc = File.Exists(path)
+                ? (JsonNode.Parse(File.ReadAllText(path)) as JsonObject ?? new JsonObject())
+                : new JsonObject();
+        }
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+        {
+            throw new InvalidDataException($"读取 browser-settings.json 失败：{ex.Message}", ex);
+        }
+        object stored;
+        if (spec.IsToggle)
+        {
+            var b = SecurityPolicyKeys.ParseBool(rawValue, key);
+            doc[spec.JsonField] = b;
+            stored = b;
+        }
+        else
+        {
+            var mode = rawValue.Trim().ToLowerInvariant();
+            if (mode is not ("approval" or "allow" or "block"))
+                throw new ArgumentException($"{key} must be approval, allow, or block.");
+            doc[spec.JsonField] = mode;
+            stored = mode;
+        }
+        doc["version"] ??= 1;
+        PlatformFs.WritePrivateBytesAtomic(path, Encoding.UTF8.GetBytes(doc.ToJsonString(new JsonSerializerOptions { WriteIndented = true })));
+        return stored;
     }
 
     private static bool TryParseLockKey(string key, PermissionLockStore locks, out string baseKey)
@@ -460,6 +555,8 @@ public static class CliSettingsCommands
         [FumoNativeWebSearchKey] = FumoNativeWebSearchKey,
         [FumoProjectDocMaxCharsKey] = FumoProjectDocMaxCharsKey,
         [FumoRulesMaxCharsKey] = FumoRulesMaxCharsKey,
+        [FumoAdditionalDirInstructionsKey] = FumoAdditionalDirInstructionsKey,
+        [FumoDefaultApprovalKey] = FumoDefaultApprovalKey,
         [SettingKeys.TeamCompletionDelivery] = SettingKeys.TeamCompletionDelivery,
         [SettingKeys.TeamBusyOperatorSend] = SettingKeys.TeamBusyOperatorSend,
         [SettingKeys.TeamIdleRootSend] = SettingKeys.TeamIdleRootSend,

@@ -125,11 +125,13 @@ internal static class SettingsTests
             Eq("设置", overlay.Title, "settings picker title");
             Require(overlay.Items.Any(item => item.Value == "settings-cat:appearance" && item.Label == "外观" &&
                         !string.IsNullOrWhiteSpace(item.Detail)) &&
-                    overlay.Items.Any(item => item.Value == "settings-cat:advanced" && item.Label == "高级") &&
+                    overlay.Items.Any(item => item.Value == "settings-cat:agent" && item.Label == "智能体") &&
+                    overlay.Items.Any(item => item.Value == "settings-cat:team" && item.Label == "团队") &&
+                    overlay.Items.Any(item => item.Value == "settings-cat:marketplace" && item.Label == "扩展总览") &&
                     overlay.Items.Any(item => item.Value == "settings-cat:shortcuts" && item.Label == "键盘快捷键") &&
                     overlay.Items.Any(item => item.Value == "settings-cat:config" && item.Label == "配置文件") &&
-                    overlay.Items.Count <= 20,
-                "settings root presents clean left-column titles without mixed emojis or inline clutter");
+                    overlay.Items.Count <= 22,
+                "settings root presents clean Option A left-column titles without mixed emojis or inline clutter");
             // Entering a category opens its level-2 submenu; Esc pops back to level-1 hub.
             Key(ui, ConsoleKey.Enter);
             Eq("设置 › 外观", ui.View().Overlay?.Title, "entering first category opens level-2 submenu");
@@ -881,21 +883,22 @@ internal static class SettingsTests
             var fuiStore = FuiSettingsStore.Load(root.FullName);
             var ui = new TuiController(new Session(), CancellationToken.None, root.FullName, fuiStore);
 
-            // Opening /settings hub exposes FUMO 内核 category without touching settings.json.
+            // Opening /settings hub exposes 智能体 & 团队 categories without touching settings.json.
             Type(ui, "/settings");
             Key(ui, ConsoleKey.Enter, ctrl: true);
             var hub = ui.View().Overlay!;
-            Require(hub.Items.Any(item => item.Value == "settings-cat:advanced" && item.Label == "高级"),
-                "settings hub lists FUMO 内核 category");
+            Require(hub.Items.Any(item => item.Value == "settings-cat:agent" && item.Label == "智能体") &&
+                    hub.Items.Any(item => item.Value == "settings-cat:team" && item.Label == "团队"),
+                "settings hub lists 智能体 and 团队 categories");
             Require(!File.Exists(Path.Combine(root.FullName, "settings.json")),
                 "merely viewing /settings hub does not create global settings.json");
             Key(ui, ConsoleKey.Escape);
 
-            // Enter FUMO 内核 category and cycle 影子 Git 检查点 (auto -> on -> off).
+            // Enter 智能体 category via alias /settings fumo and cycle 影子 Git 检查点 (auto -> on -> off).
             Type(ui, "/settings fumo");
             Key(ui, ConsoleKey.Enter, ctrl: true);
             var sub = ui.View().Overlay!;
-            Eq("设置 › 高级", sub.Title, "/settings fumo opens FUMO 内核 submenu");
+            Eq("设置 › 智能体", sub.Title, "/settings fumo opens 智能体 submenu");
             var cpIdx = sub.Items.ToList().FindIndex(i => i.Value == "fumo.checkpoints");
             Require(cpIdx >= 0, "FUMO 内核 submenu contains fumo.checkpoints");
             // Move selection to fumo.checkpoints (skip back + group header -> first setting).
@@ -933,14 +936,15 @@ internal static class SettingsTests
             Type(ui, "/settings set fumo.allow-command-timeout-override true");
             Key(ui, ConsoleKey.Enter, ctrl: true);
 
-            // Team report delivery settings exposed in FUMO submenu and /settings set.
-            Type(ui, "/settings fumo");
+            // Team report delivery settings exposed in 团队 submenu and /settings set.
+            Type(ui, "/settings team");
             Key(ui, ConsoleKey.Enter, ctrl: true);
-            var fumoWithTeam = ui.View().Overlay!;
-            Require(fumoWithTeam.Items.Any(i => i.Value == FuFuCode.Core.SettingKeys.TeamCompletionDelivery) &&
-                    fumoWithTeam.Items.Any(i => i.Value == FuFuCode.Core.SettingKeys.TeamBusyOperatorSend) &&
-                    fumoWithTeam.Items.Any(i => i.Value == FuFuCode.Core.SettingKeys.TeamIdleRootSend),
-                "FUMO 内核 submenu exposes all three team report settings");
+            var teamSub = ui.View().Overlay!;
+            Eq("设置 › 团队", teamSub.Title, "/settings team opens 团队 submenu");
+            Require(teamSub.Items.Any(i => i.Value == FuFuCode.Core.SettingKeys.TeamCompletionDelivery) &&
+                    teamSub.Items.Any(i => i.Value == FuFuCode.Core.SettingKeys.TeamBusyOperatorSend) &&
+                    teamSub.Items.Any(i => i.Value == FuFuCode.Core.SettingKeys.TeamIdleRootSend),
+                "团队 submenu exposes all three team report settings");
             Key(ui, ConsoleKey.Escape);
             Key(ui, ConsoleKey.Escape);
 
@@ -994,7 +998,7 @@ internal static class SettingsTests
             Key(ui, ConsoleKey.Enter, ctrl: true);
             var lockedItem = ui.View().Overlay!.Items.First(i => i.Value == "fumo.native-web-search");
             Require(lockedItem.Label.Contains("[锁]", StringComparison.Ordinal) &&
-                    (lockedItem.Detail?.Contains("已锁定", StringComparison.Ordinal) == true),
+                    (lockedItem.Detail?.Contains("已锁", StringComparison.Ordinal) == true),
                 "FUI /settings submenu renders [锁] badge and lock detail");
             Key(ui, ConsoleKey.Escape);
             Key(ui, ConsoleKey.Escape);
@@ -1031,6 +1035,13 @@ internal static class SettingsTests
                 Eq(false, bDoc.RootElement.GetProperty("browserUseEnabled").GetBoolean(), "FUI writes browser.enabled");
                 Eq("Preserve/1.0", bDoc.RootElement.GetProperty("userAgent").GetString(), "FUI preserves unrelated browser-settings fields");
             }
+
+            // --project on non-lock setting value must fail honestly rather than silently writing global
+            var projValErrsBefore = ui.View().Lines.Count(l => l.Kind == "error");
+            Type(ui, "/settings set fumo.shell pwsh --project");
+            Key(ui, ConsoleKey.Enter, ctrl: true);
+            Require(ui.View().Lines.Count(l => l.Kind == "error") > projValErrsBefore,
+                "FUI /settings set rejects --project on global value keys honestly");
 
             // Project-layer lock & honest message when clearing only one layer
             Type(ui, "/settings set fumo.command-timeout.locked true --project");

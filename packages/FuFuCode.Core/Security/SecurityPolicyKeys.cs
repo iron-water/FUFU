@@ -25,8 +25,6 @@ public static class SecurityPolicyKeys
     public const string DispatchAllowAttach = "fumo.dispatch.allow-attach";
     public const string DispatchAllowFork = "fumo.dispatch.allow-fork";
     public const string DispatchAllowModelOverride = "fumo.dispatch.allow-model-override";
-    public const string DispatchAllowMaxDepthOverride = "fumo.dispatch.allow-max-depth-override";
-    public const string DispatchAllowApprovalOverride = "fumo.dispatch.allow-approval-override";
     public const string DispatchDefaultModel = "fumo.dispatch.default-model";
     public const string DispatchDefaultEffort = "fumo.dispatch.default-effort";
     public const string DispatchAllowedModels = "fumo.dispatch.allowed-models";
@@ -43,6 +41,12 @@ public static class SecurityPolicyKeys
     public const string SecurityAudit = "security.audit";
     public const string SecurityRemoteHttp = "security.remote-http";
     public const string SecurityLocalHttp = "security.local-http";
+    public const string SecurityFileRules = "security.rules.files";
+    public const string SecurityCommandRules = "security.rules.commands";
+    public const string SecurityNetworkRules = "security.rules.network";
+    public const string SecurityBlockedPrograms = "security.rules.blocked-programs";
+    public const string SecuritySecretRules = "security.rules.secrets";
+    public const string SecurityReviewInstructions = "security.rules.prompts";
 
     public static readonly IReadOnlyList<string> AllKeys =
     [
@@ -50,13 +54,36 @@ public static class SecurityPolicyKeys
         DispatchEnabled, DispatchWorkspaces, DispatchEffects, DispatchMaxConcurrency, DispatchMaxDepth,
         DispatchMaxBatchSize, DispatchAllowFork, DispatchAllowAttach,
         DispatchAllowModelOverride,
-        DispatchAllowMaxDepthOverride, DispatchAllowApprovalOverride,
         DispatchDefaultModel, DispatchDefaultEffort, DispatchAllowedModels,
         DispatchAllowSkills, DispatchAllowMcp, DispatchAllowScripts, DispatchAllowExtensions,
         DispatchMaxTurns,
         SecurityEnabled, SecurityHighRiskCommand, SecurityInjectionProtection,
-        SecuritySensitiveData, SecurityAudit, SecurityRemoteHttp, SecurityLocalHttp
+        SecuritySensitiveData, SecurityAudit, SecurityRemoteHttp, SecurityLocalHttp,
+        SecurityFileRules, SecurityCommandRules, SecurityNetworkRules,
+        SecurityBlockedPrograms, SecuritySecretRules, SecurityReviewInstructions
     ];
+
+    /// <summary>仅重置安全防护规则与总开关，保留 ModelGrants、ProjectModelGrants、Dispatch、WriteIsolation、WritableRoots 与成员配置。</summary>
+    public static SecuritySettings ResetSecurityRulesOnly(SecuritySettings before)
+    {
+        var defaults = new SecuritySettings();
+        return before with
+        {
+            Enabled = defaults.Enabled,
+            BehaviorReviewEnabled = defaults.BehaviorReviewEnabled,
+            InjectionProtectionEnabled = defaults.InjectionProtectionEnabled,
+            SensitiveDataProtectionEnabled = defaults.SensitiveDataProtectionEnabled,
+            AuditEnabled = defaults.AuditEnabled,
+            RemoteHttpAction = defaults.RemoteHttpAction,
+            LocalHttpAction = defaults.LocalHttpAction,
+            FileRules = defaults.FileRules,
+            CommandRules = defaults.CommandRules,
+            NetworkRules = defaults.NetworkRules,
+            BlockedPrograms = defaults.BlockedPrograms,
+            ReviewInstructions = defaults.ReviewInstructions,
+            SecretRules = defaults.SecretRules,
+        };
+    }
 
     private static readonly HashSet<string> KeySet = new(AllKeys, StringComparer.OrdinalIgnoreCase);
 
@@ -109,8 +136,6 @@ public static class SecurityPolicyKeys
         DispatchAllowAttach => s.Dispatch.AllowAttach,
         DispatchAllowFork => s.Dispatch.AllowFork,
         DispatchAllowModelOverride => s.Dispatch.AllowModelOverride,
-        DispatchAllowMaxDepthOverride => s.Dispatch.AllowMaxDepthOverride,
-        DispatchAllowApprovalOverride => s.Dispatch.AllowApprovalOverride,
         DispatchDefaultModel => s.Dispatch.DefaultModel,
         DispatchDefaultEffort => s.Dispatch.DefaultEffort,
         DispatchAllowedModels => s.Dispatch.AllowedModels,
@@ -126,6 +151,12 @@ public static class SecurityPolicyKeys
         SecurityAudit => s.AuditEnabled,
         SecurityRemoteHttp => s.RemoteHttpAction.ToString().ToLowerInvariant(),
         SecurityLocalHttp => s.LocalHttpAction.ToString().ToLowerInvariant(),
+        SecurityFileRules => s.FileRules.Select(r => $"{r.Pattern} ({r.Read}/{r.Write})").ToArray(),
+        SecurityCommandRules => s.CommandRules.Select(r => $"{r.Action.ToString().ToLowerInvariant()}:{r.Pattern}").ToArray(),
+        SecurityNetworkRules => s.NetworkRules.Select(r => $"{r.Action.ToString().ToLowerInvariant()}:{r.Pattern}").ToArray(),
+        SecurityBlockedPrograms => s.BlockedPrograms,
+        SecuritySecretRules => s.SecretRules.Select(r => $"{(r.Enabled ? "on" : "off")}:{r.Name}").ToArray(),
+        SecurityReviewInstructions => s.ReviewInstructions,
         _ => throw new ArgumentException($"未知策略键：{key}")
     };
     }
@@ -156,8 +187,6 @@ public static class SecurityPolicyKeys
         DispatchAllowAttach => s with { Dispatch = s.Dispatch with { AllowAttach = ParseBool(rawValue, key) } },
         DispatchAllowFork => s with { Dispatch = s.Dispatch with { AllowFork = ParseBool(rawValue, key) } },
         DispatchAllowModelOverride => s with { Dispatch = s.Dispatch with { AllowModelOverride = ParseBool(rawValue, key) } },
-        DispatchAllowMaxDepthOverride => s with { Dispatch = s.Dispatch with { AllowMaxDepthOverride = ParseBool(rawValue, key) } },
-        DispatchAllowApprovalOverride => s with { Dispatch = s.Dispatch with { AllowApprovalOverride = ParseBool(rawValue, key) } },
         DispatchDefaultModel => s with { Dispatch = s.Dispatch with { DefaultModel = ParseOptionalString(rawValue) } },
         DispatchDefaultEffort => s with { Dispatch = s.Dispatch with { DefaultEffort = ParseOptionalEffort(rawValue, key) } },
         DispatchAllowedModels => s with { Dispatch = s.Dispatch with { AllowedModels = ParseAllowedModels(rawValue) } },
@@ -173,8 +202,149 @@ public static class SecurityPolicyKeys
         SecurityAudit => s with { AuditEnabled = ParseBool(rawValue, key) },
         SecurityRemoteHttp => s with { RemoteHttpAction = ParseAction(rawValue, key) },
         SecurityLocalHttp => s with { LocalHttpAction = ParseAction(rawValue, key) },
+        SecurityFileRules => s with { FileRules = ApplyFileRulesPatch(s.FileRules, rawValue) },
+        SecurityCommandRules => s with { CommandRules = ApplySimpleRulesPatch(s.CommandRules, rawValue) },
+        SecurityNetworkRules => s with { NetworkRules = ApplySimpleRulesPatch(s.NetworkRules, rawValue) },
+        SecurityBlockedPrograms => s with { BlockedPrograms = ApplyStringListPatch(s.BlockedPrograms, rawValue) },
+        SecuritySecretRules => s with { SecretRules = ApplySecretRulesPatch(s.SecretRules, rawValue) },
+        SecurityReviewInstructions => s with { ReviewInstructions = ApplyStringListPatch(s.ReviewInstructions, rawValue) },
         _ => throw new ArgumentException($"未知策略键：{key}")
     };
+    }
+
+    private static IReadOnlyList<FileSecurityRule> ApplyFileRulesPatch(IReadOnlyList<FileSecurityRule> current, string rawValue)
+    {
+        var trimmed = rawValue.Trim();
+        if (trimmed.Length == 0 || trimmed == "[]" || trimmed.Equals("clear", StringComparison.OrdinalIgnoreCase))
+            return [];
+        if (trimmed.StartsWith('['))
+        {
+            var parsed = System.Text.Json.JsonSerializer.Deserialize<List<FileSecurityRule>>(trimmed,
+                new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true, Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() } });
+            return parsed ?? [];
+        }
+        var list = current.ToList();
+        foreach (var item in trimmed.Split([';', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (item.StartsWith('-'))
+            {
+                var pat = item[1..].Trim();
+                list.RemoveAll(r => string.Equals(r.Pattern, pat, StringComparison.OrdinalIgnoreCase));
+                continue;
+            }
+            var body = item.StartsWith('+') ? item[1..].Trim() : item;
+            var (action, pattern) = SplitRuleSpec(body, SecurityAction.Allow);
+            list.RemoveAll(r => string.Equals(r.Pattern, pattern, StringComparison.OrdinalIgnoreCase));
+            // 置顶插入，使本会话/显式放行规则优先匹配于较宽的已有规则。
+            list.Insert(0, new FileSecurityRule(pattern, action, action, action));
+        }
+        return list;
+    }
+
+    private static IReadOnlyList<SecurityRule> ApplySimpleRulesPatch(IReadOnlyList<SecurityRule> current, string rawValue)
+    {
+        var trimmed = rawValue.Trim();
+        if (trimmed.Length == 0 || trimmed == "[]" || trimmed.Equals("clear", StringComparison.OrdinalIgnoreCase))
+            return [];
+        if (trimmed.StartsWith('['))
+        {
+            var parsed = System.Text.Json.JsonSerializer.Deserialize<List<SecurityRule>>(trimmed,
+                new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true, Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() } });
+            return parsed ?? [];
+        }
+        var list = current.ToList();
+        foreach (var item in trimmed.Split([';', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (item.StartsWith('-'))
+            {
+                var pat = item[1..].Trim();
+                list.RemoveAll(r => string.Equals(r.Pattern, pat, StringComparison.OrdinalIgnoreCase));
+                continue;
+            }
+            var body = item.StartsWith('+') ? item[1..].Trim() : item;
+            var (action, pattern) = SplitRuleSpec(body, SecurityAction.Allow);
+            list.RemoveAll(r => string.Equals(r.Pattern, pattern, StringComparison.OrdinalIgnoreCase));
+            list.Insert(0, new SecurityRule(pattern, action));
+        }
+        return list;
+    }
+
+    private static IReadOnlyList<string> ApplyStringListPatch(IReadOnlyList<string> current, string rawValue)
+    {
+        var trimmed = rawValue.Trim();
+        if (trimmed.Length == 0 || trimmed == "[]" || trimmed.Equals("clear", StringComparison.OrdinalIgnoreCase))
+            return [];
+        if (trimmed.StartsWith('['))
+        {
+            var parsed = System.Text.Json.JsonSerializer.Deserialize<List<string>>(trimmed);
+            return parsed?.Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() ?? [];
+        }
+        var list = current.ToList();
+        foreach (var item in trimmed.Split([';', '\r', '\n', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (item.StartsWith('-'))
+            {
+                var pat = item[1..].Trim();
+                list.RemoveAll(x => string.Equals(x, pat, StringComparison.OrdinalIgnoreCase));
+            }
+            else if (item.StartsWith('+'))
+            {
+                var pat = item[1..].Trim();
+                if (pat.Length > 0 && !list.Contains(pat, StringComparer.OrdinalIgnoreCase)) list.Add(pat);
+            }
+            else
+            {
+                if (!list.Contains(item, StringComparer.OrdinalIgnoreCase)) list.Add(item);
+            }
+        }
+        return list;
+    }
+
+    private static IReadOnlyList<SecretDetectionRule> ApplySecretRulesPatch(IReadOnlyList<SecretDetectionRule> current, string rawValue)
+    {
+        var trimmed = rawValue.Trim();
+        if (trimmed.Length == 0 || trimmed == "[]" || trimmed.Equals("clear", StringComparison.OrdinalIgnoreCase))
+            return [];
+        if (trimmed.StartsWith('['))
+        {
+            var parsed = System.Text.Json.JsonSerializer.Deserialize<List<SecretDetectionRule>>(trimmed,
+                new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            return parsed ?? [];
+        }
+        var list = current.ToList();
+        foreach (var item in trimmed.Split([';', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (item.StartsWith('-'))
+            {
+                var name = item[1..].Trim();
+                list.RemoveAll(r => string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase));
+            }
+            else if (item.StartsWith("off:", StringComparison.OrdinalIgnoreCase) || item.StartsWith("on:", StringComparison.OrdinalIgnoreCase))
+            {
+                var enable = item.StartsWith("on:", StringComparison.OrdinalIgnoreCase);
+                var name = item[(enable ? 3 : 4)..].Trim();
+                for (var i = 0; i < list.Count; i++)
+                    if (string.Equals(list[i].Name, name, StringComparison.OrdinalIgnoreCase))
+                        list[i] = list[i] with { Enabled = enable };
+            }
+        }
+        return list;
+    }
+
+    private static (SecurityAction Action, string Pattern) SplitRuleSpec(string raw, SecurityAction defaultAction)
+    {
+        var idx = raw.IndexOf(':');
+        if (idx > 0)
+        {
+            var prefix = raw[..idx].Trim().ToLowerInvariant();
+            if (prefix is "allow" or "ask" or "deny")
+            {
+                var pattern = raw[(idx + 1)..].Trim();
+                if (pattern.Length > 0)
+                    return (ParseAction(prefix, "rule"), pattern);
+            }
+        }
+        return (defaultAction, raw.Trim());
     }
 
     private static SecuritySettings ApplyWriteIsolation(SecuritySettings s, string rawValue, string key)

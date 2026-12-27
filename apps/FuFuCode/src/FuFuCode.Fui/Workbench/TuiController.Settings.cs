@@ -50,8 +50,8 @@ internal sealed partial class TuiController
             ? SectionChoices(section)
             : string.IsNullOrWhiteSpace(query) ? SettingsHubChoices() : SettingsSearchChoices();
         var footer = section is not null
-            ? "←→ 滑条/选项微调 · Space 开关 · Ctrl+L 锁/解 · Ctrl+B 范围锁 · Esc/Backspace 返回"
-            : $"Enter 进入分区 · Ctrl+L 锁/解 · Ctrl+B 范围锁 · 直接输入关键词跨分区搜索 · 再点{FuiGlyphs.Settings}收起";
+            ? "←→ 微调 · Space 开关 · Ctrl+L 锁/解 · Alt+L 项目锁 · Ctrl+B 范围 · Esc 返回"
+            : $"Enter 进入分区 · Ctrl+L 锁/解 · Alt+L 项目锁 · Ctrl+B 范围 · 输入搜索 · 再点{FuiGlyphs.Settings}收起";
 
         OpenPicker("settings", title, choices, query,
             new FuiPickerOptions(
@@ -186,7 +186,7 @@ internal sealed partial class TuiController
                 OpenSettings(query, categoryId, surfEntry.Key);
             return;
         }
-        if (string.Equals(key, FuFuCode.Core.Backend.PermissionKeyRegistry.SessionApproval, StringComparison.OrdinalIgnoreCase))
+        if (IsSessionLockKey(key))
         {
             var nextLocked = !IsKeyLocked(key);
             if (ApplyKeyLock(key, nextLocked, ResolveLockDisplayLabel(key)))
@@ -320,5 +320,10 @@ internal sealed partial class TuiController
         EnsureSidebarPanelData();
         Dirty = true;
     }
+
+    private static bool IsSessionLockKey(string key) =>
+        string.Equals(key, FuFuCode.Core.Backend.CapabilityRegistry.SessionApproval, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(key, FuFuCode.Core.Backend.CapabilityRegistry.SessionPlan, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(key, FuFuCode.Core.Backend.CapabilityRegistry.SessionDirectories, StringComparison.OrdinalIgnoreCase);
 
 }

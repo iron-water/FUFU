@@ -3,18 +3,41 @@ namespace FuFuCode.Fui;
 
 internal sealed partial class TuiController
 {
-    private bool ToggleSettingLockInline(string key)
+    private bool ToggleSettingLockInline(string key, bool projectScope = false)
     {
-        if (!FuFuCode.Core.Backend.PermissionKeyRegistry.TryResolve(key, out var def) || !def.Lockable)
+        FuFuCode.Core.Backend.RegistryEntry def;
+        if (TryGetPermissionLockStore() is { } locks)
+        {
+            try { def = locks.RequireLockable(key); }
+            catch (ArgumentException) { return false; }
+        }
+        else if (!FuFuCode.Core.Backend.CapabilityRegistry.TryResolve(key, out var resolved) || !resolved.Lockable)
+        {
             return false;
+        }
+        else
+        {
+            def = resolved;
+        }
         var res = ResolveKeyLockResolution(def.Key);
-        var nextState = res.IsFree
-            ? Fumo.Kernel.PermissionLockState.Locked
-            : Fumo.Kernel.PermissionLockState.Free;
-        var projectScope = nextState == Fumo.Kernel.PermissionLockState.Free &&
-                           string.Equals(res.Layer, "project", StringComparison.OrdinalIgnoreCase) &&
-                           !string.IsNullOrWhiteSpace(TryGetPermissionLockStore()?.ProjectFilePath);
-        if (!ApplyKeyLockSpec(def.Key, nextState, bound: null, ResolveLockDisplayLabel(def.Key), statusOnly: true, projectScope: projectScope))
+        Fumo.Kernel.PermissionLockState nextState;
+        bool effectiveProjectScope;
+        if (projectScope)
+        {
+            var hasProjectLock = !res.IsFree && string.Equals(res.Layer, "project", StringComparison.OrdinalIgnoreCase);
+            nextState = hasProjectLock ? Fumo.Kernel.PermissionLockState.Free : Fumo.Kernel.PermissionLockState.Locked;
+            effectiveProjectScope = true;
+        }
+        else
+        {
+            nextState = res.IsFree
+                ? Fumo.Kernel.PermissionLockState.Locked
+                : Fumo.Kernel.PermissionLockState.Free;
+            effectiveProjectScope = nextState == Fumo.Kernel.PermissionLockState.Free &&
+                                    string.Equals(res.Layer, "project", StringComparison.OrdinalIgnoreCase) &&
+                                    !string.IsNullOrWhiteSpace(TryGetPermissionLockStore()?.ProjectFilePath);
+        }
+        if (!ApplyKeyLockSpec(def.Key, nextState, bound: null, ResolveLockDisplayLabel(def.Key), statusOnly: true, projectScope: effectiveProjectScope))
             return false;
         RefreshSettingsPickerInPlace();
         return true;
@@ -158,8 +181,10 @@ internal sealed partial class TuiController
     {
         try
         {
-            var def = FuFuCode.Core.Backend.CapabilityRegistry.RequireLockable(key);
-            if (!FuFuCode.Core.Backend.PermissionLockBound.TryParseHumanSpec(rawValue, def.Schema, out var state, out var bound, out var err))
+            var def = TryGetPermissionLockStore() is { } locks
+                ? locks.RequireLockable(key)
+                : FuFuCode.Core.Backend.CapabilityRegistry.RequireLockable(key);
+            if (!FuFuCode.Core.Backend.PermissionLockBound.TryParseHumanSpecForEntry(rawValue, def, out var state, out var bound, out var err))
             {
                 Error(err);
                 return true;
@@ -176,11 +201,13 @@ internal sealed partial class TuiController
 
     private bool TrySetSettingLock(string key, string rawValue, bool projectScope = false)
     {
-        FuFuCode.Core.Backend.LockKeyDef def;
+        FuFuCode.Core.Backend.RegistryEntry def;
         bool locked;
         try
         {
-            def = FuFuCode.Core.Backend.PermissionKeyRegistry.RequireLockable(key);
+            def = TryGetPermissionLockStore() is { } locks
+                ? locks.RequireLockable(key)
+                : FuFuCode.Core.Backend.CapabilityRegistry.RequireLockable(key);
             locked = FuFuCode.Core.Security.SecurityPolicyKeys.ParseBool(rawValue, def.Key + ".locked");
         }
         catch (ArgumentException ex)

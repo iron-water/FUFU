@@ -2,20 +2,16 @@ using Fumo.Kernel;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using FuFuCode.App.Features.Extensions;
 using FuFuCode.Core.Backend;
 
 namespace FuFuCode.App.Features.SettingsExperience;
 
-/// <summary>设置左侧栏的一级分类层级（D2 三级架构）。</summary>
+/// <summary>设置左侧栏默认位置分类（Basic / Features 默认固定在侧栏；Other 默认收纳在「其他」）。</summary>
 public enum SettingsNavTier
 {
-    /// <summary>基础类：外观、关于、网络、键盘、模型、储存。</summary>
     Basic,
-
-    /// <summary>大功能：扩展、浏览器、终端、文件管理。</summary>
     Features,
-
-    /// <summary>其他：默认收纳二级小功能配置（通知、配置、性能、工作台模块等）。</summary>
     Other,
 }
 
@@ -35,12 +31,10 @@ public sealed record SettingsSubPageDefinition(
     string SearchTerms = "");
 
 /// <summary>
-/// 设置左侧栏与子页的权威目录（唯一真源）。三级分类、条目顺序、搜索词与子页标题全部从这里读取；
-/// 升降级偏好只在其上做叠加，不改动目录本身。
+/// 设置左侧栏与子页的权威目录（从 <see cref="CapabilityRegistry"/> 单表投影）。
 /// </summary>
 public static class SettingsNavCatalog
 {
-    /// <summary>一级分类的展示顺序与标题。</summary>
     public static readonly IReadOnlyList<SettingsNavTier> TierOrder =
     [
         SettingsNavTier.Basic,
@@ -48,7 +42,6 @@ public static class SettingsNavCatalog
         SettingsNavTier.Other,
     ];
 
-    /// <summary>一级目录条目，从 <see cref="CapabilityRegistry"/> 单表投影，按展示顺序排列。</summary>
     public static readonly IReadOnlyList<SettingsNavDefinition> All =
         CapabilityRegistry.GetNavPages()
             .Where(p => !string.Equals(p.Ref ?? p.Key["ui.page.".Length..], FuFuCode.Core.SettingsSections.Terminal, StringComparison.Ordinal))
@@ -61,35 +54,13 @@ public static class SettingsNavCatalog
                 IconColor: ResolvePaletteColor(p.Ui?.PaletteKey)))
             .ToArray();
 
-    // CapabilityRegistry.cs 当前有并行改动，此处暂在目录投影层追加扩展二级菜单路由。
-    private static readonly SettingsSubPageDefinition[] ExtraExtensionSubPages =
-    [
-        new("marketplace.installed", "已安装的扩展", "扩展 插件 已安装 启用 停用 锁 extensions installed"),
-        new("marketplace.mcp", "MCP 服务器", "mcp 服务器 协议 信任 trustProjectConfig server json"),
-        new("marketplace.skills", "技能", "技能 断链 空目录 skill skills SKILL.md"),
-        new("marketplace.scripts", "脚本与工具", "脚本 工具 tools script json"),
-        new("marketplace.project", "当前项目配置", "项目 信任 mcp 技能 脚本 权限锁 project trust locks"),
-    ];
-
-    /// <summary>二级/三级子页清单，从 <see cref="CapabilityRegistry"/> 单表投影（供面包屑与子页搜索复用）。</summary>
-    public static readonly IReadOnlyList<SettingsSubPageDefinition> SubPages = BuildSubPages();
-
-    private static IReadOnlyList<SettingsSubPageDefinition> BuildSubPages()
-    {
-        var list = CapabilityRegistry.GetNavSubPages()
+    public static readonly IReadOnlyList<SettingsSubPageDefinition> SubPages =
+        CapabilityRegistry.GetNavSubPages()
             .Select(p => new SettingsSubPageDefinition(
                 Id: p.Ref ?? p.Key["ui.subpage.".Length..],
                 Title: p.Title,
                 SearchTerms: p.Ui?.SearchTerms ?? ""))
-            .ToList();
-        var existing = list.Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
-        foreach (var extra in ExtraExtensionSubPages)
-        {
-            if (existing.Add(extra.Id))
-                list.Add(extra);
-        }
-        return list.ToArray();
-    }
+            .ToArray();
 
     private static SettingsNavTier ParseTier(string? tier) => tier?.ToLowerInvariant() switch
     {
@@ -98,7 +69,7 @@ public static class SettingsNavCatalog
         _ => SettingsNavTier.Other,
     };
 
-    private static string ResolvePaletteColor(string? key) => key switch
+    public static string ResolvePaletteColor(string? key) => key switch
     {
         "Accent" => SettingsNavPalette.Accent,
         "Neutral" => SettingsNavPalette.Neutral,
@@ -111,10 +82,8 @@ public static class SettingsNavCatalog
         _ => SettingsNavPalette.Neutral,
     };
 
-    /// <summary>默认选中的分类（第一个基础类条目）。</summary>
     public static string DefaultCategoryId => All[0].Id;
 
-    /// <summary>分类标题（一级分类）。</summary>
     public static string TierTitle(SettingsNavTier tier) => tier switch
     {
         SettingsNavTier.Basic => "基础类",
@@ -125,6 +94,69 @@ public static class SettingsNavCatalog
     public static SettingsNavDefinition? Find(string id) =>
         All.FirstOrDefault(item => string.Equals(item.Id, id, StringComparison.Ordinal));
 
-    /// <summary>目录中的原始层级；未知 id 返回 null。</summary>
+    public static SettingsSubPageDefinition? FindSubPage(string id) =>
+        SubPages.FirstOrDefault(item => string.Equals(item.Id, id, StringComparison.Ordinal));
+
     public static SettingsNavTier? TierOf(string id) => Find(id)?.Tier;
+
+    /// <summary>把任意可固定路由（顶级页 / 子页 / 快捷键分组 / 扩展设置页）解析为侧栏展示元数据。</summary>
+    public static SettingsNavDefinition? ResolveRouteDefinition(
+        string routeId,
+        Func<string, ExtensionSettingsPage?>? findExtensionPage = null,
+        Func<string, string?>? fallbackTitle = null)
+    {
+        if (string.IsNullOrWhiteSpace(routeId)) return null;
+        if (Find(routeId) is { } top) return top;
+
+        if (routeId.StartsWith("ext.", StringComparison.Ordinal))
+        {
+            var extPageId = routeId["ext.".Length..];
+            var extPage = findExtensionPage?.Invoke(extPageId);
+            if (extPage is null) return null;
+            return new SettingsNavDefinition(
+                routeId,
+                extPage.Title,
+                SettingsNavTier.Other,
+                extPage.SearchTerms ?? extPage.Title,
+                string.IsNullOrWhiteSpace(extPage.IconKey) ? "PuzzlePiece" : extPage.IconKey,
+                ResolvePaletteColor(extPage.PaletteKey));
+        }
+
+        var rootId = routeId.Split('.')[0];
+        var root = Find(rootId);
+        if (root is null) return null;
+
+        if (FindSubPage(routeId) is { } sub)
+        {
+            return new SettingsNavDefinition(
+                routeId,
+                sub.Title,
+                SettingsNavTier.Other,
+                $"{root.Title} {sub.Title} {sub.SearchTerms}".Trim(),
+                root.Icon,
+                root.IconColor);
+        }
+
+        if (routeId.StartsWith("shortcuts.", StringComparison.Ordinal))
+        {
+            var group = Uri.UnescapeDataString(routeId["shortcuts.".Length..]);
+            return new SettingsNavDefinition(
+                routeId,
+                $"{root.Title} · {group}",
+                SettingsNavTier.Other,
+                $"{root.Title} {group} shortcuts 快捷键",
+                root.Icon,
+                root.IconColor);
+        }
+
+        var title = fallbackTitle?.Invoke(routeId);
+        if (string.IsNullOrWhiteSpace(title)) return null;
+        return new SettingsNavDefinition(
+            routeId,
+            title,
+            SettingsNavTier.Other,
+            $"{root.Title} {title}",
+            root.Icon,
+            root.IconColor);
+    }
 }

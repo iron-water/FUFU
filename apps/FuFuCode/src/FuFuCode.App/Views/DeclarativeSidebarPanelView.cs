@@ -370,7 +370,16 @@ internal sealed class DeclarativeSidebarPanelView : UserControl, IWorkspacePage
         var lockStore = _host.CreateSurfaceLockStore(_projectPath);
         var key = "ui.surface." + surfaceId.ToLowerInvariant();
         var current = lockStore.Resolve(key);
-        lockStore.SetHumanLocked(key, !current.IsLocked);
+        if (current.IsLocked)
+        {
+            if (string.Equals(current.Layer, "project", StringComparison.OrdinalIgnoreCase))
+                lockStore.ClearProject(key);
+            lockStore.ClearHuman(key);
+        }
+        else
+        {
+            lockStore.SetHumanLocked(key, true);
+        }
         UpdateSurfaceLockVisual(surfaceId);
         ShowFeedback(!current.IsLocked ? $"已锁定 ui.surface.{surfaceId}" : $"已解锁 ui.surface.{surfaceId}");
     }

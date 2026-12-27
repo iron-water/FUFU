@@ -67,26 +67,31 @@ internal static class FuiSettingsSections
                 G("本机引擎与图表扩展"), B(BlockRenderExtensions),
                 G("渲染与公式"), U("graphics-mode", "tikz-renderer", "inline-math-mode", "math-color-mode",
                     "math-syntax", "math-scale", "math-brightness", "markdown-typographer",
-                    "markdown-numbered-headings", "hyperlinks")),
+                    "markdown-numbered-headings", "hyperlinks"),
+                G("工作台与动态界面"),
+                FuFuCode.Core.Backend.CapabilityRegistry.StaticEntries
+                    .Where(e => e.Kind == FuFuCode.Core.Backend.EntryKind.SurfaceControl)
+                    .OrderBy(e => e.Ui?.Order ?? int.MaxValue)
+                    .Select(e => new FuiSectionItem(FuiSectionItemKind.SurfaceControl, e.Key))),
             Section(SettingsSections.Shortcuts,
                 G("快捷键"), U(FuiKeyBindingCatalog.All.Select(a => "key." + a.Id).ToArray())),
             Section(SettingsSections.Security,
                 Securities(FuiSecuritySettingsCatalog.SecurityDefinitions)
-                    .Append(G("规则与放行")).Append(B(BlockSecurityActions)).ToArray()),
-            Section(SettingsSections.Advanced,
-                new[] { G("运行与检查点") }
-                    .Concat(FuiFumoSettingsCatalog.Definitions.Select(d => new FuiSectionItem(FuiSectionItemKind.Fumo, d.Key)))
-                    .Concat(Securities(FuiSecuritySettingsCatalog.KernelDefinitions))
-                    .Append(G(FuiTeamSettingsCatalog.SectionTitle))
+                    .Append(G("规则与审计")).Append(B(BlockSecurityActions)).ToArray()),
+            Section(SettingsSections.Agent,
+                new[] { G("执行与环境") }
+                    .Concat(FuiFumoSettingsCatalog.RuntimeDefinitions.Select(d => new FuiSectionItem(FuiSectionItemKind.Fumo, d.Key)))
+                    .Append(G("审批与模型授权"))
+                    .Append(new FuiSectionItem(FuiSectionItemKind.Fumo, FuiFumoSettingsCatalog.DefaultApprovalDefinition.Key))
+                    .Append(new FuiSectionItem(FuiSectionItemKind.Lock, FuFuCode.Core.Backend.CapabilityRegistry.SessionApproval))
+                    .Append(new FuiSectionItem(FuiSectionItemKind.Lock, FuFuCode.Core.Backend.CapabilityRegistry.SessionPlan))
+                    .Append(new FuiSectionItem(FuiSectionItemKind.Lock, FuFuCode.Core.Backend.CapabilityRegistry.SessionDirectories))
+                    .Concat(FuiSecuritySettingsCatalog.AgentGrantDefinitions.Select(d => new FuiSectionItem(FuiSectionItemKind.Security, d.Key)))
+                    .ToArray()),
+            Section(SettingsSections.Team,
+                new[] { G("协作汇报") }
                     .Concat(FuiTeamSettingsCatalog.Definitions.Select(d => new FuiSectionItem(FuiSectionItemKind.Team, d.Key)))
                     .Concat(Securities(FuiSecuritySettingsCatalog.DispatchDefinitions))
-                    .Append(G("元侧边栏与灵动岛权限"))
-                    .Concat(FuFuCode.Core.Backend.CapabilityRegistry.StaticEntries
-                        .Where(e => e.Kind == FuFuCode.Core.Backend.EntryKind.SurfaceControl)
-                        .OrderBy(e => e.Ui?.Order ?? int.MaxValue)
-                        .Select(e => new FuiSectionItem(FuiSectionItemKind.SurfaceControl, e.Key)))
-                    .Append(G("会话权限锁"))
-                    .Append(new FuiSectionItem(FuiSectionItemKind.Lock, FuFuCode.Core.Backend.PermissionKeyRegistry.SessionApproval))
                     .ToArray()),
             Section(SettingsSections.Extensions,
                 G("扩展"),
@@ -183,10 +188,11 @@ internal static class FuiSettingsSections
             "appearance" or "外观" or "外观与主题" or "theme" or "rendering" or "render" or "渲染" or "渲染与能力"
                 or "排版" or "排版与公式" or "侧栏" or "panel" or "sidebar" or "layout" or "排布" => SettingsSections.Appearance,
             "shortcuts" or "keys" or "key" or "keymap" or "快捷键" or "按键" or "键盘快捷键" => SettingsSections.Shortcuts,
-            "security" or "safety" or "安全" or "安全中心" or "安全策略" => SettingsSections.Security,
-            "advanced" or "高级" or "fumo" or "kernel" or "fumo 内核" or "内核" or "checkpoints" or "shadow-git"
-                or "检查点" or "影子" or "team" or "团队" or "dispatch" or "派发" => SettingsSections.Advanced,
-            "marketplace" or "extensions" or "extension" or "扩展" or "插件" => SettingsSections.Extensions,
+            "security" or "safety" or "安全" or "安全中心" or "安全防护" or "安全策略" => SettingsSections.Security,
+            "agent" or "智能体" or "advanced" or "高级" or "fumo" or "kernel" or "fumo 内核" or "内核"
+                or "checkpoints" or "shadow-git" or "检查点" or "影子" => SettingsSections.Agent,
+            "team" or "团队" or "dispatch" or "派发" or "labmem" => SettingsSections.Team,
+            "marketplace" or "extensions" or "extension" or "扩展" or "扩展总览" or "插件" => SettingsSections.Extensions,
             "browser" or "浏览器" or "cdp" or "browser-use" => SettingsSections.Browser,
             "terminal" or "终端" or "终端与状态栏" or "状态栏" or "status" => SettingsSections.Terminal,
             "notifications" or "notify" or "sound" or "audio" or "通知" or "提示音" or "通知与提示音" or "声音" => SettingsSections.Notifications,

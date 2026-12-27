@@ -1,4 +1,5 @@
 using Fumo.Extensions;
+using Fumo.Kernel;
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
@@ -10,6 +11,7 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using FuFuCode.App.Integration;
 using FuFuCode.App.ViewModels;
+using FuFuCode.Core.Backend;
 using FuFuCode.Core.Extensions;
 
 namespace FuFuCode.App.Views;
@@ -22,6 +24,9 @@ public sealed class ExtensionDetailView : UserControl
 
     /// <summary>可选：按扩展 ID 查询本进程已挂载的工具名。</summary>
     public Func<string, IReadOnlyList<string>>? ToolsResolver { get; set; }
+
+    /// <summary>可选：解析包含当前项目根的权限锁存储，用于扩展自有权限键上锁。</summary>
+    internal Func<PermissionLockStore?>? LockStoreResolver { get; set; }
 
     public ExtensionDetailView()
     {
@@ -87,6 +92,28 @@ public sealed class ExtensionDetailView : UserControl
             about.Add(SettingsLayout.Row("权限", string.Join("\n", manifest.Permissions), null, "Key"));
         _body.Children.Add(SettingsLayout.GroupHeader("基本信息", first: true));
         _body.Children.Add(SettingsLayout.Group(about.ToArray()));
+
+        if (manifest.PermissionKeys.Count > 0 && LockStoreResolver?.Invoke() is { } lockStore)
+        {
+            try { lockStore.ExtensionKeys.Register(manifest); } catch { }
+            var permRows = new List<Control>();
+            foreach (var pk in manifest.PermissionKeys)
+            {
+                var entry = lockStore.ExtensionKeys.TryResolve(pk.Key);
+                if (entry is null) continue;
+                var lockBtn = SettingsLockControl.Create(
+                    entry,
+                    lockStore,
+                    onChanged: Render,
+                    automationId: "extension-perm-lock-" + pk.Key);
+                permRows.Add(SettingsLayout.Row(entry.Title, null, lockBtn, "Key"));
+            }
+            if (permRows.Count > 0)
+            {
+                _body.Children.Add(SettingsLayout.GroupHeader("权限控制"));
+                _body.Children.Add(SettingsLayout.Group(permRows.ToArray()));
+            }
+        }
 
         var tools = ToolsResolver?.Invoke(manifest.Id) ?? [];
         if (tools.Count > 0)

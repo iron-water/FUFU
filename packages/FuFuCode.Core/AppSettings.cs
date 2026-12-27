@@ -18,6 +18,7 @@ public static class SettingKeys
     public const string Performance = "performance";
     public const string FumoCheckpoints = "fumo.checkpoints";
     public const string FumoAdditionalDirInstructions = "fumo.additional-dir-instructions";
+    public const string FumoDefaultApproval = "fumo.default-approval";
     public const string TeamCompletionDelivery = "team.completion-delivery";
     public const string TeamBusyOperatorSend = "team.busy-operator-send";
     public const string TeamIdleRootSend = "team.idle-root-send";

@@ -67,6 +67,11 @@ public interface IExecutionModeSession
 {
     bool SupportsExecutionModes { get; }
     string ExecutionMode { get; }
+    bool IsPlanMode => string.Equals(ExecutionMode, "plan", System.StringComparison.OrdinalIgnoreCase);
+    string ApprovalLevel => string.Equals(ExecutionMode, "plan", System.StringComparison.OrdinalIgnoreCase) ? "full" : ExecutionMode;
     event System.Action<string>? ExecutionModeChanged;
+    event System.Action<bool>? PlanModeChanged { add { } remove { } }
     Task SetExecutionModeAsync(string mode, CancellationToken cancellationToken = default);
+    Task SetPlanModeAsync(bool enabled, CancellationToken cancellationToken = default) =>
+        SetExecutionModeAsync(enabled ? "plan" : ApprovalLevel, cancellationToken);
 }

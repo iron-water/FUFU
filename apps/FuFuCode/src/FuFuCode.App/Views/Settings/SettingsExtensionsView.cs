@@ -34,8 +34,6 @@ public sealed partial class SettingsExtensionsView : UserControl
     private readonly StackPanel _projectMcpDetail = new() { Spacing = 0 };
     private readonly StackPanel _projectSkillDetail = new() { Spacing = 0 };
 
-    private readonly TextBlock _browserStatus = new() { TextWrapping = TextWrapping.Wrap };
-    private readonly Border _statusCard;
     private readonly ExtensionDetailView _detail = new();
 
     private static readonly HashSet<string> WatchedProperties = new(StringComparer.Ordinal)
@@ -77,17 +75,6 @@ public sealed partial class SettingsExtensionsView : UserControl
 
     public SettingsExtensionsView()
     {
-        _browserStatus.Classes.Add("caption");
-        AutomationProperties.SetAutomationId(_browserStatus, "marketplace-browser-use-status");
-
-        var statusTitle = new TextBlock { Text = "能力解锁状态" };
-        statusTitle.Classes.Add("bodyStrong");
-        var statusBody = new StackPanel { Spacing = 4 };
-        statusBody.Children.Add(statusTitle);
-        statusBody.Children.Add(_browserStatus);
-        _statusCard = new Border { Child = statusBody };
-        _statusCard.Classes.Add("settingsPanel");
-
         var body = new StackPanel { Spacing = 0 };
         body.Children.Add(_marketplace);
         body.Children.Add(_installed);
@@ -108,6 +95,7 @@ public sealed partial class SettingsExtensionsView : UserControl
             if (_model is not null) _model.PropertyChanged -= OnModelChanged;
             _model = DataContext as SettingsPageViewModel;
             _detail.ToolsResolver = _model is null ? null : _model.GetExtensionToolNames;
+            _detail.LockStoreResolver = _model is null ? null : _model.ResolveExtensionLockStore;
             if (_model is not null) _model.PropertyChanged += OnModelChanged;
             Sync();
         };
@@ -125,8 +113,6 @@ public sealed partial class SettingsExtensionsView : UserControl
         _syncing = true;
         try
         {
-            _browserStatus.Text = vm.BrowserUseStatusText;
-
             _marketplace.IsVisible = vm.ShowMarketplace;
             _installed.IsVisible = vm.ShowMarketplaceInstalled;
             _group.IsVisible = vm.ShowMarketplaceGroup;
@@ -161,8 +147,7 @@ public sealed partial class SettingsExtensionsView : UserControl
     private void RebuildMarketplace(SettingsPageViewModel vm)
     {
         _marketplace.Children.Clear();
-        _marketplace.Children.Add(SettingsLayout.GroupHeader("扩展管理", first: true));
-        _marketplace.Children.Add(_statusCard);
+        _marketplace.Children.Add(SettingsLayout.GroupHeader("扩展总览", first: true));
 
         var search = vm.SearchText;
         var rows = new List<Control>();
@@ -238,8 +223,6 @@ public sealed partial class SettingsExtensionsView : UserControl
     private Control BuildPluginCard(SettingsPageViewModel vm, PluginItemViewModel item)
     {
         var subtitle = $"v{item.Version} · {item.StatusBadgeText} · {item.CategoryName}";
-        var state = new TextBlock { Text = item.IsEnabled ? "开" : "关", VerticalAlignment = VerticalAlignment.Center, MinWidth = 18 };
-        state.Classes.Add("settingsRowDesc");
 
         var toggle = new ToggleSwitch { OnContent = "", OffContent = "", VerticalAlignment = VerticalAlignment.Center };
         toggle.Bind(ToggleSwitch.IsCheckedProperty, new Binding(nameof(PluginItemViewModel.IsEnabled)) { Mode = BindingMode.OneWay });
@@ -247,7 +230,6 @@ public sealed partial class SettingsExtensionsView : UserControl
         toggle.IsCheckedChanged += (_, _) =>
         {
             var isChecked = toggle.IsChecked == true;
-            state.Text = isChecked ? "开" : "关";
             if (!_syncing && isChecked != item.IsEnabled)
                 vm.TogglePluginEnabledCommand.Execute(item);
         };
@@ -259,6 +241,7 @@ public sealed partial class SettingsExtensionsView : UserControl
             var ctrl = SettingsLockControl.Create(
                 extDef,
                 extLocks,
+                readCurrentValue: () => System.Text.Json.JsonSerializer.SerializeToElement(item.IsEnabled),
                 onError: msg => item.StatusMessage = "操作失败：" + msg,
                 onChanged: () => vm.SyncExtensionLockFromStore(item, extLocks),
                 automationId: "extension-lock-" + item.Id);
@@ -267,8 +250,11 @@ public sealed partial class SettingsExtensionsView : UserControl
         }
         else
         {
-            var lockButton = new Button { VerticalAlignment = VerticalAlignment.Center };
-            lockButton.Bind(ContentControl.ContentProperty, new Binding(nameof(PluginItemViewModel.LockButtonText)));
+            var icon = new PathIcon { Width = 14, Height = 14 };
+            IconResources.Apply(icon, item.IsLocked ? "Icon.LockClosed" : "Icon.LockOpen");
+            var lockButton = new Button { Width = 28, Height = 28, Content = icon, VerticalAlignment = VerticalAlignment.Center };
+            lockButton.Classes.Add("iconButton");
+            lockButton.Classes.Add("subtle");
             lockButton.Bind(IsEnabledProperty, new Binding(nameof(PluginItemViewModel.CanToggleLock)));
             AutomationProperties.SetName(lockButton, "锁状态：" + item.Name);
             AutomationProperties.SetAutomationId(lockButton, "extension-lock-" + item.Id);
@@ -286,7 +272,6 @@ public sealed partial class SettingsExtensionsView : UserControl
         chevron.Classes.Add("meta");
 
         var controls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        controls.Children.Add(state);
         controls.Children.Add(toggle);
         controls.Children.Add(lockControl);
         controls.Children.Add(action);

@@ -35,7 +35,7 @@ public static class KernelCapability
     public static PureToolDefinition Definition { get; } = new(
         ToolName,
         "查询或调整会话内核状态、模型、上下文、权限三闸门、策略配置与工具手册（默认 inspect，动作见 action 枚举）。",
-        """{"type":"object","properties":{"action":{"type":"string","enum":["inspect","models","context","permissions","get","search","set_permission","set","lock","configure","tighten_approval","guide"],"description":"操作（默认 inspect）；guide 主动列出或读取精简工具手册"},"target":{"type":"string","description":"[guide] 目标工具名或手册键（省略则列出全部可用手册）"},"key":{"type":"string","description":"[permissions / search / get / set_permission / set / lock] 目标权限键或过滤字；[guide] 兼容 target"},"category":{"type":"string","description":"[permissions / search] 按分类过滤（session/fumo/security/team/ext/agent/ui）"},"setting":{"type":"string","enum":["timeout","skip_writes_after_failure","compaction_threshold","renderer"],"description":"[configure] 目标项"},"id":{"type":"string","description":"[configure:timeout] 在途工具调用 ID"},"value":{"description":"[configure / set_permission / set] 目标新值（布尔、整数、小数、字符串或数组）"},"bound":{"type":"object","description":"[lock] 可选范围锁边界（仅支持 minimum / maximum / enum）；省略表示硬锁"},"level":{"type":"string","enum":["Automatic","Rules","Human"],"description":"[tighten_approval] 更严格的审批档位"}}}""");
+        """{"type":"object","properties":{"action":{"type":"string","enum":["inspect","models","context","permissions","get","search","set_permission","set","lock","configure","tighten_approval","guide"],"description":"操作（默认 inspect）；guide 主动列出或读取精简工具手册"},"target":{"type":"string","description":"[guide] 目标工具名或手册键（省略则列出全部可用手册）"},"key":{"type":"string","description":"[permissions / search / get / set_permission / set / lock] 目标权限键或过滤字；[guide] 兼容 target"},"category":{"type":"string","description":"[permissions / search] 按分类过滤（session/fumo/security/team/browser/ext/agent/ui）"},"setting":{"type":"string","enum":["timeout","skip_writes_after_failure","compaction_threshold","renderer"],"description":"[configure] 目标项"},"id":{"type":"string","description":"[configure:timeout] 在途工具调用 ID"},"value":{"description":"[configure / set_permission / set] 目标新值（布尔、整数、小数、字符串或数组）"},"scope":{"type":"string","enum":["session","global"],"description":"[set_permission / set] 生效作用域：session=仅本次会话覆写（不改全局磁盘）；global=全局落盘（默认按锁与键类型决定）"},"bound":{"type":"object","description":"[lock] 可选范围锁边界（仅支持 minimum / maximum / enum）；省略表示硬锁"},"level":{"type":"string","enum":["Automatic","Rules","Human"],"description":"[tighten_approval] 更严格的审批档位"}}}""");
 
     public static bool IsReadOnlyCall(PureToolCall call)
     {
@@ -90,7 +90,7 @@ public static class KernelCapability
                         var grants = authority?.Effective ?? ctx.EffectiveGrants;
                         var rendererStatus = TryEngine(engine)?.Rendering.DescribeStatus() ?? "default";
                         sb.AppendLine($"实时状态：当前代 Gen {log.CurrentGeneration}；审批={approval}（{(locked ? "已锁" : "未锁")}）；ModelGrant={grants}；渲染槽={rendererStatus}。");
-                        sb.AppendLine("权限三闸门：`permissions`/`search`/`get` 查开放权限与 bound/locked；未锁且界内用 `set_permission` 修改或 `lock` 本会话单向收紧；已锁/越界/缺授权一律调 `ask_user(elevations=...)` 请人类批准。");
+                        sb.AppendLine("权限三闸门：`permissions`/`search`/`get` 查开放权限与 bound/locked；未锁且界内用 `set_permission`（可选 `scope=\"session\"|\"global\"`）修改或 `lock` 本会话单向收紧；遇已锁/越界/缺授权/只读派发/Plan/安全拒绝时，你可自主决定绕道、放弃或调 `ask_user(elevations=[{key, action, value?, bound?, scope:\"session\"|\"global\", reason}])` 请人类批准。");
                         sb.AppendLine("策略调整：`configure` 支持 `timeout`(需 id)、`skip_writes_after_failure`、`compaction_threshold`、`renderer`(default/provided，暂存至下次换代生效，观察 3 回合超阈值自动退回)；`guide` 主动查阅任意工具精简手册。");
                         return sb.ToString().TrimEnd();
                     }),
@@ -277,12 +277,25 @@ public static class KernelCapability
                         if (!args.TryGetProperty("value", out var valElem))
                             return new PureToolResult(call.Id, false, "set_permission 需要参数 'value'。");
                         var targetKey = keyElem.GetString()!.Trim();
+                        string? scope = null;
+                        if (args.TryGetProperty("scope", out var scopeElem) && scopeElem.ValueKind != JsonValueKind.Null)
+                        {
+                            if (scopeElem.ValueKind != JsonValueKind.String)
+                                return new PureToolResult(call.Id, false, "参数 'scope' 必须是字符串（session 或 global）。");
+                            var rawScope = scopeElem.GetString()?.Trim().ToLowerInvariant();
+                            if (!string.IsNullOrEmpty(rawScope))
+                            {
+                                if (rawScope is not ("session" or "global"))
+                                    return new PureToolResult(call.Id, false, "参数 'scope' 仅支持 session 或 global。");
+                                scope = rawScope;
+                            }
+                        }
                         if ((string.Equals(targetKey, "session.approval", StringComparison.OrdinalIgnoreCase) ||
                              string.Equals(targetKey, "approval.level", StringComparison.OrdinalIgnoreCase)) &&
                             ApprovalRestriction(TryHost(engine)) is { } lockReason)
                             return new PureToolResult(call.Id, false, lockReason);
                         var result = governance is not null
-                            ? await governance.SetValueAsync(targetKey, valElem, ct).ConfigureAwait(false)
+                            ? await governance.SetValueAsync(targetKey, valElem, scope, ct).ConfigureAwait(false)
                             : SetFallbackPermission(targetKey, valElem, permissions);
                         var responseJson = JsonSerializer.Serialize(new
                         {

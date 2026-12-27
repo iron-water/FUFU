@@ -17,6 +17,7 @@ internal static class ElevationTests
         TestModelGrantElevationScopesAndReplay(checks);
         TestLockedAndBoundedElevationAndNewerSelfLock(checks);
         TestSubordinateCeilingAndAntiSpoof(checks);
+        TestSessionScopeValueOverrideAndRevoke(checks);
         TestBrowserSetValueAtomicPatch(checks);
         TestCapabilityRegistryIncludesHumanSettings(checks);
         await Task.CompletedTask;
@@ -146,6 +147,7 @@ internal static class ElevationTests
             var data = Directory.CreateDirectory(Path.Combine(root, "data")).FullName;
             var settingsStore = new AppSettingsStore(new AppDataLayout(data));
             var securityStore = new SecurityPolicyStore(data);
+            securityStore.Update(s => s with { ModelGrants = ModelGrant.Defaults });
             var lockStore = new PermissionLockStore(data, project);
             var eventLogPath = Path.Combine(data, "events.jsonl");
             var eventLog = new KernelEventLog();
@@ -198,6 +200,7 @@ internal static class ElevationTests
             var data = Directory.CreateDirectory(Path.Combine(root, "data")).FullName;
             var settingsStore = new AppSettingsStore(new AppDataLayout(data));
             var securityStore = new SecurityPolicyStore(data);
+            securityStore.Update(s => s with { ModelGrants = ModelGrant.Defaults });
             var lockStore = new PermissionLockStore(data, project);
             var eventLogPath = Path.Combine(data, "events.jsonl");
             var eventLog = new KernelEventLog();
@@ -224,26 +227,95 @@ internal static class ElevationTests
                 settingsStore, securityStore, host, project,
                 locks: lockStore, sessionLocks: sessionLocks, sessionElevations: sessionElevations);
 
-            // Subordinate cannot elevate ModelGrants beyond parent ceiling (child ⊆ parent)
-            var subGrant = gov.PrepareElevation("s1", "fumo.model-grant.saveproject", "grant", "true", null, "越权测试", "global");
-            checks.Check(!subGrant.Supported && !subGrant.AllowedScopes.Contains("global"),
-                "subordinate cannot elevate SaveProject");
-            var subApply = gov.ApplyHumanElevation(subGrant, ElevationDecisionScope.Global);
-            checks.Check(!subApply.Applied && !authority.Effective.HasFlag(ModelGrant.SaveProject),
-                "subordinate SaveProject elevation refused at apply time");
+            // Subordinate CAN request session-only elevation (global/project still forbidden!)
+            var subGrant = gov.PrepareElevation("s1", "fumo.model-grant.saveproject", "grant", "true", null, "本会话临时授权", "global");
+            checks.Check(subGrant.Supported && subGrant.AllowedScopes.SequenceEqual(["deny", "session"]),
+                "subordinate SaveProject elevation is supported for session-only scope (no global/project)");
+            var subGlobalApply = gov.ApplyHumanElevation(subGrant, ElevationDecisionScope.Global);
+            checks.Check(!subGlobalApply.Applied && !authority.Effective.HasFlag(ModelGrant.SaveProject),
+                "subordinate SaveProject global elevation is still refused at apply time");
+            var subSessionApply = gov.ApplyHumanElevation(subGrant, ElevationDecisionScope.Session);
+            checks.Check(subSessionApply.Applied && authority.Effective.HasFlag(ModelGrant.SaveProject) &&
+                         !securityStore.Current.GrantsFor(project).HasFlag(ModelGrant.SaveProject),
+                "subordinate SaveProject session elevation grants in-session without mutating security.json");
 
-            // Subordinate CAN request session-only approval elevation when approval isn't locked
+            // Subordinate CAN request session-only elevation for approval, workspace, and effects
             var subApp = gov.PrepareElevation("s2", "session.approval", "grant", "Full", null, "临时批准", "session");
             checks.Check(subApp.Supported && subApp.AllowedScopes.SequenceEqual(["deny", "session"]),
                 "subordinate unlocked session.approval offers only deny/session");
+            var subWs = gov.PrepareElevation("s3", CapabilityRegistry.AgentWorkspace, "grant", "shared_rw", null, "升级可写", "session");
+            var subEff = gov.PrepareElevation("s4", CapabilityRegistry.AgentEffects, "grant", "Read, Write", null, "允许写入", "session");
+            checks.Check(subWs.Supported && subWs.AllowedScopes.SequenceEqual(["deny", "session"]) &&
+                         subEff.Supported && subEff.AllowedScopes.SequenceEqual(["deny", "session"]),
+                "subordinate agent.workspace and agent.effects support session-only ask_user elevation");
 
-            // Anti-spoof: composite fumo.model-grants, readonly, unknown rejected
+            // project.trusted is now a first-class lockable & elevatable permission entry
+            var projTrustPrep = gov.PrepareElevation("pt1", CapabilityRegistry.ProjectTrusted, "grant", "true", null, "信任项目", "project");
+            checks.Check(projTrustPrep.Supported, "project.trusted is elevatable via ask_user");
+
+            // Anti-spoof: composite fumo.model-grants and unknown rejected
             checks.Check(!gov.PrepareElevation("bad1", "fumo.model-grants", "grant", "all", null, null, "global").Supported,
                 "composite fumo.model-grants rejected");
-            checks.Check(!gov.PrepareElevation("bad2", "project.trusted", "grant", "true", null, null, "global").Supported,
-                "readonly project.trusted rejected");
             checks.Check(!gov.PrepareElevation("bad3", "nonexistent.perm", "grant", "true", null, null, "global").Supported,
                 "unknown permission key rejected");
+        }
+        finally { TestTemp.Delete(root); }
+    }
+
+    private static void TestSessionScopeValueOverrideAndRevoke(Checks checks)
+    {
+        var root = TestTemp.Create("elev-session-override");
+        try
+        {
+            var project = Directory.CreateDirectory(Path.Combine(root, "proj")).FullName;
+            var data = Directory.CreateDirectory(Path.Combine(root, "data")).FullName;
+            var settingsStore = new AppSettingsStore(new AppDataLayout(data));
+            var securityStore = new SecurityPolicyStore(data);
+            securityStore.Update(s => s with { ModelGrants = ModelGrant.Defaults });
+            var lockStore = new PermissionLockStore(data, project);
+            var eventLogPath = Path.Combine(data, "events.jsonl");
+            var eventLog = new KernelEventLog();
+            eventLog.Bind(eventLogPath);
+            var sessionLocks = new SessionLockTracker(eventLog);
+            var sessionElevations = new SessionElevationTracker(eventLog);
+            var host = new KernelHost(project, project) { Agent = new AgentIdentity("root", "team") };
+            var gov = new PermissionCatalogService(
+                settingsStore, securityStore, host, project,
+                locks: lockStore, sessionLocks: sessionLocks, sessionElevations: sessionElevations);
+
+            var originalTimeout = (settingsStore.Current.Fumo ?? new FumoSettings()).CommandTimeoutSeconds;
+            var setRes = gov.SetValue("fumo.command-timeout", JsonSerializer.SerializeToElement(45), human: true, scope: "session");
+            checks.Check(setRes.Success, $"session-scope SetValue succeeds: {setRes.Message}");
+            checks.Equal(originalTimeout, (settingsStore.Current.Fumo ?? new FumoSettings()).CommandTimeoutSeconds,
+                "session-scope SetValue does NOT mutate global settings.json on disk");
+            checks.Check(gov.FindEntry("fumo.command-timeout")?.Value?.ToString() == "45" &&
+                         gov.ListSessionOverrides().Any(o => o.Key == "fumo.command-timeout"),
+                "session-scope value override appears in FindEntry and ListSessionOverrides");
+
+            // Replay restores session value override
+            var replayedLog = new KernelEventLog();
+            replayedLog.Bind(eventLogPath);
+            var replayedElev = new SessionElevationTracker(replayedLog);
+            checks.Check(replayedElev.GetSessionValue("fumo.command-timeout") is { } replayedVal &&
+                         replayedVal.GetInt32() == 45,
+                "session-scope value override survives KernelEventLog replay");
+
+            // Human revoke restores original value cleanly
+            var revokeRes = gov.RevokeSessionOverride("fumo.command-timeout");
+            checks.Check(revokeRes.Success &&
+                         gov.ListSessionOverrides().Count == 0 &&
+                         gov.FindEntry("fumo.command-timeout")?.Value?.ToString() == originalTimeout.ToString(),
+                "RevokeSessionOverride restores original global value cleanly");
+
+            // Human proactive session unlock on locked key
+            lockStore.SetHumanLocked("fumo.native-web-search", true);
+            checks.Check(!gov.SetValue("fumo.native-web-search", JsonSerializer.SerializeToElement(false), human: false).Success,
+                "locked key blocks AI before human session unlock");
+            var unlockRes = gov.ApplyHumanSessionOverride("fumo.native-web-search", "unlock");
+            checks.Check(unlockRes.Success && lockStore.IsLocked("fumo.native-web-search"),
+                "human session unlock leaves global locks.json untouched");
+            checks.Check(gov.SetValue("fumo.native-web-search", JsonSerializer.SerializeToElement(false), human: false, scope: "session").Success,
+                "after human session unlock, AI can mutate in session scope");
         }
         finally { TestTemp.Delete(root); }
     }
@@ -260,6 +332,7 @@ internal static class ElevationTests
 
             var settingsStore = new AppSettingsStore(new AppDataLayout(data));
             var securityStore = new SecurityPolicyStore(data);
+            securityStore.Update(s => s with { ModelGrants = ModelGrant.Defaults });
             var lockStore = new PermissionLockStore(data, project);
             var gov = new PermissionCatalogService(settingsStore, securityStore, null, project, locks: lockStore);
 

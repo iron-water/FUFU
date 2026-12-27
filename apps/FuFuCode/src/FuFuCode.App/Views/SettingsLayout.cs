@@ -175,23 +175,15 @@ internal static class SettingsLayout
         => Build(title, description, control, iconKey, null);
 
     /// <summary>
-    /// 开关行：控件左侧带"开/关"状态字，且点击整行任意处都会切换开关
-    /// （Windows 设置的行为：行本身就是开关的热区）。
+    /// 开关行：极简无冗余状态字，点击整行空白区可同步切换开关。
     /// </summary>
     public static Border ToggleRow(string title, string? description, ToggleSwitch toggle,
-        string? iconKey = null, string onText = "开", string offText = "关")
+        string? iconKey = null, string onText = "", string offText = "")
     {
-        var state = new TextBlock { VerticalAlignment = VerticalAlignment.Center, MinWidth = 20 };
-        state.Classes.Add("settingsRowDesc");
-        void Sync()
-        {
-            var on = toggle.IsChecked == true;
-            state.Text = on ? onText : offText;
-        }
-        toggle.IsCheckedChanged += (_, _) => Sync();
-        Sync();
-        var host = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
-        host.Children.Add(state); host.Children.Add(toggle);
+        _ = onText;
+        _ = offText;
+        var host = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        host.Children.Add(toggle);
 
         var row = Build(title, description, host, iconKey, null);
         // 静条：右侧已承载开关控件，整行不悬浮不高亮不变形，仅点击空白区同步切换开关。

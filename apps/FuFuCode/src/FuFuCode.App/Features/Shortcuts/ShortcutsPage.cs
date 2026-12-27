@@ -185,12 +185,8 @@ public sealed class ShortcutsPage : UserControl
                 return;
             }
 
-            var back = SettingsLayout.Row("键盘快捷键", "返回全部分组", null, "ArrowLeft");
-            back.Classes.Add("clickable");
-            back.PointerPressed += (_, _) => BackToGroups();
-            _list.Children.Add(back);
             var rows = _vm.Rows.Where(row => row.Group == _activeGroup).Select(row => (Control)BuildRow(row)).ToArray();
-            _list.Children.Add(SettingsLayout.GroupHeader(_activeGroup));
+            _list.Children.Add(SettingsLayout.GroupHeader(_activeGroup, first: true));
             _list.Children.Add(SettingsLayout.Group(rows));
             if (rows.Length == 0)
                 _list.Children.Add(SettingsLayout.Row("此分组没有动作", null, null, "Keyboard"));

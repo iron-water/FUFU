@@ -22,6 +22,7 @@ public sealed partial class BrowserSettingsViewModel : ViewModelBase
     private BrowserSettingsStore? _store;
     private PermissionLockStore? _locks;
     private string? _dataRoot;
+    private string? _projectRoot;
     private bool _suppressPersist;
 
     public event Action<BrowserSettings>? Changed;
@@ -272,6 +273,15 @@ public sealed partial class BrowserSettingsViewModel : ViewModelBase
         }
     }
 
+    public void SetProjectRoot(string? projectRoot)
+    {
+        if (string.Equals(_projectRoot, projectRoot, StringComparison.OrdinalIgnoreCase)) return;
+        _projectRoot = projectRoot;
+        _locks = _dataRoot is { Length: > 0 } lockRoot ? new PermissionLockStore(lockRoot, projectRoot) : null;
+        OnPropertyChanged(nameof(PermissionLocks));
+        NotifyAll();
+    }
+
     public void RefreshLocks() => NotifyAll();
 
     /// <summary>网站白名单/权限例外的可编辑文本：每行 "主机名=权限"，写入前逐行解析并过滤非法项。</summary>
@@ -298,10 +308,14 @@ public sealed partial class BrowserSettingsViewModel : ViewModelBase
     public bool HasClearDataStatus => ClearDataStatus.Length > 0;
 
     /// <summary>连接数据根：读取真实 <c>browser-settings.json</c>，并把改动回写。</summary>
-    public void Attach(string? dataRoot)
+    public void Attach(string? dataRoot) => Attach(dataRoot, _projectRoot);
+
+    /// <summary>连接数据根与可选项目根：读取真实 <c>browser-settings.json</c> 及项目级权限锁。</summary>
+    public void Attach(string? dataRoot, string? projectRoot)
     {
         _dataRoot = dataRoot;
-        _locks = dataRoot is { Length: > 0 } lockRoot ? new PermissionLockStore(lockRoot) : null;
+        _projectRoot = projectRoot;
+        _locks = dataRoot is { Length: > 0 } lockRoot ? new PermissionLockStore(lockRoot, projectRoot) : null;
         try
         {
             _store = dataRoot is { Length: > 0 } root ? new BrowserSettingsStore(root) : null;

@@ -218,6 +218,7 @@ internal sealed class HostRuntime : IAsyncDisposable
                         ? () => [services.Bridges.CreateDelegatedProvider(session.Id, specs)]
                         : null,
                     Authorize = d => (authorize?.Invoke(d) ?? true) && (CurrentMember() is not { } now || TeamRuntime.Permitted(now, d)),
+                    ElevateTeamMember = (key, val) => teams.ElevateMemberFromHumanAsk(session.Id, key, val),
                 };
                 if (exec?.BlockAllTools == true)
                 {

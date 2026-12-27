@@ -19,9 +19,46 @@ public static partial class ApprovalRuleStore
     private sealed partial class Context : JsonSerializerContext;
 
     private static readonly object Gate = new();
+    private readonly record struct FileStamp(bool Exists, long Length, long LastWriteUtcTicks);
+    private static readonly Dictionary<string, (FileStamp Stamp, HashSet<(string Project, string Tool)> Rules)> Cache =
+        new(StringComparer.OrdinalIgnoreCase);
 
     public static string FilePathFor(string dataRoot) =>
         Path.Combine(Path.GetFullPath(dataRoot), "approval-rules.json");
+
+    /// <summary>快速判定某项目下某工具是否在「始终允许」规则表中（供内核 ApprovalLevel.Rules 跨端统一调用）。</summary>
+    public static bool IsAllowed(string dataRoot, string? projectPath, string tool)
+    {
+        if (string.IsNullOrWhiteSpace(dataRoot) || string.IsNullOrWhiteSpace(projectPath) || string.IsNullOrWhiteSpace(tool))
+            return false;
+        var path = FilePathFor(dataRoot);
+        var proj = NormalizeProject(projectPath);
+        var normTool = tool.Trim().ToLowerInvariant();
+        lock (Gate)
+        {
+            var stamp = ReadStamp(path);
+            if (!Cache.TryGetValue(path, out var entry) || entry.Stamp != stamp)
+            {
+                var rules = ReadUnlocked(path);
+                var set = new HashSet<(string Project, string Tool)>();
+                foreach (var r in rules) set.Add((r.Project, r.Tool));
+                entry = (stamp, set);
+                Cache[path] = entry;
+            }
+            return entry.Rules.Contains((proj, normTool));
+        }
+    }
+
+    private static FileStamp ReadStamp(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return default;
+            var info = new FileInfo(path);
+            return new FileStamp(true, info.Length, info.LastWriteTimeUtc.Ticks);
+        }
+        catch { return default; }
+    }
 
     public static string NormalizeProject(string? projectPath)
     {
@@ -118,6 +155,7 @@ public static partial class ApprovalRuleStore
             {
                 File.WriteAllText(temp, JsonSerializer.Serialize(new Document(1, rules), Context.Default.Document));
                 File.Move(temp, path, overwrite: true);
+                Cache.Remove(path);
                 return true;
             }
             finally { if (File.Exists(temp)) File.Delete(temp); }
@@ -133,6 +171,7 @@ public static partial class ApprovalRuleStore
         try
         {
             if (File.Exists(path)) File.Delete(path);
+            Cache.Remove(path);
             return true;
         }
         catch (Exception)

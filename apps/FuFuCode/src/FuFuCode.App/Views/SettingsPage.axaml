@@ -8,7 +8,7 @@
              Background="{DynamicResource AppMicaPageBackground}">
 
   <Grid RowDefinitions="Auto,*">
-    <!-- 顶栏（对齐 Windows 11 设置：左侧 ← 设置 12px，中间居中 AutoSuggestBox 查找设置） -->
+    <!-- 顶栏（对齐 Windows 11 设置：左侧 ← 设置，中间查找设置） -->
     <Grid Grid.Row="0" Margin="16,8,16,8" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
       <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
         <Button x:Name="SettingsBackButton" Classes="iconButton toolButton"
@@ -71,27 +71,43 @@
 
       <Border x:Name="SettingsContentHost" Grid.Column="1" Classes="settingsContentHost">
         <Grid x:Name="SettingsContentArea" RowDefinitions="Auto,*">
-          <!-- 面包屑（标题稳住不随正文闪空；内容区单独做 Win11 方向性转场） -->
-          <ItemsControl x:Name="SettingsBreadcrumb" Grid.Row="0" ItemsSource="{Binding BreadcrumbTrail}" Margin="4,4,8,16" MaxWidth="1000" HorizontalAlignment="Stretch"
-                        VerticalAlignment="Bottom" AutomationProperties.Name="设置路径">
-            <ItemsControl.ItemsPanel>
-              <ItemsPanelTemplate><StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Bottom"/></ItemsPanelTemplate>
-            </ItemsControl.ItemsPanel>
-            <ItemsControl.ItemTemplate>
-              <DataTemplate x:DataType="vm:SettingsCrumb">
-                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Bottom">
-                  <Button Classes="crumbLink" Content="{Binding Title}" IsVisible="{Binding !IsCurrent}"
-                          Command="{Binding $parent[ItemsControl].((vm:SettingsPageViewModel)DataContext).OpenCrumbCommand}"
-                          CommandParameter="{Binding TargetId}"
-                          VerticalAlignment="Bottom" Margin="0"/>
-                  <TextBlock Classes="breadcrumb" Text="›" IsVisible="{Binding !IsCurrent}"
-                             VerticalAlignment="Center" Margin="0,2,0,0"/>
-                  <TextBlock Classes="settingsPageTitle" Text="{Binding Title}"
-                             IsVisible="{Binding IsCurrent}" VerticalAlignment="Bottom"/>
-                </StackPanel>
-              </DataTemplate>
-            </ItemsControl.ItemTemplate>
-          </ItemsControl>
+          <!-- 面包屑 + 右侧极简固定图钉按钮（任意面包屑独立页均可固定到侧栏） -->
+          <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="4,4,12,16" MaxWidth="1000" HorizontalAlignment="Stretch">
+            <ItemsControl x:Name="SettingsBreadcrumb" Grid.Column="0" ItemsSource="{Binding BreadcrumbTrail}"
+                          VerticalAlignment="Bottom" AutomationProperties.Name="设置路径">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate><StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Bottom"/></ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:SettingsCrumb">
+                  <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Bottom">
+                    <Button Classes="crumbLink" Content="{Binding Title}" IsVisible="{Binding !IsCurrent}"
+                            Command="{Binding $parent[ItemsControl].((vm:SettingsPageViewModel)DataContext).OpenCrumbCommand}"
+                            CommandParameter="{Binding TargetId}"
+                            VerticalAlignment="Bottom" Margin="0"/>
+                    <TextBlock Classes="breadcrumb" Text="›" IsVisible="{Binding !IsCurrent}"
+                               VerticalAlignment="Center" Margin="0,2,0,0"/>
+                    <TextBlock Classes="settingsPageTitle" Text="{Binding Title}"
+                               IsVisible="{Binding IsCurrent}" VerticalAlignment="Bottom"/>
+                  </StackPanel>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <Button x:Name="SettingsPinButton" Grid.Column="1" Classes="iconButton subtle"
+                    Width="28" Height="28" Padding="4" VerticalAlignment="Center"
+                    IsVisible="{Binding CanPinCurrentPage}"
+                    Command="{Binding ToggleCurrentPinCommand}"
+                    ToolTip.Tip="{Binding CurrentPinToolTip}"
+                    AutomationProperties.Name="{Binding CurrentPinToolTip}"
+                    AutomationProperties.AutomationId="settings-pin-current">
+              <Panel>
+                <PathIcon Data="{DynamicResource Icon.PinFilled}" Width="14" Height="14"
+                          Foreground="{DynamicResource AppAccent}" IsVisible="{Binding IsCurrentPagePinned}"/>
+                <PathIcon Data="{DynamicResource Icon.Pin}" Width="14" Height="14"
+                          Foreground="{DynamicResource AppTextSecondary}" IsVisible="{Binding !IsCurrentPagePinned}"/>
+              </Panel>
+            </Button>
+          </Grid>
 
           <ScrollViewer x:Name="SettingsScroller" Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
             <StackPanel x:Name="SettingsScrollContent" MaxWidth="1000" Margin="8,4,12,32" Spacing="0" HorizontalAlignment="Stretch">
@@ -119,10 +135,10 @@
                 </StackPanel>
               </Border>
 
-              <!-- 按需懒加载当前分区视图（未访问的分区不构建控件树） -->
+              <!-- 按需懒加载当前分区视图 -->
               <ContentControl x:Name="ActiveSectionHost" IsVisible="{Binding HasSearchResults}"/>
 
-              <!-- 「其他」收纳桶 -->
+              <!-- 「其他」收纳桶（默认未固定项 + 大型扩展内部设置 + 取消固定的默认分类） -->
               <Border Classes="settingsGroup" IsVisible="{Binding ShowOtherHub}">
                 <ItemsControl ItemsSource="{Binding OtherHubItems}">
                   <ItemsControl.ItemTemplate>
@@ -143,27 +159,6 @@
                   </ItemsControl.ItemTemplate>
                 </ItemsControl>
               </Border>
-
-              <!-- 侧栏固定开关 -->
-              <StackPanel IsVisible="{Binding ShowPinSection}" Spacing="0">
-                <TextBlock Classes="settingsGroupHeader" Text="侧栏"/>
-                <Border Classes="settingsGroup">
-                  <Border Classes="settingsRow compact">
-                    <Grid Classes="settingsControlRow" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
-                      <PathIcon Grid.Column="0" Data="{DynamicResource Icon.Pin}" Width="20" Height="20"
-                                VerticalAlignment="Center"/>
-                      <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
-                        <TextBlock Classes="settingsRowTitle" Text="显示为一级侧栏分类"/>
-                      </StackPanel>
-                      <ToggleSwitch Grid.Column="2" VerticalAlignment="Center" MinHeight="20"
-                                    OnContent="" OffContent=""
-                                    IsChecked="{Binding CurrentCategoryIsPinned}"
-                                    Command="{Binding ToggleCurrentPinCommand}"
-                                    AutomationProperties.Name="显示为一级侧栏分类"/>
-                    </Grid>
-                  </Border>
-                </Border>
-              </StackPanel>
 
               <!-- 相关设置 -->
               <StackPanel IsVisible="{Binding HasRelatedSettings}" Spacing="0">

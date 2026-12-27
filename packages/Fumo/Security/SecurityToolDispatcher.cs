@@ -12,6 +12,10 @@ public sealed class SecurityToolDispatcher : IGuardedToolDispatcher
         public ToolSuspension? Suspension { get; set; }
     }
     private static readonly AsyncLocal<Admission?> CurrentAdmission = new();
+    private static readonly AsyncLocal<bool> ApprovedAskReadScope = new();
+
+    /// <summary>当前工具调用是否已通过 Ask 审批门（允许读取规则为 Ask 的显式目标，不再被 SecurityReadable 误按 Deny 拒绝）。</summary>
+    internal static bool IsAskReadApproved() => ApprovedAskReadScope.Value;
 
     public static bool CanSuspendApproval(PureToolCall? call) =>
         call is not null && CurrentAdmission.Value?.Call == call;
@@ -55,8 +59,15 @@ public sealed class SecurityToolDispatcher : IGuardedToolDispatcher
             ? Evaluator
             : new SecurityPolicyEvaluator(Evaluator.Store, workspaceRoot)
             {
+                EffectiveSettingsProvider = Evaluator.EffectiveSettingsProvider,
+                ApprovalLevelProvider = Evaluator.ApprovalLevelProvider,
+                SessionIdProvider = Evaluator.SessionIdProvider,
                 ManagedWorkspaceRoot = (managedWorkspace ?? (Evaluator.ManagedWorkspaceRoot is not null)) ? workspaceRoot : null,
-                AgentGrantsProvider = Evaluator.AgentGrantsProvider
+                AgentGrantsProvider = Evaluator.AgentGrantsProvider,
+                CommandDirectories = Evaluator.CommandDirectories,
+                SessionDirectories = Evaluator.SessionDirectories,
+                CommandPrefixes = Evaluator.CommandPrefixes,
+                Describe = Evaluator.Describe
             }, _audit);
 
     public async Task<PureToolResult> ExecuteCheckedAsync(PureToolCall call,
@@ -107,7 +118,19 @@ public sealed class SecurityToolDispatcher : IGuardedToolDispatcher
         catch (SecurityPolicyException) { return Reject(call, new(SecurityAction.Deny, "policy", "安全策略不可读。")); }
         using var directory = decision.DirectoryApproval is { } approval ? ApproveDirectory(call, approval) : null;
         using var escalation = decision.EscalationApproval is { } esc ? ApproveEscalation(call, esc) : null;
-        return await DispatchApprovedAsync(call, decision, ct).ConfigureAwait(false);
+        var bypassedByFull = decision.Action == SecurityAction.Ask &&
+            Evaluator.ApprovalLevelProvider?.Invoke() == ApprovalLevel.Full;
+        var prevAskRead = ApprovedAskReadScope.Value;
+        if (decision.Action == SecurityAction.Ask)
+            ApprovedAskReadScope.Value = true;
+        try
+        {
+            return await DispatchApprovedAsync(call, decision, bypassedByFull, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            ApprovedAskReadScope.Value = prevAskRead;
+        }
     }
 
     public Task<PureToolResult> DispatchAsync(PureToolCall call, CancellationToken cancellationToken = default) =>
@@ -115,20 +138,20 @@ public sealed class SecurityToolDispatcher : IGuardedToolDispatcher
 
     public CapabilityDescriptor? DescribeTool(string name) => Inner.DescribeTool(name);
 
-    private async Task<PureToolResult> DispatchApprovedAsync(PureToolCall call, SecurityDecision decision, CancellationToken cancellationToken)
+    private async Task<PureToolResult> DispatchApprovedAsync(PureToolCall call, SecurityDecision decision, bool bypassedByFull, CancellationToken cancellationToken)
     {
         try
         {
             var result = await Inner.DispatchAsync(call, cancellationToken).ConfigureAwait(false);
             if (result.Suspension is { BeforeApproval: true })
                 return Reject(call, new(SecurityAction.Deny, "approval", "已派发的工具不能申请审批前挂起。"));
-            return FilterOutput(result, decision);
+            return FilterOutput(result, call, decision, bypassedByFull);
         }
         catch (SecurityPolicyException) { return new(call.Id, false, "安全策略读取失败，工具结果已隐藏。"); }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         {
-            var settings = Evaluator.Store.Current;
+            var settings = Evaluator.CurrentSettings;
             var detail = settings.Enabled && settings.SensitiveDataProtectionEnabled
                 ? SecurityContentScanner.Redact(ex.Message, settings)
                 : ex.Message;
@@ -137,19 +160,32 @@ public sealed class SecurityToolDispatcher : IGuardedToolDispatcher
     }
 
     /// <summary>筛整份结果再取预览/分页，避免从规则命中区间中途切片绕过保护。使用当前策略。</summary>
-    public PureToolResult FilterOutput(PureToolResult result) => FilterOutput(result, null);
+    public PureToolResult FilterOutput(PureToolResult result) => FilterOutput(result, null, null, false);
 
-    private PureToolResult FilterOutput(PureToolResult result, SecurityDecision? decision)
+    private PureToolResult FilterOutput(PureToolResult result, PureToolCall? call, SecurityDecision? decision, bool bypassedByFull)
     {
-        var settings = Evaluator.Store.Current;
-        if (!settings.Enabled) return result;
+        var settings = Evaluator.CurrentSettings;
+        var sessionId = Evaluator.SessionIdProvider?.Invoke();
+        var mode = Evaluator.ApprovalLevelProvider?.Invoke().ToString();
+        if (!settings.Enabled)
+        {
+            if (settings.AuditEnabled && decision is not null)
+                _audit.Record(decision.Category, decision.Action, decision.Summary, settings,
+                    sessionId: sessionId, tool: call?.Name, target: decision.AuditTarget, mode: mode,
+                    bypassedByFull: bypassedByFull ? true : null);
+            return result;
+        }
         var content = settings.SensitiveDataProtectionEnabled ? SecurityContentScanner.Redact(result.Content, settings) : result.Content;
         if (settings.InjectionProtectionEnabled && SecurityContentScanner.ContainsInjection(content))
         {
-            _audit.Record("injection", SecurityAction.Deny, "工具结果命中本地提示注入规则，已阻止回填。", settings);
-            return new(result.Id, false, "[安全中心：工具结果命中本地提示注入规则，内容已隐藏。规则检测有局限，不是 AI 判定。]");
+            _audit.Record("injection", SecurityAction.Deny, "工具结果命中本地提示注入规则，已阻止回填。", settings,
+                sessionId: sessionId, tool: call?.Name, target: decision?.AuditTarget, mode: mode);
+            return new(result.Id, false, "[安全防护：工具结果命中本地提示注入规则，内容已隐藏。规则检测有局限，不是 AI 判定。]");
         }
-        if (decision is not null) _audit.Record(decision.Category, decision.Action, decision.Summary, settings);
+        if (decision is not null)
+            _audit.Record(decision.Category, decision.Action, decision.Summary, settings,
+                sessionId: sessionId, tool: call?.Name, target: decision.AuditTarget, mode: mode,
+                bypassedByFull: bypassedByFull ? true : null);
         return result with { Content = content };
     }
     /// <summary>
@@ -170,14 +206,45 @@ public sealed class SecurityToolDispatcher : IGuardedToolDispatcher
             grants.Grant(prefix);
         return grants.ApproveOnce(call, approval.Command);
     }
-    private string Snapshot() => JsonSerializer.Serialize(Evaluator.Store.Current, SecurityPolicyStore.Json);
+    private string Snapshot()
+    {
+        var s = Evaluator.CurrentSettings;
+        // 仅快照与工具准入/输出筛查直接相关的安全策略字段，避免修改不相关的 ModelGrants / Dispatch 误拒在途审批。
+        return JsonSerializer.Serialize(new
+        {
+            s.Enabled,
+            s.WriteIsolation,
+            s.DisableIsolationInFullMode,
+            s.WritableRoots,
+            s.BehaviorReviewEnabled,
+            s.InjectionProtectionEnabled,
+            s.SensitiveDataProtectionEnabled,
+            s.AuditEnabled,
+            s.RemoteHttpAction,
+            s.LocalHttpAction,
+            s.FileRules,
+            s.CommandRules,
+            s.NetworkRules,
+            s.BlockedPrograms,
+            s.ReviewInstructions,
+            s.SecretRules
+        }, SecurityPolicyStore.Json);
+    }
+
     private PureToolResult Reject(PureToolCall call, SecurityDecision decision)
     {
-        try { _audit.Record(decision.Category, SecurityAction.Deny, decision.Summary, Evaluator.Store.Current); }
+        try
+        {
+            _audit.Record(decision.Category, SecurityAction.Deny, decision.Summary, Evaluator.CurrentSettings,
+                sessionId: Evaluator.SessionIdProvider?.Invoke(),
+                tool: call.Name,
+                target: decision.AuditTarget,
+                mode: Evaluator.ApprovalLevelProvider?.Invoke().ToString());
+        }
         catch (SecurityPolicyException) { }
         var prefix = string.Equals(decision.Category, "arguments", StringComparison.Ordinal)
             ? string.Empty
-            : "安全中心：";
+            : "安全防护：";
         return new(call.Id, false, "<tool_use_error>" + prefix + decision.Summary + "</tool_use_error>");
     }
 }

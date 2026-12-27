@@ -455,7 +455,8 @@ internal sealed partial class HubSession : IAsyncDisposable, IBrowserSessionComm
         IReadOnlyList<string> Recoverable, string? Plan, IReadOnlyList<HostBackgroundCommand> Background,
         UsageTotals? Usage,
         long? ContextTokens, double? CompactionThreshold, string? BlockedWaitingFor, bool BlocksHumanSend,
-        IReadOnlyList<SessionDirectoryBinding> AdditionalDirectories);
+        IReadOnlyList<SessionDirectoryBinding> AdditionalDirectories,
+        bool IsPlanMode, string? ApprovalLevel, int ActiveSessionOverrides);
 
     // 用量按整段历史计算；只在消息落定与回合结束时重算，流式与其他边界沿用上次结果。
     private volatile UsageTotals? _usage;
@@ -484,7 +485,10 @@ internal sealed partial class HubSession : IAsyncDisposable, IBrowserSessionComm
             native?.CompactionThreshold,
             native?.BlockedWaitingFor,
             native?.HasHumanOrApprovalBlock == true,
-            native?.SessionDirectories?.Snapshot() ?? []);
+            native?.SessionDirectories?.Snapshot() ?? [],
+            native?.IsPlanModeActive == true,
+            native?.CurrentApprovalLevel.ToString(),
+            native?.Governance?.ListSessionOverrides().Count ?? 0);
     }
 
     private long? LatestHistoryPromptTokens()
@@ -520,7 +524,8 @@ internal sealed partial class HubSession : IAsyncDisposable, IBrowserSessionComm
             _activity != SessionActivity.Idle || (!blocked && _queue.Count > 0) || _workerPending || blocked, props.Model, props.ThinkingLevel,
             props.ExecutionMode, props.Title, _queue, props.Recoverable, props.Plan, props.Background,
             _previousRunInterrupted, ImagesAllowed(props.Model), ContextWindowFor(props.Model, startProbe: !_closed), props.Usage,
-            props.ContextTokens, props.CompactionThreshold, props.BlockedWaitingFor, props.AdditionalDirectories);
+            props.ContextTokens, props.CompactionThreshold, props.BlockedWaitingFor, props.AdditionalDirectories,
+            props.IsPlanMode, props.ApprovalLevel, props.ActiveSessionOverrides);
     }
 
     /// <summary>持锁调用：按序列化结果判断是否变化（记录里的列表按引用比较，不可靠）。</summary>

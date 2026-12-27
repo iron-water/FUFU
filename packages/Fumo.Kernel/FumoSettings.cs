@@ -21,8 +21,11 @@ public sealed record FumoSettings(
     // 允许模型在 run_command 中显式传入 timeout_seconds 覆写单次命令超时；关闭后从工具 schema 移除并在运行时拒绝。
     bool AllowCommandTimeoutOverride = true,
     // 自动加载已绑定附加目录中的 AGENTS.md / CLAUDE.md / GEMINI.md 与 .fumo/rules/*.md（作为尾注差量注入，不破坏主前缀缓存）。
-    bool LoadAdditionalDirectoryInstructions = true)
+    bool LoadAdditionalDirectoryInstructions = true,
+    // 新会话默认审批档位（Full / Automatic / Rules / Human）；受 locks.json 对 session.approval 的范围锁约束。
+    string DefaultApproval = FumoSettings.DefaultApprovalFull)
 {
+    public const string DefaultApprovalFull = "Full";
     public const int DefaultCommandTimeoutSeconds = 300;
     public const int MaxCommandTimeoutSeconds = 3600;
     public const int DefaultProjectDocMaxChars = 32_000;
@@ -38,6 +41,19 @@ public sealed record FumoSettings(
 
     public string EffectiveCheckpoints =>
         string.IsNullOrWhiteSpace(Checkpoints) ? CheckpointsAuto : Checkpoints;
+
+    public ApprovalLevel EffectiveDefaultApproval =>
+        Enum.TryParse<ApprovalLevel>(DefaultApproval?.Trim(), ignoreCase: true, out var lv) && Enum.IsDefined(lv)
+            ? lv
+            : ApprovalLevel.Full;
+
+    public static string NormalizeDefaultApproval(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return DefaultApprovalFull;
+        if (Enum.TryParse<ApprovalLevel>(value.Trim(), ignoreCase: true, out var lv) && Enum.IsDefined(lv))
+            return lv.ToString();
+        throw new ArgumentException($"不支持的默认审批档位：{value}。可选：Full、Automatic、Rules、Human。");
+    }
 
     public static bool IsValidCheckpointsMode(string? value) =>
         value is CheckpointsAuto or CheckpointsOn or CheckpointsOff;

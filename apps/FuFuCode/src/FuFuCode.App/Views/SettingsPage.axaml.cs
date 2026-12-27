@@ -2,14 +2,15 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
-using System.Threading;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using FuFuCode.App.Features.Shortcuts;
 using FuFuCode.App.ViewModels;
+using FuFuCode.Core;
 
 namespace FuFuCode.App.Views;
 
@@ -22,8 +23,9 @@ public partial class SettingsPage : UserControl
     private NotificationDeliveryViewModel? _notificationDelivery;
     private BrowserSettingsViewModel? _browserSettings;
     private WorkbenchSectionsView? _workbenchSections;
+    private AgentSettingsView? _agentSettings;
+    private TeamSettingsView? _teamSettings;
     private SecurityCenterView? _securityCenter;
-    private AdvancedSettingsView? _advancedSettings;
     private MemorySettingsView? _memorySettings;
     private SettingsAboutView? _aboutView;
     private string? _displayedCategory;
@@ -49,7 +51,6 @@ public partial class SettingsPage : UserControl
         SettingsScrollContent.RenderTransformOrigin = new RelativePoint(0.5, 0.15, RelativeUnit.Relative);
         SettingsScrollContent.RenderTransform = new TransformGroup { Children = { _contentScale, _contentOffset } };
         SettingsBreadcrumb.RenderTransform = _crumbOffset;
-        // 侧栏选中项不双向绑定：搜索/升降级会重建条目实例，双向绑定会把选中写回成 null。
         SettingsCategoryList.SelectionChanged += OnNavSelectionChanged;
         CompactSettingsCategories.SelectionChanged += OnNavSelectionChanged;
         Loaded += (_, _) =>
@@ -68,17 +69,16 @@ public partial class SettingsPage : UserControl
         };
     }
 
-    /// <summary>三个通知渠道共用一份已持久化偏好。</summary>
     internal void AttachNotificationDelivery(NotificationDeliveryViewModel delivery)
     {
         _notificationDelivery = delivery;
         _workbenchSections?.AttachNotificationDelivery(delivery);
     }
 
-    /// <summary>浏览器设置真源（BRW-1）：设置页只做投影，真源由组合根创建并落盘。</summary>
     internal void AttachBrowserSettings(BrowserSettingsViewModel browserSettings)
     {
         _browserSettings = browserSettings;
+        _browserSettings.SetProjectRoot(_viewModel?.ActiveProjectPath);
         _workbenchSections?.AttachBrowserSettings(browserSettings);
     }
 
@@ -105,6 +105,7 @@ public partial class SettingsPage : UserControl
         {
             _viewModel.PropertyChanged += OnViewModelChanged;
             _viewModel.NavigationRebuilt += OnNavigationRebuilt;
+            _browserSettings?.SetProjectRoot(_viewModel.ActiveProjectPath);
         }
         SyncNavSelection();
         SyncActiveSection();
@@ -116,7 +117,7 @@ public partial class SettingsPage : UserControl
     {
         if (_syncingNav || _viewModel is null) return;
         if (sender is ListBox { SelectedItem: SettingsCategoryViewModel category })
-            _viewModel.SelectCategory(category.Id);
+            _viewModel.NavigateTo(category.Id);
     }
 
     private void SyncNavSelection()
@@ -125,21 +126,37 @@ public partial class SettingsPage : UserControl
         _syncingNav = true;
         try
         {
-            var id = _viewModel.SelectedCategory?.Id;
-            var selected = FindNavItem(SettingsCategoryList, id);
-            if (id is not null && selected is null)
-                selected = FindNavItem(SettingsCategoryList, SettingsPageViewModel.OtherHubId);
+            var activeId = _viewModel.ActivePageId;
+            var selected = FindBestNavMatch(SettingsCategoryList, activeId, _viewModel.SelectedCategory?.Id);
             SettingsCategoryList.SelectedItem = selected;
 
-            var compactSelected = FindNavItem(CompactSettingsCategories, id);
-            if (id is not null && compactSelected is null)
-                compactSelected = FindNavItem(CompactSettingsCategories, SettingsPageViewModel.OtherHubId);
+            var compactSelected = FindBestNavMatch(CompactSettingsCategories, activeId, _viewModel.SelectedCategory?.Id);
             CompactSettingsCategories.SelectedItem = compactSelected;
         }
         finally
         {
             _syncingNav = false;
         }
+    }
+
+    private static SettingsCategoryViewModel? FindBestNavMatch(ListBox list, string? activeId, string? categoryId)
+    {
+        // 1. 精确命中当前面包屑页（如固定了二级子页或快捷键分组）
+        if (!string.IsNullOrEmpty(activeId))
+        {
+            if (FindNavItem(list, activeId) is { } exact) return exact;
+            // 2. 沿路由前缀向上找最近的已固定祖先
+            var candidate = activeId;
+            while (candidate.LastIndexOf('.') is >= 0 and var dot)
+            {
+                candidate = candidate[..dot];
+                if (FindNavItem(list, candidate) is { } ancestor) return ancestor;
+            }
+        }
+        // 3. 命中当前分类
+        if (FindNavItem(list, categoryId) is { } cat) return cat;
+        // 4. 归属「其他」收纳桶
+        return FindNavItem(list, SettingsPageViewModel.OtherHubId);
     }
 
     private static SettingsCategoryViewModel? FindNavItem(ListBox list, string? id) =>
@@ -155,21 +172,30 @@ public partial class SettingsPage : UserControl
             return;
         }
 
-        object? content = categoryId switch
+        object? content;
+        if (categoryId.StartsWith("ext.", StringComparison.Ordinal))
         {
-            "appearance" or "functions" or "config" or "browser" => GetOrCreateWorkbenchSections(vm),
-            "models" => GetOrCreateSection("models", () => new SettingsModelsView()),
-            "network" => GetOrCreateSection("network", () => new SettingsNetworkView()),
-            "marketplace" => GetOrCreateSection("extensions", () => new SettingsExtensionsView()),
-            "security" => GetOrCreateSecurityCenter(vm),
-            "advanced" => GetOrCreateAdvancedSettings(vm),
-            "memory" => GetOrCreateMemorySettings(vm),
-            "storage" or "performance" or "notifications" or "background" =>
-                GetOrCreateSection("system", () => new SettingsSystemView()),
-            "about" => GetOrCreateAboutView(),
-            "shortcuts" => vm.ShortcutsContent,
-            _ => null,
-        };
+            content = GetOrCreateExtensionSettingsSection(vm, categoryId["ext.".Length..]);
+        }
+        else
+        {
+            content = categoryId switch
+            {
+                "appearance" or "functions" or "config" or "browser" => GetOrCreateWorkbenchSections(vm),
+                "models" => GetOrCreateSection("models", () => new SettingsModelsView()),
+                "network" => GetOrCreateSection("network", () => new SettingsNetworkView()),
+                "marketplace" => GetOrCreateSection("extensions", () => new SettingsExtensionsView()),
+                SettingsSections.Agent => GetOrCreateAgentSettings(vm),
+                SettingsSections.Team => GetOrCreateTeamSettings(vm),
+                SettingsSections.Security => GetOrCreateSecurityCenter(vm),
+                "memory" => GetOrCreateMemorySettings(vm),
+                "storage" or "performance" or "notifications" or "background" =>
+                    GetOrCreateSection("system", () => new SettingsSystemView()),
+                "about" => GetOrCreateAboutView(),
+                "shortcuts" => vm.ShortcutsContent,
+                _ => null,
+            };
+        }
 
         if (!ReferenceEquals(ActiveSectionHost.Content, content))
         {
@@ -177,6 +203,17 @@ public partial class SettingsPage : UserControl
         }
 
         SyncSubSectionProperties(vm);
+    }
+
+    private Control? GetOrCreateExtensionSettingsSection(SettingsPageViewModel vm, string extPageId)
+    {
+        var key = "ext." + extPageId;
+        if (_sectionCache.TryGetValue(key, out var cached)) return cached;
+        var page = vm.FindExtensionSettingsPage(extPageId);
+        if (page is null) return null;
+        var created = page.Create() as Control ?? new ContentControl { Content = page.Create() };
+        _sectionCache[key] = created;
+        return created;
     }
 
     private Control GetOrCreateSection(string key, Func<Control> factory)
@@ -195,6 +232,7 @@ public partial class SettingsPage : UserControl
         {
             var view = new WorkbenchSectionsView();
             view.PageRequested += id => _viewModel?.NavigateTo(id);
+            view.AttachContextProviders(() => _viewModel?.DataRoot, () => _viewModel?.ActiveProjectPath);
             if (_notificationDelivery is not null) view.AttachNotificationDelivery(_notificationDelivery);
             if (_browserSettings is not null) view.AttachBrowserSettings(_browserSettings);
             _workbenchSections = view;
@@ -203,24 +241,34 @@ public partial class SettingsPage : UserControl
         return _workbenchSections;
     }
 
+    private Control GetOrCreateAgentSettings(SettingsPageViewModel vm)
+    {
+        if (_agentSettings is null)
+        {
+            _agentSettings = new AgentSettingsView { DataContext = vm.Agent };
+            _sectionCache[SettingsSections.Agent] = _agentSettings;
+        }
+        return _agentSettings;
+    }
+
+    private Control GetOrCreateTeamSettings(SettingsPageViewModel vm)
+    {
+        if (_teamSettings is null)
+        {
+            _teamSettings = new TeamSettingsView { DataContext = vm.Team };
+            _sectionCache[SettingsSections.Team] = _teamSettings;
+        }
+        return _teamSettings;
+    }
+
     private Control GetOrCreateSecurityCenter(SettingsPageViewModel vm)
     {
         if (_securityCenter is null)
         {
             _securityCenter = new SecurityCenterView { DataContext = vm.Security };
-            _sectionCache["security"] = _securityCenter;
+            _sectionCache[SettingsSections.Security] = _securityCenter;
         }
         return _securityCenter;
-    }
-
-    private Control GetOrCreateAdvancedSettings(SettingsPageViewModel vm)
-    {
-        if (_advancedSettings is null)
-        {
-            _advancedSettings = new AdvancedSettingsView { DataContext = vm.Advanced };
-            _sectionCache["advanced"] = _advancedSettings;
-        }
-        return _advancedSettings;
     }
 
     private Control GetOrCreateMemorySettings(SettingsPageViewModel vm)
@@ -245,6 +293,7 @@ public partial class SettingsPage : UserControl
 
     private void SyncSubSectionProperties(SettingsPageViewModel vm)
     {
+        _browserSettings?.SetProjectRoot(vm.ActiveProjectPath);
         if (_workbenchSections is not null)
         {
             if (!ReferenceEquals(_workbenchSections.DataContext, vm.Customization))
@@ -253,16 +302,28 @@ public partial class SettingsPage : UserControl
             _workbenchSections.SearchActive = vm.IsSearching;
             _workbenchSections.SearchText = vm.SearchText;
         }
+        if (_agentSettings is not null)
+        {
+            if (!ReferenceEquals(_agentSettings.DataContext, vm.Agent))
+                _agentSettings.DataContext = vm.Agent;
+            _agentSettings.Page = vm.ActivePageId;
+        }
+        if (_teamSettings is not null)
+        {
+            if (!ReferenceEquals(_teamSettings.DataContext, vm.Team))
+                _teamSettings.DataContext = vm.Team;
+            _teamSettings.Page = vm.ActivePageId;
+        }
         if (_securityCenter is not null)
         {
             if (!ReferenceEquals(_securityCenter.DataContext, vm.Security))
                 _securityCenter.DataContext = vm.Security;
             _securityCenter.Page = vm.ActivePageId;
         }
-        if (_advancedSettings is not null && !ReferenceEquals(_advancedSettings.DataContext, vm.Advanced))
-            _advancedSettings.DataContext = vm.Advanced;
         if (_memorySettings is not null && !ReferenceEquals(_memorySettings.DataContext, vm.Memory))
             _memorySettings.DataContext = vm.Memory;
+        if (vm.ShowShortcuts && vm.ShortcutsContent is ShortcutsPage shortcutsPage)
+            shortcutsPage.SyncGroup(vm.ShortcutsGroupId);
     }
 
     private enum NavTransition { Entrance, DrillIn, DrillOut }
@@ -286,8 +347,6 @@ public partial class SettingsPage : UserControl
             return;
         }
 
-        // Windows 11 Settings 实测动效（对照 PixPin_2026-12-19_05-19-46.mp4）：
-        // 面包屑标题稳住不闪烁；内容区无缩放，前向/切分类从下方 48px 快出慢收上滑进入，返回从上方 24px 轻落归位。
         var owner = TopLevel.GetTopLevel(this);
         var (startY, duration, fadeDurationMs) = kind switch
         {
@@ -331,6 +390,7 @@ public partial class SettingsPage : UserControl
             case nameof(SettingsPageViewModel.Customization):
             case nameof(SettingsPageViewModel.SearchText):
             case nameof(SettingsPageViewModel.IsSearching):
+            case nameof(SettingsPageViewModel.ActiveProjectPath):
                 SyncSubSectionProperties(_viewModel);
                 return;
 
@@ -342,7 +402,7 @@ public partial class SettingsPage : UserControl
             {
                 var nextPage = _viewModel.CurrentPageId;
                 var nextCategory = _viewModel.SelectedCategory?.Id;
-                // 切换一级分类时 SelectedCategory 随后会触发同一轮过渡，此处不重复播动画避免闪烁。
+                SyncNavSelection();
                 if (!string.Equals(nextCategory, _displayedCategory, StringComparison.Ordinal)) return;
                 if (string.Equals(nextPage, _displayedPageId, StringComparison.Ordinal)) return;
                 var kind = PageDepth(nextPage) >= PageDepth(_displayedPageId)

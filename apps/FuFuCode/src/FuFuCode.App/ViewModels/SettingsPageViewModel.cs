@@ -11,6 +11,7 @@ using System.Threading.Tasks;
 using Avalonia.Styling;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using FuFuCode.App.Features.Extensions;
 using FuFuCode.App.Features.SettingsExperience;
 using FuFuCode.App.Integration;
 using FuFuCode.Core;
@@ -21,26 +22,16 @@ namespace FuFuCode.App.ViewModels;
 /// <summary>关于页键值行。</summary>
 public sealed record KeyValueRow(string Key, string Value);
 
-/// <summary>
-/// 侧栏条目。Tier 是当前生效层级（含升降级），OriginTier 是目录中的原始层级；
-/// 两者不同即表示该条目已被升降级，<see cref="TierActionLabel"/> 给出反向操作文案。
-/// </summary>
+/// <summary>侧栏条目（可以是顶级分类、被固定的任意子页路由、大型扩展设置页，或「其他」入口）。</summary>
 public sealed record SettingsCategoryViewModel(string Id, string Title, string SearchTerms,
     string Icon = "Settings", string IconColor = "",
     SettingsNavTier Tier = SettingsNavTier.Other, SettingsNavTier OriginTier = SettingsNavTier.Other)
 {
-    /// <summary>基础类固定，不参与升降级。</summary>
-    public bool CanMoveTier => OriginTier != SettingsNavTier.Basic;
-
-    /// <summary>当前在「其他」时显示升级文案，否则显示收纳文案。</summary>
-    public string TierActionLabel => Tier == SettingsNavTier.Other ? "升级到一级侧栏" : "收纳进「其他」";
-
-    public string TierActionTooltip => Tier == SettingsNavTier.Other
-        ? "提升为一级侧栏条目"
-        : "收纳进「其他」分类";
-
-    /// <summary>升降级方向：true = 升级到一级侧栏（向上箭头）。</summary>
-    public bool TierActionToFeatures => Tier == SettingsNavTier.Other;
+    public bool CanMoveTier => SettingsNavPreference.CanPin(Id);
+    public bool IsPinned => Tier != SettingsNavTier.Other;
+    public string TierActionLabel => IsPinned ? "取消固定" : "固定到侧栏";
+    public string TierActionTooltip => TierActionLabel;
+    public bool TierActionToFeatures => !IsPinned;
 }
 
 /// <summary>二级设置页：分类内的一层子页（Windows 设置式导航）。</summary>
@@ -63,7 +54,6 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
         SubPages = SettingsNavCatalog.SubPages
             .Select(p => new SettingsSubPageViewModel(p.Id, p.Title, string.Empty, p.SearchTerms))
             .ToArray();
-        // “跟随默认”始终可选：模型查询失败或尚未返回时下拉也不该是空白。
         ModelChoices.Add(new ModelChoice(null, "跟随默认"));
         SelectedModel = ModelChoices[0];
         ModelChoices.CollectionChanged += (_, _) => RebuildFilteredModels();
@@ -71,7 +61,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
         SyncPlugins(null);
     }
 
-    /// <summary>侧栏条目（唯一真源）：搜索过滤、升降级重排都只改这一份集合。</summary>
+    /// <summary>侧栏条目（唯一真源）：搜索过滤、固定/取消固定重排都只改这一份集合。</summary>
     public ObservableCollection<SettingsCategoryViewModel> FilteredCategories { get; } = new();
 
     /// <summary>与 <see cref="FilteredCategories"/> 指向同一集合。</summary>
@@ -100,7 +90,6 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
     private Context? _context;
     private bool _suppressThemeApply;
 
-    /// <summary>自测接缝：读取当前注入的运行上下文。</summary>
     internal Context? AttachedContext => _context;
 
     public bool IsMock => _context?.IsMock ?? true;
@@ -110,10 +99,10 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
 
     public bool HasNotificationPreferences => NotificationPreferences is not null;
     public bool HasSearchResults => FilteredCategories.Count > 0;
-    public string SearchSummary => SearchText.Trim().Length == 0 ? string.Empty : $"找到 {FilteredCategories.Count} 个分类";
+    public string SearchSummary => SearchText.Trim().Length == 0 ? string.Empty : $"找到 {FilteredCategories.Count} 项";
     public string CategoryTitle => SelectedCategory?.Title ?? "没有匹配的设置";
 
-    /// <summary>当前二级页 id；空串表示停在分类首页。</summary>
+    /// <summary>当前二级/三级页路由 id；空串表示停在分类首页。</summary>
     [ObservableProperty] private string _currentPageId = "";
 
     public string PageTitle => CurrentPageId.Length == 0
@@ -122,21 +111,21 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
             ?? SubPageFallbackTitle(CurrentPageId)
             ?? CategoryTitle;
 
-    public string Breadcrumb
-    {
-        get
-        {
-            return string.Join(" › ", BreadcrumbTrail.Select(c => c.Title));
-        }
-    }
+    public string Breadcrumb => string.Join(" › ", BreadcrumbTrail.Select(c => c.Title));
 
     public IReadOnlyList<SettingsCrumb> BreadcrumbTrail
     {
         get
         {
             var crumbs = new List<SettingsCrumb>();
-            var isFromOtherHub = SelectedCategory is { Id: not OtherHubId } cat &&
-                                 _navStore.Current.EffectiveTier(cat.Id) == SettingsNavTier.Other;
+            var activeId = ActivePageId;
+            var rootId = SelectedCategory?.Id ?? "";
+
+            // 当当前路由自身未固定且其所属顶级分类也未固定时，面包屑以「其他」开头。
+            var isFromOtherHub = rootId.Length > 0 &&
+                                 rootId != OtherHubId &&
+                                 !_navStore.Current.IsPinned(activeId) &&
+                                 !_navStore.Current.IsPinned(rootId);
             if (isFromOtherHub)
                 crumbs.Add(new("其他", OtherHubId, false));
 
@@ -145,7 +134,6 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
                 crumbs.Add(new(CategoryTitle, "", true));
                 return crumbs;
             }
-            var rootId = SelectedCategory?.Id ?? "";
             crumbs.Add(new(CategoryTitle, "", false));
             var prefix = "";
             foreach (var segment in CurrentPageId.Split('.'))
@@ -167,17 +155,17 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
     private void OpenCrumb(string? id)
     {
         if (string.IsNullOrEmpty(id)) GoBack();
-        else if (id == OtherHubId) SelectCategory(OtherHubId);
+        else if (id == OtherHubId) NavigateTo(OtherHubId);
         else OpenPage(id);
     }
 
-    private string? SubPageFallbackTitle(string id) =>
+    internal string? SubPageFallbackTitle(string id) =>
         id.StartsWith("shortcuts.", StringComparison.Ordinal)
             ? Uri.UnescapeDataString(id["shortcuts.".Length..])
             : ExtensionPageTitle(id);
 
     public bool IsSubPage => CurrentPageId.Length > 0;
-    public string ActivePageId => CurrentPageId.Length > 0 ? CurrentPageId : SelectedCategory?.Id ?? "appearance";
+    public string ActivePageId => CurrentPageId.Length > 0 ? CurrentPageId : SelectedCategory?.Id ?? SettingsNavCatalog.DefaultCategoryId;
     public bool IsSearching => SearchText.Trim().Length > 0;
 
     public IReadOnlyList<SettingsSubPageViewModel> CategorySubPages =>
@@ -215,7 +203,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
                      nameof(HasActiveProject), nameof(ActiveProjectPath),
                      nameof(MarketplaceMcpSummary), nameof(MarketplaceSkillsSummary),
                      nameof(MarketplaceScriptsSummary), nameof(MarketplaceProjectSummary),
-                     nameof(ShowPinSection),
+                     nameof(CanPinCurrentPage), nameof(IsCurrentPagePinned), nameof(CurrentPinToolTip),
                  })
             OnPropertyChanged(name);
         NotifyCategoryVisibility();
@@ -245,10 +233,12 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
     public bool IsProviderPageOpen => IsModelsCategory
         && CurrentPageId is "models.providers" or "models.providers.add" or "models.providers.edit";
 
-    public bool ShowSecurity => SelectedCategory?.Id == "security";
+    public bool ShowAgent => SelectedCategory?.Id == SettingsSections.Agent;
+    public AgentSettingsViewModel Agent { get; } = new();
+    public bool ShowTeam => SelectedCategory?.Id == SettingsSections.Team;
+    public TeamSettingsViewModel Team { get; } = new();
+    public bool ShowSecurity => SelectedCategory?.Id == SettingsSections.Security;
     public SecurityCenterViewModel Security { get; } = new();
-    public bool ShowAdvanced => SelectedCategory?.Id == "advanced";
-    public AdvancedSettingsViewModel Advanced { get; } = new();
     public bool ShowNetwork => SelectedCategory?.Id == "network";
     public bool ShowNotifications => SelectedCategory?.Id == "notifications";
     public bool ShowBackground => SelectedCategory?.Id == "background";
@@ -290,8 +280,6 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
             CurrentPageId = "";
         NotifyPageState();
         RebuildRelatedLinks();
-        OnPropertyChanged(nameof(CurrentCategoryCanPin));
-        OnPropertyChanged(nameof(CurrentCategoryIsPinned));
     }
 
     private void UpdateCategoryFilter()
@@ -299,9 +287,10 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
         var term = SearchText.Trim();
         var previousId = SelectedCategory?.Id ?? SettingsNavCatalog.DefaultCategoryId;
         FilteredCategories.Clear();
+        var extPages = EnumerateExtensionSettingsPages();
         if (term.Length == 0)
         {
-            foreach (var item in EnumerateSidebarItems(_navStore.Current))
+            foreach (var item in EnumerateSidebarItems(_navStore.Current, extPages, SubPageFallbackTitle))
                 FilteredCategories.Add(item);
         }
         else
@@ -311,8 +300,25 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
                 if (!SettingsNavLayout.Matches(definition, term)) continue;
                 FilteredCategories.Add(ToCategory(definition, _navStore.Current));
             }
+            foreach (var ext in extPages)
+            {
+                var def = new SettingsNavDefinition(
+                    "ext." + ext.PageId,
+                    ext.Title,
+                    SettingsNavTier.Other,
+                    ext.SearchTerms ?? ext.Title,
+                    string.IsNullOrWhiteSpace(ext.IconKey) ? "PuzzlePiece" : ext.IconKey,
+                    SettingsNavCatalog.ResolvePaletteColor(ext.PaletteKey));
+                if (SettingsNavLayout.Matches(def, term))
+                    FilteredCategories.Add(ToCategory(def, _navStore.Current));
+            }
         }
         SelectedCategory = FilteredCategories.FirstOrDefault(category => category.Id == previousId)
+            ?? (SettingsNavCatalog.Find(previousId) is { } catDef ? ToCategory(catDef, _navStore.Current) : null)
+            ?? (previousId.StartsWith("ext.", StringComparison.Ordinal) &&
+                FindExtensionSettingsPage(previousId["ext.".Length..]) is { } extCur
+                ? ToExtensionCategory(extCur, _navStore.Current)
+                : null)
             ?? FilteredCategories.FirstOrDefault();
         OnPropertyChanged(nameof(HasSearchResults));
         OnPropertyChanged(nameof(SearchSummary));
@@ -330,7 +336,8 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
                      nameof(CategoryTitle), nameof(ShowAppearance), nameof(ShowFunctions), nameof(ShowConfigSection),
                      nameof(ShowWorkbenchSection), nameof(WorkbenchSectionId),
                      nameof(ShowModels), nameof(ShowProviderList), nameof(ShowProviderEditor), nameof(ShowPresetPicker),
-                     nameof(IsProviderPageOpen), nameof(ProviderSummary), nameof(ShowSecurity), nameof(ShowAdvanced),
+                     nameof(IsProviderPageOpen), nameof(ProviderSummary),
+                     nameof(ShowAgent), nameof(ShowTeam), nameof(ShowSecurity),
                      nameof(ShowAgentMemory), nameof(ShowNetwork), nameof(ShowNotifications), nameof(ShowBackground),
                      nameof(ShowAbout), nameof(ShowStorage), nameof(ShowPerformanceMemory),
                      nameof(ShowShortcuts), nameof(ShowOtherHub), nameof(OtherHubItems), nameof(ShowModelRow),
@@ -354,18 +361,16 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
     [RelayCommand]
     private void BackOrReturn()
     {
-        if (IsSubPage)
+        var trail = BreadcrumbTrail;
+        if (trail.Count > 1)
         {
-            if (SelectedCategory?.Id == "marketplace" && ParentMarketplacePage(CurrentPageId) is { } parent)
-                OpenPage(parent);
-            else
-                GoBack();
+            OpenCrumb(trail[^2].TargetId);
             return;
         }
         ReturnRequested?.Invoke(this, EventArgs.Empty);
     }
 
-    public string BackToolTip => IsSubPage ? "返回上一级" : "返回工作区";
+    public string BackToolTip => BreadcrumbTrail.Count > 1 ? "返回上一级" : "返回工作区";
 
     /// <summary>设置页的运行时依赖；mock 模式下只读数据不可得的回调为 null。</summary>
     public sealed record Context(
@@ -395,7 +400,6 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
         Func<bool>? SessionModelOnly = null,
         Func<string?>? CurrentThinkingLevel = null)
     {
-        // 实时判断，不能在构造设置页时缓存：当前对话可以随后被调集为团队操作者。
         internal bool RuntimeOnly => SessionModelOnly?.Invoke() == true;
         internal string? ModelSelection => RuntimeOnly ? CurrentModel() : Store.Current.SelectedModel;
         internal string? ThinkingSelection => RuntimeOnly ? CurrentThinkingLevel?.Invoke() : Store.Current.ThinkingLevel;
@@ -452,7 +456,6 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
         _ => 0,
     };
 
-    /// <summary>组合根注入运行上下文并触发首次填充。</summary>
     public void Attach(Context context)
     {
         _attachmentGeneration++;
@@ -460,11 +463,17 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
         _thinkingCts?.Cancel();
         _context = context;
         ConfirmedModel = context.IsMock ? null : context.CurrentModel();
-        Security.Navigate = OpenPage;
-        Security.Attach(context.DataRoot ?? context.Store.DataRoot, path => _ = context.OpenFolder(path));
+        var projectRoot = ResolveActiveProjectPath();
+
+        Security.Navigate = NavigateTo;
+        Security.Attach(context.DataRoot ?? context.Store.DataRoot, path => _ = context.OpenFolder(path), projectRoot);
+        Agent.Navigate = NavigateTo;
+        Agent.Attach(context.Store, Security, projectRoot);
+        Team.Navigate = NavigateTo;
+        Team.Attach(context.Store, Security, projectRoot);
+
         RebuildSearchKeywords();
         AttachNavPreference(context.DataRoot);
-        Advanced.Attach(context.Store, Security);
         SyncPlugins(context.DataRoot);
         RefreshStaticCapabilities();
         AttachMemory(context);
@@ -516,7 +525,6 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
             ? value.GetString()
             : null;
 
-    /// <summary>其他窗口改变共享会话模型后更新事实显示，不重新提交模型选择命令。</summary>
     internal void RefreshSharedSessionModel()
     {
         var model = _context?.CurrentModel();

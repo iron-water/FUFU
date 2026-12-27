@@ -183,7 +183,7 @@ internal static class SettingsEntryRenderer
                 {
                     Width = 140,
                     VerticalAlignment = VerticalAlignment.Center,
-                    PlaceholderText = "不限（留空=null）",
+                    PlaceholderText = "不限",
                 };
                 if (!string.IsNullOrWhiteSpace(binding.ControlAutomationId))
                     AutomationProperties.SetAutomationId(box, binding.ControlAutomationId);
@@ -381,44 +381,9 @@ internal static class SettingsEntryRenderer
 
     private static string? BuildDescription(RegistryEntry entry, string? extra)
     {
-        var parts = new List<string>(3);
-        if (!string.IsNullOrWhiteSpace(entry.Description))
-            parts.Add(entry.Description);
-        if (!string.IsNullOrWhiteSpace(extra))
-            parts.Add(extra);
-
-        if (entry.ModelExposed || entry.Lockable)
-        {
-            var adv = entry.Advisory switch
-            {
-                PolicyAdvisory.ExplicitInstructionOnly => "仅按人类明确指示改",
-                PolicyAdvisory.AskHuman => "改动前建议问人类",
-                PolicyAdvisory.Risky => "改动需谨慎",
-                _ => "模型可自由读写（未锁时）",
-            };
-            var applyText = entry.Apply switch
-            {
-                ApplyMode.NextTurn => "下轮生效",
-                ApplyMode.Generation => "下一会话生效",
-                ApplyMode.Restart => "重启生效",
-                _ => "立即生效",
-            };
-            var supportsRange = SupportsRangeLock(entry.Schema);
-            var lockKind = entry.Lockable ? (supportsRange ? "开关锁+范围锁" : "仅开关锁") : "不可锁";
-            parts.Add($"{(entry.ModelExposed ? "对模型开放" : "仅人类")} · {lockKind} · {adv} · {applyText}");
-        }
-        else if (entry.Apply != ApplyMode.Live)
-        {
-            parts.Add(entry.Apply switch
-            {
-                ApplyMode.NextTurn => "下轮生效",
-                ApplyMode.Generation => "新终端/下一会话生效",
-                ApplyMode.Restart => "需重启生效",
-                _ => "",
-            });
-        }
-
-        return parts.Count == 0 ? null : string.Join(" · ", parts.Where(p => !string.IsNullOrWhiteSpace(p)));
+        // 极简文字原则：默认不渲染多段元数据/长说明，保持 56 DIP 紧凑行；仅显式传入动态副标题时展示。
+        _ = entry;
+        return string.IsNullOrWhiteSpace(extra) ? null : extra;
     }
 
     private static string BuildSearchTerms(RegistryEntry entry)

@@ -305,15 +305,27 @@ internal static class FuiCommandDocs
             ["/capabilities", "/capabilities skills", "/capabilities mcp"]),
 
         ["mode"] = new(
-            "切换当前会话的工具执行与文件写入权限模式。",
-            "/mode [模式]",
+            "切换当前会话的审批档位（实时生效，运行中可随时切）。",
+            "/mode [manual|rules|auto|full|plan]",
             [
-                "不带参数：打开权限模式选择器，查看各档位说明后切换。",
-                "常见三档：请求编辑（逐步审批）/ 自动批准（工作区内自动执行）/ 完全访问（免审批全权限）。",
-                "也可随时按 Shift+Tab 在三档权限之间循环切换。"
+                "不带参数：打开审批档位选择器。",
+                "四档审批：manual（人工确认）/ rules（规则放行）/ auto（自动审批）/ full（完全访问）。",
+                "按 Shift+Tab 可在四档之间实时循环切换；只读规划用 /plan on|off 独立开关。"
             ],
-            ["/mode"],
+            ["/mode", "/mode rules", "/mode full"],
             Shortcut: "Shift+Tab"),
+
+        ["perms"] = new(
+            "查看或主动调整当前会话的临时权限覆写（不修改全局磁盘）。",
+            "/perms [list|unlock <键>|set <键> <值>|revoke <键>]",
+            [
+                "不带参数：打开当前会话权限面板，可一键本会话解锁锁定项、提升只读子成员权限或撤回已生效的本会话覆写。",
+                "unlock <键>：仅在当前会话解锁指定锁定权限项。",
+                "set <键> <值>：仅在当前会话覆写指定权限项的值。",
+                "revoke <键>：撤回指定键的本会话覆写（不传键或传 all 时清空全部本会话覆写）。"
+            ],
+            ["/perms", "/perms unlock fumo.native-web-search", "/perms revoke all"],
+            Aliases: "/perm、/permissions"),
 
         ["steer"] = new(
             "在模型运行回合或等待协作成员时实时插话，立即引导方向（等待协作时会自动把等待转入后台而不杀子成员）。",
@@ -374,15 +386,14 @@ internal static class FuiCommandDocs
             ["/jobs", "/jobs bg-1"]),
 
         ["plan"] = new(
-            "控制输入框上方的计划 / 待办清单底栏（Plan Dock）显示状态。",
-            "/plan [expand|collapse|hide|show]",
+            "切换当前会话的只读规划模式，或控制待办清单底栏显示状态。",
+            "/plan [on|off|toggle|expand|collapse|hide|show]",
             [
-                "不带参数：打开或循环切换待办底栏状态。",
-                "expand：展开显示全部计划步骤与完成进度。",
-                "collapse / show：以紧凑单行/摘要形式显示当前进行中的步骤。",
-                "hide：隐藏待办底栏以腾出更多对话阅读空间。"
+                "on / off / toggle：独立开关只读规划模式（不覆盖当前审批档位，实时生效）。",
+                "不带参数：打开计划步骤列表。",
+                "expand / collapse / show / hide：控制输入框上方的待办底栏。"
             ],
-            ["/plan expand", "/plan collapse", "/plan hide"],
+            ["/plan on", "/plan off", "/plan expand", "/plan hide"],
             Shortcut: "Ctrl+Alt+P"),
 
         ["context"] = new(

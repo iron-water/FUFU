@@ -49,10 +49,22 @@ public sealed record ExtensionIslandWidget(
     Func<object> Create,
     int Order = 100);
 
+/// <summary>大型扩展贡献的独立设置页：默认收纳于设置 →「其他」，并支持与任意面包屑页统一固定到侧边栏。</summary>
+public sealed record ExtensionSettingsPage(
+    string PageId,
+    string Title,
+    string IconKey,
+    Func<object> Create,
+    string? SearchTerms = null,
+    int Order = 100,
+    string? PaletteKey = null);
+
 /// <summary>App 端挂载点：宿主启动扩展运行时前登记这些实例，扩展经作用域贡献。</summary>
 public static class AppExtensionScopeExtensions
 {
     public static void AddPage(this IExtensionScope scope, ExtensionPage page) => scope.Contribute(page);
+
+    public static void AddSettingsPage(this IExtensionScope scope, ExtensionSettingsPage page) => scope.Contribute(page);
 
     public static void AddContent(this IExtensionScope scope, ExtensionContent content) => scope.Contribute(content);
 

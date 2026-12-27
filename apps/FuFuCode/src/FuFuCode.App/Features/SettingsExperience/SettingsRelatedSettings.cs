@@ -16,7 +16,11 @@ public static class SettingsRelatedSettings
     private static readonly (string From, string To, string Reason)[] Edges =
     [
         ("appearance", "functions", "会话显示与外观同属阅读体验"),
-        ("appearance", "marketplace", "在扩展页启停侧栏与工作区功能"),
+        ("appearance", "marketplace", "在扩展总览启停侧栏与工作区功能"),
+        ("agent", "security", "执行权限与安全防护规则协作生效"),
+        ("agent", "team", "主会话审批与团队派发边界联动"),
+        ("agent", "models", "智能体默认运行参数与模型配置"),
+        ("team", "notifications", "团队汇报与通知提醒渠道"),
         ("network", "models", "自定义端点决定可用模型"),
         ("network", "config", "端点与配置可整体导入导出"),
         ("models", "shortcuts", "切换模型可绑定快捷键"),

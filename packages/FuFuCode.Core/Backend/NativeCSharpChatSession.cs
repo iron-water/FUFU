@@ -88,6 +88,9 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
 
     public bool SupportsExecutionModes => true;
     public string ExecutionMode { get; private set; } = "full";
+    public bool IsPlanModeActive => _engine is PureCSharpAgentEngine { Mode: PermissionMode.Plan };
+    public ApprovalLevel CurrentApprovalLevel => Permissions.Level;
+    private ApprovalLevel _approvalBeforePlan = ApprovalLevel.Full;
     public event Action<string>? ExecutionModeChanged;
     private volatile bool _supportsImages;
     public bool CanSendImages => _supportsImages;
@@ -142,30 +145,32 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
     private readonly KernelPermissions _localPermissions = new();
     private KernelPermissions Permissions => Host?.Permissions ?? _localPermissions;
     public IPermissionGovernance? Governance { get; internal set; }
+    internal SecurityAuditStore? AuditStore { get; init; }
+    internal Func<PureToolCall, bool>? IsRuleApproved { get; init; }
+    internal Func<bool>? IsProjectTrusted { get; init; }
     internal Func<WorkspaceBuild, WorkspacePermissionBinding, JsonElement, IReadOnlyDictionary<string, JsonElement>, Action>? WorkspaceExecutionPolicy { get; init; }
     internal Func<Action>? WorkspaceExecutionPolicySnapshot { get; init; }
     private IApprover? _approver;
 
     internal void SyncApprovalFromGovernance(ApprovalLevel level)
     {
-        var mode = ExecutionMode == "plan" ? "plan" : ModeForApproval(level);
+        var inPlan = IsPlanModeActive;
+        var mode = inPlan ? "plan" : ModeForApproval(level);
         bool changed;
         lock (_gate)
         {
+            if (inPlan) _approvalBeforePlan = level;
             changed = !string.Equals(ExecutionMode, mode, StringComparison.Ordinal);
             ExecutionMode = mode;
         }
         if (_engine is PureCSharpAgentEngine pureEngine)
         {
-            pureEngine.Mode = ToPermissionMode(mode);
-            if (changed)
+            if (!inPlan) pureEngine.Mode = ToPermissionMode(mode);
+            InvalidateStablePrefix();
+            if (changed && Activity is not (SessionActivity.Running or SessionActivity.Retrying or SessionActivity.Cancelling))
             {
-                InvalidateStablePrefix();
-                if (Activity is not (SessionActivity.Running or SessionActivity.Retrying or SessionActivity.Cancelling))
-                {
-                    try { pureEngine.ReloadGeneration(); }
-                    catch (InvalidOperationException) { }
-                }
+                try { pureEngine.ReloadGeneration(); }
+                catch (InvalidOperationException) { }
             }
         }
         if (changed)
@@ -174,6 +179,58 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
             ExecutionModeChanged?.Invoke(mode);
         }
     }
+
+    /// <summary>正交切换只读 Plan 模式（支持运行中实时切换，不抹除审批档位；退出 Plan 自动恢复进入前的审批档位）。</summary>
+    public Task SetPlanModeAsync(bool enabled, CancellationToken cancellationToken = default)
+    {
+        string nextMode;
+        bool changed;
+        lock (_gate)
+        {
+            var wasPlan = IsPlanModeActive;
+            if (enabled)
+            {
+                if (!wasPlan) _approvalBeforePlan = Permissions.Level;
+                nextMode = "plan";
+            }
+            else
+            {
+                var targetApproval = wasPlan ? _approvalBeforePlan : Permissions.Level;
+                Permissions.OverrideByHost(targetApproval < Permissions.Minimum ? targetApproval : Permissions.Minimum, targetApproval);
+                nextMode = ModeForApproval(Permissions.Level);
+            }
+            changed = wasPlan != enabled || !string.Equals(ExecutionMode, nextMode, StringComparison.Ordinal);
+            ExecutionMode = nextMode;
+            if (_engine is PureCSharpAgentEngine pureEngine)
+            {
+                pureEngine.Mode = enabled ? PermissionMode.Plan : ToPermissionMode(nextMode);
+                if (changed)
+                {
+                    InvalidateStablePrefix();
+                    if (Activity is not (SessionActivity.Running or SessionActivity.Retrying or SessionActivity.Cancelling))
+                    {
+                        try { pureEngine.ReloadGeneration(); }
+                        catch (InvalidOperationException) { }
+                    }
+                }
+            }
+        }
+        if (changed)
+        {
+            PersistHistory(persistEmpty: true);
+            ExecutionModeChanged?.Invoke(nextMode);
+            try
+            {
+                var sec = ((_engine as PureCSharpAgentEngine)?.Primitives as ProductionToolDispatcher)?.SecurityEvaluator?.CurrentSettings;
+                AuditStore?.RecordEvent("session-mode", enabled ? "PlanOn" : "PlanOff",
+                    enabled ? "开启只读 Plan 模式" : $"退出只读 Plan 模式（恢复审批档位：{Permissions.Level}）",
+                    sec, sessionId: SessionId, key: CapabilityRegistry.SessionPlan, scope: "session", actor: "human", mode: Permissions.Level.ToString());
+            }
+            catch { }
+        }
+        return Task.CompletedTask;
+    }
+
     public bool TightenApproval(ApprovalLevel minimum)
     {
         if (!Permissions.Tighten(minimum)) return false;
@@ -191,9 +248,16 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
         }
         return true;
     }
+
+    internal Task<bool> RequestApprovalForGatewayAsync(PureToolCall call, CancellationToken token) =>
+        RequestApprovalAsync(call, token);
+
     private Task<bool> RequestApprovalAsync(PureToolCall call, CancellationToken token) =>
-        (_approver ??= new SessionApprover(Permissions, c => (_engine as PureCSharpAgentEngine)?.Describe(c.Name)
-            ?? ProductionToolDispatcher.Describe(c.Name), AskHumanAsync)).ApproveAsync(call, token);
+        (_approver ??= new SessionApprover(
+            Permissions,
+            c => (_engine as PureCSharpAgentEngine)?.Describe(c.Name) ?? ProductionToolDispatcher.Describe(c.Name),
+            AskHumanAsync,
+            IsRuleApproved)).ApproveAsync(call, token);
 
     private async Task<bool> AskHumanAsync(PureToolCall call, CancellationToken cancellationToken)
     {
@@ -589,11 +653,20 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
             throw new ArgumentException($"未知执行模式：'{mode}'。", nameof(mode));
 
         var effectiveMode = clampToMinimum ? ClampExecutionMode(mode, Permissions.Minimum) : mode;
-        var approval = ApprovalForMode(effectiveMode);
         lock (_gate)
         {
-            Permissions.SetByHost(approval);
-            ExecutionMode = effectiveMode;
+            if (effectiveMode == "plan")
+            {
+                if (!IsPlanModeActive) _approvalBeforePlan = Permissions.Level;
+                ExecutionMode = "plan";
+            }
+            else
+            {
+                var approval = ApprovalForMode(effectiveMode);
+                Permissions.SetByHost(approval);
+                _approvalBeforePlan = approval;
+                ExecutionMode = effectiveMode;
+            }
         }
 
         if (_engine is PureCSharpAgentEngine pureEngine)
@@ -602,23 +675,29 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
         }
     }
 
-    /// <summary>人类通过 Labmem override 动态放开或收紧权限后，立即同步到活跃内核、审批底线与提示词缓存。</summary>
-    public void ApplyHostApprovalOverride(ApprovalLevel approval, bool syncMode = true)
+    /// <summary>人类通过 Labmem override 或 ask_user 提权动态放开或收紧权限后，立即同步到活跃内核、审批底线、Plan 模式与提示词缓存。</summary>
+    public void ApplyHostApprovalOverride(ApprovalLevel approval, bool syncMode = true, bool exitPlan = false)
     {
         Permissions.OverrideByHost(approval, approval);
         var targetMode = ModeForApproval(approval);
         var changed = false;
         lock (_gate)
         {
-            if (syncMode && !string.Equals(ExecutionMode, "plan", StringComparison.Ordinal) &&
-                !string.Equals(ExecutionMode, targetMode, StringComparison.Ordinal))
+            _approvalBeforePlan = approval;
+            var wasPlan = string.Equals(ExecutionMode, "plan", StringComparison.Ordinal) || IsPlanModeActive;
+            if (exitPlan && wasPlan)
+            {
+                ExecutionMode = targetMode;
+                changed = true;
+            }
+            else if (syncMode && !wasPlan && !string.Equals(ExecutionMode, targetMode, StringComparison.Ordinal))
             {
                 ExecutionMode = targetMode;
                 changed = true;
             }
             if (_engine is PureCSharpAgentEngine pureEngine)
             {
-                if (syncMode && !string.Equals(ExecutionMode, "plan", StringComparison.Ordinal))
+                if (exitPlan || (syncMode && !wasPlan))
                     pureEngine.Mode = ToPermissionMode(ExecutionMode);
                 InvalidateStablePrefix();
                 if (changed && Activity is not (SessionActivity.Running or SessionActivity.Retrying or SessionActivity.Cancelling))

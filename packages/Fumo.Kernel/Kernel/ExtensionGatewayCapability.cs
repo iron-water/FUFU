@@ -49,7 +49,9 @@ public static class ExtensionGatewayCapability
     public static Capability For(
         Func<ICapabilityBus?> busProvider,
         Func<IPureToolDispatcher?>? guardedDispatcherProvider = null,
-        Func<IReadOnlySet<string>>? declaredToolNamesProvider = null)
+        Func<IReadOnlySet<string>>? declaredToolNamesProvider = null,
+        Func<Func<PureToolCall, CancellationToken, Task<bool>>?>? approvalGateProvider = null,
+        Func<PureToolResult?>? recheckModeProvider = null)
     {
         ArgumentNullException.ThrowIfNull(busProvider);
 
@@ -208,7 +210,21 @@ public static class ExtensionGatewayCapability
 
                         var innerCall = new PureToolCall(call.Id, target.Name, innerArgsJson);
                         var dispatcher = guardedDispatcherProvider?.Invoke() ?? bus;
-                        var innerResult = await dispatcher.DispatchAsync(innerCall, ct).ConfigureAwait(false);
+                        PureToolResult innerResult;
+                        if (dispatcher is IGuardedToolDispatcher guarded)
+                        {
+                            var gate = approvalGateProvider?.Invoke();
+                            innerResult = await guarded.ExecuteCheckedAsync(
+                                innerCall,
+                                gate,
+                                ordinaryApproval: gate is not null,
+                                recheckModeProvider ?? (static () => null),
+                                ct).ConfigureAwait(false);
+                        }
+                        else
+                        {
+                            innerResult = await dispatcher.DispatchAsync(innerCall, ct).ConfigureAwait(false);
+                        }
                         return innerResult with { Id = call.Id };
                     }
 

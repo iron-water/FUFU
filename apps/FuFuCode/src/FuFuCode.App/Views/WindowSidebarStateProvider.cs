@@ -156,7 +156,7 @@ internal sealed class WindowSidebarStateProvider(IMainWindowShell shell) : ISide
             BuildLabel = vm?.Settings.CurrentBuildText,
             LatestBuildLabel = vm?.Settings.UpdateManifest?.Version,
             UpdateAvailable = vm?.Settings.HasUpdateAvailable == true,
-            ShellLabel = vm?.Settings.Advanced.EffectiveShellText,
+            ShellLabel = vm?.Settings.Agent.EffectiveShellText,
             SettingsLoadIssue = host?.Manager.Settings.LastLoadError,
         };
         _snapshot = new(() => session is null || state is null || host is null ? view :

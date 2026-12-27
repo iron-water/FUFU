@@ -14,11 +14,22 @@ public sealed record SecurityDecision(SecurityAction Action, string Category, st
     public CommandDirectoryApproval? DirectoryApproval { get; init; }
     /// <summary>这次确认同时要授权的写入隔离外执行（可附带 <c>prefix_rule</c> 会话复用前缀）。</summary>
     public CommandEscalationApproval? EscalationApproval { get; init; }
+    /// <summary>被拦截时对应的 CapabilityRegistry 权限键（供模型自主决定是否用 ask_user 申请提权）。</summary>
+    public string? BlockedKey { get; init; }
+    /// <summary>审计用目标摘要（路径、命令或域名；写入日志前脱敏）。</summary>
+    public string? AuditTarget { get; init; }
 }
 
 public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string workspaceRoot)
 {
     public SecurityPolicyStore Store => store;
+    /// <summary>可选：返回叠加了本会话覆写层的有效安全策略；null 时直接读取 <see cref="SecurityPolicyStore.Current"/>。</summary>
+    public Func<SecuritySettings>? EffectiveSettingsProvider { get; init; }
+    /// <summary>可选：返回当前会话审批档位（用于判定 Full 下是否豁免写入隔离及只读 Ask 放行）。</summary>
+    public Func<ApprovalLevel>? ApprovalLevelProvider { get; init; }
+    /// <summary>可选：返回当前会话 ID（用于第一层结构化审计账本）。</summary>
+    public Func<string?>? SessionIdProvider { get; init; }
+    public SecuritySettings CurrentSettings => EffectiveSettingsProvider?.Invoke() ?? store.Current;
     public string? ManagedWorkspaceRoot { get; init; }
     /// <summary>宿主实时签发给模型的成员授权。独立 SDK 未绑定此回调时维持原行为。</summary>
     public Func<AgentGrants>? AgentGrantsProvider { get; set; }
@@ -65,7 +76,7 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
     }
     public SecurityDecision Evaluate(PureToolCall call)
     {
-        try { return Evaluate(call, store.Current); }
+        try { return Evaluate(call, CurrentSettings); }
         catch (JsonException ex)
         {
             var loc = ex.LineNumber.HasValue
@@ -97,12 +108,23 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
         var decision = EvaluateTool(call, s);
         if (Describe(call.Name).Effects.HasFlag(ToolEffect.Execute) && decision.Action != SecurityAction.Deny && s.WriteIsolation)
         {
+            var currentLevel = ApprovalLevelProvider?.Invoke();
+            var isolationActive = !(s.DisableIsolationInFullMode && currentLevel == ApprovalLevel.Full);
             using var request = JsonDocument.Parse(call.ArgumentsJson);
-            if (CommandPrefixGrants.IsEscalateRequested(request.RootElement))
+            if (isolationActive && CommandPrefixGrants.IsEscalateRequested(request.RootElement))
             {
                 var command = TryReadCommandArgument(request.RootElement, strictType: false) ?? string.Empty;
                 if (CommandPrefixes?.Covers(command) != true)
                 {
+                    if (currentLevel == ApprovalLevel.Full)
+                    {
+                        return new(SecurityAction.Deny, "sandbox",
+                            "写入隔离处于强制生效状态（fumo.write-isolation=true 且未启用完全权限时关闭隔离），禁止直接逃逸沙箱。如需在沙箱外执行，可自主决定改用其他方案，或通过 ask_user(elevations=[{key:\"fumo.write-isolation\", action:\"grant\", value:false, scope:\"session\", reason:\"...\"}]) 向人类申请本会话关闭隔离。")
+                        {
+                            BlockedKey = "fumo.write-isolation",
+                            AuditTarget = command
+                        };
+                    }
                     CommandPrefixGrants.TryParseProposal(request.RootElement, command,
                         out var prefixRule, out var justification, out var description);
                     var summary = justification is { Length: > 0 }
@@ -110,7 +132,9 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
                         : "请求在写入隔离之外执行此命令。";
                     decision = new(SecurityAction.Ask, "sandbox", summary)
                     {
-                        EscalationApproval = new(command, justification, description, CommandPrefixes is not null ? prefixRule : null)
+                        EscalationApproval = new(command, justification, description, CommandPrefixes is not null ? prefixRule : null),
+                        BlockedKey = "fumo.write-isolation",
+                        AuditTarget = command
                     };
                 }
             }
@@ -171,15 +195,19 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
             return MissingGrant(AgentGrants.DynamicTools);
         if (!s.Enabled && ManagedWorkspaceRoot is null)
         {
-            if (descriptor.ChangesWorkspace && descriptor.PathArgument is { } writePathKey)
+            // L0 物理自保底线：即使关闭安全策略，也禁止写入内核私有目录、ro 附加目录、Windows 设备伪文件。
+            if (descriptor.PathArgument is { } l0PathKey)
             {
-                foreach (var rawPath in ResolvePolicyPaths(args, writePathKey, descriptor.LineSelector, checkFilesArray: true))
+                var l0Op = descriptor.ChangesWorkspace ? "write" : "read";
+                foreach (var rawPath in ResolvePolicyPaths(args, l0PathKey, descriptor.LineSelector, checkFilesArray: true))
                 {
-                    if (FileAction(rawPath, "write", s) == SecurityAction.Deny)
-                        return FileDenial(rawPath, "write");
+                    if (IsReservedDevicePath(rawPath))
+                        return new(SecurityAction.Deny, "device-path", $"禁止访问系统设备伪文件：{rawPath}") { AuditTarget = rawPath };
+                    if (descriptor.ChangesWorkspace && FileAction(rawPath, l0Op, s) == SecurityAction.Deny)
+                        return FileDenial(rawPath, l0Op);
                 }
             }
-            return new(SecurityAction.Allow, "policy", "安全中心已关闭。");
+            return new(SecurityAction.Allow, "policy", "安全策略未启用。");
         }
         var decisions = new List<SecurityDecision>();
         bool builtin = descriptor.Trust != TrustTier.External;
@@ -188,16 +216,22 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
             var operation = descriptor.ChangesWorkspace ? "write" : "read";
             foreach (var path in ResolvePolicyPaths(args, pathKey, descriptor.LineSelector, checkFilesArray: true))
             {
+                if (IsReservedDevicePath(path))
+                {
+                    decisions.Add(new(SecurityAction.Deny, "device-path", $"禁止访问系统设备伪文件：{path}") { AuditTarget = path });
+                    continue;
+                }
                 var action = FileAction(path, operation, s);
                 decisions.Add(action == SecurityAction.Deny
-                    ? FileDenial(path, operation) : new(action, "file", "文件访问规则"));
+                    ? FileDenial(path, operation)
+                    : new(action, "file", "文件访问规则") { BlockedKey = "security.rules.files", AuditTarget = path });
             }
         }
         if (!s.Enabled)
             return decisions.FirstOrDefault(d => d.Action == SecurityAction.Deny)
                 ?? decisions.FirstOrDefault(d => d.Action == SecurityAction.Ask)
                 ?? decisions.FirstOrDefault()
-                ?? new(SecurityAction.Allow, "policy", "安全中心已关闭。");
+                ?? new(SecurityAction.Allow, "policy", "安全策略未启用。");
         if (Describe(call.Name).Effects.HasFlag(ToolEffect.Execute))
         {
             var command = TryReadCommandArgument(args, strictType: true) ?? "";
@@ -206,17 +240,28 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
         if (!builtin)
         {
             if (changesMcp)
-                decisions.Add(new(SecurityAction.Ask, "mcp-config", $"修改 MCP 服务器配置（{actionName}）需要人工确认。"));
+                decisions.Add(new(SecurityAction.Ask, "mcp-config", $"修改 MCP 服务器配置（{actionName}）需要人工确认。") { AuditTarget = call.Name });
             else if (changesSkill)
-                decisions.Add(new(SecurityAction.Ask, "skill-config", $"修改技能定义（{actionName}）需要人工确认。"));
+                decisions.Add(new(SecurityAction.Ask, "skill-config", $"修改技能定义（{actionName}）需要人工确认。") { AuditTarget = call.Name });
             else
-                decisions.Add(new(SecurityAction.Ask, "external-tool", "插件、MCP、技能或团队成员能力需要确认；同进程工具不受操作系统沙箱隔离。"));
+                decisions.Add(new(SecurityAction.Ask, "external-tool", "插件、MCP、技能或团队成员能力需要确认；同进程工具不受操作系统沙箱隔离。") { AuditTarget = call.Name });
         }
-        foreach (var value in StringValues(args))
+        var skipUrlScan = call.Name is "write_file" or "edit_file" or "grep_search" or "glob_files" or "update_plan";
+        if (!skipUrlScan)
         {
-            foreach (Match m in Regex.Matches(value, @"https?://[^\s\""'<>]+", RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100)))
-                if (Uri.TryCreate(m.Value, UriKind.Absolute, out var uri))
-                    decisions.Add(new(NetworkAction(uri, s), "network", "HTTP 目标规则；shell 与插件内部连接不能隔离。"));
+            foreach (var value in StringValues(args))
+            {
+                foreach (Match m in Regex.Matches(value, @"https?://[^\s\""'<>]+", RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100)))
+                    if (Uri.TryCreate(m.Value, UriKind.Absolute, out var uri))
+                    {
+                        var netAct = NetworkAction(uri, s);
+                        decisions.Add(new(netAct, "network",
+                            netAct == SecurityAction.Deny
+                                ? $"网络规则拒绝访问 {uri.Host}（如需放行，可经 ask_user 申请调整 security.rules.network）。"
+                                : "HTTP 目标规则；shell 与插件内部连接不能隔离。")
+                        { BlockedKey = "security.rules.network", AuditTarget = uri.ToString() });
+                    }
+            }
         }
         if (s.SensitiveDataProtectionEnabled && SecurityContentScanner.ContainsSecret(call.ArgumentsJson, s) &&
             (Describe(call.Name).Effects.HasFlag(ToolEffect.Execute) || !builtin))
@@ -311,19 +356,45 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
     }
     public SecurityAction FileAction(string path, string operation = "read")
     {
-        try { return FileAction(path, operation, store.Current); }
+        try { return FileAction(path, operation, CurrentSettings); }
         catch { return SecurityAction.Deny; }
     }
 
     /// <summary>Filter a read-only directory listing against one policy snapshot. Recheck FileAction before opening a file.</summary>
     public Func<string, bool> ReadablePathsForListing()
     {
-        var settings = store.Current;
+        var settings = CurrentSettings;
+        var allowAsk = ApprovalLevelProvider?.Invoke() == ApprovalLevel.Full;
         return path =>
         {
-            try { return FileAction(path, "read", settings) == SecurityAction.Allow; }
+            try
+            {
+                var action = FileAction(path, "read", settings);
+                return action == SecurityAction.Allow || (allowAsk && action == SecurityAction.Ask);
+            }
             catch { return false; }
         };
+    }
+
+    private static readonly HashSet<string> WindowsReservedDevices = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+    };
+
+    private static bool IsReservedDevicePath(string rawPath)
+    {
+        if (!OperatingSystem.IsWindows() || string.IsNullOrWhiteSpace(rawPath)) return false;
+        var trimmed = rawPath.Trim();
+        if (trimmed.StartsWith(@"\\.\", StringComparison.Ordinal) ||
+            trimmed.StartsWith(@"\\?\", StringComparison.Ordinal))
+            return true;
+        var fileName = Path.GetFileName(trimmed.TrimEnd('\\', '/'));
+        if (string.IsNullOrEmpty(fileName)) return false;
+        var dot = fileName.IndexOf('.');
+        var stem = dot >= 0 ? fileName[..dot] : fileName;
+        return WindowsReservedDevices.Contains(stem);
     }
     private SecurityAction FileAction(string path, string operation, SecuritySettings settings)
     {
@@ -453,7 +524,11 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
             }
         }
         catch { }
-        return new(SecurityAction.Deny, "file", "文件访问规则");
+        return new(SecurityAction.Deny, "file", "文件访问规则拒绝（如需放行，可自主选择经 ask_user 申请调整 security.rules.files）。")
+        {
+            BlockedKey = "security.rules.files",
+            AuditTarget = path
+        };
     }
 
     private bool IsPrivateDataPath(string path, string? resolvedFull = null, string? resolvedReal = null)
@@ -503,25 +578,74 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
         var local = host == "localhost" || (IPAddress.TryParse(host.Trim('[', ']'), out var ip) && IPAddress.IsLoopback(ip));
         return uri.Scheme == "https" ? SecurityAction.Allow : local ? settings.LocalHttpAction : settings.RemoteHttpAction;
     }
+    private static readonly HashSet<string> SubshellWrappers = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "cmd", "powershell", "pwsh", "sh", "bash", "dash", "ash", "ksh", "zsh", "fish",
+        "env", "xargs", "sudo", "su", "doas", "pkexec", "start", "nohup", "time", "nice"
+    };
+
+    private static IEnumerable<string> ExtractExecutableTokens(string piece)
+    {
+        var text = piece.Trim().TrimStart('(', ')', '@');
+        if (text.Length == 0) yield break;
+        var tokens = Regex.Matches(text, "\"[^\"]*\"|'[^']*'|[^\\s]+")
+            .Select(m => m.Value.Trim('\"', '\''))
+            .Where(t => t.Length > 0)
+            .ToArray();
+        if (tokens.Length == 0) yield break;
+
+        var firstProg = NormalizeProgramName(tokens[0]);
+        yield return firstProg;
+
+        // 仅当首词是子壳/包装器（cmd /c, pwsh -c, sudo, env, xargs 等）时，继续抽取其包裹的真正命令名（含引号内子命令）。
+        if (!SubshellWrappers.Contains(firstProg)) yield break;
+        for (var i = 1; i < tokens.Length; i++)
+        {
+            var tok = tokens[i];
+            if (tok.StartsWith('-') || tok.StartsWith('/')) continue;
+            if (tok.Contains('=') && !tok.Contains('/') && !tok.Contains('\\')) continue;
+            // 若包装器参数是带空格的子命令行（如 cmd /c "diskpart.exe /s x"），递归切分抽取。
+            if (tok.IndexOfAny([' ', ';', '&', '|']) >= 0)
+            {
+                foreach (var subPiece in Regex.Split(tok, @"[;&|\r\n]+").Where(x => !string.IsNullOrWhiteSpace(x)))
+                    foreach (var nested in ExtractExecutableTokens(subPiece))
+                        yield return nested;
+                break;
+            }
+            yield return NormalizeProgramName(tok);
+            if (!SubshellWrappers.Contains(NormalizeProgramName(tok))) break;
+        }
+    }
+
+    private static string NormalizeProgramName(string token)
+    {
+        var file = Path.GetFileName(token.Replace('\\', '/'));
+        return file.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? file[..^4] : Path.GetFileNameWithoutExtension(file);
+    }
+
     public static SecurityDecision EvaluateCommand(string command, SecuritySettings settings)
     {
         if (!settings.Enabled) return new(SecurityAction.Allow, "policy", "安全策略未启用。");
-        // Prefix rules apply to individual simple commands; composition and interpreter syntax always require review.
         var pieces = Regex.Split(command, @"[;&|\r\n]+|\$\(|`").Where(x => !string.IsNullOrWhiteSpace(x)).ToArray();
-        var compound = pieces.Length != 1 || Regex.IsMatch(command,
-            @"[;&|<>`\r\n]|\$\(|\^|%|\$\{|\b(?:cmd|powershell|pwsh|sh|bash|dash|ash|ksh|zsh|fish|env|xargs|sudo|su|doas|pkexec|python|python3|perl|ruby|node|eval|exec|source)\b" +
+        var hasShellComposition = pieces.Length != 1 || Regex.IsMatch(command,
+            @"[;&|<>`\r\n]|\$\(|\^|%|\$\{" +
             (OperatingSystem.IsWindows() ? string.Empty : @"|\\|\$[A-Za-z_]|~(?:/|\s|$)"),
             RegexOptions.IgnoreCase);
-        SecurityDecision result = new(SecurityAction.Ask, "shell", "shell 可访问当前用户权限下的文件和网络，需要确认；不提供进程隔离。");
+        var hasWrapperOrEval = Regex.IsMatch(command,
+            @"\b(?:cmd|powershell|pwsh|sh|bash|dash|ash|ksh|zsh|fish|env|xargs|sudo|su|doas|pkexec|eval|exec|source)\b",
+            RegexOptions.IgnoreCase);
+        var compound = hasShellComposition || hasWrapperOrEval;
+
+        SecurityDecision result = new(SecurityAction.Ask, "shell", "shell 可访问当前用户权限下的文件和网络，需要确认；不提供进程隔离。") { AuditTarget = command };
         foreach (var piece in pieces)
         {
             var text = piece.Trim().TrimStart('(', ')', '@');
             var tokens = Regex.Matches(text, "\"[^\"]*\"|'[^']*'|[^\\s]+").Select(m => m.Value.Trim('\"', '\'')).ToArray();
-            foreach (var token in tokens)
+            foreach (var execProg in ExtractExecutableTokens(piece))
             {
-                var program = Path.GetFileNameWithoutExtension(token.Replace('\\', '/'));
-                if (settings.BlockedPrograms.Any(p => string.Equals(Path.GetFileNameWithoutExtension(p), program, StringComparison.OrdinalIgnoreCase)))
-                    return new(SecurityAction.Deny, "program", "调用包含已禁止的程序。");
+                if (settings.BlockedPrograms.Any(p => string.Equals(NormalizeProgramName(p), execProg, StringComparison.OrdinalIgnoreCase)))
+                    return new(SecurityAction.Deny, "program", $"调用包含已禁止的程序 '{execProg}'（如需放行，可经 ask_user 申请调整 security.rules.blocked-programs）。")
+                    { BlockedKey = "security.rules.blocked-programs", AuditTarget = command };
             }
             var normalized = string.Join(' ', tokens);
             if (tokens.Length > 0)
@@ -537,14 +661,17 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
                 bool PrefixMatch(string candidate) => candidate.Equals(prefix, StringComparison.OrdinalIgnoreCase) ||
                     (candidate.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && candidate.Length > prefix.Length && char.IsWhiteSpace(candidate[prefix.Length]));
                 if (!PrefixMatch(text) && !PrefixMatch(normalized)) continue;
-                if (rule.Action == SecurityAction.Deny) return new(SecurityAction.Deny, "command", "命令命中禁止规则。");
-                result = new(compound ? SecurityAction.Ask : rule.Action, "command", "命令前缀规则；复合命令需要确认。");
+                if (rule.Action == SecurityAction.Deny)
+                    return new(SecurityAction.Deny, "command", "命令命中禁止规则（如需放行，可经 ask_user 申请调整 security.rules.commands）。")
+                    { BlockedKey = "security.rules.commands", AuditTarget = command };
+                // 显式匹配命令前缀规则时，复合语法或子壳/包装器（env/sudo/xargs/bash/cmd/eval 等）仍降级 Ask。
+                result = new(compound ? SecurityAction.Ask : rule.Action, "command", "命令前缀规则；复合命令需要确认。") { AuditTarget = command };
                 break;
             }
         }
         if (settings.BehaviorReviewEnabled && Regex.IsMatch(command,
                 @"(?i)\b(?:rm|del|rmdir|format|diskpart|sudo|su|doas|pkexec|dd|mkfs(?:\.[a-z0-9]+)?|shred|wipefs|chmod|chown|chattr|crontab|systemctl|fdisk|parted|killall|pkill|reg|schtasks|curl|wget|invoke-expression|iex|remove-item|start-process)\b|(?:-[a-z]*[rf]{2}|-recurse|--force|reset\s+--hard|push\s+--force)"))
-            return result.Action == SecurityAction.Deny ? result : new(SecurityAction.Ask, "behavior", "本地行为规则发现删除、提权、下载或破坏性命令，需要人工确认。");
+            return result.Action == SecurityAction.Deny ? result : new(SecurityAction.Ask, "behavior", "本地行为规则发现删除、提权、下载或破坏性命令，需要人工确认。") { AuditTarget = command };
         return result;
     }
 }

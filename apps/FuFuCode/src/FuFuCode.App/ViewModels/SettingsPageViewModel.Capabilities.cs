@@ -352,12 +352,38 @@ public sealed partial class SettingsPageViewModel
         }
         try
         {
+            var before = _projectCapabilities?.Trust.Decision == ProjectTrustDecision.Trust;
             StaticCapabilitiesCatalog.SetProjectTrust(projectPath, DataRoot, decision);
+            if (ResolveExtensionLockStore() is { } locks)
+                PermissionLockStore.AutoLockOnHumanTighten(locks, CapabilityRegistry.ProjectTrusted, before, decision == ProjectTrustDecision.Trust, projectLayer: true);
             _capabilitiesNotice = $"已设为{FormatTrustDecision(decision)}";
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
         {
             _capabilitiesError = "更新项目信任失败：" + ex.GetBaseException().Message;
+        }
+        RefreshStaticCapabilities();
+    }
+
+    internal void UnlockProjectLock(string key)
+    {
+        _capabilitiesError = null;
+        _capabilitiesNotice = null;
+        if (ResolveExtensionLockStore() is not { ProjectFilePath: not null } locks)
+        {
+            _capabilitiesError = "当前未打开项目";
+            NotifyStaticCapabilitiesChanged();
+            return;
+        }
+        try
+        {
+            var res = locks.ClearProject(key);
+            if (!res.Success) _capabilitiesError = res.Message;
+            else _capabilitiesNotice = $"已清除项目锁：{key}";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or InvalidDataException)
+        {
+            _capabilitiesError = "清除项目锁失败：" + ex.GetBaseException().Message;
         }
         RefreshStaticCapabilities();
     }

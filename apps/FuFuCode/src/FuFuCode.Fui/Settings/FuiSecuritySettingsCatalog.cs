@@ -24,11 +24,11 @@ internal static class FuiSecuritySettingsCatalog
 {
     internal const string ActionPrefix = "sec-action:";
 
-    internal static readonly IReadOnlyList<FuiSecuritySettingDefinition> KernelDefinitions = BuildKernel();
+    internal static readonly IReadOnlyList<FuiSecuritySettingDefinition> AgentGrantDefinitions = BuildAgentGrants();
     internal static readonly IReadOnlyList<FuiSecuritySettingDefinition> SecurityDefinitions = BuildSecurity();
     internal static readonly IReadOnlyList<FuiSecuritySettingDefinition> DispatchDefinitions = BuildDispatch();
     internal static readonly IReadOnlyList<FuiSecuritySettingDefinition> AllDefinitions =
-        KernelDefinitions.Concat(SecurityDefinitions).Concat(DispatchDefinitions).ToArray();
+        AgentGrantDefinitions.Concat(SecurityDefinitions).Concat(DispatchDefinitions).ToArray();
 
     private static readonly IReadOnlyDictionary<string, string> Aliases = BuildAliases();
 
@@ -52,13 +52,16 @@ internal static class FuiSecuritySettingsCatalog
     internal static string SecurityCategoryPreview(SecuritySettings s, int alwaysAllowCount)
     {
         var state = s.Enabled ? "开" : "关";
-        return $"总开关 {state} · 规则 {s.FileRules.Count + s.CommandRules.Count + s.NetworkRules.Count} · 放行表 {alwaysAllowCount}";
+        var iso = SecurityPolicyKeys.IsWriteIsolationSupported ? (s.WriteIsolation ? " · 隔离开" : "") : "";
+        return $"总开关 {state}{iso} · 规则 {s.FileRules.Count + s.CommandRules.Count + s.NetworkRules.Count} · 放行表 {alwaysAllowCount}";
     }
 
-    internal static string KernelExtrasPreview(SecuritySettings s) =>
-        !SecurityPolicyKeys.IsWriteIsolationSupported
-            ? "写入隔离（Linux 暂不支持）"
-            : (s.WriteIsolation ? "写入隔离开" : "写入隔离关");
+    internal static string AgentGrantsPreview(SecuritySettings s)
+    {
+        var total = ModelAuthority.Labels.Count;
+        var enabled = ModelAuthority.Labels.Keys.Count(f => s.ModelGrants.HasFlag(f));
+        return $"模型授权 {enabled}/{total}";
+    }
 
     internal static FuiChoice BuildChoice(SecuritySettings current, FuiSecuritySettingDefinition def)
     {
@@ -109,47 +112,27 @@ internal static class FuiSecuritySettingsCatalog
         }
     }
 
-    private static IReadOnlyList<FuiSecuritySettingDefinition> BuildKernel()
+    private static IReadOnlyList<FuiSecuritySettingDefinition> BuildAgentGrants()
     {
-        var list = new List<FuiSecuritySettingDefinition>
-        {
-            new(SecurityPolicyKeys.WriteIsolation, "写入隔离",
-                RegLabel(SecurityPolicyKeys.WriteIsolation, SecurityPolicyKeys.IsWriteIsolationSupported ? "Windows 写入隔离" : "写入隔离（仅 Windows，Linux 暂不支持）"),
-                FuiSettingKind.Toggle,
-                [new("false", "关"), new("true", "开")],
-                s => s.WriteIsolation ? "true" : "false",
-                (s, raw) => SecurityPolicyKeys.Apply(s, SecurityPolicyKeys.WriteIsolation, raw),
-                s => !SecurityPolicyKeys.IsWriteIsolationSupported
-                    ? (s.WriteIsolation ? "不支持（请关闭）" : "不支持")
-                    : (s.WriteIsolation ? "开" : "关")),
-            Toggle(SecurityPolicyKeys.DisableIsolationInFull, "写入隔离", RegLabel(SecurityPolicyKeys.DisableIsolationInFull, "完全权限时关闭隔离"),
-                s => s.DisableIsolationInFullMode, (s, v) => s with { DisableIsolationInFullMode = v }),
-            new(SecurityPolicyKeys.WritableRoots, "写入隔离", RegLabel(SecurityPolicyKeys.WritableRoots, "额外可写目录"), FuiSettingKind.Text, [],
-                s => string.Join("; ", s.WritableRoots),
-                (s, raw) => s with { WritableRoots = SecurityPolicyKeys.ParseWritableRoots(raw) },
-                s => s.WritableRoots.Count == 0 ? "仅工作区" : $"{s.WritableRoots.Count} 项",
-                InputHint: "分号分隔完整路径；清空输入 null"),
-        };
-
+        var list = new List<FuiSecuritySettingDefinition>(ModelAuthority.Labels.Count);
         foreach (var pair in ModelAuthority.Labels)
         {
             var flag = pair.Key;
             var key = "fumo.model-grant." + flag.ToString().ToLowerInvariant();
-            list.Add(Toggle(key, "模型授权", pair.Value,
+            list.Add(Toggle(key, "审批与模型授权", pair.Value,
                 s => s.ModelGrants.HasFlag(flag),
                 (s, v) => s with { ModelGrants = v ? s.ModelGrants | flag : s.ModelGrants & ~flag }));
         }
-
         return list;
     }
 
-    internal const string DispatchSection = "团队派发边界";
+    internal const string DispatchSection = "派发边界";
 
     // 与 CapabilityRegistry 对模型开放的 fumo.dispatch.* 一一对应（标签取自单表真源）。
     private static IReadOnlyList<FuiSecuritySettingDefinition> BuildDispatch()
     {
         return CapabilityRegistry.StaticEntries
-            .Where(e => e.Ui?.Group == "团队派发边界" && e.ModelExposed)
+            .Where(e => e.Ui?.Group == "派发边界" && e.ModelExposed)
             .OrderBy(e => e.Ui?.Order ?? int.MaxValue)
             .Select(entry =>
             {
@@ -189,8 +172,24 @@ internal static class FuiSecuritySettingsCatalog
         ];
         return
         [
-            Toggle(SecurityPolicyKeys.SecurityEnabled, "总控", RegLabel(SecurityPolicyKeys.SecurityEnabled, "启用安全策略"),
+            Toggle(SecurityPolicyKeys.SecurityEnabled, "总控", RegLabel(SecurityPolicyKeys.SecurityEnabled, "启用安全防护"),
                 s => s.Enabled, (s, v) => s with { Enabled = v }),
+            new(SecurityPolicyKeys.WriteIsolation, "写入隔离",
+                RegLabel(SecurityPolicyKeys.WriteIsolation, SecurityPolicyKeys.IsWriteIsolationSupported ? "Windows 写入隔离" : "写入隔离（仅 Windows）"),
+                FuiSettingKind.Toggle,
+                [new("false", "关"), new("true", "开")],
+                s => s.WriteIsolation ? "true" : "false",
+                (s, raw) => SecurityPolicyKeys.Apply(s, SecurityPolicyKeys.WriteIsolation, raw),
+                s => !SecurityPolicyKeys.IsWriteIsolationSupported
+                    ? (s.WriteIsolation ? "不支持（请关闭）" : "不支持")
+                    : (s.WriteIsolation ? "开" : "关")),
+            Toggle(SecurityPolicyKeys.DisableIsolationInFull, "写入隔离", RegLabel(SecurityPolicyKeys.DisableIsolationInFull, "完全权限时关闭隔离"),
+                s => s.DisableIsolationInFullMode, (s, v) => s with { DisableIsolationInFullMode = v }),
+            new(SecurityPolicyKeys.WritableRoots, "写入隔离", RegLabel(SecurityPolicyKeys.WritableRoots, "额外可写目录"), FuiSettingKind.Text, [],
+                s => string.Join("; ", s.WritableRoots),
+                (s, raw) => s with { WritableRoots = SecurityPolicyKeys.ParseWritableRoots(raw) },
+                s => s.WritableRoots.Count == 0 ? "仅工作区" : $"{s.WritableRoots.Count} 项",
+                InputHint: "分号分隔完整路径；清空输入 null"),
             Toggle(SecurityPolicyKeys.SecurityHighRiskCommand, "访问拦截", RegLabel(SecurityPolicyKeys.SecurityHighRiskCommand, "高危命令风险检测"),
                 s => s.BehaviorReviewEnabled, (s, v) => s with { BehaviorReviewEnabled = v }),
             new(SecurityPolicyKeys.SecurityRemoteHttp, "访问拦截", RegLabel(SecurityPolicyKeys.SecurityRemoteHttp, "明文 HTTP 远程连接"),
@@ -208,9 +207,29 @@ internal static class FuiSecuritySettingsCatalog
             Toggle(SecurityPolicyKeys.SecurityInjectionProtection, "内容防护", RegLabel(SecurityPolicyKeys.SecurityInjectionProtection, "注入特征拦截"),
                 s => s.InjectionProtectionEnabled, (s, v) => s with { InjectionProtectionEnabled = v }),
             Toggle(SecurityPolicyKeys.SecurityAudit, "审计", RegLabel(SecurityPolicyKeys.SecurityAudit, "记录安全事件"),
-                s => s.AuditEnabled, (s, v) => s with { AuditEnabled = v })
+                s => s.AuditEnabled, (s, v) => s with { AuditEnabled = v }),
+            RuleEntry(SecurityPolicyKeys.SecurityFileRules, "安全规则表", "文件访问规则",
+                s => s.FileRules.Count, "+allow:路径 / +deny:路径 / -路径 / clear"),
+            RuleEntry(SecurityPolicyKeys.SecurityCommandRules, "安全规则表", "命令拦截规则",
+                s => s.CommandRules.Count, "+allow:模式 / +ask:模式 / +deny:模式 / -模式 / clear"),
+            RuleEntry(SecurityPolicyKeys.SecurityNetworkRules, "安全规则表", "网络域名规则",
+                s => s.NetworkRules.Count, "+allow:域名 / +deny:域名 / -域名 / clear"),
+            RuleEntry(SecurityPolicyKeys.SecurityBlockedPrograms, "安全规则表", "禁用程序名单",
+                s => s.BlockedPrograms.Count, "+程序名 / -程序名 / clear"),
+            RuleEntry(SecurityPolicyKeys.SecuritySecretRules, "安全规则表", "自定义密钥规则",
+                s => s.SecretRules.Count, "+名称=正则 / -名称 / clear"),
+            RuleEntry(SecurityPolicyKeys.SecurityReviewInstructions, "安全规则表", "提示词审查规则",
+                s => s.ReviewInstructions.Count, "+规则文本 / -规则文本 / clear")
         ];
     }
+
+    private static FuiSecuritySettingDefinition RuleEntry(
+        string key, string section, string fallbackLabel, Func<SecuritySettings, int> count, string hint) =>
+        new(key, section, RegLabel(key, fallbackLabel), FuiSettingKind.Text, [],
+            s => FormatDispatchValue(SecurityPolicyKeys.Read(s, key), raw: true),
+            (s, raw) => SecurityPolicyKeys.Apply(s, key, raw),
+            s => count(s) is var n && n == 0 ? "空" : $"{n} 条",
+            InputHint: hint);
 
     private static FuiSecuritySettingDefinition Toggle(string key, string section, string label,
         Func<SecuritySettings, bool> read, Func<SecuritySettings, bool, SecuritySettings> apply) =>

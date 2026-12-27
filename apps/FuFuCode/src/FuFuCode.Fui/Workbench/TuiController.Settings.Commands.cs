@@ -58,7 +58,7 @@ internal sealed partial class TuiController
                 else ApplyRenderPresetAndNotify(parts[1], reopenCategory: null);
                 return;
             case "checkpoints" or "shadow-git":
-                if (parts.Length == 1) OpenSettings(categoryId: FuFuCode.Core.SettingsSections.Advanced, selectedValue: FuFuCode.Core.SettingKeys.FumoCheckpoints);
+                if (parts.Length == 1) OpenSettings(categoryId: FuFuCode.Core.SettingsSections.Agent, selectedValue: FuFuCode.Core.SettingKeys.FumoCheckpoints);
                 else ApplyConfigSet(FuFuCode.Core.SettingKeys.FumoCheckpoints, parts[1]);
                 return;
             default:
@@ -203,6 +203,11 @@ internal sealed partial class TuiController
         if (key.EndsWith(".locked", StringComparison.OrdinalIgnoreCase) &&
             TrySetSettingLock(key[..^".locked".Length], value, projectScope))
             return;
+        if (projectScope)
+        {
+            Error("--project 仅支持权限锁（<键>.locked / <键>.bound）；设置值本身为全局配置。");
+            return;
+        }
         if (FuiBrowserSettingsCatalog.Find(key) is { } browserDef)
         {
             ApplyBrowserSetting(browserDef, value);

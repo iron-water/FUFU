@@ -84,3 +84,18 @@ internal interface IFuiAppSettingsSession
 {
     FuFuCode.Core.AppSettingsStore AppSettings { get; }
 }
+
+internal interface IFuiSessionPermissionsSession
+{
+    bool IsPlanMode { get; }
+    string? ApprovalLevel { get; }
+    int ActiveSessionOverrides { get; }
+    Task<FuFuCode.Core.Hosting.HostSessionState> SetPlanAsync(bool enabled, CancellationToken ct);
+    Task<FuFuCode.Core.Hosting.HostSessionPermissionsSnapshot> ListPermissionsAsync(CancellationToken ct);
+    Task<FuFuCode.Core.Hosting.HostSessionPermissionMutationResult> OverridePermissionAsync(
+        string key,
+        string action,
+        System.Text.Json.JsonElement? value = null,
+        System.Text.Json.JsonElement? bound = null,
+        CancellationToken ct = default);
+}

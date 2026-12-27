@@ -59,91 +59,110 @@ internal static class SettingsTests
             owners.MarketplacePlugins.Add(Plugin("alternative.notes"));
             Check(owners.FindSettingsPageOwner("notes") is null, "多个设置页提供者时不误切任一扩展");
 
-            // ================= 2. 升降级偏好持久化存取与恢复 =================
-            Check(!SettingsNavPreference.CanMove("appearance"), "基础类条目不可升降级");
-            Check(SettingsNavPreference.CanMove("notifications") && SettingsNavPreference.CanMove("browser"),
-                "其他/大功能条目可升降级");
+            // ================= 2. 统一面包屑页面固定偏好（v2）持久化存取与恢复 =================
+            Check(SettingsNavPreference.CanPin("appearance") &&
+                  SettingsNavPreference.CanPin("notifications") &&
+                  SettingsNavPreference.CanPin("browser") &&
+                  SettingsNavPreference.CanPin("shortcuts.help") &&
+                  !SettingsNavPreference.CanPin("other"),
+                "任意非「其他」桶本身的面包屑路由（含基础类、二级子页）均可固定/取消固定");
 
-            var promoted = SettingsNavPreference.Empty.Toggle("notifications");
-            Check(promoted.Promoted.SequenceEqual(new[] { "notifications" }) && promoted.Demoted.Count == 0,
-                "小功能升级写入 Promoted");
-            Check(promoted.EffectiveTier("notifications") == SettingsNavTier.Features, "升级后生效层级为大功能");
+            var pinnedNotif = SettingsNavPreference.Empty.TogglePin("notifications");
+            Check(pinnedNotif.Pinned.SequenceEqual(new[] { "notifications" }) && pinnedNotif.Unpinned.Count == 0,
+                "固定默认未固定项写入 Pinned");
+            Check(pinnedNotif.IsPinned("notifications") && pinnedNotif.EffectiveTier("notifications") == SettingsNavTier.Features,
+                "固定后生效层级在侧栏");
 
-            var demoted = SettingsNavPreference.Empty.Toggle("browser");
-            Check(demoted.Demoted.SequenceEqual(new[] { "browser" }) && demoted.Promoted.Count == 0,
-                "大功能降级写入 Demoted");
-            Check(demoted.EffectiveTier("browser") == SettingsNavTier.Other, "降级后生效层级为其他");
-            Check(SettingsNavPreference.Empty.Toggle("appearance") == SettingsNavPreference.Empty,
-                "基础类升降级是空操作");
+            var unpinnedBrowser = SettingsNavPreference.Empty.TogglePin("browser");
+            Check(unpinnedBrowser.Unpinned.SequenceEqual(new[] { "browser" }) && unpinnedBrowser.Pinned.Count == 0,
+                "取消固定默认项写入 Unpinned");
+            Check(!unpinnedBrowser.IsPinned("browser") && unpinnedBrowser.EffectiveTier("browser") == SettingsNavTier.Other,
+                "取消固定后收纳进「其他」");
 
-            var illegal = new SettingsNavPreference
+            var unpinnedAppearance = SettingsNavPreference.Empty.TogglePin("appearance");
+            Check(unpinnedAppearance.Unpinned.SequenceEqual(new[] { "appearance" }) &&
+                  !unpinnedAppearance.IsPinned("appearance"),
+                "默认固定基础项（如外观）也可取消固定收纳进「其他」");
+
+            var pinnedSubpage = SettingsNavPreference.Empty.TogglePin("shortcuts.help");
+            Check(pinnedSubpage.Pinned.SequenceEqual(new[] { "shortcuts.help" }) && pinnedSubpage.IsPinned("shortcuts.help"),
+                "任意二级面包屑子页（如快捷键-帮助）可固定到侧栏");
+
+            var normalized = new SettingsNavPreference
             {
-                Promoted = ["browser", "nope", "notifications", "notifications"],
-                Demoted = ["notifications", "browser", "browser"],
+                Pinned = ["browser", "notifications", "notifications", "ext.custom-panel"],
+                Unpinned = ["notifications", "browser", "browser"],
             }.Normalize();
-            Check(illegal.Promoted.SequenceEqual(new[] { "notifications" }) && illegal.Demoted.SequenceEqual(new[] { "browser" }),
-                "规范化丢弃跨层级与重复/未知条目");
+            Check(normalized.Pinned.SequenceEqual(new[] { "notifications", "ext.custom-panel" }) &&
+                  normalized.Unpinned.SequenceEqual(new[] { "browser" }),
+                "规范化去重、清理非法归属并保留扩展路由");
             Check(SettingsNavCatalog.TierOf("performance") == SettingsNavTier.Basic,
                 "performance 归「性能与内存」基础类");
 
             var storeRoot = Path.Combine(root, "store");
             var store = new SettingsNavPreferenceStore(storeRoot);
             Check(store.IsPersistent && store.Current == SettingsNavPreference.Empty, "首次加载为空偏好");
-            store.Save(new SettingsNavPreference { Promoted = ["notifications", "functions"], Demoted = ["browser"] });
+            store.Save(new SettingsNavPreference { Pinned = ["notifications", "functions", "agent.runtime"], Unpinned = ["browser"] });
             var preferenceFile = Path.Combine(storeRoot, SettingsNavPreferenceStore.FileName);
             Check(File.Exists(preferenceFile), "偏好写入 settings-nav.json");
             Check(File.ReadAllText(preferenceFile).Contains("notifications", StringComparison.Ordinal),
-                "落盘内容包含升级条目");
+                "落盘内容包含固定条目");
             var reloaded = new SettingsNavPreferenceStore(storeRoot);
-            Check(reloaded.Current.Promoted.SequenceEqual(new[] { "notifications", "functions" }) &&
-                  reloaded.Current.Demoted.SequenceEqual(new[] { "browser" }),
-                "重新加载恢复升降级偏好");
+            Check(reloaded.Current.Pinned.SequenceEqual(new[] { "notifications", "functions", "agent.runtime" }) &&
+                  reloaded.Current.Unpinned.SequenceEqual(new[] { "browser" }),
+                "重新加载恢复固定与取消固定偏好");
 
-            Check(SettingsNavCatalog.All.Where(d => reloaded.Current.EffectiveTier(d.Id) == SettingsNavTier.Features).Select(i => i.Id)
-                      .SequenceEqual(new[] { "marketplace", "notifications", "functions" }),
-                "升级的小功能并入大功能组");
             Check(SettingsNavCatalog.All.Where(d => reloaded.Current.EffectiveTier(d.Id) == SettingsNavTier.Other).Select(i => i.Id)
                       .SequenceEqual(new[] { "browser", "background", "config", "memory" }),
-                "降级的大功能收纳进其他组");
+                "取消固定的默认项与默认未固定项统一收纳在「其他」");
 
-            // VM 层：命令写盘后新实例恢复同一层级。
-            // 结构：无搜索时侧栏只列一级条目；「其他」二级功能在 OtherHubItems 里，
-            // 升级到一级侧栏后才进 Categories；降级回 Other 后从 Categories 消失。
+            // VM 层：统一固定命令与面包屑顶栏固定按钮写盘后新实例恢复同一布局。
             var vmRoot = Path.Combine(root, "vm");
             var vm = new SettingsPageViewModel();
             vm.AttachNavPreference(vmRoot);
             var notifications = vm.OtherHubItems.Single(c => c.Id == "notifications");
             Check(notifications.Tier == SettingsNavTier.Other && notifications.CanMoveTier &&
-                  notifications.TierActionToFeatures, "VM 侧其他条目默认可升级");
+                  notifications.TierActionToFeatures, "VM 侧其他条目默认可固定");
             vm.ToggleNavTierCommand.Execute(notifications);
             Check(vm.Categories.Single(c => c.Id == "notifications").Tier == SettingsNavTier.Features,
-                "升级命令立即把条目移入大功能");
-            Check(!vm.OtherHubItems.Any(c => c.Id == "notifications"), "升级后不再列在「其他」里");
-            Check(File.Exists(Path.Combine(vmRoot, SettingsNavPreferenceStore.FileName)), "升级命令落盘偏好");
+                "固定命令立即把条目移入侧栏");
+            Check(!vm.OtherHubItems.Any(c => c.Id == "notifications"), "固定后不再列在「其他」里");
+            Check(File.Exists(Path.Combine(vmRoot, SettingsNavPreferenceStore.FileName)), "固定命令落盘偏好");
             var restored = new SettingsPageViewModel();
             restored.AttachNavPreference(vmRoot);
             Check(restored.Categories.Single(c => c.Id == "notifications").Tier == SettingsNavTier.Features,
-                "新实例从配置恢复升级偏好");
+                "新实例从配置恢复固定偏好");
             restored.ToggleNavTierCommand.Execute(restored.Categories.Single(c => c.Id == "notifications"));
             Check(!restored.Categories.Any(c => c.Id == "notifications") &&
                   restored.OtherHubItems.Single(c => c.Id == "notifications").Tier == SettingsNavTier.Other,
-                "再次触发收纳回「其他」");
+                "再次触发取消固定回「其他」");
+
+            // 二级子页通过面包屑顶栏固定到侧栏
+            restored.NavigateTo("agent.runtime");
+            Check(restored.CanPinCurrentPage && !restored.IsCurrentPagePinned, "二级子页支持面包屑固定");
+            restored.ToggleCurrentPinCommand.Execute(null);
+            Check(restored.IsCurrentPagePinned && restored.Categories.Any(c => c.Id == "agent.runtime"),
+                "固定二级子页后直接出现在侧栏");
 
             var demoteVm = new SettingsPageViewModel();
             demoteVm.AttachNavPreference(Path.Combine(root, "vm-demote"));
             Check(!demoteVm.Categories.Any(c => c.Id == "automation") && !demoteVm.OtherHubItems.Any(c => c.Id == "automation"),
                 "已退役的工作模式不出现在设置中");
+            Check(!demoteVm.Categories.Any(c => c.Id == "advanced") &&
+                  demoteVm.Categories.Any(c => c.Id == "agent") &&
+                  demoteVm.Categories.Any(c => c.Id == "team") &&
+                  demoteVm.Categories.Single(c => c.Id == "marketplace").Title == "扩展总览",
+                "方案 A：高级已解散为智能体与团队，扩展已更名为扩展总览");
             demoteVm.ToggleNavTierCommand.Execute(demoteVm.Categories.Single(c => c.Id == "browser"));
             Check(!demoteVm.Categories.Any(c => c.Id == "browser") &&
                   demoteVm.OtherHubItems.Single(c => c.Id == "browser").Tier == SettingsNavTier.Other,
-                "大功能降级命令把条目收纳进其他");
+                "默认大功能取消固定后收纳进「其他」");
             demoteVm.ToggleNavTierCommand.Execute(demoteVm.Categories.Single(c => c.Id == "appearance"));
-            Check(demoteVm.Categories.Single(c => c.Id == "appearance").Tier == SettingsNavTier.Basic,
-                "基础类条目忽略升降级命令");
+            Check(!demoteVm.Categories.Any(c => c.Id == "appearance") &&
+                  demoteVm.OtherHubItems.Single(c => c.Id == "appearance").Tier == SettingsNavTier.Other,
+                "默认基础类（外观）取消固定后同样统一收纳进「其他」");
 
             // ================= 2b. 侧栏与偏好单一真源（重复条目回归） =================
-            // 以前接口另存一份 Categories，与 XAML 绑的 FilteredCategories 并立；
-            // 两边步调一乱，已收纳的功能就会同时出现在一级侧栏和「其他」页。
             Check(ReferenceEquals(demoteVm.Categories, demoteVm.FilteredCategories),
                 "侧栏条目只有一份集合（Categories 与 FilteredCategories 同源）");
 
@@ -151,18 +170,19 @@ internal static class SettingsTests
             var eventStore = new SettingsNavPreferenceStore(eventRoot);
             var changedEvents = 0;
             eventStore.Changed += _ => changedEvents++;
-            eventStore.Save(new SettingsNavPreference { Demoted = ["marketplace"] });
+            eventStore.Save(new SettingsNavPreference { Unpinned = ["marketplace"] });
             Check(changedEvents == 1, "保存偏好触发 Changed（侧栏据此重排）");
+            // 兼容读取 v1 旧格式 (promoted/demoted -> Pinned/Unpinned)
             File.WriteAllText(Path.Combine(eventRoot, SettingsNavPreferenceStore.FileName),
                 """{"version":1,"promoted":[],"demoted":["browser"]}""");
-            Check(eventStore.Reload() && eventStore.Current.Demoted.SequenceEqual(new[] { "browser" }) && changedEvents == 2,
-                "重读发现外部改动时同步内存偏好并触发 Changed");
+            Check(eventStore.Reload() && eventStore.Current.Unpinned.SequenceEqual(new[] { "browser" }) && changedEvents == 2,
+                "兼容迁移 v1 外部改动并触发 Changed");
             Check(!eventStore.Reload() && changedEvents == 2, "内容未变的重读不触发 Changed");
 
             var externalRoot = Path.Combine(root, "vm-external");
             Directory.CreateDirectory(externalRoot);
             var externalNav = Path.Combine(externalRoot, SettingsNavPreferenceStore.FileName);
-            File.WriteAllText(externalNav, """{"version":1,"promoted":[],"demoted":["browser"]}""");
+            File.WriteAllText(externalNav, """{"version":2,"pinned":[],"unpinned":["browser"]}""");
             var externalVm = new SettingsPageViewModel();
             externalVm.AttachNavPreference(externalRoot);
             Check(externalVm.FilteredCategories.All(c => c.Id != "browser") &&
@@ -170,7 +190,7 @@ internal static class SettingsTests
                 "外部设定的收纳在 Attach 后立即生效（一级侧栏不再列浏览器）");
 
             // 运行中另一个实例/手工编辑改盘：进入设置页重读即自愈，不用重启应用。
-            File.WriteAllText(externalNav, """{"version":1,"promoted":[],"demoted":["browser","marketplace"]}""");
+            File.WriteAllText(externalNav, """{"version":2,"pinned":[],"unpinned":["browser","marketplace"]}""");
             externalVm.RefreshNavPreference();
             Check(externalVm.FilteredCategories.All(c => c.Id is not ("browser" or "marketplace")) &&
                   externalVm.OtherHubItems.Any(c => c.Id == "marketplace"),
@@ -183,7 +203,7 @@ internal static class SettingsTests
                 Check(externalVm.FilteredCategories.All(c => c.Id is not ("browser" or "marketplace")) &&
                       externalVm.OtherHubItems.Any(c => c.Id == "browser"),
                     "偏好文件被占用时沿用上次成功的偏好，不把收纳条目弹回一级侧栏");
-                Check(externalVm.NavPreference.Demoted.Count == 2, "占用期间内存偏好保持完整");
+                Check(externalVm.NavPreference.Unpinned.Count == 2, "占用期间内存偏好保持完整");
             }
             externalVm.RefreshNavPreference();
             Check(externalVm.FilteredCategories.All(c => c.Id is not ("browser" or "marketplace")),
@@ -192,7 +212,7 @@ internal static class SettingsTests
             // 连进程启动时主文件就被占用：用上次成功的快照兜底，而不是把侧栏弹回平铺。
             var lastGoodRoot = Path.Combine(root, "store-lastgood");
             var lastGoodStore = new SettingsNavPreferenceStore(lastGoodRoot);
-            lastGoodStore.Save(new SettingsNavPreference { Demoted = ["browser", "marketplace"] });
+            lastGoodStore.Save(new SettingsNavPreference { Unpinned = ["browser", "marketplace"] });
             Check(File.Exists(Path.Combine(lastGoodRoot, SettingsNavPreferenceStore.LastGoodFileName)),
                 "成功读取/保存后写侧栏兜底快照");
             using (var startupLock = new FileStream(Path.Combine(lastGoodRoot, SettingsNavPreferenceStore.FileName),
@@ -201,7 +221,7 @@ internal static class SettingsTests
                 var startupLocked = new SettingsNavPreferenceStore(lastGoodRoot);
                 Check(startupLocked.UsedLastGood && startupLocked.LastLoadError is not null,
                     "启动时主文件被占用会标记回退到兜底快照");
-                Check(startupLocked.Current.Demoted.SequenceEqual(new[] { "browser", "marketplace" }),
+                Check(startupLocked.Current.Unpinned.SequenceEqual(new[] { "browser", "marketplace" }),
                     "启动时主文件被占用也从兜底快照恢复收纳，不显示成全部一级");
             }
 
@@ -238,8 +258,8 @@ internal static class SettingsTests
                 .Where(item => SettingsNavLayout.Matches(item, term)).Select(item => item.Id).ToArray();
             Check(Matches("proxy").SequenceEqual(new[] { "network" }),
                 "搜索命中基础类条目");
-            // 高级页的 FUMO 命令解释器设置以 shell 为关键词命中基础类；App 侧已屏蔽 terminal。
-            Check(Matches("shell").SequenceEqual(new[] { "advanced" }), "搜索命中高级页的命令解释器条目");
+            // 智能体页的 FUMO 命令解释器设置以 shell 为关键词命中基础类；App 侧已屏蔽 terminal。
+            Check(Matches("shell").SequenceEqual(new[] { "agent" }), "搜索命中智能体页的命令解释器条目");
             Check(Matches("tray").SequenceEqual(new[] { "background" }), "搜索命中其他类小功能");
             Check(Matches("MEMORY.md").SequenceEqual(new[] { "memory" }), "搜索命中记忆设置");
             Check(Matches("不存在的关键词").Length == 0, "无命中时不输出任何条目");
@@ -402,28 +422,33 @@ internal static class SettingsTests
             Directory.CreateDirectory(advDataRoot);
             var secVm = new SecurityCenterViewModel();
             secVm.Attach(advDataRoot, _ => { });
-            var advVm = new AdvancedSettingsViewModel();
-            advVm.Attach(new FuFuCode.Core.AppSettingsStore(new FuFuCode.Core.AppDataLayout(advDataRoot)), secVm);
-            advVm.TogglePolicyLock(FuFuCode.Core.Security.SecurityPolicyKeys.ModelGrants);
-            advVm.ToggleFumoLock("fumo.shell");
-            advVm.ToggleTeamReportLock(FuFuCode.Core.SettingKeys.TeamCompletionDelivery);
-            advVm.ToggleLock(FuFuCode.Core.Backend.PermissionKeyRegistry.SessionApproval);
+            var appStore = new FuFuCode.Core.AppSettingsStore(new FuFuCode.Core.AppDataLayout(advDataRoot));
+            var agentVm = new AgentSettingsViewModel();
+            agentVm.Attach(appStore, secVm);
+            var teamVm = new TeamSettingsViewModel();
+            teamVm.Attach(appStore, secVm);
+
             var persistedLocks = new FuFuCode.Core.Backend.PermissionLockStore(advDataRoot);
-            Check(advVm.IsLocked(FuFuCode.Core.Security.SecurityPolicyKeys.ModelGrants) &&
-                  advVm.IsLocked("fumo.shell") &&
-                  advVm.IsLocked(FuFuCode.Core.SettingKeys.TeamCompletionDelivery) &&
-                  advVm.IsLocked(FuFuCode.Core.Backend.PermissionKeyRegistry.SessionApproval) &&
+            agentVm.PermissionLocks!.SetHuman(FuFuCode.Core.Security.SecurityPolicyKeys.ModelGrants, new FuFuCode.Core.Backend.LockSpec(Fumo.Kernel.PermissionLockState.Locked));
+            agentVm.PermissionLocks.SetHuman("fumo.shell", new FuFuCode.Core.Backend.LockSpec(Fumo.Kernel.PermissionLockState.Locked));
+            teamVm.PermissionLocks!.SetHuman(FuFuCode.Core.SettingKeys.TeamCompletionDelivery, new FuFuCode.Core.Backend.LockSpec(Fumo.Kernel.PermissionLockState.Locked));
+            agentVm.PermissionLocks.SetHuman(FuFuCode.Core.Backend.PermissionKeyRegistry.SessionApproval, new FuFuCode.Core.Backend.LockSpec(Fumo.Kernel.PermissionLockState.Locked));
+            Check(persistedLocks.IsLocked(FuFuCode.Core.Security.SecurityPolicyKeys.ModelGrants) &&
                   persistedLocks.IsLocked("fumo.shell") &&
+                  persistedLocks.IsLocked(FuFuCode.Core.SettingKeys.TeamCompletionDelivery) &&
                   persistedLocks.IsLocked(FuFuCode.Core.Backend.PermissionKeyRegistry.SessionApproval),
-                "AdvancedSettingsViewModel 人类锁切换统一持久化到 locks.json");
-            Check(advVm.SavePolicy(s => s with { ModelGrants = s.ModelGrants & ~Fumo.Kernel.ModelGrant.Parameters }) &&
+                "Agent/Team ViewModels 人类锁切换统一持久化到 locks.json");
+            Check(agentVm.SavePolicy(s => s with { ModelGrants = s.ModelGrants & ~Fumo.Kernel.ModelGrant.Parameters }) &&
                   persistedLocks.IsLocked("fumo.model-grant.parameters"),
                 "人类撤回 ModelGrant 位自动在 locks.json 锁定对应键（D3）");
-            Check(advVm.ResetKernelPolicies() &&
-                  advVm.Policy.ModelGrants == Fumo.Kernel.ModelGrant.All &&
+            agentVm.SetDefaultApproval("Human");
+            Check(persistedLocks.IsLocked(FuFuCode.Core.SettingKeys.FumoDefaultApproval),
+                "人类收紧默认审批档位自动在 locks.json 锁定 fumo.default-approval");
+            Check(agentVm.ResetModelGrants() &&
+                  agentVm.Policy.ModelGrants == Fumo.Kernel.ModelGrant.All &&
                   persistedLocks.IsLocked(FuFuCode.Core.Security.SecurityPolicyKeys.ModelGrants) &&
                   persistedLocks.IsLocked("fumo.shell"),
-                "ResetKernelPolicies 恢复 ModelGrant.All 开放默认且保留 locks.json 既有锁（L-03）");
+                "ResetModelGrants 恢复 ModelGrant.All 开放默认且保留 locks.json 既有锁（L-03）");
 
             // P1-P5: ui.* 表面总控持久化与动态表面节点共存 + SessionIsland 模块化卡片/胶囊/动作磁贴无痛渲染
             var surfaceRoot = Path.Combine(root, "island-surface-test");
@@ -440,7 +465,7 @@ internal static class SettingsTests
                 Language = "json",
                 Source = """{"nodes":[{"kind":"text","text":"kept"}]}""",
             }, null, projectRoot);
-            advVm.SetSurfaceControl(CapabilityRegistry.UiIslandChip, System.Text.Json.JsonSerializer.SerializeToElement(false));
+            SurfaceControlsFile.Update(advDataRoot, c => c.Apply(CapabilityRegistry.UiIslandChip, System.Text.Json.JsonSerializer.SerializeToElement(false)));
             var afterCtrlUpdate = surfaceStore.ListSurfaces(projectRoot);
             Check(!SurfaceControlsFile.Load(advDataRoot).IslandChip &&
                   afterCtrlUpdate.Any(s => s.Id == "keep-me"),

@@ -3,16 +3,16 @@ using FuFuCode.Core.Backend;
 
 namespace FuFuCode.Core;
 
-/// <summary>设置页一级分类层级：App 与 FUI 共用同一套三级骨架。</summary>
+/// <summary>设置页默认布局分组：App 与 FUI 共用同一套主题目录；App 内任意面包屑页面均可自由固定到侧栏或收入「其他」。</summary>
 public enum SettingsSectionTier
 {
-    /// <summary>基础类：外观、关于、网络、键盘、模型、安全、储存、性能、高级。</summary>
+    /// <summary>基础类：外观、关于、网络、键盘、模型、智能体、团队、安全防护、储存、性能。</summary>
     Basic,
 
-    /// <summary>大功能：扩展、浏览器、终端、文件管理。</summary>
+    /// <summary>大功能：扩展总览、浏览器、终端。</summary>
     Features,
 
-    /// <summary>其他：通知、后台、配置文件、会话与消息等二级小功能。</summary>
+    /// <summary>其他：默认收纳未定归属小功能、大型扩展内部设置与被取消固定的侧栏页。</summary>
     Other,
 }
 
@@ -20,8 +20,8 @@ public enum SettingsSectionTier
 public sealed record SettingsSectionDefinition(string Id, string Title, SettingsSectionTier Tier);
 
 /// <summary>
-/// App 与 FUI 设置页同构的分区目录（唯一真源）：id、标题、层级与先后顺序。
-/// 各前端只决定分区里放哪些行，不得自造分区名或改层级；某端没有内容的分区直接不显示（不留占位页）。
+/// App 与 FUI 设置页同构的主题分区目录（唯一真源）：id、标题、层级与先后顺序。
+/// 权限是底层横切机制，不设独立「权限」或「高级」大杂烩页；按真实主题分治。
 /// </summary>
 public static class SettingsSections
 {
@@ -30,10 +30,11 @@ public static class SettingsSections
     public const string Network = "network";
     public const string Shortcuts = "shortcuts";
     public const string Models = "models";
+    public const string Agent = "agent";
+    public const string Team = "team";
     public const string Security = "security";
     public const string Storage = "storage";
     public const string Performance = "performance";
-    public const string Advanced = "advanced";
     public const string Extensions = "marketplace";
     public const string Browser = "browser";
     public const string Terminal = "terminal";

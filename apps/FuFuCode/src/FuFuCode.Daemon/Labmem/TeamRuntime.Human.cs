@@ -44,10 +44,11 @@ internal sealed partial class TeamRuntime
     }
 
     internal async Task<ToolSuspension> AskHumanAsync(string teamId, string session, string callId,
-        string question, CancellationToken token)
+        string question, CancellationToken token, bool forceHuman = false)
     {
         // RouteAsync is also the authority for the operator edge, escalation grant and wait-cycle check.
-        var result = await RouteAsync(teamId, new("ask", teamId, "human", Body: question, Id: callId), session, token)
+        // 携带提权请求（elevations）时由宿主标明 forceHuman=true，确保直达人类而非被上级 AI 截流。
+        var result = await RouteAsync(teamId, new("ask", teamId, "human", Body: question, Id: callId), session, token, forceHuman: forceHuman)
             .ConfigureAwait(false);
         var notice = result.Teams.Single().Inbox.Single(n => n.Delivery == "ask" && n.From == session && n.Id == callId);
         return new(notice.To);

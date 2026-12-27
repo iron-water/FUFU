@@ -43,10 +43,16 @@ internal static class FuiFumoSettingsCatalog
             ["fumoNativeWebSearch"] = "fumo.native-web-search",
             ["fumo.web-search"] = "fumo.native-web-search",
             ["additional-dir-instructions"] = SettingKeys.FumoAdditionalDirInstructions,
-            ["extra-dir-instructions"] = SettingKeys.FumoAdditionalDirInstructions
+            ["extra-dir-instructions"] = SettingKeys.FumoAdditionalDirInstructions,
+            ["default-approval"] = SettingKeys.FumoDefaultApproval,
+            ["defaultApproval"] = SettingKeys.FumoDefaultApproval
         };
 
     internal static readonly IReadOnlyList<FuiFumoSettingDefinition> Definitions = Build();
+    internal static readonly IReadOnlyList<FuiFumoSettingDefinition> RuntimeDefinitions =
+        Definitions.Where(d => !string.Equals(d.Key, SettingKeys.FumoDefaultApproval, StringComparison.OrdinalIgnoreCase)).ToArray();
+    internal static readonly FuiFumoSettingDefinition DefaultApprovalDefinition =
+        Definitions.First(d => string.Equals(d.Key, SettingKeys.FumoDefaultApproval, StringComparison.OrdinalIgnoreCase));
 
     private static RegistryEntry? Reg(string key) =>
         CapabilityRegistry.TryResolve(key, out var e) ? e : null;
@@ -107,17 +113,17 @@ internal static class FuiFumoSettingsCatalog
                 SettingKey: def.Key),
             FuiSettingKind.Number when def.Key == "fumo.command-timeout" => new(FuiChoiceControlKind.Slider,
                 NumericValue: current.CommandTimeoutSeconds,
-                Min: 30, Max: FumoSettings.MaxCommandTimeoutSeconds, Step: 30, CoarseStep: 120,
+                Min: 1, Max: FumoSettings.MaxCommandTimeoutSeconds, Step: 30, CoarseStep: 120,
                 ValueLabel: $"{current.CommandTimeoutSeconds}s",
                 SettingKey: def.Key),
             FuiSettingKind.Number when def.Key == "fumo.project-doc-max-chars" => new(FuiChoiceControlKind.Slider,
                 NumericValue: current.ProjectDocMaxChars,
-                Min: 4_000, Max: 64_000, Step: 4_000, CoarseStep: 16_000,
+                Min: 1_000, Max: 64_000, Step: 4_000, CoarseStep: 16_000,
                 ValueLabel: $"{current.ProjectDocMaxChars / 1000}k",
                 SettingKey: def.Key),
             FuiSettingKind.Number when def.Key == "fumo.rules-max-chars" => new(FuiChoiceControlKind.Slider,
                 NumericValue: current.RulesMaxChars,
-                Min: 1_000, Max: 16_000, Step: 1_000, CoarseStep: 4_000,
+                Min: 500, Max: 16_000, Step: 1_000, CoarseStep: 4_000,
                 ValueLabel: $"{current.RulesMaxChars / 1000}k",
                 SettingKey: def.Key),
             _ => null
@@ -277,7 +283,28 @@ internal static class FuiFumoSettingsCatalog
                 Reg(SettingKeys.FumoAdditionalDirInstructions)?.Description ?? "自动加载会话附加目录中的 AGENTS.md / CLAUDE.md / GEMINI.md 与 .fumo/rules/*.md。",
                 s => s.LoadAdditionalDirectoryInstructions ? "true" : "false",
                 (s, v) => s with { LoadAdditionalDirectoryInstructions = ParseBool(v, SettingKeys.FumoAdditionalDirInstructions) },
-                s => s.LoadAdditionalDirectoryInstructions ? "开" : "关")
+                s => s.LoadAdditionalDirectoryInstructions ? "开" : "关"),
+            new(
+                SettingKeys.FumoDefaultApproval,
+                RegLabel(SettingKeys.FumoDefaultApproval, "新会话默认审批档位"),
+                FuiSettingKind.Choice,
+                RegOptions(SettingKeys.FumoDefaultApproval,
+                [
+                    new("Full", "完全访问"),
+                    new("Automatic", "自动审批"),
+                    new("Rules", "规则放行"),
+                    new("Human", "人工确认")
+                ]),
+                Reg(SettingKeys.FumoDefaultApproval)?.Description ?? "新建会话默认采用的审批档位。",
+                s => s.EffectiveDefaultApproval.ToString(),
+                (s, v) => s with { DefaultApproval = FumoSettings.NormalizeDefaultApproval(v) },
+                s => s.EffectiveDefaultApproval switch
+                {
+                    ApprovalLevel.Full => "完全访问 (Full)",
+                    ApprovalLevel.Automatic => "自动审批 (Automatic)",
+                    ApprovalLevel.Rules => "规则放行 (Rules)",
+                    _ => "人工确认 (Human)"
+                })
         ];
     }
 

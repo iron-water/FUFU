@@ -40,13 +40,22 @@ internal sealed partial class HubSession
         if (_replyListener is { } listener) _ = listener.DisposeAsync().AsTask();
     }
 
+    private bool HasElevationRequest(string id) =>
+        _dialogs.TryGetValue(id, out var d) && PayloadHasElevations(d.Dialog.Payload);
+
+    private static bool PayloadHasElevations(JsonElement payload) =>
+        payload.ValueKind == JsonValueKind.Object &&
+        payload.TryGetProperty("elevations", out var arr) &&
+        arr.ValueKind == JsonValueKind.Array && arr.GetArrayLength() > 0;
+
     private bool TryTransferLocked(string id, bool question = false)
     {
         if (Session.Chat is not NativeCSharpChatSession native) return false;
-        // A window must not bypass a changed operator binding or a revoked escalation grant.
+        // 含提权请求（elevations）的 ask_user 永远直达人类审批，绝不被上级 AI 静默截走。
         if (_subscribers.Count != 0 || _mobileApprovers != 0 || (_externalSubscribers != 0 && !MobileTurnLocked))
         {
             if (!question || native.Host is not { } host) return false;
+            if (HasElevationRequest(id)) return false;
             var agent = host.ResolveAgent is null ? host.Agent : host.ResolveAgent();
             if (agent is not null && agent.Permissions.Edges.HasFlag(AgentEdges.Host) &&
                 (agent.OperatorChain.Count == 0 || agent.Permissions.Grants.HasFlag(AgentGrants.Escalate))) return false;
@@ -78,7 +87,8 @@ internal sealed partial class HubSession
         log.Append(new("human-request", Call: new(callId, request.Method, ""), Detail: JsonSerializer.Serialize(ticket))
             { BatchId = batch.EntryId });
         if (approval) return new("human");
-        return await teams.AskHumanAsync(teamId, Info.Id, callId, QuestionBody(request.Payload), token).ConfigureAwait(false);
+        var forceHuman = PayloadHasElevations(request.Payload);
+        return await teams.AskHumanAsync(teamId, Info.Id, callId, QuestionBody(request.Payload), token, forceHuman).ConfigureAwait(false);
     }
 
     private static string QuestionBody(JsonElement payload)

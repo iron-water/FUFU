@@ -15,7 +15,7 @@ namespace FuFuCode.Daemon;
 /// </summary>
 internal sealed partial class HubSession
 {
-    internal static readonly string[] ExecutionModes = ["plan", "manual", "auto", "full"];
+    internal static readonly string[] ExecutionModes = ["plan", "manual", "rules", "auto", "full"];
 
     private readonly Lock _imageGate = new();
     private readonly Dictionary<string, long> _contextWindows = new(StringComparer.OrdinalIgnoreCase);
@@ -151,30 +151,101 @@ internal sealed partial class HubSession
             _services.Teams?.SyncMemberModel(Info.Id, Session.Chat.CurrentModel, (Session.Chat as NativeCSharpChatSession)?.ThinkingLevel);
         }, cancellationToken);
 
-    public Task SetModeAsync(string mode, CancellationToken cancellationToken) =>
-        MaintainAsync(async () =>
+    public async Task SetModeAsync(string mode, CancellationToken cancellationToken)
+    {
+        mode = mode.Trim().ToLowerInvariant();
+        if (!ExecutionModes.Contains(mode)) throw new ArgumentException($"未知执行模式：{mode}");
+        if (Session.Chat is not IExecutionModeSession modes) throw new InvalidOperationException("当前会话不支持执行模式。");
+        // 允许人类在运行中实时切换或紧急收紧审批档位，无需等待回合空闲。
+        if (Session.Chat is NativeCSharpChatSession native)
         {
-            mode = mode.Trim().ToLowerInvariant();
-            if (!ExecutionModes.Contains(mode)) throw new ArgumentException($"未知执行模式：{mode}");
-            if (Session.Chat is not IExecutionModeSession modes) throw new InvalidOperationException("当前会话不支持执行模式。");
-            // 人类在 FUI/App 中直接切换团队成员的执行模式时，动态同步到团队权限并刷新宿主审批底线。
-            if (Session.Chat is NativeCSharpChatSession native && _services.Teams?.Binding(Info.Id) is not null && mode != "plan")
+            if (mode == "plan")
+            {
+                await native.SetPlanModeAsync(true, cancellationToken).ConfigureAwait(false);
+            }
+            else
             {
                 var approval = NativeCSharpChatSession.ApprovalForMode(mode);
-                _services.Teams.SyncHumanModeOverride(Info.Id, approval);
+                if (_services.Teams?.Binding(Info.Id) is not null)
+                    _services.Teams.SyncHumanModeOverride(Info.Id, approval);
                 native.Host?.Permissions.OverrideByHost(approval, approval);
+                if (native.IsPlanModeActive)
+                    await native.SetPlanModeAsync(false, cancellationToken).ConfigureAwait(false);
+                await modes.SetExecutionModeAsync(mode, cancellationToken).ConfigureAwait(false);
             }
-            await modes.SetExecutionModeAsync(mode, cancellationToken).ConfigureAwait(false);
-            if (modes.ExecutionMode != mode) throw new InvalidOperationException("FUMO 未确认执行模式变更。");
-            await SaveSettingsAsync(cancellationToken).ConfigureAwait(false);
-        }, cancellationToken);
+        }
+        else
+        {
+            await MaintainAsync(async () =>
+            {
+                await modes.SetExecutionModeAsync(mode, cancellationToken).ConfigureAwait(false);
+                if (modes.ExecutionMode != mode) throw new InvalidOperationException("FUMO 未确认执行模式变更。");
+                await SaveSettingsAsync(cancellationToken).ConfigureAwait(false);
+            }, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+        RefreshState();
+    }
 
-    /// <summary>人类通过 Labmem override 调整活成员权限后，立即刷新该会话的审批底线与状态快照。</summary>
-    internal void ApplyLabmemPolicyOverride(TeamMember member, bool syncMode)
+    /// <summary>正交切换当前会话的只读 Plan 开关（支持运行中实时切换，不破坏审批档位）。</summary>
+    public async Task SetPlanAsync(bool enabled, CancellationToken cancellationToken)
+    {
+        if (Session.Chat is not NativeCSharpChatSession native)
+            throw new InvalidOperationException("当前会话不支持独立的 Plan 模式切换。");
+        await native.SetPlanModeAsync(enabled, cancellationToken).ConfigureAwait(false);
+        RefreshState();
+    }
+
+    public HostSessionPermissionsSnapshot ListPermissionsSnapshot()
+    {
+        var native = Session.Chat as NativeCSharpChatSession;
+        var gov = native?.Governance;
+        var member = _services.Teams?.Binding(Info.Id);
+        var entries = gov?.ListEntries() ?? [];
+        var overrides = gov?.ListSessionOverrides() ?? [];
+        var effects = native?.Host is { } h
+            ? FuFuCode.Core.Security.SecurityPolicyKeys.FormatEffects(h.EffectiveAllowed)
+            : null;
+        return new HostSessionPermissionsSnapshot(
+            SessionId: Info.Id,
+            ExecutionMode: (Session.Chat as IExecutionModeSession)?.ExecutionMode ?? "full",
+            ApprovalLevel: (native?.CurrentApprovalLevel ?? ApprovalLevel.Full).ToString(),
+            IsPlanMode: native?.IsPlanModeActive == true,
+            IsSubordinate: member?.OperatorId is not null,
+            TeamId: member?.Identity?.TeamId,
+            MemberWorkspace: member?.Workspace,
+            MemberEffects: effects,
+            Entries: entries,
+            Overrides: overrides);
+    }
+
+    public HostSessionPermissionMutationResult ApplyPermissionOverride(HostSessionPermissionOverrideArgs args)
+    {
+        if (Session.Chat is not NativeCSharpChatSession { Governance: { } gov })
+            return new(false, "当前会话未挂载权限治理服务。");
+        var res = string.Equals(args.Action, "revoke", StringComparison.OrdinalIgnoreCase)
+            ? gov.RevokeSessionOverride(args.Key)
+            : gov.ApplyHumanSessionOverride(args.Key, args.Action, args.Value, args.Bound);
+        RefreshState();
+        return new(res.Success, res.Message, ListPermissionsSnapshot());
+    }
+
+    /// <summary>人类通过 Labmem override 调整活成员权限后，立即刷新该会话的审批底线、Plan 模式、附加目录与状态快照。</summary>
+    internal void ApplyLabmemPolicyOverride(TeamMember member, bool syncMode, bool exitPlan = false)
     {
         if (Session.Chat is NativeCSharpChatSession native && member.Identity is { } identity)
         {
-            native.ApplyHostApprovalOverride(identity.Permissions.Approval, syncMode);
+            if (string.Equals(member.Workspace, "shared_rw", StringComparison.Ordinal) &&
+                native.SessionDirectories is { } dirs)
+            {
+                var current = dirs.Snapshot();
+                if (current.Any(d => d.Access == SessionDirectoryAccess.ReadOnly))
+                {
+                    var upgraded = current.Select(d => d with { Access = SessionDirectoryAccess.ReadWrite }).ToArray();
+                    try { dirs.ReplaceAll(upgraded, requireExists: false); } catch { }
+                }
+            }
+            native.ApplyHostApprovalOverride(identity.Permissions.Approval, syncMode, exitPlan);
             RefreshState();
         }
     }

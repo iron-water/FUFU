@@ -38,8 +38,16 @@ public sealed partial class ProductionToolDispatcher : CodingToolSet, IPureToolD
     public Func<FumoSettings?>? FumoSettingsProvider { get; set; }
     /// <summary>命令进程使用的环境；null 继承当前进程。见 <see cref="KernelHost.ProcessEnvironment"/>。</summary>
     public IReadOnlyDictionary<string, string>? ProcessEnvironment { get; init; }
-    internal override bool SecurityReadable(string path) => SecurityEvaluator is null ||
-        SecurityEvaluator.FileAction(path) == Security.SecurityAction.Allow;
+    internal override bool SecurityReadable(string path)
+    {
+        if (SecurityEvaluator is null) return true;
+        var action = SecurityEvaluator.FileAction(path);
+        if (action == Security.SecurityAction.Allow) return true;
+        if (action == Security.SecurityAction.Ask)
+            return Security.SecurityToolDispatcher.IsAskReadApproved()
+                || SecurityEvaluator.ApprovalLevelProvider?.Invoke() == ApprovalLevel.Full;
+        return false;
+    }
 
     internal override bool DeniesWrite(string target, string writeTarget, bool committing = false)
     {
@@ -148,7 +156,7 @@ public sealed partial class ProductionToolDispatcher : CodingToolSet, IPureToolD
         if (Mode == PermissionMode.Plan && !Describe(call.Name).PlanSafe)
         {
             return new PureToolResult(call.Id, false,
-                $"【Plan 规划模式拦截】：当前会话处于只读 Plan 模式，禁止执行变更工具 '{call.Name}'。请先使用 update_plan 整理并确认规划，再由用户切换执行模式。");
+                $"【Plan 规划模式拦截】：当前会话处于只读 Plan 模式，禁止执行变更工具 '{call.Name}'。你可继续只读探索并用 update_plan 整理方案，或自主决定调用 ask_user(elevations=[{{key:\"session.plan\", action:\"grant\", value:false, scope:\"session\", reason:\"...\"}}]) 申请退出 Plan 模式。");
         }
 
         HostExecutionAudit?.Invoke(call, "dispatching", null);

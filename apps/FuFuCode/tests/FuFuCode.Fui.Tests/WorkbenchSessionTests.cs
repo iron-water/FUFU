@@ -115,7 +115,7 @@ internal static class WorkbenchSessionTests
             var list = await parent.ChoicesAsync("resume", ct);
             Check(list.Count == 1 && list[0] is { Label: "我的本地讨论" } && list[0].Value == parent.Id && list[0].Detail!.Contains("当前"), "list leaked foreign session or lost name");
             var modes = await parent.ChoicesAsync("mode", ct);
-            Check(modes.Select(choice => choice.Value).ToHashSet().SetEquals(["manual", "auto", "full", "plan"]),
+            Check(modes.Select(choice => choice.Value).ToHashSet().SetEquals(["manual", "rules", "auto", "full", "plan"]),
                 "execution mode catalogue is incomplete");
             await parent.ExecuteAsync("mode", "plan", ct);
             Check(parent.ExecutionMode == "plan", "plan mode was not applied to the native session");

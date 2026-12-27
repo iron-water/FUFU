@@ -152,7 +152,13 @@ public static class EntrySchema
 public static partial class CapabilityRegistry
 {
     public const string SessionApproval = "session.approval";
+    public const string SessionPlan = "session.plan";
     public const string SessionDirectories = "session.directories";
+    public const string AgentEffects = "agent.effects";
+    public const string AgentWorkspace = "agent.workspace";
+    public const string AgentGrantsKey = "agent.grants";
+    public const string AgentEdgesKey = "agent.edges";
+    public const string ProjectTrusted = "project.trusted";
     public const string BrowserEnabled = "browser.enabled";
     public const string BrowserSiteTools = "browser.site-tools";
     public const string BrowserDefaultBrowse = "browser.default-browse";
@@ -331,7 +337,7 @@ public static partial class CapabilityRegistry
             PromptVisible: false,
             Lockable: true,
             Advisory: PolicyAdvisory.Safe,
-            Ui: new EntryUiBinding("advanced", "元侧边栏与灵动岛", Editor: "toggle", Icon: "Sparkle", UiOwner: "surface:" + candidate),
+            Ui: new EntryUiBinding(SettingsSections.Appearance, "工作台与动态界面", Editor: "toggle", Icon: "Sparkle", UiOwner: "surface:" + candidate),
             AllowedText: "true / false",
             Ref: candidate);
         return true;
@@ -372,13 +378,21 @@ public static partial class CapabilityRegistry
         ChoiceItemSpec C(string v, string l, string? d = null) => new(v, l, d);
 
         // ── 1. 会话层（闸门 2 = PromptVisible）──
+        ChoiceItemSpec[] approvalChoices =
+        [
+            C("Full", "完全访问"),
+            C("Automatic", "自动审批"),
+            C("Rules", "规则放行"),
+            C("Human", "人工确认")
+        ];
+
         list.Add(new(
             Key: SessionApproval,
             Aliases: ["approval.level"],
             Kind: EntryKind.Policy,
             Category: "session",
             Title: "会话审批档位",
-            Description: "工具执行前的人工审批档位（Full=全自动 / Automatic / Rules / Human）；未锁时可在边界内双向切换",
+            Description: "工具执行前的人工审批档位",
             Owner: "kernel",
             Schema: EntrySchema.Enum("Full", "Automatic", "Rules", "Human"),
             Default: J(ApprovalLevel.Full.ToString()),
@@ -388,10 +402,29 @@ public static partial class CapabilityRegistry
             PromptVisible: true,
             Lockable: true,
             Advisory: PolicyAdvisory.AskHuman,
-            Ui: new EntryUiBinding(SettingsSections.Advanced, "会话权限锁", Order: 100, Editor: "choice", Icon: "ShieldCheckmark", UiOwner: "kernel",
-                ChoiceItems: [C("Full", "全自动 (Full)"), C("Automatic", "低风险放行 (Automatic)"), C("Rules", "规则表 (Rules)"), C("Human", "每次确认 (Human)")]),
+            Ui: new EntryUiBinding(SettingsSections.Agent, "审批与模型授权", Order: 20, Editor: "choice", Icon: "ShieldCheckmark", UiOwner: "agent",
+                ChoiceItems: approvalChoices),
             AllowedText: "Full, Automatic, Rules, Human",
             DelegatedFields: new(Fields: AgentPolicyField.Approval)));
+
+        list.Add(new(
+            Key: SessionPlan,
+            Aliases: ["plan", "session.mode", "execution.mode"],
+            Kind: EntryKind.Policy,
+            Category: "session",
+            Title: "只读规划模式",
+            Description: "独立于审批档位的只读规划开关（开启后仅允许只读与规划工具）",
+            Owner: "kernel",
+            Schema: EntrySchema.Bool(),
+            Default: J(false),
+            Store: StoreSession,
+            Apply: ApplyMode.Live,
+            ModelExposed: true,
+            PromptVisible: true,
+            Lockable: true,
+            Advisory: PolicyAdvisory.AskHuman,
+            Ui: new EntryUiBinding(SettingsSections.Agent, "审批与模型授权", Order: 21, Editor: "toggle", Icon: "Sparkle", UiOwner: "agent"),
+            AllowedText: "true / false"));
 
         list.Add(new(
             Key: SessionDirectories,
@@ -399,7 +432,7 @@ public static partial class CapabilityRegistry
             Kind: EntryKind.Policy,
             Category: "session",
             Title: "会话附加目录",
-            Description: "绑定到当前会话的附加目录清单（默认 rw，可标 ro: 与 alias=）；未锁时模型可通过 kernel(set_permission) 增删或整表替换",
+            Description: "当前会话绑定的附加目录清单",
             Owner: "kernel",
             Schema: EntrySchema.StringArray(SessionDirectorySet.MaxAdditionalDirectories),
             Default: J(Array.Empty<string>()),
@@ -409,8 +442,28 @@ public static partial class CapabilityRegistry
             PromptVisible: false,
             Lockable: true,
             Advisory: PolicyAdvisory.Safe,
-            Ui: new EntryUiBinding(SettingsSections.Advanced, "会话权限锁", Order: 101, Editor: "list", Icon: "Folder", UiOwner: "kernel"),
+            Ui: new EntryUiBinding(SettingsSections.Agent, "审批与模型授权", Order: 22, Editor: "list", Icon: "Folder", UiOwner: "agent"),
             AllowedText: "string[]（每项 [ro:|rw:][alias=]path）或单个 +spec / -pathOrAlias"));
+
+        list.Add(new(
+            Key: SettingKeys.FumoDefaultApproval,
+            Aliases: ["default-approval"],
+            Kind: EntryKind.Setting,
+            Category: "fumo",
+            Title: "新会话默认审批档位",
+            Description: "新建会话的初始审批档位（受 session.approval 范围锁约束）",
+            Owner: "fumo",
+            Schema: EntrySchema.Enum("Full", "Automatic", "Rules", "Human"),
+            Default: J(fumoDefaults.EffectiveDefaultApproval.ToString()),
+            Store: StoreFumo,
+            Apply: ApplyMode.Live,
+            ModelExposed: true,
+            PromptVisible: false,
+            Lockable: true,
+            Advisory: PolicyAdvisory.AskHuman,
+            Ui: new EntryUiBinding(SettingsSections.Agent, "审批与模型授权", Order: 19, Editor: "choice", Icon: "ShieldCheckmark", UiOwner: "agent",
+                ChoiceItems: approvalChoices),
+            AllowedText: "Full, Automatic, Rules, Human"));
 
         // ── 2. 安全中心（security.enabled 与 fumo.write-isolation 为 PromptVisible）──
         ChoiceItemSpec[] secActions = [C("allow", "允许"), C("ask", "询问"), C("deny", "拒绝")];
@@ -452,7 +505,7 @@ public static partial class CapabilityRegistry
             PromptVisible: true,
             Lockable: true,
             Advisory: PolicyAdvisory.ExplicitInstructionOnly,
-            Ui: new EntryUiBinding(SettingsSections.Advanced, "写入隔离", Order: 20, Editor: "toggle", Visible: "windows", Icon: "ShieldCheckmark", UiOwner: "advanced"),
+            Ui: new EntryUiBinding("security.commands", "写入隔离", Order: 20, Editor: "toggle", Visible: "windows", Icon: "ShieldCheckmark", UiOwner: "security-center"),
             AllowedText: "true / false"));
 
         list.Add(new(
@@ -471,7 +524,7 @@ public static partial class CapabilityRegistry
             PromptVisible: false,
             Lockable: true,
             Advisory: PolicyAdvisory.AskHuman,
-            Ui: new EntryUiBinding(SettingsSections.Advanced, "写入隔离", Order: 21, Editor: "toggle", Visible: "windows", UiOwner: "advanced"),
+            Ui: new EntryUiBinding("security.commands", "写入隔离", Order: 21, Editor: "toggle", Visible: "windows", UiOwner: "security-center"),
             AllowedText: "true / false"));
 
         list.Add(new(
@@ -480,7 +533,7 @@ public static partial class CapabilityRegistry
             Kind: EntryKind.Policy,
             Category: "security",
             Title: "写入隔离额外可写目录",
-            Description: "工作区外允许隔离沙箱写入的目录清单（完整路径，最多 32 项）",
+            Description: "工作区外允许隔离沙箱写入的目录清单",
             Owner: "permission-catalog",
             Schema: EntrySchema.StringArray(32),
             Default: J(secDefaults.WritableRoots),
@@ -490,7 +543,7 @@ public static partial class CapabilityRegistry
             PromptVisible: false,
             Lockable: true,
             Advisory: PolicyAdvisory.AskHuman,
-            Ui: new EntryUiBinding(SettingsSections.Advanced, "写入隔离", Order: 22, Editor: "list", Visible: "windows", Icon: "Folder", UiOwner: "advanced"),
+            Ui: new EntryUiBinding("security.commands", "写入隔离", Order: 22, Editor: "list", Visible: "windows", Icon: "Folder", UiOwner: "security-center"),
             AllowedText: "string[] 或分号分隔完整路径"));
 
         list.Add(new(
@@ -607,6 +660,26 @@ public static partial class CapabilityRegistry
             Ui: new EntryUiBinding("security.network", "明文连接", Order: 11, Editor: "choice", Icon: "Globe", UiOwner: "security-center", ChoiceItems: secActions),
             AllowedText: "allow, ask, deny"));
 
+        // 6 张安全规则表（统一纳入一等权限项：ModelExposed=true, Lockable=true，支持会话/全局提权）
+        void AddSecurityRuleKey(string key, string title, string desc, string subPage, int order, string allowedText)
+        {
+            list.Add(new(
+                Key: key, Aliases: [], Kind: EntryKind.Policy, Category: "security",
+                Title: title, Description: desc, Owner: "permission-catalog",
+                Schema: EntrySchema.StringArray(), Default: J(Array.Empty<string>()),
+                Store: StoreSecurity, Apply: ApplyMode.Live,
+                ModelExposed: true, PromptVisible: false, Lockable: true, Advisory: PolicyAdvisory.AskHuman,
+                Ui: new EntryUiBinding(subPage, title, Order: order, Editor: "list", Icon: "ShieldCheckmark", UiOwner: "security-center"),
+                AllowedText: allowedText));
+        }
+
+        AddSecurityRuleKey(SecurityPolicyKeys.SecurityFileRules, "文件访问规则", "路径 glob 访问规则（+allow:pattern / +ask:pattern / +deny:pattern / -pattern）", "security.files", 20, "+allow:pattern / -pattern / JSON[]");
+        AddSecurityRuleKey(SecurityPolicyKeys.SecurityCommandRules, "命令前缀规则", "命令行前缀规则（+allow:prefix / +ask:prefix / +deny:prefix / -prefix）", "security.commands", 30, "+allow:prefix / -prefix / JSON[]");
+        AddSecurityRuleKey(SecurityPolicyKeys.SecurityNetworkRules, "网络域名规则", "域名规则（+allow:domain / +ask:domain / +deny:domain / -domain）", "security.network", 20, "+allow:domain / -domain / JSON[]");
+        AddSecurityRuleKey(SecurityPolicyKeys.SecurityBlockedPrograms, "禁用程序清单", "禁止执行的程序名列表（+name / -name）", "security.commands", 31, "+name / -name / string[]");
+        AddSecurityRuleKey(SecurityPolicyKeys.SecuritySecretRules, "敏感信息检测规则", "凭据脱敏规则（on:name / off:name / -name）", "security.sensitive", 20, "on:name / off:name / JSON[]");
+        AddSecurityRuleKey(SecurityPolicyKeys.SecurityReviewInstructions, "系统提示约束", "注入安全段的行为提示条款（+text / -text）", "security.prompts", 10, "+text / -text / string[]");
+
         // ── 3. 模型内核能力授权（总键 + 9 位逐位键）──
         list.Add(new(
             Key: SecurityPolicyKeys.ModelGrants,
@@ -624,7 +697,7 @@ public static partial class CapabilityRegistry
             PromptVisible: false,
             Lockable: true,
             Advisory: PolicyAdvisory.AskHuman,
-            Ui: new EntryUiBinding(null, UiOwner: "advanced"),
+            Ui: new EntryUiBinding(null, UiOwner: "agent"),
             AllowedText: "all / none / 逗号分隔标志"));
 
         var grantOrder = 30;
@@ -638,8 +711,8 @@ public static partial class CapabilityRegistry
                 Aliases: [],
                 Kind: EntryKind.Grant,
                 Category: "fumo",
-                Title: $"模型授权：{pair.Value}",
-                Description: $"是否允许模型执行「{pair.Value}」",
+                Title: pair.Value,
+                Description: $"允许模型执行「{pair.Value}」",
                 Owner: "kernel",
                 Schema: EntrySchema.Bool(),
                 Default: J(true),
@@ -649,12 +722,12 @@ public static partial class CapabilityRegistry
                 PromptVisible: false,
                 Lockable: true,
                 Advisory: advisory,
-                Ui: new EntryUiBinding(SettingsSections.Advanced, "模型授权", Order: grantOrder++, Editor: "toggle", Icon: "Key", UiOwner: "advanced"),
+                Ui: new EntryUiBinding(SettingsSections.Agent, "审批与模型授权", Order: grantOrder++, Editor: "toggle", Icon: "Key", UiOwner: "agent"),
                 AllowedText: "true / false",
                 DelegatedFields: new(ModelGrants: flag)));
         }
 
-        // ── 4. 团队派发边界（17 个模型开放键 + 2 个遗留兼容键）──
+        // ── 4. 团队派发边界（17 个模型开放键）──
         void AddDispatch(string key, string title, string desc, JsonElement schema, object? defVal,
             AgentPolicyField lockField, PolicyAdvisory adv, bool modelExposed, int order, string? allowedText = null, ChoiceItemSpec[]? choices = null)
         {
@@ -674,7 +747,7 @@ public static partial class CapabilityRegistry
                 PromptVisible: false,
                 Lockable: true,
                 Advisory: adv,
-                Ui: new EntryUiBinding(SettingsSections.Advanced, "团队派发边界", Order: order, Icon: "Branch", UiOwner: "advanced", ChoiceItems: choices),
+                Ui: new EntryUiBinding(SettingsSections.Team, "派发边界", Order: order, Icon: "Branch", UiOwner: "team", ChoiceItems: choices),
                 AllowedText: allowedText,
                 DelegatedFields: new(Fields: lockField)));
         }
@@ -702,7 +775,8 @@ public static partial class CapabilityRegistry
         AddDispatch(SecurityPolicyKeys.DispatchDefaultModel, "默认成员模型", "未显式指定时成员使用的默认模型 ID",
             EntrySchema.Text(nullable: true), dispatchDefaults.DefaultModel, AgentPolicyField.DefaultModel, PolicyAdvisory.Safe, true, 60, "模型 ID 或 null");
         AddDispatch(SecurityPolicyKeys.DispatchDefaultEffort, "默认成员推理强度", "未显式指定时成员使用的默认推理档位",
-            EntrySchema.Enum("off", "low", "medium", "high", "xhigh", "max"), dispatchDefaults.DefaultEffort, AgentPolicyField.DefaultEffort, PolicyAdvisory.Safe, true, 61, "off, low, medium, high, xhigh, max 或 null");
+            EntrySchema.Enum("null", "off", "low", "medium", "high", "xhigh", "max"), dispatchDefaults.DefaultEffort, AgentPolicyField.DefaultEffort, PolicyAdvisory.Safe, true, 61, "null, off, low, medium, high, xhigh, max",
+            [C("null", "跟随上级"), C("off", "关闭"), C("low", "低"), C("medium", "中"), C("high", "高"), C("xhigh", "极高"), C("max", "最高")]);
         AddDispatch(SecurityPolicyKeys.DispatchAllowedModels, "成员允许模型白名单", "非空时仅允许匹配清单的通配模型",
             EntrySchema.StringArray(), dispatchDefaults.AllowedModels, AgentPolicyField.AllowedModels, PolicyAdvisory.Risky, true, 62, "string[]（空表示不限）");
         AddDispatch(SecurityPolicyKeys.DispatchAllowSkills, "成员可使用技能", "是否允许团队成员调用 skill",
@@ -713,12 +787,8 @@ public static partial class CapabilityRegistry
             EntrySchema.Bool(), dispatchDefaults.AllowScripts, AgentPolicyField.AllowScripts, PolicyAdvisory.Risky, true, 65, "true / false");
         AddDispatch(SecurityPolicyKeys.DispatchAllowExtensions, "成员可使用扩展工具", "是否允许团队成员使用已激活扩展工具",
             EntrySchema.Bool(), dispatchDefaults.AllowExtensions, AgentPolicyField.AllowExtensions, PolicyAdvisory.Risky, true, 66, "true / false");
-        AddDispatch(SecurityPolicyKeys.DispatchAllowMaxDepthOverride, "允许覆写嵌套深度（遗留）", "遗留兼容派发策略开关",
-            EntrySchema.Bool(), dispatchDefaults.AllowMaxDepthOverride, AgentPolicyField.AllowMaxDepthOverride, PolicyAdvisory.ExplicitInstructionOnly, false, 67, "true / false");
-        AddDispatch(SecurityPolicyKeys.DispatchAllowApprovalOverride, "允许覆写审批档位（遗留）", "遗留兼容派发策略开关",
-            EntrySchema.Bool(), dispatchDefaults.AllowApprovalOverride, AgentPolicyField.AllowApprovalOverride, PolicyAdvisory.ExplicitInstructionOnly, false, 68, "true / false");
 
-        // ── 5. FUMO 内核运行配置（8 项）──
+        // ── 5. FUMO 内核运行配置（9 项）──
         var shellChoices = new[] { "auto" }.Concat(CommandShells.All.Select(k => k.Id)).ToArray();
         var defaultShellName = CommandShells.Find(CommandShells.DefaultId)?.DisplayName ?? CommandShells.DefaultId;
         var shellChoiceItems = new[] { C("auto", $"默认 ({defaultShellName})") }
@@ -740,7 +810,7 @@ public static partial class CapabilityRegistry
             PromptVisible: false,
             Lockable: true,
             Advisory: PolicyAdvisory.Safe,
-            Ui: new EntryUiBinding(SettingsSections.Advanced, "运行与检查点", Order: 1, Editor: "choice", Icon: "Terminal", UiOwner: "advanced", ChoiceItems: shellChoiceItems),
+            Ui: new EntryUiBinding(SettingsSections.Agent, "执行与环境", Order: 1, Editor: "choice", Icon: "Terminal", UiOwner: "agent", ChoiceItems: shellChoiceItems),
             AllowedText: "auto, " + string.Join(", ", CommandShells.All.Select(k => k.Id))));
 
         list.Add(new(
@@ -759,7 +829,7 @@ public static partial class CapabilityRegistry
             PromptVisible: false,
             Lockable: true,
             Advisory: PolicyAdvisory.Safe,
-            Ui: new EntryUiBinding(SettingsSections.Advanced, "运行与检查点", Order: 2, Editor: "toggle", UiOwner: "advanced"),
+            Ui: new EntryUiBinding(SettingsSections.Agent, "执行与环境", Order: 2, Editor: "toggle", UiOwner: "agent"),
             AllowedText: "true / false"));
 
         list.Add(new(
@@ -778,7 +848,7 @@ public static partial class CapabilityRegistry
             PromptVisible: false,
             Lockable: true,
             Advisory: PolicyAdvisory.Safe,
-            Ui: new EntryUiBinding(SettingsSections.Advanced, "运行与检查点", Order: 3, Editor: "number", UiOwner: "advanced"),
+            Ui: new EntryUiBinding(SettingsSections.Agent, "执行与环境", Order: 3, Editor: "number", UiOwner: "agent"),
             AllowedText: $"1..{FumoSettings.MaxCommandTimeoutSeconds}"));
 
         list.Add(new(
@@ -797,7 +867,7 @@ public static partial class CapabilityRegistry
             PromptVisible: false,
             Lockable: true,
             Advisory: PolicyAdvisory.Safe,
-            Ui: new EntryUiBinding(SettingsSections.Advanced, "运行与检查点", Order: 4, Editor: "toggle", UiOwner: "advanced"),
+            Ui: new EntryUiBinding(SettingsSections.Agent, "执行与环境", Order: 4, Editor: "toggle", UiOwner: "agent"),
             AllowedText: "true / false"));
 
         list.Add(new(
@@ -816,7 +886,7 @@ public static partial class CapabilityRegistry
             PromptVisible: false,
             Lockable: true,
             Advisory: PolicyAdvisory.Risky,
-            Ui: new EntryUiBinding(SettingsSections.Advanced, "运行与检查点", Order: 5, Editor: "toggle", Icon: "Globe", UiOwner: "advanced"),
+            Ui: new EntryUiBinding(SettingsSections.Agent, "执行与环境", Order: 5, Editor: "toggle", Icon: "Globe", UiOwner: "agent"),
             AllowedText: "true / false"));
 
         list.Add(new(
@@ -835,7 +905,7 @@ public static partial class CapabilityRegistry
             PromptVisible: false,
             Lockable: true,
             Advisory: PolicyAdvisory.Risky,
-            Ui: new EntryUiBinding(SettingsSections.Advanced, "运行与检查点", Order: 6, Editor: "choice", Icon: "History", UiOwner: "advanced",
+            Ui: new EntryUiBinding(SettingsSections.Agent, "执行与环境", Order: 6, Editor: "choice", Icon: "History", UiOwner: "agent",
                 ChoiceItems: [C("auto", "自动"), C("on", "开启"), C("off", "关闭")]),
             AllowedText: "auto, on, off"));
 
@@ -855,7 +925,7 @@ public static partial class CapabilityRegistry
             PromptVisible: false,
             Lockable: true,
             Advisory: PolicyAdvisory.Safe,
-            Ui: new EntryUiBinding(SettingsSections.Advanced, "运行与检查点", Order: 7, Editor: "number", UiOwner: "advanced"),
+            Ui: new EntryUiBinding(SettingsSections.Agent, "执行与环境", Order: 7, Editor: "number", UiOwner: "agent"),
             AllowedText: $"1..{FumoSettings.MaxProjectDocMaxChars}"));
 
         list.Add(new(
@@ -874,7 +944,7 @@ public static partial class CapabilityRegistry
             PromptVisible: false,
             Lockable: true,
             Advisory: PolicyAdvisory.Safe,
-            Ui: new EntryUiBinding(SettingsSections.Advanced, "运行与检查点", Order: 8, Editor: "number", UiOwner: "advanced"),
+            Ui: new EntryUiBinding(SettingsSections.Agent, "执行与环境", Order: 8, Editor: "number", UiOwner: "agent"),
             AllowedText: $"1..{FumoSettings.MaxRulesMaxChars}"));
 
         list.Add(new(
@@ -883,7 +953,7 @@ public static partial class CapabilityRegistry
             Kind: EntryKind.Setting,
             Category: "fumo",
             Title: "自动加载附加目录约定",
-            Description: "为会话绑定的附加目录自动加载 AGENTS.md / CLAUDE.md / GEMINI.md 与 .fumo/rules/*.md（作为尾注注入，不破坏主前缀缓存）",
+            Description: "为会话绑定的附加目录自动加载项目约定与规则",
             Owner: "fumo",
             Schema: EntrySchema.Bool(),
             Default: J(fumoDefaults.LoadAdditionalDirectoryInstructions),
@@ -893,7 +963,7 @@ public static partial class CapabilityRegistry
             PromptVisible: false,
             Lockable: true,
             Advisory: PolicyAdvisory.Safe,
-            Ui: new EntryUiBinding(SettingsSections.Advanced, "运行与检查点", Order: 9, Editor: "toggle", Icon: "Folder", UiOwner: "advanced"),
+            Ui: new EntryUiBinding(SettingsSections.Agent, "执行与环境", Order: 9, Editor: "toggle", Icon: "Folder", UiOwner: "agent"),
             AllowedText: "true / false"));
 
         // ── 6. 团队汇报策略（3 项）──
@@ -903,7 +973,7 @@ public static partial class CapabilityRegistry
             Kind: EntryKind.Setting,
             Category: "team",
             Title: "子成员完成汇报",
-            Description: "子成员结算后如何通知操作者（pull / passive / followup）",
+            Description: "子成员结算后如何通知操作者",
             Owner: "permission-catalog",
             Schema: EntrySchema.Enum("pull", "passive", "followup"),
             Default: J(reportDefaults.EffectiveCompletionDelivery),
@@ -913,8 +983,8 @@ public static partial class CapabilityRegistry
             PromptVisible: false,
             Lockable: true,
             Advisory: PolicyAdvisory.Safe,
-            Ui: new EntryUiBinding(SettingsSections.Advanced, "团队协作汇报", Order: 40, Editor: "choice", UiOwner: "advanced",
-                ChoiceItems: [C("pull", "拉取去重 (pull)"), C("passive", "静默等待 (passive)"), C("followup", "自动续回 (followup)")]),
+            Ui: new EntryUiBinding(SettingsSections.Team, "协作汇报", Order: 40, Editor: "choice", UiOwner: "team",
+                ChoiceItems: [C("pull", "拉取去重"), C("passive", "静默等待"), C("followup", "自动续回")]),
             AllowedText: "pull, passive, followup"));
 
         list.Add(new(
@@ -923,7 +993,7 @@ public static partial class CapabilityRegistry
             Kind: EntryKind.Setting,
             Category: "team",
             Title: "忙碌上级收成员消息",
-            Description: "子成员给忙碌上级发 msg(send) 时的投递时机（in_turn / followup）",
+            Description: "子成员给忙碌上级发消息时的投递时机",
             Owner: "permission-catalog",
             Schema: EntrySchema.Enum("in_turn", "followup"),
             Default: J(reportDefaults.EffectiveBusyOperatorSend),
@@ -933,8 +1003,8 @@ public static partial class CapabilityRegistry
             PromptVisible: false,
             Lockable: true,
             Advisory: PolicyAdvisory.Safe,
-            Ui: new EntryUiBinding(SettingsSections.Advanced, "团队协作汇报", Order: 41, Editor: "choice", UiOwner: "advanced",
-                ChoiceItems: [C("in_turn", "回合内可见 (in_turn)"), C("followup", "排队后发 (followup)")]),
+            Ui: new EntryUiBinding(SettingsSections.Team, "协作汇报", Order: 41, Editor: "choice", UiOwner: "team",
+                ChoiceItems: [C("in_turn", "回合内可见"), C("followup", "排队后发")]),
             AllowedText: "in_turn, followup"));
 
         list.Add(new(
@@ -943,7 +1013,7 @@ public static partial class CapabilityRegistry
             Kind: EntryKind.Setting,
             Category: "team",
             Title: "空闲主会话收成员消息",
-            Description: "子成员给空闲根会话发 msg(send) 是否唤醒（passive / wake）",
+            Description: "子成员给空闲根会话发消息时是否唤醒",
             Owner: "permission-catalog",
             Schema: EntrySchema.Enum("passive", "wake"),
             Default: J(reportDefaults.EffectiveIdleRootSend),
@@ -953,58 +1023,58 @@ public static partial class CapabilityRegistry
             PromptVisible: false,
             Lockable: true,
             Advisory: PolicyAdvisory.Safe,
-            Ui: new EntryUiBinding(SettingsSections.Advanced, "团队协作汇报", Order: 42, Editor: "choice", UiOwner: "advanced",
-                ChoiceItems: [C("passive", "不主动打扰 (passive)"), C("wake", "自动唤醒 (wake)")]),
+            Ui: new EntryUiBinding(SettingsSections.Team, "协作汇报", Order: 42, Editor: "choice", UiOwner: "team",
+                ChoiceItems: [C("passive", "不主动打扰"), C("wake", "自动唤醒")]),
             AllowedText: "passive, wake"));
 
-        // ── 7. 浏览器权限键（5 项，仅人类侧）──
+        // ── 7. 浏览器权限键（5 项，纳入统一权限体系，ModelExposed: true）──
         ChoiceItemSpec[] browserPermChoices = [C("approval", "需要批准"), C("allow", "始终允许"), C("block", "禁止访问")];
         ChoiceItemSpec[] browserDownloadChoices = [C("approval", "需要批准"), C("allow", "始终允许"), C("block", "禁止下载")];
 
         list.Add(new(
             Key: BrowserEnabled, Aliases: [], Kind: EntryKind.Policy, Category: "browser",
-            Title: "让智能体控制内置浏览器", Description: "关闭后智能体无法操作内置浏览器，人类手动使用不受影响",
+            Title: "智能体控制内置浏览器", Description: "允许智能体操作内置浏览器",
             Owner: "app", Schema: EntrySchema.Bool(), Default: J(true), Store: StoreBrowser, Apply: ApplyMode.Live,
-            ModelExposed: false, PromptVisible: false, Lockable: true, Advisory: PolicyAdvisory.AskHuman,
+            ModelExposed: true, PromptVisible: false, Lockable: true, Advisory: PolicyAdvisory.AskHuman,
             Ui: new EntryUiBinding(SettingsSections.Browser, "常规", Order: 1, Editor: "toggle", Icon: "Globe", UiOwner: "browser"),
             AllowedText: "true / false"));
 
         list.Add(new(
             Key: BrowserSiteTools, Aliases: [], Kind: EntryKind.Policy, Category: "browser",
-            Title: "启用站点工具（WebMCP）", Description: "是否向智能体暴露当前网页声明的 WebMCP 站点工具",
+            Title: "站点工具（WebMCP）", Description: "向智能体暴露网页声明的 WebMCP 站点工具",
             Owner: "app", Schema: EntrySchema.Bool(), Default: J(true), Store: StoreBrowser, Apply: ApplyMode.Live,
-            ModelExposed: false, PromptVisible: false, Lockable: true, Advisory: PolicyAdvisory.Risky,
+            ModelExposed: true, PromptVisible: false, Lockable: true, Advisory: PolicyAdvisory.Risky,
             Ui: new EntryUiBinding(SettingsSections.Browser, "权限与智能体控制", Order: 10, Editor: "toggle", Icon: "PuzzlePiece", UiOwner: "browser"),
             AllowedText: "true / false"));
 
         list.Add(new(
             Key: BrowserDefaultBrowse, Aliases: [], Kind: EntryKind.Policy, Category: "browser",
-            Title: "智能体浏览权限", Description: "未单独配置的域名的默认浏览放行策略",
+            Title: "智能体浏览权限", Description: "未单独配置域名的默认浏览策略",
             Owner: "app", Schema: EntrySchema.Enum("approval", "allow", "block"), Default: J("allow"), Store: StoreBrowser, Apply: ApplyMode.Live,
-            ModelExposed: false, PromptVisible: false, Lockable: true, Advisory: PolicyAdvisory.AskHuman,
+            ModelExposed: true, PromptVisible: false, Lockable: true, Advisory: PolicyAdvisory.AskHuman,
             Ui: new EntryUiBinding(SettingsSections.Browser, "权限与智能体控制", Order: 11, Editor: "choice", Icon: "ShieldCheckmark", UiOwner: "browser", ChoiceItems: browserPermChoices),
             AllowedText: "approval, allow, block"));
 
         list.Add(new(
             Key: BrowserDefaultDownload, Aliases: [], Kind: EntryKind.Policy, Category: "browser",
-            Title: "智能体下载权限", Description: "是否允许智能体触发内置浏览器文件下载",
+            Title: "智能体下载权限", Description: "允许智能体触发内置浏览器文件下载",
             Owner: "app", Schema: EntrySchema.Enum("approval", "allow", "block"), Default: J("allow"), Store: StoreBrowser, Apply: ApplyMode.Live,
-            ModelExposed: false, PromptVisible: false, Lockable: true, Advisory: PolicyAdvisory.AskHuman,
+            ModelExposed: true, PromptVisible: false, Lockable: true, Advisory: PolicyAdvisory.AskHuman,
             Ui: new EntryUiBinding(SettingsSections.Browser, "权限与智能体控制", Order: 12, Editor: "choice", Icon: "ArrowDownload", UiOwner: "browser", ChoiceItems: browserDownloadChoices),
             AllowedText: "approval, allow, block"));
 
         list.Add(new(
             Key: BrowserFullCdp, Aliases: [], Kind: EntryKind.Policy, Category: "browser",
-            Title: "启用完整 CDP 开发者接入", Description: "允许直接通过 Chrome DevTools Protocol 操纵页面与网络",
+            Title: "完整 CDP 开发者接入", Description: "允许通过 Chrome DevTools Protocol 操纵页面与网络",
             Owner: "app", Schema: EntrySchema.Bool(), Default: J(true), Store: StoreBrowser, Apply: ApplyMode.Live,
-            ModelExposed: false, PromptVisible: false, Lockable: true, Advisory: PolicyAdvisory.AskHuman,
+            ModelExposed: true, PromptVisible: false, Lockable: true, Advisory: PolicyAdvisory.AskHuman,
             Ui: new EntryUiBinding(SettingsSections.Browser, "开发者模式", Order: 20, Editor: "toggle", Icon: "Code", UiOwner: "browser"),
             AllowedText: "true / false"));
 
-        // ── 8. 只读自省项（不可上锁）──
+        // ── 8. 项目信任与成员级提权项（支持 ask_user 申请会话/项目提权）──
         list.Add(new(
             Key: "security.rules.summary", Aliases: [], Kind: EntryKind.ReadOnly, Category: "security",
-            Title: "规则表摘要", Description: "安全中心规则清单与禁用程序摘要（细则由人类在安全中心配置）",
+            Title: "规则表摘要", Description: "安全防护规则数量与禁用程序摘要",
             Owner: "permission-catalog", Schema: EntrySchema.Object(readOnly: true),
             Default: J(new { fileRules = 0, commandRules = 0, networkRules = 0, blockedPrograms = Array.Empty<string>() }),
             Store: StoreReadOnly, Apply: ApplyMode.Live,
@@ -1012,48 +1082,69 @@ public static partial class CapabilityRegistry
             Ui: new EntryUiBinding(null, UiOwner: "security-center")));
 
         list.Add(new(
-            Key: "project.trusted", Aliases: [], Kind: EntryKind.ReadOnly, Category: "security",
-            Title: "项目信任状态", Description: "项目是否已获人类信任（决定能否加载 .fumo/tools、skills、mcp.json、依赖命令）",
+            Key: ProjectTrusted, Aliases: [], Kind: EntryKind.Policy, Category: "security",
+            Title: "项目信任状态", Description: "项目是否已获人类信任（决定能否加载 .fumo/tools、skills、mcp.json 等）",
             Owner: "permission-catalog", Schema: EntrySchema.Bool(), Default: J(false),
-            Store: StoreReadOnly, Apply: ApplyMode.Live,
-            ModelExposed: true, PromptVisible: false, Lockable: false, Advisory: PolicyAdvisory.ExplicitInstructionOnly,
-            Ui: new EntryUiBinding(null, UiOwner: "security-center")));
+            Store: StoreSession, Apply: ApplyMode.Live,
+            ModelExposed: true, PromptVisible: false, Lockable: true, Advisory: PolicyAdvisory.AskHuman,
+            Ui: new EntryUiBinding(null, UiOwner: "extensions"),
+            AllowedText: "true / false"));
 
         list.Add(new(
-            Key: "agent.grants", Aliases: [], Kind: EntryKind.ReadOnly, Category: "agent",
-            Title: "当前成员协作授权", Description: "当前身份持有的成员级能力授权位（经 team(policy) 对下属调整）",
+            Key: AgentEffects, Aliases: ["member.effects"], Kind: EntryKind.Policy, Category: "agent",
+            Title: "当前成员工具效应上限", Description: "当前会话/成员允许调用的工具效应掩码（只读派发成员可经 ask_user 申请升级）",
+            Owner: "kernel", Schema: EntrySchema.Text(), Default: J("all"),
+            Store: StoreSession, Apply: ApplyMode.Live,
+            ModelExposed: true, PromptVisible: false, Lockable: true, Advisory: PolicyAdvisory.AskHuman,
+            Ui: new EntryUiBinding(null, UiOwner: "kernel"),
+            AllowedText: "all, none, read, write, execute, network, device, session, unknown"));
+
+        list.Add(new(
+            Key: AgentWorkspace, Aliases: ["member.workspace"], Kind: EntryKind.Policy, Category: "agent",
+            Title: "当前成员工作区权限", Description: "当前团队成员的工作区读写形态（none / shared_ro / shared_rw）",
+            Owner: "kernel", Schema: EntrySchema.Enum("none", "shared_ro", "shared_rw"), Default: J("shared_rw"),
+            Store: StoreSession, Apply: ApplyMode.Live,
+            ModelExposed: true, PromptVisible: false, Lockable: true, Advisory: PolicyAdvisory.AskHuman,
+            Ui: new EntryUiBinding(null, UiOwner: "kernel"),
+            AllowedText: "none, shared_ro, shared_rw"));
+
+        list.Add(new(
+            Key: AgentGrantsKey, Aliases: [], Kind: EntryKind.Grant, Category: "agent",
+            Title: "当前成员协作授权", Description: "当前身份持有的成员级能力授权位",
             Owner: "kernel", Schema: EntrySchema.Text(), Default: J(AgentGrants.All.ToString()),
-            Store: StoreReadOnly, Apply: ApplyMode.Live,
-            ModelExposed: true, PromptVisible: false, Lockable: false, Advisory: PolicyAdvisory.AskHuman,
-            Ui: new EntryUiBinding(null, UiOwner: "kernel")));
+            Store: StoreSession, Apply: ApplyMode.Live,
+            ModelExposed: true, PromptVisible: false, Lockable: true, Advisory: PolicyAdvisory.AskHuman,
+            Ui: new EntryUiBinding(null, UiOwner: "kernel"),
+            AllowedText: "all, none, Publish, PushWithoutConfirmation, Introduce, Escalate, StopDescendants, SharedRollback, DynamicTools, EditTemplates, ShareTools"));
 
         list.Add(new(
-            Key: "agent.edges", Aliases: [], Kind: EntryKind.ReadOnly, Category: "agent",
+            Key: AgentEdgesKey, Aliases: [], Kind: EntryKind.Grant, Category: "agent",
             Title: "当前成员通讯边授权", Description: "当前身份允许的通讯边类型（Operator / Peer / Introduction / Host）",
             Owner: "kernel", Schema: EntrySchema.Text(), Default: J(AgentEdges.All.ToString()),
-            Store: StoreReadOnly, Apply: ApplyMode.Live,
-            ModelExposed: true, PromptVisible: false, Lockable: false, Advisory: PolicyAdvisory.Risky,
-            Ui: new EntryUiBinding(null, UiOwner: "kernel")));
+            Store: StoreSession, Apply: ApplyMode.Live,
+            ModelExposed: true, PromptVisible: false, Lockable: true, Advisory: PolicyAdvisory.Risky,
+            Ui: new EntryUiBinding(null, UiOwner: "kernel"),
+            AllowedText: "all, none, Operator, Peer, Introduction, Host"));
 
-        // ── 9. 元侧边栏与灵动岛总控权限（SurfaceControl，6 项）──
+        // ── 9. 元侧边栏与灵动岛总控权限（SurfaceControl，6 项 → 归入外观 › 工作台与动态界面）──
         list.Add(new(
             Key: UiSidebarControl, Aliases: [], Kind: EntryKind.SurfaceControl, Category: "ui",
-            Title: "侧栏与页签控制", Description: "模型对元侧边栏与页签目录的操控等级（full / manage-model-tabs / toggle-only / readonly）",
+            Title: "侧栏与页签控制", Description: "模型对元侧边栏与页签目录的操控等级",
             Owner: "ui", Schema: EntrySchema.Enum("full", "manage-model-tabs", "toggle-only", "readonly"), Default: J("full"),
             Store: StoreSurface, Apply: ApplyMode.Live,
             ModelExposed: true, PromptVisible: false, Lockable: true, Advisory: PolicyAdvisory.Safe,
-            Ui: new EntryUiBinding(SettingsSections.Advanced, "元侧边栏与灵动岛权限", Order: 70, Editor: "choice", Icon: "PanelRight", UiOwner: "advanced",
-                ChoiceItems: [C("full", "完全控制 (full)"), C("manage-model-tabs", "仅管理模型页签"), C("toggle-only", "仅切换显隐/激活"), C("readonly", "只读自省")]),
+            Ui: new EntryUiBinding("appearance.workspace", "工作台与动态界面", Order: 70, Editor: "choice", Icon: "PanelRight", UiOwner: "appearance",
+                ChoiceItems: [C("full", "完全控制"), C("manage-model-tabs", "仅模型页签"), C("toggle-only", "仅显隐切换"), C("readonly", "只读")]),
             AllowedText: "full, manage-model-tabs, toggle-only, readonly"));
 
         list.Add(new(
             Key: UiSidebarScripts, Aliases: [], Kind: EntryKind.SurfaceControl, Category: "ui",
-            Title: "动态界面脚本执行", Description: "允许模型通过 surface 挂载动态脚本界面（all / session / off；可用 Bounded 锁限定为 session）",
+            Title: "动态界面脚本执行", Description: "允许模型挂载动态脚本界面",
             Owner: "ui", Schema: EntrySchema.Enum("all", "session", "off"), Default: J("all"),
             Store: StoreSurface, Apply: ApplyMode.Live,
             ModelExposed: true, PromptVisible: false, Lockable: true, Advisory: PolicyAdvisory.Risky,
-            Ui: new EntryUiBinding(SettingsSections.Advanced, "元侧边栏与灵动岛权限", Order: 71, Editor: "choice", Icon: "Code", UiOwner: "advanced",
-                ChoiceItems: [C("all", "全局+项目+会话 (all)"), C("session", "仅限当前会话 (session)"), C("off", "禁用动态脚本 (off)")]),
+            Ui: new EntryUiBinding("appearance.workspace", "工作台与动态界面", Order: 71, Editor: "choice", Icon: "Code", UiOwner: "appearance",
+                ChoiceItems: [C("all", "全部作用域"), C("session", "仅当前会话"), C("off", "禁用")]),
             AllowedText: "all, session, off (或 true/false)"));
 
         list.Add(new(
@@ -1062,35 +1153,35 @@ public static partial class CapabilityRegistry
             Owner: "ui", Schema: EntrySchema.StringArray(64), Default: J(Array.Empty<string>()),
             Store: StoreSurface, Apply: ApplyMode.Live,
             ModelExposed: true, PromptVisible: false, Lockable: true, Advisory: PolicyAdvisory.AskHuman,
-            Ui: new EntryUiBinding(SettingsSections.Advanced, "元侧边栏与灵动岛权限", Order: 72, Editor: "list", Icon: "Pin", UiOwner: "advanced"),
+            Ui: new EntryUiBinding("appearance.workspace", "工作台与动态界面", Order: 72, Editor: "list", Icon: "Pin", UiOwner: "appearance"),
             AllowedText: "string[]（页签 ID，逗号或分号分隔）"));
 
         list.Add(new(
             Key: UiIslandControl, Aliases: [], Kind: EntryKind.SurfaceControl, Category: "ui",
-            Title: "灵动岛交互控制", Description: "允许模型读写 App 顶部灵动岛的卡片、状态胶囊与动作磁贴（full / cards / chips-only / off）",
+            Title: "灵动岛交互控制", Description: "允许模型读写灵动岛卡片与状态胶囊",
             Owner: "ui", Schema: EntrySchema.Enum("full", "cards", "chips-only", "off"), Default: J("full"),
             Store: StoreSurface, Apply: ApplyMode.Live,
             ModelExposed: true, PromptVisible: false, Lockable: true, Advisory: PolicyAdvisory.Safe,
-            Ui: new EntryUiBinding(SettingsSections.Advanced, "元侧边栏与灵动岛权限", Order: 73, Editor: "choice", Icon: "Sparkle", UiOwner: "advanced",
-                ChoiceItems: [C("full", "卡片+胶囊+动作 (full)"), C("cards", "卡片与胶囊 (cards)"), C("chips-only", "仅轻量胶囊 (chips-only)"), C("off", "禁止模型写入 (off)")]),
+            Ui: new EntryUiBinding("appearance.workspace", "工作台与动态界面", Order: 73, Editor: "choice", Icon: "Sparkle", UiOwner: "appearance",
+                ChoiceItems: [C("full", "卡片+胶囊+动作"), C("cards", "卡片与胶囊"), C("chips-only", "仅状态胶囊"), C("off", "禁止写入")]),
             AllowedText: "full, cards, chips-only, off (或 true/false)"));
 
         list.Add(new(
             Key: UiIslandChip, Aliases: [], Kind: EntryKind.SurfaceControl, Category: "ui",
-            Title: "灵动岛状态胶囊", Description: "是否允许在灵动岛折叠胶囊上更新状态微徽标",
+            Title: "灵动岛状态胶囊", Description: "允许在灵动岛折叠胶囊上更新微徽标",
             Owner: "ui", Schema: EntrySchema.Bool(), Default: J(true),
             Store: StoreSurface, Apply: ApplyMode.Live,
             ModelExposed: true, PromptVisible: false, Lockable: true, Advisory: PolicyAdvisory.Safe,
-            Ui: new EntryUiBinding(SettingsSections.Advanced, "元侧边栏与灵动岛权限", Order: 74, Editor: "toggle", Icon: "Sparkle", UiOwner: "advanced"),
+            Ui: new EntryUiBinding("appearance.workspace", "工作台与动态界面", Order: 74, Editor: "toggle", Icon: "Sparkle", UiOwner: "appearance"),
             AllowedText: "true / false"));
 
         list.Add(new(
             Key: UiSurfaceNativeCompile, Aliases: [], Kind: EntryKind.SurfaceControl, Category: "ui",
-            Title: "允许编译原生扩展UI", Description: "高风险：允许从脚本工作区编译原生扩展并重载插件目录（还须项目已受信任且具备 SessionCSharp 授权）",
+            Title: "编译原生扩展界面", Description: "允许从脚本工作区编译原生扩展并重载插件目录",
             Owner: "ui", Schema: EntrySchema.Bool(), Default: J(false),
             Store: StoreSurface, Apply: ApplyMode.Live,
             ModelExposed: true, PromptVisible: false, Lockable: true, Advisory: PolicyAdvisory.ExplicitInstructionOnly,
-            Ui: new EntryUiBinding(SettingsSections.Advanced, "元侧边栏与灵动岛权限", Order: 75, Editor: "toggle", Icon: "Wrench", UiOwner: "advanced"),
+            Ui: new EntryUiBinding("appearance.workspace", "工作台与动态界面", Order: 75, Editor: "toggle", Icon: "Wrench", UiOwner: "appearance"),
             AllowedText: "true / false"));
 
         // ── 10. 纯人类配置条目（ModelExposed: false, Lockable: false — UI 单真源索引与渲染）──
@@ -1206,9 +1297,9 @@ public static partial class CapabilityRegistry
                 Ref: id));
         }
 
-        // 基础类（顺序受 SettingsTests 与 SettingsCatalogTests 保护）
+        // 基础类（按真实主题分类，解散原「高级」大杂烩页）
         AddPage("appearance", "外观", "Basic",
-            "主题 皮肤 skin Fluent 亮色 暗色 强调色 字体 英文 中文 font 字号 密度 圆角 阅读宽度 停靠区 页面位置 显隐 入口位置 appearance theme layout dock",
+            "主题 皮肤 skin Fluent 亮色 暗色 强调色 字体 英文 中文 font 字号 密度 圆角 阅读宽度 停靠区 页面位置 显隐 入口位置 元侧边栏 灵动岛 appearance theme layout dock surface island",
             "Color", "Accent");
         AddPage("about", "关于", "Basic",
             "版本 数据目录 配置目录 日志 诊断 更新 runtime about update",
@@ -1222,8 +1313,14 @@ public static partial class CapabilityRegistry
         AddPage("models", "模型与思考", "Basic",
             "模型 思考 等级 默认 提供商 model thinking provider",
             "Brain", "Orange");
-        AddPage("security", "安全中心", "Basic",
-            "安全 规则 文件 命令 网络 敏感 密钥 注入 审批 放行 审计 约束 security permissions secrets audit allowlist",
+        AddPage("agent", "智能体", "Basic",
+            "智能体 FUMO 内核 shell 命令解释器 PowerShell pwsh cmd Git Bash 超时 配置文件 run_command 联网 搜索 web_search native 影子 git 检查点 checkpoint checkpoints 审批 模型授权 附加目录 agent kernel approval grant",
+            "Sparkle", "Accent");
+        AddPage("team", "团队", "Basic",
+            "团队 Labmem 派发 并发 深度 汇报 成员 team dispatch labmem",
+            "Branch", "Purple");
+        AddPage("security", "安全防护", "Basic",
+            "安全 防护 规则 文件 命令 写入隔离 沙箱 sandbox 可写目录 网络 敏感 密钥 注入 审批 放行 审计 约束 security permissions secrets audit allowlist",
             "ShieldCheckmark", "Green");
         AddPage("storage", "储存", "Basic",
             "空间 占用 缓存 日志 保留 清理 storage cache logs",
@@ -1231,13 +1328,10 @@ public static partial class CapabilityRegistry
         AddPage("performance", "性能与内存", "Basic",
             "内存 优化 软件渲染 GPU 动画 玻璃 终端 回滚 performance memory render gpu software",
             "Speedometer", "Orange");
-        AddPage("advanced", "高级", "Basic",
-            "高级 FUMO 内核 shell 命令解释器 PowerShell pwsh cmd Git Bash 超时 配置文件 run_command 联网 搜索 web_search native 影子 git 检查点 checkpoint checkpoints 写入隔离 沙箱 sandbox 可写目录 模型授权 元侧边栏 灵动岛 advanced kernel surface island",
-            "Wrench", "Neutral");
 
         // 大功能
-        AddPage("marketplace", "扩展", "Features",
-            "扩展 插件 市场 商店 安装 卸载 浏览器控制 extensions plugins marketplace",
+        AddPage("marketplace", "扩展总览", "Features",
+            "扩展 总览 插件 市场 MCP 技能 脚本 项目信任 extensions plugins marketplace",
             "PuzzlePiece", "Purple");
         AddPage("browser", "浏览器", "Features",
             "Browser Use 网页 导航 链接 CDP 控制 下载 历史 缓存 权限 扩展桥 browser cdp web",
@@ -1278,25 +1372,29 @@ public static partial class CapabilityRegistry
         AddSubPage("appearance", "外观", "主题 皮肤 skin Fluent 亮色 暗色 强调色 字号 密度 圆角 阅读宽度 theme accent font");
         AddSubPage("appearance.arrange", "前端功能排布", "停靠区 页面位置 显隐 状态栏 入口位置 dock layout page");
         AddSubPage("appearance.arrange.aux", "辅助栏", "辅助 left right auxiliary");
+        AddSubPage("appearance.workspace", "工作台与动态界面", "元侧边栏 灵动岛 动态界面 脚本 surface sidebar island");
+        AddSubPage("agent.runtime", "执行与环境", "shell 超时 联网 检查点 约定 预算 fumo runtime");
+        AddSubPage("agent.grants", "审批与模型授权", "审批 档位 规划 附加目录 模型授权 approval plan grant");
+        AddSubPage("team.reports", "协作汇报", "汇报 投递 唤醒 team report");
+        AddSubPage("team.dispatch", "派发边界", "派发 并发 深度 效应 工作区 模型白名单 dispatch");
         AddSubPage("functions", "会话与消息", "消息 摘要 头像 名称 输入区 显示 message");
         AddSubPage("functions.names", "名称", "名称 用户称呼 助手名称 name");
         AddSubPage("functions.floating", "通知提示", "通知 提醒 渠道 浮动 notifications");
         AddSubPage("models.providers", "提供商", "提供商 端点 provider endpoint 模型 model magpie");
         AddSubPage("models.providers.add", "添加提供商", "添加 提供商 预设 provider preset");
         AddSubPage("models.providers.edit", "选择模型", "模型 选择 勾选 model select");
-        AddSubPage("marketplace.backend", "后端内核", "后端 内核 engine backend native");
-        AddSubPage("marketplace.capability", "智能体能力", "能力 浏览器控制 capability browser");
-        AddSubPage("marketplace.service", "后台服务", "服务 后台 service remote");
-        AddSubPage("marketplace.automation", "工作流与自动化", "自动化 工作流 automation workflow");
-        AddSubPage("marketplace.workspace", "工作区", "工作区 终端 文件 workspace terminal layerfs");
-        AddSubPage("marketplace.tools", "工具扩展", "工具 扩展 tools extension");
+        AddSubPage("marketplace.installed", "已安装的扩展", "扩展 插件 已安装 启用 停用 锁 extensions installed");
+        AddSubPage("marketplace.mcp", "MCP 服务器", "mcp 服务器 协议 信任 trustProjectConfig server json");
+        AddSubPage("marketplace.skills", "技能", "技能 断链 空目录 skill skills SKILL.md");
+        AddSubPage("marketplace.scripts", "脚本与工具", "脚本 工具 tools script json");
+        AddSubPage("marketplace.project", "当前项目配置", "项目 信任 mcp 技能 脚本 权限锁 project trust locks");
         AddSubPage("security.files", "文件规则", "路径 文件 权限 file");
-        AddSubPage("security.commands", "命令规则", "程序 命令 高危 shell command");
+        AddSubPage("security.commands", "命令与写入隔离", "程序 命令 高危 shell 写入隔离 沙箱 sandbox command");
         AddSubPage("security.network", "网络规则", "域名 HTTP network");
-        AddSubPage("security.sensitive", "敏感信息保护", "敏感 密钥 token secret");
+        AddSubPage("security.sensitive", "内容与敏感信息", "敏感 密钥 注入 token secret injection");
         AddSubPage("security.prompts", "系统提示约束", "提示 约束 prompt review");
         AddSubPage("security.allowlist", "始终允许放行表", "始终允许 放行 审批 allowlist approval");
-        AddSubPage("security.audit", "安全审计", "审计 日志 audit");
+        AddSubPage("security.audit", "审计账本", "审计 日志 提权 audit");
 
         return Array.AsReadOnly(list.ToArray());
     }

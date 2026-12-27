@@ -9,9 +9,17 @@ internal static class PermissionModeTests
         var session = new ModeSession();
         var controller = new TuiController(session, CancellationToken.None);
         Press(controller, Shift: true);
+        await Until(() => { controller.Update(); return session.Mode == FuiPermissionModes.Rules; },
+            () => $"status={controller.View().Status}; mode={session.Mode}; actions={string.Join(',', session.Actions)}");
+        Check(controller.View().StatusSegments!.Single().Contains("规则放行", StringComparison.Ordinal),
+            "Shift+Tab status shows the rules approval label");
+
+        await Task.Delay(25);
+        controller.Update();
+        Press(controller, Shift: true);
         await Until(() => { controller.Update(); return session.Mode == FuiPermissionModes.AutoApprove; },
             () => $"status={controller.View().Status}; mode={session.Mode}; actions={string.Join(',', session.Actions)}");
-        Check(controller.View().StatusSegments!.Single().Contains("自动批准", StringComparison.Ordinal),
+        Check(controller.View().StatusSegments!.Single().Contains("自动审批", StringComparison.Ordinal),
             "Shift+Tab status shows the automatic approval label");
 
         await Task.Delay(25);
@@ -25,13 +33,15 @@ internal static class PermissionModeTests
         await Until(() => { controller.Update(); return session.Mode == FuiPermissionModes.RequestEdit; },
             () => $"status={controller.View().Status}; mode={session.Mode}; actions={string.Join(',', session.Actions)}");
         Check(session.Actions.SequenceEqual(
-            [FuiPermissionModes.AutoApprove, FuiPermissionModes.FullAccess, FuiPermissionModes.RequestEdit]),
-            "Shift+Tab cycles request-edit, automatic approval and full access");
+            [FuiPermissionModes.Rules, FuiPermissionModes.AutoApprove, FuiPermissionModes.FullAccess, FuiPermissionModes.RequestEdit]),
+            "Shift+Tab cycles manual, rules, auto, and full access");
 
-        Check(FuiPermissionModes.Label("manual") == "请求编辑" &&
-              FuiPermissionModes.Label("auto") == "自动批准" &&
-              FuiPermissionModes.Label("full") == "完全访问",
-            "permission mode labels match the user contract");
+        Check(FuiPermissionModes.Label("manual") == "人工确认" &&
+              FuiPermissionModes.Label("rules") == "规则放行" &&
+              FuiPermissionModes.Label("auto") == "自动审批" &&
+              FuiPermissionModes.Label("full") == "完全访问" &&
+              FuiPermissionModes.Label("plan") == "只读规划",
+            "permission mode labels match the unified contract");
     }
 
     private static void Press(TuiController controller, bool Shift = false) =>

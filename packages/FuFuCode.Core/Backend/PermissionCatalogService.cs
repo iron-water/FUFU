@@ -25,13 +25,18 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
     private readonly string _projectRoot;
     private readonly ExtensionRuntime? _extensions;
     private readonly Func<bool>? _projectTrusted;
+    private readonly Action<bool>? _persistProjectTrust;
     private readonly Func<ApprovalLevel, string?>? _syncSessionApproval;
+    private readonly Func<bool, string?>? _syncPlanMode;
     private readonly IPermissionLocks _locks;
     private readonly SessionLockTracker? _sessionLocks;
     private readonly SessionElevationTracker? _sessionElevations;
     private readonly Func<bool>? _isPlanMode;
     private readonly IReadOnlyList<IEntrySource>? _dynamicSources;
     private readonly SessionDirectorySet? _sessionDirectories;
+    private readonly SecurityAuditStore? _auditStore;
+    private readonly Func<string?>? _sessionIdProvider;
+    private readonly Func<string?>? _memberWorkspaceProvider;
 
     public PermissionCatalogService(
         AppSettingsStore settings,
@@ -48,7 +53,12 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
         SessionElevationTracker? sessionElevations = null,
         Func<ExtensionPermissionTarget?>? extensionTarget = null,
         IExtensionPermissionDispatcher? extensionDispatcher = null,
-        SessionDirectorySet? sessionDirectories = null)
+        SessionDirectorySet? sessionDirectories = null,
+        Func<bool, string?>? syncPlanMode = null,
+        Action<bool>? persistProjectTrust = null,
+        SecurityAuditStore? auditStore = null,
+        Func<string?>? sessionIdProvider = null,
+        Func<string?>? memberWorkspaceProvider = null)
     {
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _security = security ?? throw new ArgumentNullException(nameof(security));
@@ -56,12 +66,17 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
         _projectRoot = Path.GetFullPath(projectRoot);
         _extensions = extensions;
         _projectTrusted = projectTrusted;
+        _persistProjectTrust = persistProjectTrust;
         _syncSessionApproval = syncSessionApproval;
+        _syncPlanMode = syncPlanMode;
         _locks = locks ?? new PermissionLockStore(settings.DataRoot, _projectRoot);
         _sessionLocks = sessionLocks;
         _sessionElevations = sessionElevations;
         _isPlanMode = isPlanMode;
         _sessionDirectories = sessionDirectories ?? host?.SessionDirectories;
+        _auditStore = auditStore;
+        _sessionIdProvider = sessionIdProvider;
+        _memberWorkspaceProvider = memberWorkspaceProvider;
         _extensionKeys = (_locks as PermissionLockStore)?.ExtensionKeys ?? new ExtensionPermissionKeys(settings.DataRoot);
         _extensionTarget = extensionTarget;
         _extensionDispatcher = extensionDispatcher;
@@ -70,6 +85,78 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
     }
 
     public IPermissionLocks Locks => _locks;
+
+    /// <summary>返回叠加了当前会话覆写层的有效 FumoSettings（零磁盘写）。</summary>
+    public FumoSettings EffectiveFumoSettings()
+    {
+        _settings.ReloadIfChanged();
+        var fumo = _settings.Current.Fumo ?? new FumoSettings();
+        if (_sessionElevations is null) return fumo;
+        foreach (var (key, rec) in _sessionElevations.SnapshotValues())
+        {
+            if (!key.StartsWith("fumo.", StringComparison.OrdinalIgnoreCase) || SecurityPolicyKeys.IsKnown(key))
+                continue;
+            try { fumo = ApplyFumoValue(fumo, key, rec.Value); }
+            catch (ArgumentException) { }
+        }
+        return fumo;
+    }
+
+    /// <summary>返回叠加了当前会话覆写层的有效 SecuritySettings（含本会话临时安全开关与规则，零磁盘写）。</summary>
+    public SecuritySettings EffectiveSecuritySettings()
+    {
+        var sec = _security.Current;
+        if (_sessionElevations is null) return sec;
+        foreach (var (key, rec) in _sessionElevations.SnapshotValues())
+        {
+            if (!SecurityPolicyKeys.IsKnown(key) || SecurityPolicyKeys.TryParseModelGrantKey(key, out _))
+                continue;
+            try { sec = SecurityPolicyKeys.Apply(sec, key, FormatJsonValue(rec.Value)); }
+            catch (ArgumentException) { }
+        }
+        return sec;
+    }
+
+    public TeamReportSettings EffectiveTeamReports()
+    {
+        _settings.ReloadIfChanged();
+        var reports = _settings.Current.EffectiveTeamReports;
+        if (_sessionElevations is null) return reports;
+        foreach (var (key, rec) in _sessionElevations.SnapshotValues())
+        {
+            if (key is not (SettingKeys.TeamCompletionDelivery or SettingKeys.TeamBusyOperatorSend or SettingKeys.TeamIdleRootSend))
+                continue;
+            try { reports = ApplyTeamReportValue(reports, key, rec.Value); }
+            catch (ArgumentException) { }
+        }
+        return reports;
+    }
+
+    public SurfaceControlConfig EffectiveSurfaceControls()
+    {
+        var controls = SurfaceControlsFile.Load(_settings.DataRoot);
+        if (_sessionElevations is null) return controls;
+        foreach (var (key, rec) in _sessionElevations.SnapshotValues())
+        {
+            if (!key.StartsWith("ui.sidebar.", StringComparison.OrdinalIgnoreCase) &&
+                !key.StartsWith("ui.island.", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(key, CapabilityRegistry.UiSurfaceNativeCompile, StringComparison.OrdinalIgnoreCase))
+                continue;
+            try { controls = controls.Apply(key, rec.Value); }
+            catch (ArgumentException) { }
+        }
+        return controls;
+    }
+
+    public bool EffectiveProjectTrusted()
+    {
+        if (_sessionElevations?.GetSessionValue(CapabilityRegistry.ProjectTrusted) is { } v)
+        {
+            try { return ReadBool(v, CapabilityRegistry.ProjectTrusted); }
+            catch (ArgumentException) { }
+        }
+        return _projectTrusted?.Invoke() ?? false;
+    }
 
     private AgentIdentity? CurrentAgent()
     {
@@ -138,18 +225,17 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
 
     public IReadOnlyList<PolicyEntry> ListEntries()
     {
-        _settings.ReloadIfChanged();
-        var app = _settings.Current;
-        var fumo = app.Fumo ?? new FumoSettings();
-        var reports = app.EffectiveTeamReports;
-        var sec = _security.Current;
+        var fumo = EffectiveFumoSettings();
+        var reports = EffectiveTeamReports();
+        var sec = EffectiveSecuritySettings();
         var browserDoc = ReadBrowserJson();
-        var surfaceControls = SurfaceControlsFile.Load(_settings.DataRoot);
+        var surfaceControls = EffectiveSurfaceControls();
         var agent = CurrentAgent();
         var subordinate = IsSubordinate(agent);
         var agentLocks = agent?.Permissions.EffectiveLocks ?? default;
         var grantCeiling = (_host?.GrantCeiling ?? ModelGrant.All) & (agent?.Permissions.ModelGrants ?? ModelGrant.All);
-        var projectGrants = sec.GrantsFor(_projectRoot) | (_sessionElevations?.GetElevatedModelGrants() ?? ModelGrant.None);
+        var revokedSessionGrants = _sessionElevations?.GetRevokedSessionModelGrants() ?? ModelGrant.None;
+        var projectGrants = (sec.GrantsFor(_projectRoot) & ~revokedSessionGrants) | (_sessionElevations?.GetElevatedModelGrants() ?? ModelGrant.None);
         var effectiveDispatch = _host is null ? sec.Dispatch : sec.Dispatch.Intersect(_host.EffectiveDispatch);
 
         var entries = new List<PolicyEntry>(96);
@@ -224,6 +310,12 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
                 extraLayer: approvalLayer, extraSetBy: approvalSetBy, overrideAllowed: allowedText, useDirectLockOverride: true);
         }
 
+        if (string.Equals(def.Key, CapabilityRegistry.SessionPlan, StringComparison.OrdinalIgnoreCase))
+        {
+            if (_host is null && _isPlanMode is null) return null;
+            return ProjectFromDef(def, _isPlanMode?.Invoke() == true, false, subordinate: false);
+        }
+
         if (string.Equals(def.Key, CapabilityRegistry.SessionDirectories, StringComparison.OrdinalIgnoreCase))
         {
             if (_sessionDirectories is null) return null;
@@ -231,11 +323,11 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
             return ProjectFromDef(def, currentSpecs, Array.Empty<string>(), subordinate);
         }
 
-        if (string.Equals(def.Key, "project.trusted", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(def.Key, CapabilityRegistry.ProjectTrusted, StringComparison.OrdinalIgnoreCase))
         {
             if (_projectTrusted is null) return null;
-            return ProjectFromDef(def, _projectTrusted(), CapabilityRegistry.UnwrapJsonDefault(def.Default),
-                subordinate: false, extraLocked: true, extraLayer: "readonly", extraSetBy: "system");
+            return ProjectFromDef(def, EffectiveProjectTrusted(), CapabilityRegistry.UnwrapJsonDefault(def.Default),
+                subordinate: false);
         }
 
         if (string.Equals(def.Key, "security.rules.summary", StringComparison.OrdinalIgnoreCase))
@@ -251,18 +343,30 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
             return ProjectFromDef(def, val, prefill, subordinate: false, extraLocked: true, extraLayer: "readonly", extraSetBy: "system");
         }
 
-        if (string.Equals(def.Key, "agent.grants", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(def.Key, CapabilityRegistry.AgentEffects, StringComparison.OrdinalIgnoreCase))
+        {
+            var effects = _host?.EffectiveAllowed ?? agent?.Permissions.Dispatch.AllowedEffects ?? ToolEffect.All;
+            return ProjectFromDef(def, SecurityPolicyKeys.FormatEffects(effects), "all", subordinate: false);
+        }
+
+        if (string.Equals(def.Key, CapabilityRegistry.AgentWorkspace, StringComparison.OrdinalIgnoreCase))
+        {
+            var ws = _memberWorkspaceProvider?.Invoke() ?? "shared_rw";
+            return ProjectFromDef(def, ws, "shared_rw", subordinate: false);
+        }
+
+        if (string.Equals(def.Key, CapabilityRegistry.AgentGrantsKey, StringComparison.OrdinalIgnoreCase))
         {
             if (agent is null) return null;
             return ProjectFromDef(def, agent.Permissions.Grants.ToString(), AgentGrants.All.ToString(),
-                subordinate: false, extraLocked: true, extraLayer: "readonly", extraSetBy: "system");
+                subordinate: false);
         }
 
-        if (string.Equals(def.Key, "agent.edges", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(def.Key, CapabilityRegistry.AgentEdgesKey, StringComparison.OrdinalIgnoreCase))
         {
             if (agent is null) return null;
             return ProjectFromDef(def, agent.Permissions.Edges.ToString(), AgentEdges.All.ToString(),
-                subordinate: false, extraLocked: true, extraLayer: "readonly", extraSetBy: "system");
+                subordinate: false);
         }
 
         if (string.Equals(def.Key, SecurityPolicyKeys.WriteIsolation, StringComparison.OrdinalIgnoreCase))
@@ -310,7 +414,10 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
 
         if (def.Store == CapabilityRegistry.StoreBrowser)
         {
-            return ProjectFromDef(def, ReadBrowserValue(def.Key, browserDoc, CapabilityRegistry.UnwrapJsonDefault(def.Default)),
+            var rawBrowser = _sessionElevations?.GetSessionValue(def.Key) is { } sBrowser
+                ? CapabilityRegistry.UnwrapJsonDefault(sBrowser)
+                : ReadBrowserValue(def.Key, browserDoc, CapabilityRegistry.UnwrapJsonDefault(def.Default));
+            return ProjectFromDef(def, rawBrowser,
                 CapabilityRegistry.UnwrapJsonDefault(def.Default), subordinate);
         }
 
@@ -385,6 +492,7 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
         "fumo.project-doc-max-chars" => fumo.ProjectDocMaxChars,
         "fumo.rules-max-chars" => fumo.RulesMaxChars,
         SettingKeys.FumoAdditionalDirInstructions => fumo.LoadAdditionalDirectoryInstructions,
+        SettingKeys.FumoDefaultApproval => fumo.EffectiveDefaultApproval.ToString(),
         _ => null,
     };
 
@@ -415,8 +523,6 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
         SecurityPolicyKeys.DispatchAllowMcp => eff.AllowMcp,
         SecurityPolicyKeys.DispatchAllowScripts => eff.AllowScripts,
         SecurityPolicyKeys.DispatchAllowExtensions => eff.AllowExtensions,
-        SecurityPolicyKeys.DispatchAllowMaxDepthOverride => eff.AllowMaxDepthOverride,
-        SecurityPolicyKeys.DispatchAllowApprovalOverride => eff.AllowApprovalOverride,
         _ => null,
     };
 
@@ -469,7 +575,10 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
             string.Equals(e.Key, canonical, StringComparison.OrdinalIgnoreCase));
     }
 
-    public PolicyMutationResult SetValue(string key, JsonElement value, bool human = false)
+    public PolicyMutationResult SetValue(string key, JsonElement value, bool human = false) =>
+        SetValue(key, value, human, scope: null);
+
+    public PolicyMutationResult SetValue(string key, JsonElement value, bool human, string? scope)
     {
         if (string.IsNullOrWhiteSpace(key))
             return new(false, "权限键不能为空。");
@@ -478,6 +587,10 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
 
         if (keyDef.ExtensionPermission is not null)
             return new(false, "Extension values require the asynchronous, target-bound permission setter.");
+
+        var normScope = string.IsNullOrWhiteSpace(scope) ? null : scope.Trim().ToLowerInvariant();
+        if (normScope is not (null or "session" or "global"))
+            return new(false, "参数 'scope' 仅支持 session 或 global。");
 
         if (human && string.Equals(keyDef.Key, SecurityPolicyKeys.ModelGrants, StringComparison.OrdinalIgnoreCase))
         {
@@ -493,25 +606,46 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
             return new(false, $"权限 '{entry.Key}' 为只读项，不支持修改。");
 
         var agent = CurrentAgent();
+        var lockRes = ResolveLock(entry.Key);
+        var isSessionOnlyKey = entry.Key is CapabilityRegistry.SessionApproval or CapabilityRegistry.SessionPlan
+            or CapabilityRegistry.SessionDirectories or CapabilityRegistry.AgentEffects
+            or CapabilityRegistry.AgentWorkspace or CapabilityRegistry.AgentGrantsKey or CapabilityRegistry.AgentEdgesKey;
+        var isHumanOnlyDirectKey = entry.Key is CapabilityRegistry.ProjectTrusted
+            or CapabilityRegistry.AgentEffects or CapabilityRegistry.AgentWorkspace
+            or CapabilityRegistry.AgentGrantsKey or CapabilityRegistry.AgentEdgesKey;
+
         if (!human)
         {
-            var lockRes = ResolveLock(entry.Key);
+            if (isHumanOnlyDirectKey)
+            {
+                return new(false, $"权限 '{entry.Key}' 需要人类批准后变更。你可自主决定绕道、或调用 ask_user(elevations=[{{key: \"{entry.Key}\", action: \"grant\", value: ..., scope: \"session\", reason: \"...\"}}]) 向人类申请。");
+            }
             if (entry.Locked || lockRes.IsLocked)
             {
                 var source = FormatLockSource(lockRes.Layer ?? entry.LockLayer, lockRes.SetBy ?? entry.LockSetBy);
-                return new(false, $"权限 '{entry.Key}' 已锁定{source}，仅人类可解锁。如需提权，请调用 ask_user 并携带 elevations（key: \"{entry.Key}\", action: \"grant\"|\"unlock\", scope: \"session\"|\"global\", reason: \"...\"）。");
+                return new(false, $"权限 '{entry.Key}' 已锁定{source}，仅人类可解锁。你可自主决定换方案，或调用 ask_user 并携带 elevations（key: \"{entry.Key}\", action: \"grant\"|\"unlock\", scope: \"session\"|\"global\", reason: \"...\"）向人类申请。");
             }
-            if (IsSubordinate(agent) && !string.Equals(entry.Key, PermissionKeyRegistry.SessionApproval, StringComparison.OrdinalIgnoreCase))
-                return new(false, "团队子成员不能修改宿主机全局权限；请由根会话调整或通过上级经 team(policy) 调整成员授权。");
+            if (IsSubordinate(agent) && normScope != "session" && !isSessionOnlyKey)
+            {
+                if (normScope == "global")
+                    return new(false, "团队子成员不能修改宿主机全局配置；请改用 scope=\"session\" 或经 ask_user 向人类申请本会话提权。");
+                normScope = "session";
+            }
+            if (lockRes.Layer == "session-elevation")
+            {
+                if (normScope == "global")
+                    return new(false, $"权限 '{entry.Key}' 仅在本会话临时解锁，不能写入全局配置；请使用 scope=\"session\"，或通过 ask_user 申请全局权限。");
+                normScope = "session";
+            }
             if (lockRes.IsBounded && lockRes.Bound is { } bound && !PermissionLockBound.Allows(bound, value))
             {
                 return new(false,
-                    $"权限 '{entry.Key}' 的值超出范围锁边界（允许：{PermissionLockBound.Format(bound)}，来源：{lockRes.Layer}/{lockRes.SetBy}）。如需放宽范围，请调用 ask_user 并携带 elevations（key: \"{entry.Key}\", action: \"widen\"|\"grant\", bound: ..., value: ..., reason: \"...\"）。");
+                    $"权限 '{entry.Key}' 的值超出范围锁边界（允许：{PermissionLockBound.Format(bound)}，来源：{lockRes.Layer}/{lockRes.SetBy}）。你可自主决定调整方案，或调用 ask_user 并携带 elevations（key: \"{entry.Key}\", action: \"widen\"|\"grant\", bound: ..., value: ..., scope: \"session\"|\"global\", reason: \"...\"）。");
             }
             if (entry.Bound is { } entryBound && !PermissionLockBound.Allows(entryBound, value))
             {
                 return new(false,
-                    $"权限 '{entry.Key}' 的值超出允许范围（允许：{PermissionLockBound.Format(entryBound)}{FormatLockSource(entry.LockLayer, entry.LockSetBy)}）。如需放宽，请调用 ask_user 并携带 elevations 向人类申请。");
+                    $"权限 '{entry.Key}' 的值超出允许范围（允许：{PermissionLockBound.Format(entryBound)}{FormatLockSource(entry.LockLayer, entry.LockSetBy)}）。可调用 ask_user 携带 elevations 向人类申请。");
             }
         }
 
@@ -520,33 +654,135 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
             if (string.Equals(entry.Key, PermissionKeyRegistry.SessionApproval, StringComparison.OrdinalIgnoreCase))
                 return SetSessionApproval(value, human);
 
+            if (string.Equals(entry.Key, CapabilityRegistry.SessionPlan, StringComparison.OrdinalIgnoreCase))
+                return SetSessionPlan(value, human);
+
             if (string.Equals(entry.Key, CapabilityRegistry.SessionDirectories, StringComparison.OrdinalIgnoreCase))
                 return SetSessionDirectories(value);
 
+            if (entry.Key is CapabilityRegistry.AgentEffects or CapabilityRegistry.AgentWorkspace
+                or CapabilityRegistry.AgentGrantsKey or CapabilityRegistry.AgentEdgesKey)
+            {
+                if (!human)
+                    return new(false, $"成员权限 '{entry.Key}' 仅限人类或经 ask_user(elevations) 调整。");
+                var teamRes = _host?.ElevateTeamMember?.Invoke(entry.Key, value);
+                if (teamRes is not null)
+                    return new(teamRes.Applied, teamRes.Message, FindEntry(entry.Key));
+                return new(false, $"当前会话未绑定团队成员权限控制器，无法调整 '{entry.Key}'。");
+            }
+
+            if (string.Equals(entry.Key, CapabilityRegistry.ProjectTrusted, StringComparison.OrdinalIgnoreCase))
+            {
+                var trustVal = ReadBool(value, entry.Key);
+                if (normScope == "session")
+                {
+                    if (_sessionElevations is null) return new(false, "当前会话未配置事件日志，无法保存会话级项目信任。");
+                    _sessionElevations.AppendSessionValue(entry.Key, JsonSerializer.SerializeToElement(trustVal), human ? "human" : "model");
+                    AuditPermission("permission-value", "Set", $"本会话项目信任已设为 {trustVal}", entry.Key, "session", human ? "human" : "model");
+                    return new(true, $"已在本会话临时将项目信任设为 {(trustVal ? "信任" : "不信任")}。", FindEntry(entry.Key));
+                }
+                if (_persistProjectTrust is null)
+                    return new(false, "当前会话未挂接项目信任持久化通道。");
+                _persistProjectTrust(trustVal);
+                if (human) PermissionLockStore.AutoLockOnHumanTighten(_locks, entry.Key, entry.Value, trustVal);
+                AuditPermission("permission-value", "Set", $"项目信任已持久化设为 {trustVal}", entry.Key, "project", human ? "human" : "model");
+                return new(true, $"项目信任状态已更新为 {(trustVal ? "信任" : "不信任")}。", FindEntry(entry.Key));
+            }
+
+            // 显式 session 作用域（或仅在当前会话解锁的键）：写入会话覆写层，零修改全局磁盘！
+            if (normScope == "session")
+            {
+                if (_sessionElevations is null)
+                    return new(false, "当前会话未配置事件日志，无法写入会话级覆写。");
+                ValidateSessionValue(keyDef, value);
+                _sessionElevations.AppendSessionValue(entry.Key, value, human ? "human" : "model");
+                AuditPermission("permission-value", "Set", $"本会话覆写 {entry.Key} = {FormatJsonValue(value)}", entry.Key, "session", human ? "human" : "model");
+                return new(true, $"已在本会话临时更新 '{entry.Label}'（未改动全局配置）。", FindEntry(entry.Key));
+            }
+
+            var beforeValue = entry.Value;
+            PolicyMutationResult mutation;
             if (entry.Key.StartsWith("ext.", StringComparison.OrdinalIgnoreCase))
-                return SetExtensionState(entry, value, human);
-
-            if (SecurityPolicyKeys.IsKnown(entry.Key))
-                return SetSecurityKey(entry.Key, value, human);
-
-            if (entry.Key is SettingKeys.TeamCompletionDelivery or SettingKeys.TeamBusyOperatorSend or SettingKeys.TeamIdleRootSend)
-                return SetTeamReportKey(entry.Key, value);
-
-            if (keyDef.Kind == EntryKind.Surface)
+                mutation = SetExtensionState(entry, value, human);
+            else if (SecurityPolicyKeys.IsKnown(entry.Key))
+                mutation = SetSecurityKey(entry.Key, value, human);
+            else if (entry.Key is SettingKeys.TeamCompletionDelivery or SettingKeys.TeamBusyOperatorSend or SettingKeys.TeamIdleRootSend)
+                mutation = SetTeamReportKey(entry.Key, value);
+            else if (keyDef.Kind == EntryKind.Surface)
                 return new(false, $"动态表面 '{entry.Key}' 请使用 surface 工具（mount/update/unmount）修改，kernel 仅支持对其进行查询与上锁。");
+            else if (keyDef.Kind == EntryKind.SurfaceControl || keyDef.Store == CapabilityRegistry.StoreSurface)
+                mutation = SetSurfaceControlKey(entry.Key, value);
+            else if (keyDef.Store == CapabilityRegistry.StoreBrowser)
+                mutation = SetBrowserKey(entry.Key, value);
+            else
+                mutation = SetFumoKey(entry.Key, value);
 
-            if (keyDef.Kind == EntryKind.SurfaceControl || keyDef.Store == CapabilityRegistry.StoreSurface)
-                return SetSurfaceControlKey(entry.Key, value);
-
-            if (keyDef.Store == CapabilityRegistry.StoreBrowser)
-                return SetBrowserKey(entry.Key, value);
-
-            return SetFumoKey(entry.Key, value);
+            if (mutation.Success)
+            {
+                if (human)
+                    PermissionLockStore.AutoLockOnHumanTighten(_locks, entry.Key, beforeValue, mutation.Entry?.Value);
+                AuditPermission("permission-value", "Set", $"更新 {entry.Key} = {FormatJsonValue(value)}", entry.Key, "global", human ? "human" : "model");
+            }
+            return mutation;
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or UnauthorizedAccessException or FormatException)
         {
             return new(false, ex.Message);
         }
+    }
+
+    private void ValidateSessionValue(RegistryEntry def, JsonElement value)
+    {
+        if (def.Key.StartsWith("ext.", StringComparison.OrdinalIgnoreCase))
+        {
+            _ = ReadBool(value, def.Key);
+            return;
+        }
+        if (SecurityPolicyKeys.IsKnown(def.Key))
+        {
+            _ = SecurityPolicyKeys.Apply(_security.Current, def.Key, FormatJsonValue(value));
+            return;
+        }
+        if (def.Key is SettingKeys.TeamCompletionDelivery or SettingKeys.TeamBusyOperatorSend or SettingKeys.TeamIdleRootSend)
+        {
+            _ = ApplyTeamReportValue(new TeamReportSettings(), def.Key, value);
+            return;
+        }
+        if (def.Kind == EntryKind.SurfaceControl || def.Store == CapabilityRegistry.StoreSurface)
+        {
+            _ = SurfaceControlConfig.Default.Apply(def.Key, value);
+            return;
+        }
+        if (def.Store == CapabilityRegistry.StoreBrowser)
+        {
+            if (def.Key is CapabilityRegistry.BrowserDefaultBrowse or CapabilityRegistry.BrowserDefaultDownload)
+            {
+                var mode = FormatJsonValue(value).Trim().ToLowerInvariant();
+                if (mode is not ("approval" or "allow" or "block"))
+                    throw new ArgumentException($"{def.Key} 必须为 approval、allow 或 block。");
+            }
+            else _ = ReadBool(value, def.Key);
+            return;
+        }
+        _ = ApplyFumoValue(new FumoSettings(), def.Key, value);
+    }
+
+    private void AuditPermission(string category, string action, string summary, string? key, string? scope, string? actor)
+    {
+        try
+        {
+            _auditStore?.RecordEvent(
+                category,
+                action,
+                summary,
+                settings: _security.Current,
+                sessionId: _sessionIdProvider?.Invoke(),
+                key: key,
+                scope: scope,
+                actor: actor,
+                mode: _host?.Permissions.Level.ToString());
+        }
+        catch { }
     }
 
     public PolicyMutationResult LockByModel(string key, JsonElement? bound = null)
@@ -656,28 +892,28 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
 
         if (subordinate)
         {
-            var canSessionApproval = string.Equals(def.Key, CapabilityRegistry.SessionApproval, StringComparison.OrdinalIgnoreCase)
-                                     && !(agent?.Permissions.EffectiveLocks.Has(AgentPolicyField.Approval) == true);
-            if (!canSessionApproval)
-            {
-                return new(id, def.Key, def.Title, normAction, requestedValue, requestedBound,
-                    currentText, lockRes.State.ToString(), curBoundText, lockRes.Layer, lockRes.SetBy,
-                    def.Advisory.ToString(), reason, "session", ["deny"], Supported: false,
-                    UnsupportedReason: "当前会话为团队子成员，不得突破上级团队权限天花板。");
-            }
+            // 人类最高权威：任何受限或只读派发子成员均可经 ask_user 向人类申请本会话级提权（升级为可写/全权/解锁等），
+            // 但子成员绝不得修改宿主机 project 或 global 持久化配置。
             return new(id, def.Key, def.Title, normAction, requestedValue, requestedBound,
                 currentText, lockRes.State.ToString(), curBoundText, lockRes.Layer, lockRes.SetBy,
                 def.Advisory.ToString(), reason, "session", ["deny", "session"], Supported: true);
         }
 
+        var isSessionOnlyElev = def.Key is CapabilityRegistry.SessionPlan or CapabilityRegistry.AgentEffects
+            or CapabilityRegistry.AgentWorkspace or CapabilityRegistry.AgentGrantsKey or CapabilityRegistry.AgentEdgesKey;
         var scopes = new List<string>(4) { "deny", "session" };
-        var isModelGrant = def.Kind == EntryKind.Grant && def.DelegatedFields.ModelGrants != ModelGrant.None;
-        var hasProjectLayer = _locks is PermissionLockStore pls && !string.IsNullOrWhiteSpace(pls.ProjectFilePath);
-        if (isModelGrant && !rawGlobalLock.IsLocked)
-            scopes.Add("project");
-        else if (!isModelGrant && hasProjectLayer && !rawGlobalLock.IsLocked && normAction is "unlock" or "widen")
-            scopes.Add("project");
-        scopes.Add("global");
+        if (!isSessionOnlyElev)
+        {
+            var isModelGrant = def.Kind == EntryKind.Grant && def.DelegatedFields.ModelGrants != ModelGrant.None;
+            var isProjectTrust = string.Equals(def.Key, CapabilityRegistry.ProjectTrusted, StringComparison.OrdinalIgnoreCase);
+            var hasProjectLayer = _locks is PermissionLockStore pls && !string.IsNullOrWhiteSpace(pls.ProjectFilePath);
+            if ((isModelGrant && !rawGlobalLock.IsLocked) || isProjectTrust)
+                scopes.Add("project");
+            else if (!isModelGrant && hasProjectLayer && !rawGlobalLock.IsLocked && normAction is "unlock" or "widen")
+                scopes.Add("project");
+            if (!isProjectTrust)
+                scopes.Add("global");
+        }
 
         if (!scopes.Contains(normScope, StringComparer.Ordinal))
             normScope = scopes.Contains("session") ? "session" : "deny";
@@ -692,7 +928,10 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
     {
         ArgumentNullException.ThrowIfNull(request);
         if (decision == ElevationDecisionScope.Deny)
+        {
+            AuditPermission("elevation", "Deny", $"人类拒绝提权请求：{request.Key} ({request.Action})", request.Key, "deny", "human");
             return new(request.Id, request.Key, decision, Applied: false, $"人类拒绝了 '{request.Key}' 的提权请求。");
+        }
         if (!request.Supported)
             return new(request.Id, request.Key, decision, Applied: false, request.UnsupportedReason ?? $"'{request.Key}' 不支持提权。");
         var scopeToken = decision.ToString().ToLowerInvariant();
@@ -745,6 +984,15 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
             {
                 if (_sessionElevations is null)
                     return new(request.Id, def.Key, decision, Applied: false, "当前会话未配置事件日志，无法保存会话级提权。");
+                if (parsedValue is { } checkVal &&
+                    def.Key is not (CapabilityRegistry.SessionApproval or CapabilityRegistry.SessionPlan
+                        or CapabilityRegistry.SessionDirectories or CapabilityRegistry.ProjectTrusted
+                        or CapabilityRegistry.AgentEffects or CapabilityRegistry.AgentWorkspace
+                        or CapabilityRegistry.AgentGrantsKey or CapabilityRegistry.AgentEdgesKey))
+                {
+                    ValidateSessionValue(def, checkVal);
+                }
+
                 _sessionElevations.AppendHumanElevation(def.Key, request.Action, parsedValue, parsedBound);
 
                 if (string.Equals(def.Key, CapabilityRegistry.SessionApproval, StringComparison.OrdinalIgnoreCase) &&
@@ -752,6 +1000,16 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
                 {
                     var res = SetSessionApproval(approvalVal, human: true);
                     if (!res.Success) return new(request.Id, def.Key, decision, Applied: false, res.Message);
+                    if (IsSubordinate(agent))
+                        _host?.ElevateTeamMember?.Invoke(def.Key, approvalVal);
+                }
+                else if (string.Equals(def.Key, CapabilityRegistry.SessionPlan, StringComparison.OrdinalIgnoreCase))
+                {
+                    var planVal = parsedValue ?? JsonSerializer.SerializeToElement(false);
+                    var res = SetSessionPlan(planVal, human: true);
+                    if (!res.Success) return new(request.Id, def.Key, decision, Applied: false, res.Message);
+                    if (IsSubordinate(agent))
+                        _host?.ElevateTeamMember?.Invoke(def.Key, planVal);
                 }
                 else if (string.Equals(def.Key, CapabilityRegistry.SessionDirectories, StringComparison.OrdinalIgnoreCase) &&
                          parsedValue is { } dirsVal)
@@ -759,18 +1017,38 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
                     var res = SetSessionDirectories(dirsVal);
                     if (!res.Success) return new(request.Id, def.Key, decision, Applied: false, res.Message);
                 }
+                else if (def.Key is CapabilityRegistry.AgentEffects or CapabilityRegistry.AgentWorkspace
+                         or CapabilityRegistry.AgentGrantsKey or CapabilityRegistry.AgentEdgesKey
+                         || (IsSubordinate(agent) && def.Kind == EntryKind.Grant && def.DelegatedFields.ModelGrants != ModelGrant.None))
+                {
+                    var teamRes = _host?.ElevateTeamMember?.Invoke(def.Key, parsedValue);
+                    if (teamRes is { Applied: false })
+                        return new(request.Id, def.Key, decision, Applied: false, teamRes.Message);
+                }
 
                 var updatedEntry = FindEntry(def.Key);
-                var msg = def.Kind == EntryKind.Grant && def.DelegatedFields.ModelGrants != ModelGrant.None
-                    ? $"已在本会话临时授予 '{def.Title}'（未改动全局 security.json）；可直接重试原操作。"
-                    : string.Equals(def.Key, CapabilityRegistry.SessionApproval, StringComparison.OrdinalIgnoreCase)
-                        ? $"已在本会话临时调整并放行 '{def.Title}'（当前：{updatedEntry?.Value}）。"
-                        : $"已在本会话临时放行/解锁 '{def.Title}'（未改动全局配置）；你现在可直接调整或重试原操作。";
+                AuditPermission("elevation", "Session",
+                    $"本会话批准提权：{def.Key} ({request.Action}){(parsedValue is { } pv ? $" = {FormatJsonValue(pv)}" : "")}",
+                    def.Key, "session", "human");
+                var msg = parsedValue is not null
+                    ? $"已在本会话临时批准并生效 '{def.Title}'（当前：{updatedEntry?.Value}，未改动全局配置）；可直接继续原操作。"
+                    : $"已在本会话临时解锁/放宽 '{def.Title}'（未改动全局配置；后续调整仅落本会话）；可直接继续原操作。";
                 return new(request.Id, def.Key, decision, Applied: true, msg, updatedEntry);
             }
 
             if (decision == ElevationDecisionScope.Project)
             {
+                if (string.Equals(def.Key, CapabilityRegistry.ProjectTrusted, StringComparison.OrdinalIgnoreCase))
+                {
+                    var enableTrust = parsedValue is null || ReadBool(parsedValue.Value, def.Key);
+                    if (_persistProjectTrust is null)
+                        return new(request.Id, def.Key, decision, Applied: false, "当前会话未挂接项目信任持久化通道。");
+                    _persistProjectTrust(enableTrust);
+                    AuditPermission("elevation", "Project", $"项目级批准项目信任：{enableTrust}", def.Key, "project", "human");
+                    return new(request.Id, def.Key, decision, Applied: true,
+                        $"已将当前项目设为{(enableTrust ? "受信任" : "不受信任")}。", FindEntry(def.Key));
+                }
+
                 var isModelGrant = def.Kind == EntryKind.Grant && def.DelegatedFields.ModelGrants != ModelGrant.None;
                 if (isModelGrant)
                 {
@@ -794,6 +1072,7 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
                     else
                         store.ClearProject(def.Key);
                 }
+                AuditPermission("elevation", "Project", $"项目级批准提权：{def.Key} ({request.Action})", def.Key, "project", "human");
                 return new(request.Id, def.Key, decision, Applied: true,
                     $"已在当前项目授权并调整 '{def.Title}'（未修改其他项目）；可直接重试原操作。", FindEntry(def.Key));
             }
@@ -814,12 +1093,14 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
 
             if (request.Action == "grant" && parsedValue is { } targetVal)
             {
-                var mut = SetValue(def.Key, targetVal, human: true);
+                var mut = SetValue(def.Key, targetVal, human: true, scope: "global");
                 if (!mut.Success) return new(request.Id, def.Key, decision, Applied: false, mut.Message, mut.Entry);
+                AuditPermission("elevation", "Global", $"全局批准提权并改值：{def.Key} = {FormatJsonValue(targetVal)}", def.Key, "global", "human");
                 return new(request.Id, def.Key, decision, Applied: true,
                     $"已全局永久解锁并更新 '{def.Title}'（当前：{mut.Entry?.Value}）；可直接重试原操作。", mut.Entry);
             }
 
+            AuditPermission("elevation", "Global", $"全局批准解锁/放宽：{def.Key} ({request.Action})", def.Key, "global", "human");
             return new(request.Id, def.Key, decision, Applied: true,
                 $"已全局永久解除/调整 '{def.Title}' 的锁；可直接重试原操作。", FindEntry(def.Key));
         }
@@ -899,10 +1180,79 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
         return new(true, $"浏览器权限 '{key}' 已更新。", FindEntry(key));
     }
 
+    public IReadOnlyList<SessionOverrideEntry> ListSessionOverrides() =>
+        _sessionElevations?.SnapshotOverrides(_sessionLocks) ?? [];
+
+    public PolicyMutationResult ApplyHumanSessionOverride(string key, string action, JsonElement? value = null, JsonElement? bound = null)
+    {
+        if (string.IsNullOrWhiteSpace(key))
+            return new(false, "权限键不能为空。");
+        var normAction = (action ?? "set").Trim().ToLowerInvariant();
+        if (normAction == "revoke")
+            return RevokeSessionOverride(key);
+        if (!CapabilityRegistry.TryResolve(key, out var def, IsKnownExtension, _dynamicSources) || !def.Lockable)
+            return new(false, $"无法解析可覆写的权限键：'{key}'。");
+        if (normAction == "set")
+        {
+            if (value is null)
+                return new(false, "set 动作需要提供 value。");
+            return SetValue(def.Key, value.Value, human: true, scope: "session");
+        }
+        if (normAction is not ("unlock" or "widen" or "grant"))
+            return new(false, $"不支持的会话覆写动作：'{action}'（可选 set / unlock / widen / grant / revoke）。");
+        if (_sessionElevations is null)
+            return new(false, "当前会话未配置事件日志，无法保存会话级覆写。");
+        try
+        {
+            if (value is { } v && def.Key is not (CapabilityRegistry.SessionApproval or CapabilityRegistry.SessionPlan
+                or CapabilityRegistry.SessionDirectories or CapabilityRegistry.ProjectTrusted
+                or CapabilityRegistry.AgentEffects or CapabilityRegistry.AgentWorkspace
+                or CapabilityRegistry.AgentGrantsKey or CapabilityRegistry.AgentEdgesKey))
+            {
+                ValidateSessionValue(def, v);
+            }
+            if (normAction == "widen" && bound is { } b)
+                _ = PermissionLockBound.Validate(b);
+            _sessionElevations.AppendHumanElevation(def.Key, normAction == "grant" ? "grant" : normAction, value, bound);
+            if (value is { } applyVal)
+            {
+                if (string.Equals(def.Key, CapabilityRegistry.SessionApproval, StringComparison.OrdinalIgnoreCase))
+                    SetSessionApproval(applyVal, human: true);
+                else if (string.Equals(def.Key, CapabilityRegistry.SessionPlan, StringComparison.OrdinalIgnoreCase))
+                    SetSessionPlan(applyVal, human: true);
+                else if (string.Equals(def.Key, CapabilityRegistry.SessionDirectories, StringComparison.OrdinalIgnoreCase))
+                    SetSessionDirectories(applyVal);
+                else if (def.Key is CapabilityRegistry.AgentEffects or CapabilityRegistry.AgentWorkspace
+                         or CapabilityRegistry.AgentGrantsKey or CapabilityRegistry.AgentEdgesKey)
+                    _host?.ElevateTeamMember?.Invoke(def.Key, applyVal);
+            }
+            AuditPermission("session-override", normAction, $"人类本会话{normAction}：{def.Key}", def.Key, "session", "human");
+            return new(true, $"已对 '{def.Title}' 应用本会话覆写（未修改全局配置）。", FindEntry(def.Key));
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or FormatException)
+        {
+            return new(false, ex.Message);
+        }
+    }
+
+    public PolicyMutationResult RevokeSessionOverride(string key)
+    {
+        if (string.IsNullOrWhiteSpace(key))
+            return new(false, "权限键不能为空。");
+        if (_sessionElevations is null)
+            return new(false, "当前会话未配置事件日志。");
+        var canonical = CapabilityRegistry.TryCanonicalize(key, IsKnownExtension, _dynamicSources) ?? key.Trim().ToLowerInvariant();
+        _sessionElevations.AppendRevoke(canonical);
+        AuditPermission("session-override", "Revoke", $"人类撤回本会话覆写：{canonical}", canonical, "session", "human");
+        return new(true, $"已撤回 '{canonical}' 的本会话覆写/提权。", FindEntry(canonical));
+    }
+
     public string BuildPromptSummary()
     {
         var planMode = _isPlanMode?.Invoke() == true;
-        var sec = _security.Current;
+        SecuritySettings sec;
+        try { sec = EffectiveSecuritySettings(); }
+        catch (SecurityPolicyException) { sec = new SecuritySettings(); }
         var agent = CurrentAgent();
         var subordinate = IsSubordinate(agent);
         var agentLocks = agent?.Permissions.EffectiveLocks ?? default;
@@ -925,30 +1275,38 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
         var secLayer = secRes.Layer ?? (subordinate ? "agent" : null);
         var secSetBy = secRes.SetBy ?? (subordinate ? "subordinate" : null);
 
+        static string LabelFor(string key, string fallback) =>
+            CapabilityRegistry.TryResolve(key, out var e) ? e.Title : fallback;
+
+        var planLabel = LabelFor(CapabilityRegistry.SessionPlan, "只读规划模式");
+        var approvalLabel = LabelFor(PermissionKeyRegistry.SessionApproval, "会话审批档位");
+        var isoLabel = LabelFor(SecurityPolicyKeys.WriteIsolation, "写入隔离");
+        var secLabel = LabelFor(SecurityPolicyKeys.SecurityEnabled, "启用安全策略");
+
         var sb = new StringBuilder();
         sb.AppendLine("## 权限与模式");
         sb.AppendLine(planMode
-            ? "- 模式：Plan（只读探索。只提供读取与分析工具，没有写入、编辑或命令执行工具）"
-            : "- 模式：常规（可读写与执行）");
+            ? $"- {planLabel}（session.plan）：开启（仅允许只读与规划工具；可经 ask_user 申请退出）"
+            : $"- {planLabel}（session.plan）：关闭（常规可读写执行）");
 
         var approvalLockText = approvalLocked
             ? $"已锁定{FormatLockSource(approvalLayer, approvalSetBy)}，仅人类可解锁"
             : "未锁定";
         var rangeText = FormatApprovalRange(minLevel, approvalBound);
-        sb.AppendLine($"- 审批：{DescribeApprovalLevel(level)}（{approvalLockText}；会话审批档位，可调范围：{rangeText}）");
+        sb.AppendLine($"- {approvalLabel}（session.approval）：{DescribeApprovalLevel(level)}（{approvalLockText}；可调范围：{rangeText}）");
 
         var isoLockText = isoLocked ? $"已锁定{FormatLockSource(isoLayer, isoSetBy)}" : "未锁定";
         sb.AppendLine(isolationOn
-            ? $"- 写入隔离：开启（{isoLockText}；Windows 写入隔离）。写入落在影子副本，需显式部署才落到工作区"
-            : $"- 写入隔离：关闭（{isoLockText}；Windows 写入隔离）");
+            ? $"- {isoLabel}：开启（{isoLockText}）。写入落在影子副本，需显式部署才落到工作区"
+            : $"- {isoLabel}：关闭（{isoLockText}）");
 
         var secLockText = secLocked ? $"已锁定{FormatLockSource(secLayer, secSetBy)}" : "未锁定";
-        sb.AppendLine($"- 安全策略：{(sec.Enabled ? "开启" : "关闭")}（{secLockText}；启用安全策略）");
+        sb.AppendLine($"- {secLabel}：{(sec.Enabled ? "开启" : "关闭")}（{secLockText}）");
 
         if (HostElevation.IsCurrentProcessElevated())
             sb.AppendLine("- 宿主机进程权限：管理员/root（命令行调用将继承系统高权限）");
 
-        sb.Append("- 权限规则（三闸门）：开放权限可通过 `kernel(action=\"permissions\")` 查看当前值、默认值、locked、可调范围（bound）与风险建议；未锁项可在边界内通过 `kernel(action=\"set_permission\")`（本会话/全局）或 `team(action=\"policy\")`（空闲下属）调整，也可通过 `kernel(action=\"lock\")` 在本会话收紧自锁；已锁项、超界或缺失授权（如 SaveProject / SaveGlobal）不得只回复口头提示，应调用 `ask_user(elevations=[{key, action, value?, bound?, reason, suggestedScope?}])` 发起结构化提权请求，由用户直接选择 拒绝/仅本会话/本项目/全局 后生效。本段为换代快照，实时锁态以 `kernel(action=\"permissions\")` 为准。");
+        sb.Append("- 权限规则（三闸门）：开放权限可通过 `kernel(action=\"permissions\")` 查询当前值、locked、bound 与风险建议；未锁且界内项可通过 `kernel(action=\"set_permission\", key, value, scope=\"session\"|\"global\")` 调整，也可通过 `kernel(action=\"lock\")` 本会话收紧自锁；遇到任何权限阻断（已锁、越界、缺授权、只读派发、Plan 模式或安全拒绝）时，你可自主决定绕道/放弃/汇报，或调用 `ask_user(elevations=[{key, action, value?, bound?, scope:\"session\"|\"global\", reason}])` 向人类申请提权，人类最终裁定拒绝、仅本次会话或全局生效。本段为换代快照，实时状态以 `kernel(action=\"permissions\")` 为准。");
         return sb.ToString();
     }
 
@@ -1010,14 +1368,29 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
         }
         else
         {
-            _host.Permissions.SetByHost(level);
+            // 人类明确提权或改档位时，允许突破原会话 Minimum 下限（修复 Wall A4）。
+            var nextMin = level < _host.Permissions.Minimum ? level : _host.Permissions.Minimum;
+            _host.Permissions.OverrideByHost(nextMin, level);
         }
 
         var syncError = _syncSessionApproval?.Invoke(level);
         if (!string.IsNullOrEmpty(syncError))
             return new(false, syncError);
 
+        AuditPermission("session-mode", "Approval", $"会话审批档位切换为 {_host.Permissions.Level}", PermissionKeyRegistry.SessionApproval, "session", human ? "human" : "model");
         return new(true, $"当前会话审批档位已更新为 {_host.Permissions.Level}。", FindEntry(PermissionKeyRegistry.SessionApproval));
+    }
+
+    private PolicyMutationResult SetSessionPlan(JsonElement value, bool human)
+    {
+        var enabled = ReadBool(value, CapabilityRegistry.SessionPlan);
+        if (_syncPlanMode is null)
+            return new(false, "当前会话未挂载 Plan 模式控制器。");
+        var err = _syncPlanMode(enabled);
+        if (!string.IsNullOrEmpty(err))
+            return new(false, err);
+        AuditPermission("session-mode", "Plan", $"只读规划模式切换为 {(enabled ? "开启" : "关闭")}", CapabilityRegistry.SessionPlan, "session", human ? "human" : "model");
+        return new(true, enabled ? "已开启当前会话的只读 Plan 模式。" : "已退出只读 Plan 模式，恢复常规执行权限。", FindEntry(CapabilityRegistry.SessionPlan));
     }
 
     private PolicyMutationResult SetSessionDirectories(JsonElement value)
@@ -1111,35 +1484,39 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
 
     private PolicyMutationResult SetTeamReportKey(string key, JsonElement value)
     {
-        var raw = FormatJsonValue(value);
         _settings.Update(before =>
         {
-            var reports = before.EffectiveTeamReports;
-            var next = key switch
-            {
-                SettingKeys.TeamCompletionDelivery => reports with
-                {
-                    CompletionDelivery = raw.Equals("null", StringComparison.OrdinalIgnoreCase)
-                        ? TeamReportSettings.DeliveryPull
-                        : TeamReportSettings.NormalizeCompletionDelivery(raw)
-                },
-                SettingKeys.TeamBusyOperatorSend => reports with
-                {
-                    BusyOperatorSend = raw.Equals("null", StringComparison.OrdinalIgnoreCase)
-                        ? TeamReportSettings.SendInTurn
-                        : TeamReportSettings.NormalizeBusyOperatorSend(raw)
-                },
-                SettingKeys.TeamIdleRootSend => reports with
-                {
-                    IdleRootSend = raw.Equals("null", StringComparison.OrdinalIgnoreCase)
-                        ? TeamReportSettings.IdleRootPassive
-                        : TeamReportSettings.NormalizeIdleRootSend(raw)
-                },
-                _ => throw new ArgumentException($"未知团队汇报设置：{key}")
-            };
+            var next = ApplyTeamReportValue(before.EffectiveTeamReports, key, value);
             return before with { TeamReports = next == new TeamReportSettings() ? null : next };
         });
         return new(true, $"团队策略 '{key}' 已更新。", FindEntry(key));
+    }
+
+    private static TeamReportSettings ApplyTeamReportValue(TeamReportSettings reports, string key, JsonElement value)
+    {
+        var raw = FormatJsonValue(value);
+        return key switch
+        {
+            SettingKeys.TeamCompletionDelivery => reports with
+            {
+                CompletionDelivery = raw.Equals("null", StringComparison.OrdinalIgnoreCase)
+                    ? TeamReportSettings.DeliveryPull
+                    : TeamReportSettings.NormalizeCompletionDelivery(raw)
+            },
+            SettingKeys.TeamBusyOperatorSend => reports with
+            {
+                BusyOperatorSend = raw.Equals("null", StringComparison.OrdinalIgnoreCase)
+                    ? TeamReportSettings.SendInTurn
+                    : TeamReportSettings.NormalizeBusyOperatorSend(raw)
+            },
+            SettingKeys.TeamIdleRootSend => reports with
+            {
+                IdleRootSend = raw.Equals("null", StringComparison.OrdinalIgnoreCase)
+                    ? TeamReportSettings.IdleRootPassive
+                    : TeamReportSettings.NormalizeIdleRootSend(raw)
+            },
+            _ => throw new ArgumentException($"未知团队汇报设置：{key}")
+        };
     }
 
     private PolicyMutationResult SetSurfaceControlKey(string key, JsonElement value)
@@ -1153,49 +1530,58 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
         var canonical = key.Trim().ToLowerInvariant();
         _settings.Update(before =>
         {
-            var fumo = before.Fumo ?? new FumoSettings();
-            var raw = FormatJsonValue(value);
-            var next = canonical switch
-            {
-                "fumo.shell" => fumo with
-                {
-                    Shell = string.IsNullOrWhiteSpace(raw) || raw.Equals("auto", StringComparison.OrdinalIgnoreCase) || raw.Equals("null", StringComparison.OrdinalIgnoreCase)
-                        ? null
-                        : CommandShells.Find(raw.Trim())?.Id ?? throw new ArgumentException($"未知命令解释器：{raw}")
-                },
-                "fumo.shell-profile" => fumo with { LoadShellProfile = SecurityPolicyKeys.ParseBool(raw, canonical) },
-                "fumo.command-timeout" => fumo with
-                {
-                    CommandTimeoutSeconds = SecurityPolicyKeys.ParseOptionalBoundedInt(raw, canonical, 1, FumoSettings.MaxCommandTimeoutSeconds)
-                        ?? FumoSettings.DefaultCommandTimeoutSeconds
-                },
-                "fumo.allow-command-timeout-override" => fumo with { AllowCommandTimeoutOverride = SecurityPolicyKeys.ParseBool(raw, canonical) },
-                "fumo.native-web-search" => fumo with { NativeWebSearch = SecurityPolicyKeys.ParseBool(raw, canonical) },
-                SettingKeys.FumoCheckpoints => fumo with
-                {
-                    Checkpoints = string.IsNullOrWhiteSpace(raw) || raw.Equals("null", StringComparison.OrdinalIgnoreCase)
-                        ? FumoSettings.CheckpointsAuto
-                        : FumoSettings.NormalizeCheckpointsMode(raw)
-                },
-                "fumo.project-doc-max-chars" => fumo with
-                {
-                    ProjectDocMaxChars = SecurityPolicyKeys.ParseOptionalBoundedInt(raw, canonical, 1000, FumoSettings.MaxProjectDocMaxChars)
-                        ?? FumoSettings.DefaultProjectDocMaxChars
-                },
-                "fumo.rules-max-chars" => fumo with
-                {
-                    RulesMaxChars = SecurityPolicyKeys.ParseOptionalBoundedInt(raw, canonical, 500, FumoSettings.MaxRulesMaxChars)
-                        ?? FumoSettings.DefaultRulesMaxChars
-                },
-                SettingKeys.FumoAdditionalDirInstructions => fumo with
-                {
-                    LoadAdditionalDirectoryInstructions = SecurityPolicyKeys.ParseBool(raw, canonical)
-                },
-                _ => throw new ArgumentException($"未知或只读的权限键：'{key}'。")
-            };
+            var next = ApplyFumoValue(before.Fumo ?? new FumoSettings(), canonical, value);
             return before with { Fumo = next == new FumoSettings() ? null : next };
         });
         return new(true, $"FUMO 设置 '{canonical}' 已更新。", FindEntry(canonical));
+    }
+
+    private static FumoSettings ApplyFumoValue(FumoSettings fumo, string key, JsonElement value)
+    {
+        var canonical = key.Trim().ToLowerInvariant();
+        var raw = FormatJsonValue(value);
+        return canonical switch
+        {
+            "fumo.shell" => fumo with
+            {
+                Shell = string.IsNullOrWhiteSpace(raw) || raw.Equals("auto", StringComparison.OrdinalIgnoreCase) || raw.Equals("null", StringComparison.OrdinalIgnoreCase)
+                    ? null
+                    : CommandShells.Find(raw.Trim())?.Id ?? throw new ArgumentException($"未知命令解释器：{raw}")
+            },
+            "fumo.shell-profile" => fumo with { LoadShellProfile = SecurityPolicyKeys.ParseBool(raw, canonical) },
+            "fumo.command-timeout" => fumo with
+            {
+                CommandTimeoutSeconds = SecurityPolicyKeys.ParseOptionalBoundedInt(raw, canonical, 1, FumoSettings.MaxCommandTimeoutSeconds)
+                    ?? FumoSettings.DefaultCommandTimeoutSeconds
+            },
+            "fumo.allow-command-timeout-override" => fumo with { AllowCommandTimeoutOverride = SecurityPolicyKeys.ParseBool(raw, canonical) },
+            "fumo.native-web-search" => fumo with { NativeWebSearch = SecurityPolicyKeys.ParseBool(raw, canonical) },
+            SettingKeys.FumoCheckpoints => fumo with
+            {
+                Checkpoints = string.IsNullOrWhiteSpace(raw) || raw.Equals("null", StringComparison.OrdinalIgnoreCase)
+                    ? FumoSettings.CheckpointsAuto
+                    : FumoSettings.NormalizeCheckpointsMode(raw)
+            },
+            "fumo.project-doc-max-chars" => fumo with
+            {
+                ProjectDocMaxChars = SecurityPolicyKeys.ParseOptionalBoundedInt(raw, canonical, 1000, FumoSettings.MaxProjectDocMaxChars)
+                    ?? FumoSettings.DefaultProjectDocMaxChars
+            },
+            "fumo.rules-max-chars" => fumo with
+            {
+                RulesMaxChars = SecurityPolicyKeys.ParseOptionalBoundedInt(raw, canonical, 500, FumoSettings.MaxRulesMaxChars)
+                    ?? FumoSettings.DefaultRulesMaxChars
+            },
+            SettingKeys.FumoAdditionalDirInstructions => fumo with
+            {
+                LoadAdditionalDirectoryInstructions = SecurityPolicyKeys.ParseBool(raw, canonical)
+            },
+            SettingKeys.FumoDefaultApproval => fumo with
+            {
+                DefaultApproval = FumoSettings.NormalizeDefaultApproval(raw)
+            },
+            _ => throw new ArgumentException($"未知或只读的权限键：'{key}'。")
+        };
     }
 
     private static bool ReadBool(JsonElement value, string key) => value.ValueKind switch

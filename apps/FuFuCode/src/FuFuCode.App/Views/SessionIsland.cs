@@ -523,9 +523,18 @@ internal sealed class SessionIsland(
             lockBtn.Click += (_, _) =>
             {
                 if (lockStore is null) return;
-                var cur = lockStore.Resolve(lockKey).IsLocked;
-                lockStore.SetHumanLocked(lockKey, !cur);
-                lockBtn.Content = !cur ? "已锁" : "未锁";
+                var cur = lockStore.Resolve(lockKey);
+                if (cur.IsLocked)
+                {
+                    if (string.Equals(cur.Layer, "project", StringComparison.OrdinalIgnoreCase))
+                        lockStore.ClearProject(lockKey);
+                    lockStore.ClearHuman(lockKey);
+                }
+                else
+                {
+                    lockStore.SetHumanLocked(lockKey, true);
+                }
+                lockBtn.Content = lockStore.Resolve(lockKey).IsLocked ? "已锁" : "未锁";
             };
 
             var removeBtn = new Button
@@ -711,9 +720,20 @@ internal sealed class SessionIsland(
             lockCtrlBtn.Click += (_, _) =>
             {
                 if (lockStore is null) return;
-                var cur = lockStore.Resolve(CapabilityRegistry.UiIslandControl).IsLocked;
-                lockStore.SetHumanLocked(CapabilityRegistry.UiIslandControl, !cur);
-                lockCtrlBtn.Content = !cur ? "已锁 ui.island.control" : "锁定 ui.island.control";
+                var cur = lockStore.Resolve(CapabilityRegistry.UiIslandControl);
+                if (cur.IsLocked)
+                {
+                    if (string.Equals(cur.Layer, "project", StringComparison.OrdinalIgnoreCase))
+                        lockStore.ClearProject(CapabilityRegistry.UiIslandControl);
+                    lockStore.ClearHuman(CapabilityRegistry.UiIslandControl);
+                }
+                else
+                {
+                    lockStore.SetHumanLocked(CapabilityRegistry.UiIslandControl, true);
+                }
+                lockCtrlBtn.Content = lockStore.Resolve(CapabilityRegistry.UiIslandControl).IsLocked
+                    ? "已锁 ui.island.control"
+                    : "锁定 ui.island.control";
             };
             stack.Children.Add(modeLbl);
             stack.Children.Add(modeCombo);

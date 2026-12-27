@@ -62,6 +62,7 @@ public sealed partial class AppExtensionHost : IAsyncDisposable
 
     public ExtensionRuntime Runtime { get; }
     public Contributions<ExtensionPage> Pages { get; } = new();
+    public Contributions<ExtensionSettingsPage> SettingsPages { get; } = new();
     public Contributions<ExtensionContent> Contents { get; } = new();
     public Contributions<ExtensionComposer> Composers { get; } = new();
     public Contributions<ExtensionIslandWidget> IslandWidgets { get; } = new();
@@ -136,11 +137,13 @@ public sealed partial class AppExtensionHost : IAsyncDisposable
             ActivationFilter = package => package.Manifest.FaceAssembly(ExtensionFaces.App) is not null,
         });
         Runtime.Register(Pages);
+        Runtime.Register(SettingsPages);
         Runtime.Register(Contents);
         Runtime.Register(Composers);
         Runtime.Register(IslandWidgets);
         Runtime.Register(Ui);
         Pages.Changed += SyncAppLocalSidebarPanels;
+        SettingsPages.Changed += () => StateChanged?.Invoke();
         Runtime.Panels.Changed += SyncAppLocalSidebarPanels;
         IslandWidgets.Changed += () => StateChanged?.Invoke();
         Runtime.Changed += () => StateChanged?.Invoke();

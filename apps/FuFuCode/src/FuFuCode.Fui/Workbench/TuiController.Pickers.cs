@@ -292,9 +292,15 @@ internal sealed partial class TuiController
                 ToggleToolsHubBadge(currentTool.Value);
             }
             else if (_pickerAction == "settings" && ctrl && key.Key == ConsoleKey.L &&
-                     _picker.Current is { } lockTarget && ToggleSettingLockInline(lockTarget.Value))
+                     _picker.Current is { } lockTarget && ToggleSettingLockInline(lockTarget.Value, projectScope: false))
             {
                 // Toggled human lock state for the selected policy setting.
+            }
+            else if (_pickerAction == "settings" && !ctrl && key.Modifiers.HasFlag(ConsoleModifiers.Alt) &&
+                     key.Key == ConsoleKey.L && _picker.Current is { } projLockTarget &&
+                     ToggleSettingLockInline(projLockTarget.Value, projectScope: true))
+            {
+                // Toggled project-layer lock state for the selected policy setting.
             }
             else if (_pickerAction == "extensions" && ctrl && key.Key == ConsoleKey.L)
             {
@@ -485,14 +491,15 @@ internal sealed partial class TuiController
 
     private void CyclePermissionMode()
     {
-        if (_busy || _job is not null || _approvals.Count != 0)
+        if (_job is not null || _approvals.Count != 0)
         {
-            _status = "当前回合或后台操作运行中，不能切换权限";
+            _status = "当前后台操作或审批确认进行中，稍后再切换权限";
             Dirty = true;
             return;
         }
         CloseCompletion();
-        var current = (_active as IFuiStatusProvider)?.ExecutionMode ??
+        var current = (_active as IFuiSessionPermissionsSession)?.ApprovalLevel ??
+            (_active as IFuiStatusProvider)?.ExecutionMode ??
             (_active as IFuiPlanSession)?.ExecutionMode;
         var next = FuiPermissionModes.Next(current);
         Run(FuiCommands.Get("mode")!, next);
@@ -639,6 +646,8 @@ internal sealed partial class TuiController
             case "ext-script-detail": AcceptStaticScriptDetailChoice(choice); return;
             case "ext-project": AcceptProjectCapabilitiesChoice(choice); return;
             case "ext-lock-detail": AcceptProjectLockDetailChoice(choice); return;
+            case "session-perms": AcceptSessionPermsChoice(choice); return;
+            case "security-audit": AcceptSecurityAuditChoice(choice); return;
             case "jobs": ShowJobDetail(choice); return;
             case "connect": ConnectChoice(choice); return;
             case "model": BeginModelEffort(choice); return;
@@ -750,7 +759,7 @@ internal sealed partial class TuiController
         var preserveNav = id is "settings" or "extensions" or "extension-detail" or "extension-setting-choice"
             or "extension-panel" or "mcp" or "capabilities" or "ext-mcp" or "ext-mcp-detail"
             or "ext-skills" or "ext-skill-detail" or "ext-scripts" or "ext-script-detail"
-            or "ext-project" or "ext-lock-detail";
+            or "ext-project" or "ext-lock-detail" or "session-perms" or "security-audit";
         ClosePicker(preserveNavigation: preserveNav);
         if (id == "attach") _mentionStart = mention;
         if (id == "large-paste") _pendingLargePasteToken = pasteToken;

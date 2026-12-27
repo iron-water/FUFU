@@ -373,8 +373,19 @@ internal sealed partial class TuiController
             var locks = new PermissionLockStore(_settingsStore.DataRoot, _active.Project);
             var key = "ui.surface." + surfaceId;
             var current = locks.Resolve(key);
-            locks.SetHumanLocked(key, !current.IsLocked);
-            _status = !current.IsLocked ? $"已锁定 {key}" : $"已解锁 {key}";
+            if (current.IsLocked)
+            {
+                if (!string.IsNullOrWhiteSpace(locks.ProjectFilePath) &&
+                    string.Equals(current.Layer, "project", StringComparison.OrdinalIgnoreCase))
+                    locks.ClearProject(key);
+                locks.ClearHuman(key);
+                _status = $"已解锁 {key}";
+            }
+            else
+            {
+                locks.SetHumanLocked(key, true);
+                _status = $"已锁定 {key}";
+            }
             Dirty = true;
             return true;
         }

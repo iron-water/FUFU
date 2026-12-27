@@ -498,7 +498,7 @@ public sealed partial class NativeCSharpChatSession
         AddLive(PromptSectionEngine.SectionIdPermissions, CurrentPermissionSummary(), PromptTrustRing.Kernel, "权限与模式",
             updateSuffix: "\n（以上覆盖系统提示中同名项）");
 
-        var policy = ((_engine as PureCSharpAgentEngine)?.Primitives as ProductionToolDispatcher)?.SecurityEvaluator?.Store.Current;
+        var policy = TryReadCurrentSecuritySettings();
         var securityText = policy is { Enabled: true, ReviewInstructions.Count: > 0 }
             ? string.Join("\n", policy.ReviewInstructions)
             : null;
@@ -721,8 +721,8 @@ public sealed partial class NativeCSharpChatSession
                 DisplayTitle: "核心工程原则"));
         }
 
-        // Ring 0 安全约束
-        var policy = ((_engine as PureCSharpAgentEngine)?.Primitives as ProductionToolDispatcher)?.SecurityEvaluator?.Store.Current;
+        // Ring 0 安全约束（容错损坏的 security.json，避免阻塞提示构建）
+        var policy = TryReadCurrentSecuritySettings();
         if (policy is { Enabled: true, ReviewInstructions.Count: > 0 })
         {
             sections.Add(new PromptSection(
@@ -773,10 +773,23 @@ public sealed partial class NativeCSharpChatSession
 
     private string BuildGenerationPrompt() => BuildGenerationPrefixMessage().Content;
 
-    /// <summary>两档自定义指令文件的搜索根：项目 `.fumo/` 优先于数据根，内建硬编码兜底。</summary>
+    private Fumo.Security.SecuritySettings? TryReadCurrentSecuritySettings()
+    {
+        try
+        {
+            return ((_engine as PureCSharpAgentEngine)?.Primitives as ProductionToolDispatcher)?.SecurityEvaluator?.CurrentSettings;
+        }
+        catch (Fumo.Security.SecurityPolicyException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>两档自定义指令文件的搜索根：项目 `.fumo/`（需项目受信任）优先于数据根，内建硬编码兜底。</summary>
     private IEnumerable<string> InstructionSearchRoots()
     {
-        if (!string.IsNullOrWhiteSpace(_workspaceRoot)) yield return Path.Combine(_workspaceRoot, ".fumo");
+        if (!string.IsNullOrWhiteSpace(_workspaceRoot) && IsProjectTrusted?.Invoke() != false)
+            yield return Path.Combine(_workspaceRoot, ".fumo");
         if (!string.IsNullOrWhiteSpace(_globalInstructionsRoot)) yield return _globalInstructionsRoot;
     }
 
@@ -812,8 +825,7 @@ public sealed partial class NativeCSharpChatSession
 
     private string BuildFallbackPermissionSummary(bool planMode)
     {
-        var evaluator = ((_engine as PureCSharpAgentEngine)?.Primitives as ProductionToolDispatcher)?.SecurityEvaluator;
-        var policy = evaluator?.Store.Current;
+        var policy = TryReadCurrentSecuritySettings();
         var isolationOn = policy is { WriteIsolation: true } &&
                           !(policy.DisableIsolationInFullMode && Permissions.Level == ApprovalLevel.Full);
         var approvalLocked = Permissions.Locked || IsAgentApprovalLocked();
@@ -1257,7 +1269,8 @@ public sealed partial class NativeCSharpChatSession
                 Add(file, scope, root);
         }
 
-        if (!string.IsNullOrWhiteSpace(_workspaceRoot)) Scan(Path.Combine(_workspaceRoot, ".fumo"), "project");
+        if (!string.IsNullOrWhiteSpace(_workspaceRoot) && IsProjectTrusted?.Invoke() != false)
+            Scan(Path.Combine(_workspaceRoot, ".fumo"), "project");
         Scan(_globalInstructionsRoot, "user");
         if (found.Count == 0) return null;
 

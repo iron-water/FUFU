@@ -10,11 +10,11 @@ namespace FuFuCode.Fui;
 internal static class FuiStaticCapabilitiesWorkbench
 {
     internal const string InstalledTitle = "已安装的扩展";
-    internal const string InstalledSettingsTitle = "设置 › 扩展 › 已安装的扩展";
-    internal const string McpTitle = "设置 › 扩展 › MCP 服务器";
-    internal const string SkillsTitle = "设置 › 扩展 › 技能";
-    internal const string ScriptsTitle = "设置 › 扩展 › 脚本与工具";
-    internal const string ProjectTitle = "设置 › 扩展 › 当前项目配置";
+    internal const string InstalledSettingsTitle = "设置 › 扩展总览 › 已安装的扩展";
+    internal const string McpTitle = "设置 › 扩展总览 › MCP 服务器";
+    internal const string SkillsTitle = "设置 › 扩展总览 › 技能";
+    internal const string ScriptsTitle = "设置 › 扩展总览 › 脚本与工具";
+    internal const string ProjectTitle = "设置 › 扩展总览 › 当前项目配置";
 
     internal const string McpFooter = "↑↓ 选择 · Space 启停 · F5 刷新 · Enter 详情/执行 · Esc 返回";
     internal const string SkillsFooter = "↑↓ 选择 · F5 刷新 · Enter 详情/预览 · Esc 返回";
@@ -315,7 +315,7 @@ internal static class FuiStaticCapabilitiesWorkbench
         var projectLocks = snap.ProjectLocks
             .OrderBy(l => l.Key, StringComparer.OrdinalIgnoreCase)
             .ToArray();
-        choices.Add(FuiChoiceGroups.Header($"项目权限锁（只读） · {projectLocks.Length}"));
+        choices.Add(FuiChoiceGroups.Header($"项目权限锁 · {projectLocks.Length}"));
         if (projectLocks.Length == 0)
         {
             choices.Add(new("info:empty-project-locks", "○ （暂无项目权限锁）",
@@ -341,7 +341,9 @@ internal static class FuiStaticCapabilitiesWorkbench
 
     internal static IReadOnlyList<FuiChoice> BuildLockDetailChoices(StaticLockEntry lockEntry, string backLabel) =>
     [
-        FuiChoiceGroups.Header("权限锁详情（只读）"),
+        FuiChoiceGroups.Header("操作"),
+        new("action:unlock-project-lock", "▸ 清除此项目权限锁", $"从项目层移除 {lockEntry.Key} 的锁定/范围约束"),
+        FuiChoiceGroups.Header("权限锁详情"),
         new("fact:key", $"键  {lockEntry.Key}", lockEntry.Key),
         new("fact:layer", $"层  {lockEntry.Layer}", lockEntry.Layer),
         new("fact:state", $"状态  {LockStateLabel(lockEntry.State)}", LockStateLabel(lockEntry.State)),

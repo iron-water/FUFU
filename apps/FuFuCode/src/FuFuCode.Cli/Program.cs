@@ -658,6 +658,50 @@ public static class Program
                             }
                             continue;
                         }
+                        if (first == "mode")
+                        {
+                            if (session is null) throw new ArgumentException("/mode requires an active session.");
+                            if (tokens.Length == 1)
+                            {
+                                var st = session.Remote.State;
+                                await Console.Out.WriteLineAsync(options.Json
+                                    ? JsonSerializer.Serialize(new { executionMode = st.ExecutionMode, approvalLevel = st.ApprovalLevel, isPlanMode = st.IsPlanMode })
+                                    : $"mode={st.ExecutionMode ?? "unknown"} approval={st.ApprovalLevel ?? st.ExecutionMode ?? "unknown"} plan={(st.IsPlanMode ? "on" : "off")}");
+                                continue;
+                            }
+                            var modeArg = tokens[1].Trim().ToLowerInvariant();
+                            if (modeArg is not ("manual" or "rules" or "auto" or "full" or "plan"))
+                                throw new ArgumentException("Usage: /mode [manual|rules|auto|full|plan]");
+                            var updated = await session.Remote.SetModeAsync(modeArg, cancellationToken);
+                            await Console.Out.WriteLineAsync(options.Json
+                                ? JsonSerializer.Serialize(new { executionMode = updated.ExecutionMode, approvalLevel = updated.ApprovalLevel, isPlanMode = updated.IsPlanMode })
+                                : $"Execution mode: {updated.ExecutionMode} (approval={updated.ApprovalLevel ?? updated.ExecutionMode}, plan={(updated.IsPlanMode ? "on" : "off")})");
+                            continue;
+                        }
+                        if (first == "plan")
+                        {
+                            if (session is null) throw new ArgumentException("/plan requires an active session.");
+                            bool targetPlan;
+                            if (tokens.Length == 1 || tokens[1].Equals("toggle", StringComparison.OrdinalIgnoreCase))
+                                targetPlan = !session.Remote.State.IsPlanMode;
+                            else if (tokens[1].Equals("on", StringComparison.OrdinalIgnoreCase) || tokens[1].Equals("true", StringComparison.OrdinalIgnoreCase))
+                                targetPlan = true;
+                            else if (tokens[1].Equals("off", StringComparison.OrdinalIgnoreCase) || tokens[1].Equals("false", StringComparison.OrdinalIgnoreCase))
+                                targetPlan = false;
+                            else
+                                throw new ArgumentException("Usage: /plan [on|off|toggle]");
+                            var updated = await session.Remote.SetPlanAsync(targetPlan, cancellationToken);
+                            await Console.Out.WriteLineAsync(options.Json
+                                ? JsonSerializer.Serialize(new { isPlanMode = updated.IsPlanMode, approvalLevel = updated.ApprovalLevel, executionMode = updated.ExecutionMode })
+                                : $"Plan mode: {(updated.IsPlanMode ? "on" : "off")} (approval={updated.ApprovalLevel ?? updated.ExecutionMode})");
+                            continue;
+                        }
+                        if (first is "perms" or "perm" or "permissions")
+                        {
+                            if (session is null) throw new ArgumentException("/perms requires an active session.");
+                            await HandleReplPermsAsync(session, tokens, options.Json, cancellationToken);
+                            continue;
+                        }
                         if (first == "chat")
                         {
                             var chatPrompt = body.Length > 4 ? body[4..].TrimStart() : "";
@@ -783,9 +827,25 @@ public static class Program
         if (!string.IsNullOrWhiteSpace(options.PermissionMode))
         {
             var mode = options.PermissionMode.Trim().ToLowerInvariant();
-            var normalized = mode == "default" ? "manual" : mode;
+            string normalized;
+            if (mode == "default")
+            {
+                var configured = new AppSettingsStore(new AppDataLayout(options.AppDataRoot)).Current.Fumo?.EffectiveDefaultApproval
+                    ?? ApprovalLevel.Full;
+                normalized = configured switch
+                {
+                    ApprovalLevel.Full => "full",
+                    ApprovalLevel.Automatic => "auto",
+                    ApprovalLevel.Rules => "rules",
+                    _ => "manual"
+                };
+            }
+            else
+            {
+                normalized = mode;
+            }
             var supported = session.Chat.SupportsExecutionModes;
-            // default/manual 不改变权限，后端无实现时按现状继续；plan/auto/full 必须真正生效。
+            // default/manual 不改变权限，后端无实现时按现状继续；plan/rules/auto/full 必须真正生效。
             if (!supported && mode is not ("default" or "manual"))
                 throw new InvalidOperationException(
                     $"后端 {BackendCapabilities.StorageId(session.Session.Backend)} 不支持执行模式 '{mode}'；" +
@@ -1064,6 +1124,59 @@ public static class Program
         return null;
     }
 
+    private static async Task HandleReplPermsAsync(RemoteAppSession session, string[] tokens, bool json, CancellationToken ct)
+    {
+        var action = tokens.Length < 2 ? "list" : tokens[1].ToLowerInvariant();
+        if (action == "list")
+        {
+            var snap = await session.Remote.ListPermissionsAsync(ct);
+            if (json)
+            {
+                await Console.Out.WriteLineAsync(JsonSerializer.Serialize(snap));
+                return;
+            }
+            await Console.Out.WriteLineAsync($"Mode: {snap.ExecutionMode} | Approval: {snap.ApprovalLevel} | Plan: {(snap.IsPlanMode ? "on" : "off")}");
+            if (snap.IsSubordinate)
+                await Console.Out.WriteLineAsync($"Subordinate: workspace={snap.MemberWorkspace ?? "-"} effects={snap.MemberEffects ?? "-"}");
+            if (snap.Overrides.Count > 0)
+            {
+                await Console.Out.WriteLineAsync($"Session overrides ({snap.Overrides.Count}):");
+                foreach (var ov in snap.Overrides)
+                    await Console.Out.WriteLineAsync($"  * {ov.Key} [{ov.Action ?? ov.Kind}] = {ov.Value?.ToString() ?? "-"} (by {ov.SetBy ?? "human"})");
+            }
+            var locked = snap.Entries.Where(e => e.Locked || e.Bound is not null).ToArray();
+            await Console.Out.WriteLineAsync($"Locked/Bounded entries ({locked.Length}):");
+            foreach (var e in locked)
+                await Console.Out.WriteLineAsync($"  - {e.Key} ({e.Label}): {(e.Locked ? "locked" : "bounded")} [{e.LockLayer ?? "global"}] = {e.Value}");
+            return;
+        }
+        if (action == "unlock" && tokens.Length >= 3)
+        {
+            var res = await session.Remote.OverridePermissionAsync(tokens[2], "unlock", null, null, ct);
+            await Console.Out.WriteLineAsync(json ? JsonSerializer.Serialize(res) : res.Message);
+            return;
+        }
+        if (action == "set" && tokens.Length >= 4)
+        {
+            var rawVal = string.Join(' ', tokens.Skip(3));
+            var valElem = rawVal.Equals("true", StringComparison.OrdinalIgnoreCase) ? JsonSerializer.SerializeToElement(true)
+                : rawVal.Equals("false", StringComparison.OrdinalIgnoreCase) ? JsonSerializer.SerializeToElement(false)
+                : long.TryParse(rawVal, out var l) ? JsonSerializer.SerializeToElement(l)
+                : JsonSerializer.SerializeToElement(rawVal);
+            var res = await session.Remote.OverridePermissionAsync(tokens[2], "set", valElem, null, ct);
+            await Console.Out.WriteLineAsync(json ? JsonSerializer.Serialize(res) : res.Message);
+            return;
+        }
+        if (action == "revoke")
+        {
+            var key = tokens.Length >= 3 && !tokens[2].Equals("all", StringComparison.OrdinalIgnoreCase) ? tokens[2] : "*";
+            var res = await session.Remote.OverridePermissionAsync(key, "revoke", null, null, ct);
+            await Console.Out.WriteLineAsync(json ? JsonSerializer.Serialize(res) : res.Message);
+            return;
+        }
+        throw new ArgumentException("Usage: /perms [list | unlock <key> | set <key> <value> | revoke [<key>|all]]");
+    }
+
     private static string? ReadString(JsonElement item, string name) =>
         item.ValueKind == JsonValueKind.Object && item.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
             ? value.GetString() : null;
@@ -1099,7 +1212,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
 
     private static readonly HashSet<string> ValidPermissionModes = new(StringComparer.OrdinalIgnoreCase)
     {
-        "default", "manual", "plan", "auto", "full"
+        "default", "manual", "rules", "plan", "auto", "full"
     };
 
     internal static bool IsKnownCommand(string command) => KnownCommands.Contains(command);
@@ -1129,7 +1242,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
         void SetPermissionMode(string raw)
         {
             if (string.IsNullOrWhiteSpace(raw) || !ValidPermissionModes.Contains(raw.Trim()))
-                throw new ArgumentException($"Invalid permission mode '{raw}'; expected one of: default, manual, plan, auto, full.");
+                throw new ArgumentException($"Invalid permission mode '{raw}'; expected one of: default, manual, rules, plan, auto, full.");
             var normalized = raw.Trim().ToLowerInvariant();
             if (permissionMode is not null && !string.Equals(permissionMode, normalized, StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("Conflicting --plan / --permission-mode options.");

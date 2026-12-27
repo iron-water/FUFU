@@ -93,7 +93,7 @@ internal static class ProjectTrustResources
     {
         var result = new List<string>();
         var fumoDirectory = Path.Combine(projectPath, ".fumo");
-        foreach (var name in new[] { "workspace.json", "mcp.json", "tools", "skills" })
+        foreach (var name in new[] { "workspace.json", "mcp.json", "tools", "skills", "APPEND_SYSTEM.md", "RULES.md", "rules", "agents" })
         {
             var candidate = Path.Combine(fumoDirectory, name);
             if (Exists(candidate)) result.Add(candidate);

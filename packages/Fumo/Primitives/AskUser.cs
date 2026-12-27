@@ -134,11 +134,11 @@ public sealed partial class ProductionToolDispatcher
                             "type": "object",
                             "properties": {
                                 "id": { "type": "string", "description": "请求 ID（默认 e1..eN）" },
-                                "key": { "type": "string", "description": "CapabilityRegistry 权限键（如 fumo.model-grant.saveproject / session.approval / fumo.command-timeout / ui.sidebar.scripts / ext.<id>）" },
+                                "key": { "type": "string", "description": "CapabilityRegistry 权限键（如 fumo.model-grant.saveproject / session.approval / session.plan / agent.effects / agent.workspace / fumo.command-timeout / fumo.write-isolation / security.rules.files / project.trusted / browser.enabled / ui.sidebar.scripts / ext.<id>）" },
                                 "action": { "type": "string", "enum": ["grant", "unlock", "widen"], "description": "grant=授权/改值并必要时解锁（默认）；unlock=解除开关锁；widen=调整/解除范围锁" },
                                 "value": { "description": "目标新值（grant 时可选；支持布尔/数字/字符串/数组）" },
                                 "bound": { "description": "目标范围锁边界（widen 时可选；JSON 对象或 min..max / enum:a,b）" },
-                                "scope": { "type": "string", "enum": ["session", "project", "global"], "description": "建议生效范围（默认 session，人类可在界面自行调整或拒绝）" },
+                                "scope": { "type": "string", "enum": ["session", "project", "global"], "description": "建议生效范围：session=仅本次会话（不改全局磁盘）；project=本项目；global=全局永久（默认 session，人类可在界面自由调整或拒绝）" },
                                 "reason": { "type": "string", "description": "申请提权的原因说明" }
                             },
                             "required": ["key"]
@@ -158,7 +158,7 @@ public sealed partial class ProductionToolDispatcher
                 GuideKey: "interaction",
                 GuideTitle: "交互提问与计划（ask_user / update_plan）",
                 BuildGuide: static _ =>
-                    "ask_user：支持结构化多选题 questions（1–10 题）与权限提权 elevations（1–8 项，action=grant/unlock/widen，指定 CapabilityRegistry key 与 suggested scope）；人类批准后宿主立即生效，未获批绝不变更。\n" +
+                    "ask_user：通用提问与提权工具。支持多选题 questions（1–10 题）与权限提权 elevations（1–8 项，action=grant/unlock/widen，指定 CapabilityRegistry key 与 scope=session|project|global）；遇到任何权限/只读派发/Plan/安全限制时你可自主决定是否申请，人类批准后立即按选定范围生效。\n" +
                     "update_plan：维护多步任务进度，每次调用传完整有序 steps（title + status=pending/in_progress/completed）整体覆盖，推进或完成步骤时同步更新。"),
         },
         static (d, c, t) => d.ExecuteAskUserAsync(c, t));
@@ -347,7 +347,7 @@ public sealed partial class ProductionToolDispatcher
                     if (!string.IsNullOrEmpty(reason) && reason.Length > 600)
                         reason = reason[..600];
 
-                    var scope = ReadOptionalString(item, "scope")?.Trim().ToLowerInvariant();
+                    var scope = (ReadOptionalString(item, "scope") ?? ReadOptionalString(item, "suggestedScope"))?.Trim().ToLowerInvariant();
                     if (scope is not (null or "" or "session" or "project" or "global"))
                     {
                         error = $"elevations[{elevIndex}].scope 必须为 session、project 或 global。";

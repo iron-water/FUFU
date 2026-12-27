@@ -2,12 +2,15 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
+using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using FuFuCode.App.Abstractions;
 using FuFuCode.App.Integration;
+using FuFuCode.Core.Hosting;
 
 namespace FuFuCode.App.ViewModels;
 
@@ -46,14 +49,21 @@ public sealed partial class InputViewModel : ViewModelBase, IDisposable
     private IReadOnlyList<bool>? _queueSteering;
     private bool _disposed;
     private Action<string>? _modeChanged;
+    private Action<bool>? _planChanged;
+    private Action<HostSessionState>? _remoteStateChanged;
 
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
         _session.Event -= OnSessionEvent;
-        if (_session is IExecutionModeSession modes && _modeChanged is not null)
-            modes.ExecutionModeChanged -= _modeChanged;
+        if (_session is IExecutionModeSession modes)
+        {
+            if (_modeChanged is not null) modes.ExecutionModeChanged -= _modeChanged;
+            if (_planChanged is not null) modes.PlanModeChanged -= _planChanged;
+        }
+        if (_session is RemoteChatSession remote && _remoteStateChanged is not null)
+            remote.StateChanged -= _remoteStateChanged;
     }
 
     public InputViewModel(IChatSession session)
@@ -63,13 +73,41 @@ public sealed partial class InputViewModel : ViewModelBase, IDisposable
         if (session is IExecutionModeSession modes)
         {
             ExecutionMode = modes.ExecutionMode;
+            IsPlanMode = modes.IsPlanMode;
+            ApprovalLevel = NormalizeApprovalMode(modes.ApprovalLevel);
             _modeChanged = mode => Dispatcher.UIThread.Post(() =>
             {
                 if (_disposed) return;
                 ExecutionMode = mode;
+                ApprovalLevel = NormalizeApprovalMode(modes.ApprovalLevel);
+                IsPlanMode = modes.IsPlanMode;
                 OnPropertyChanged(nameof(ExecutionMode));
+                OnPropertyChanged(nameof(ApprovalLevel));
+                OnPropertyChanged(nameof(IsPlanMode));
+            });
+            _planChanged = plan => Dispatcher.UIThread.Post(() =>
+            {
+                if (_disposed) return;
+                IsPlanMode = plan;
+                OnPropertyChanged(nameof(IsPlanMode));
             });
             modes.ExecutionModeChanged += _modeChanged;
+            modes.PlanModeChanged += _planChanged;
+        }
+        if (session is RemoteChatSession remote)
+        {
+            ActiveSessionOverrides = remote.ActiveSessionOverrides;
+            _remoteStateChanged = state => Dispatcher.UIThread.Post(() =>
+            {
+                if (_disposed) return;
+                ActiveSessionOverrides = state.ActiveSessionOverrides;
+                IsPlanMode = state.IsPlanMode || string.Equals(state.ExecutionMode, "plan", StringComparison.OrdinalIgnoreCase);
+                ApprovalLevel = NormalizeApprovalMode(state.ApprovalLevel ?? state.ExecutionMode);
+                OnPropertyChanged(nameof(ActiveSessionOverrides));
+                OnPropertyChanged(nameof(IsPlanMode));
+                OnPropertyChanged(nameof(ApprovalLevel));
+            });
+            remote.StateChanged += _remoteStateChanged;
         }
         _session.Event += OnSessionEvent;
         // 派生属性（HasQueue/QueueSummary/溢出提示）随集合内容变化自动通知，
@@ -106,16 +144,74 @@ public sealed partial class InputViewModel : ViewModelBase, IDisposable
     public bool HasAttachments => Attachments.Count > 0;
     public bool SupportsImages => _session is IChatAttachments { CanSendImages: true };
     public string ExecutionMode { get; private set; } = "full";
+    public string ApprovalLevel { get; private set; } = "full";
+    public bool IsPlanMode { get; private set; }
+    public int ActiveSessionOverrides { get; private set; }
     /// <summary>当前会话是否暴露执行模式控件；不支持的后端不显示死下拉。</summary>
     public bool ShowsExecutionMode => _session is IExecutionModeSession { SupportsExecutionModes: true };
+    public bool SupportsSessionPermissions => _session is RemoteChatSession { SupportsExecutionModes: true };
 
-    public bool CanChangeExecutionMode => _session is IExecutionModeSession { SupportsExecutionModes: true } && !IsTurnActive;
+    /// <summary>允许在运行中实时切换审批档位与只读规划开关。</summary>
+    public bool CanChangeExecutionMode => _session is IExecutionModeSession { SupportsExecutionModes: true };
     public async Task SetExecutionModeAsync(string mode)
     {
         if (_session is not IExecutionModeSession session) throw new InvalidOperationException("此会话不支持权限模式");
         await session.SetExecutionModeAsync(mode);
-        ExecutionMode = mode; OnPropertyChanged(nameof(ExecutionMode));
+        ExecutionMode = session.ExecutionMode;
+        ApprovalLevel = NormalizeApprovalMode(session.ApprovalLevel);
+        IsPlanMode = session.IsPlanMode;
+        OnPropertyChanged(nameof(ExecutionMode));
+        OnPropertyChanged(nameof(ApprovalLevel));
+        OnPropertyChanged(nameof(IsPlanMode));
     }
+
+    public async Task SetPlanModeAsync(bool enabled)
+    {
+        if (_session is not IExecutionModeSession session) throw new InvalidOperationException("此会话不支持规划模式");
+        await session.SetPlanModeAsync(enabled);
+        ExecutionMode = session.ExecutionMode;
+        ApprovalLevel = NormalizeApprovalMode(session.ApprovalLevel);
+        IsPlanMode = session.IsPlanMode;
+        OnPropertyChanged(nameof(ExecutionMode));
+        OnPropertyChanged(nameof(ApprovalLevel));
+        OnPropertyChanged(nameof(IsPlanMode));
+    }
+
+    public Task<HostSessionPermissionsSnapshot> ListSessionPermissionsAsync(CancellationToken ct = default)
+    {
+        if (_session is not RemoteChatSession remote)
+            throw new InvalidOperationException("当前会话不支持会话权限面板");
+        return remote.ListPermissionsAsync(ct);
+    }
+
+    public async Task<HostSessionPermissionMutationResult> OverrideSessionPermissionAsync(
+        string key, string action, JsonElement? value = null, JsonElement? bound = null, CancellationToken ct = default)
+    {
+        if (_session is not RemoteChatSession remote)
+            throw new InvalidOperationException("当前会话不支持会话权限覆写");
+        var res = await remote.OverridePermissionAsync(key, action, value, bound, ct);
+        if (res.Snapshot is { } snap)
+        {
+            ActiveSessionOverrides = snap.Overrides.Count;
+            IsPlanMode = snap.IsPlanMode;
+            ApprovalLevel = NormalizeApprovalMode(snap.ApprovalLevel);
+            ExecutionMode = snap.ExecutionMode;
+            OnPropertyChanged(nameof(ActiveSessionOverrides));
+            OnPropertyChanged(nameof(IsPlanMode));
+            OnPropertyChanged(nameof(ApprovalLevel));
+            OnPropertyChanged(nameof(ExecutionMode));
+        }
+        return res;
+    }
+
+    private static string NormalizeApprovalMode(string? raw) => (raw ?? "").Trim().ToLowerInvariant() switch
+    {
+        "manual" or "human" => "manual",
+        "rules" => "rules",
+        "auto" or "automatic" => "auto",
+        "full" => "full",
+        _ => "full",
+    };
     private int _nextAttachmentNumber = 1;
     public event Action<AttachedFile, int>? AttachmentAdded;
     public void AddAttachment(AttachedFile file, bool insertReference = true)

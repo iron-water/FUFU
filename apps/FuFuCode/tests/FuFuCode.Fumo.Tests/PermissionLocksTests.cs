@@ -78,11 +78,15 @@ internal static class PermissionLocksTests
 
             checks.Throws<ArgumentException>(() => PermissionKeyRegistry.RequireLockable("totally.unknown.key"),
                 "T1: unknown key rejected by RequireLockable");
-            foreach (var ro in new[] { "project.trusted", "security.rules.summary", "agent.grants", "agent.edges" })
+            foreach (var ro in new[] { "security.rules.summary", "fui.theme" })
             {
                 checks.Throws<ArgumentException>(() => PermissionKeyRegistry.RequireLockable(ro),
                     $"T1: read-only key '{ro}' rejected by RequireLockable");
             }
+            checks.Check(PermissionKeyRegistry.TryResolve("project.trusted", out var ptDef) && ptDef.Lockable &&
+                         PermissionKeyRegistry.TryResolve("agent.grants", out var agDef) && agDef.Lockable &&
+                         PermissionKeyRegistry.TryResolve("agent.edges", out var aeDef) && aeDef.Lockable,
+                "T1: project.trusted, agent.grants and agent.edges are registered as lockable permission entries");
 
             await Task.CompletedTask;
         }
@@ -350,10 +354,20 @@ internal static class PermissionLocksTests
             checks.Check(gov.SetValue("fumo.model-grant.parameters", JsonSerializer.SerializeToElement(true), human: false).Success,
                 "T5: model can re-enable grant it revoked itself");
 
-            // Non-grant human change does NOT auto-lock
+            // Generalized AutoLockOnHumanTighten: loosening does NOT auto-lock, tightening DOES auto-lock
             checks.Check(gov.SetValue("security.audit", JsonSerializer.SerializeToElement(false), human: true).Success &&
                          !locks.IsLocked("security.audit"),
-                "T5: human changing non-grant security key does NOT auto-lock");
+                "T5: human loosening/unchanged security.audit does NOT auto-lock");
+            checks.Check(gov.SetValue("security.enabled", JsonSerializer.SerializeToElement(true), human: true).Success &&
+                         locks.IsLocked("security.enabled"),
+                "T5: human tightening security.enabled (false -> true) auto-locks");
+            locks.ClearHuman("security.enabled");
+            checks.Check(gov.SetValue("security.enabled", JsonSerializer.SerializeToElement(false), human: true).Success &&
+                         !locks.IsLocked("security.enabled"),
+                "T5: human loosening security.enabled (true -> false) does NOT auto-lock");
+            checks.Check(gov.SetValue("security.remote-http", JsonSerializer.SerializeToElement("deny"), human: true).Success &&
+                         locks.IsLocked("security.remote-http"),
+                "T5: human tightening security.remote-http (allow -> deny) auto-locks");
         }
         finally { TestTemp.Delete(root); }
     }
@@ -484,7 +498,7 @@ internal static class PermissionLocksTests
             // 6. Unknown / read-only key rejected
             checks.Check(!(await Call(new { action = "lock", key = "unknown.key" })).Success,
                 "T7: kernel(lock) rejects unknown key");
-            checks.Check(!(await Call(new { action = "lock", key = "project.trusted" })).Success,
+            checks.Check(!(await Call(new { action = "lock", key = "security.rules.summary" })).Success,
                 "T7: kernel(lock) rejects read-only key");
 
             // 7. Replay from persisted JSONL event log

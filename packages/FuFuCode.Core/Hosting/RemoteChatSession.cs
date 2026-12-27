@@ -23,6 +23,7 @@ public sealed class RemoteChatSession : IChatSession, IQueuedChatSession, IChatA
     private readonly Dictionary<string, (HostDialog Dialog, ExtensionUiRequest Request)> _dialogs = new(StringComparer.Ordinal);
     private readonly Task _pump;
     private string? _lastExecutionMode;
+    private bool _lastPlanMode;
     private string? _lastUserPrompt;
     private bool _disconnected;
     private int _disposed;
@@ -37,6 +38,7 @@ public sealed class RemoteChatSession : IChatSession, IQueuedChatSession, IChatA
         Presentation = ProfileFor(backend);
         var snapshot = remote.Snapshot;
         _lastExecutionMode = snapshot.State.ExecutionMode;
+        _lastPlanMode = snapshot.State.IsPlanMode || string.Equals(snapshot.State.ExecutionMode, "plan", StringComparison.OrdinalIgnoreCase);
         _lastUserPrompt = ExtractLastUserPrompt(snapshot.History);
         lock (_gate) SeedInteractionsLocked(snapshot);
         _pump = Task.Run(PumpAsync);
@@ -70,6 +72,11 @@ public sealed class RemoteChatSession : IChatSession, IQueuedChatSession, IChatA
     public bool CanSendImages => _remote.State.CanSendImages;
     public bool SupportsExecutionModes => Backend == Core.BackendId.NativeCSharp;
     public string ExecutionMode => _remote.State.ExecutionMode ?? (Backend == Core.BackendId.NativeCSharp ? "full" : "manual");
+    public bool IsPlanMode => _remote.State.IsPlanMode || string.Equals(ExecutionMode, "plan", StringComparison.OrdinalIgnoreCase);
+    public string ApprovalLevel => !string.IsNullOrWhiteSpace(_remote.State.ApprovalLevel)
+        ? _remote.State.ApprovalLevel
+        : (string.Equals(ExecutionMode, "plan", StringComparison.OrdinalIgnoreCase) ? "full" : ExecutionMode);
+    public int ActiveSessionOverrides => _remote.State.ActiveSessionOverrides;
     public string? LastUserPrompt { get { lock (_gate) return _lastUserPrompt; } }
 
     public IReadOnlyList<ExtensionUiRequest> PendingExtensionUiRequests
@@ -95,6 +102,7 @@ public sealed class RemoteChatSession : IChatSession, IQueuedChatSession, IChatA
 
     public event EventHandler<SessionEvent>? Event;
     public event Action<string>? ExecutionModeChanged;
+    public event Action<bool>? PlanModeChanged;
     public event Action<ExtensionUiRequest>? ExtensionUiRequestReceived;
     public event Action<ExtensionUiRequest>? ExtensionUiRequestClosed;
     public event Action<PiExtensionUiRequestEvent>? ExtensionUiNotification;
@@ -148,8 +156,22 @@ public sealed class RemoteChatSession : IChatSession, IQueuedChatSession, IChatA
     public async Task SetExecutionModeAsync(string mode, CancellationToken cancellationToken = default)
     {
         var state = await _remote.SetModeAsync(mode, cancellationToken).ConfigureAwait(false);
-        NotifyModeIfChanged(state.ExecutionMode);
+        NotifyStateModesIfChanged(state);
     }
+
+    public async Task SetPlanModeAsync(bool enabled, CancellationToken cancellationToken = default)
+    {
+        var state = await _remote.SetPlanAsync(enabled, cancellationToken).ConfigureAwait(false);
+        NotifyStateModesIfChanged(state);
+    }
+
+    public Task<HostSessionPermissionsSnapshot> ListPermissionsAsync(CancellationToken cancellationToken = default) =>
+        _remote.ListPermissionsAsync(cancellationToken);
+
+    public Task<HostSessionPermissionMutationResult> OverridePermissionAsync(
+        string key, string action, JsonElement? value = null, JsonElement? bound = null,
+        CancellationToken cancellationToken = default) =>
+        _remote.OverridePermissionAsync(key, action, value, bound, cancellationToken);
 
     public Task<string?> GenerateTitleAsync(string userPrompt, string assistantReply, string? preferredModel,
         CancellationToken cancellationToken = default) =>
@@ -214,7 +236,7 @@ public sealed class RemoteChatSession : IChatSession, IQueuedChatSession, IChatA
                 break;
 
             case RemoteUpdate.State s:
-                NotifyModeIfChanged(s.Value.ExecutionMode);
+                NotifyStateModesIfChanged(s.Value);
                 StateChanged?.Invoke(s.Value);
                 break;
 
@@ -307,7 +329,7 @@ public sealed class RemoteChatSession : IChatSession, IQueuedChatSession, IChatA
             opened = [.. _approvals.Values.Select(x => x.Request), .. _dialogs.Values.Select(x => x.Request)];
         }
         foreach (var req in closed) ExtensionUiRequestClosed?.Invoke(req);
-        NotifyModeIfChanged(snapshot.State.ExecutionMode);
+        NotifyStateModesIfChanged(snapshot.State);
         Resynced?.Invoke(snapshot);
         StateChanged?.Invoke(snapshot.State);
         foreach (var req in opened) ExtensionUiRequestReceived?.Invoke(req);
@@ -419,6 +441,22 @@ public sealed class RemoteChatSession : IChatSession, IQueuedChatSession, IChatA
     private ExtensionUiRequest MapDialog(HostDialog dialog) =>
         new(_generation, DialogKey(dialog.DialogId), dialog.Method, dialog.Payload.Clone(),
             dialog.ReceivedAt, dialog.Timeout);
+
+    private void NotifyStateModesIfChanged(HostSessionState state)
+    {
+        NotifyModeIfChanged(state.ExecutionMode);
+        var nextPlan = state.IsPlanMode || string.Equals(state.ExecutionMode, "plan", StringComparison.OrdinalIgnoreCase);
+        bool? planChanged = null;
+        lock (_gate)
+        {
+            if (_lastPlanMode != nextPlan)
+            {
+                _lastPlanMode = nextPlan;
+                planChanged = nextPlan;
+            }
+        }
+        if (planChanged is { } p) PlanModeChanged?.Invoke(p);
+    }
 
     private void NotifyModeIfChanged(string? mode)
     {

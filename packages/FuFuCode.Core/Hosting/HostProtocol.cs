@@ -59,6 +59,9 @@ public static class HostProtocol
         public const string SetModel = "session.setModel";
         public const string SetThinking = "session.setThinking";
         public const string SetMode = "session.setMode";
+        public const string SetPlan = "session.setPlan";
+        public const string PermissionsList = "session.permissions.list";
+        public const string PermissionsOverride = "session.permissions.override";
         public const string SetDirectories = "session.setDirectories";
         public const string AddDirectory = "session.addDirectory";
         public const string RemoveDirectory = "session.removeDirectory";
@@ -603,6 +606,33 @@ public sealed record HostApproveArgs(string SessionId, string ApprovalId, string
 public sealed record HostShutdownArgs(bool Force = false);
 
 public sealed record HostTextArgs(string SessionId, string Text);
+
+public sealed record HostSetPlanArgs(string SessionId, bool Enabled);
+
+/// <summary>人类主动在当前会话内临时改值、解锁、放宽或撤回覆写（action: set | unlock | widen | revoke）。</summary>
+public sealed record HostSessionPermissionOverrideArgs(
+    string SessionId,
+    string Key,
+    string Action,
+    JsonElement? Value = null,
+    JsonElement? Bound = null);
+
+public sealed record HostSessionPermissionsSnapshot(
+    string SessionId,
+    string ExecutionMode,
+    string ApprovalLevel,
+    bool IsPlanMode,
+    bool IsSubordinate,
+    string? TeamId,
+    string? MemberWorkspace,
+    string? MemberEffects,
+    IReadOnlyList<PolicyEntry> Entries,
+    IReadOnlyList<SessionOverrideEntry> Overrides);
+
+public sealed record HostSessionPermissionMutationResult(
+    bool Success,
+    string Message,
+    HostSessionPermissionsSnapshot? Snapshot = null);
 
 public sealed record HostTextResult(string Text);
 

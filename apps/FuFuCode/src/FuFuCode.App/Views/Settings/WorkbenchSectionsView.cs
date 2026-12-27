@@ -22,6 +22,8 @@ public sealed partial class WorkbenchSectionsView : UserControl
     private WorkbenchCustomizationViewModel? _vm;
     private NotificationDeliveryViewModel? _delivery;
     private BrowserSettingsViewModel? _browserSettings;
+    private Func<string?>? _dataRootProvider;
+    private Func<string?>? _projectRootProvider;
     private StackPanel? _rows;
     private string? _builtPage;
     private readonly List<Action<WorkbenchAppearance>> _bindings = new();
@@ -73,6 +75,13 @@ public sealed partial class WorkbenchSectionsView : UserControl
         if (browserSettings is not null)
             browserSettings.Changed += _ => Dispatcher.UIThread.Post(Refresh);
         if (string.Equals(Page, "browser", StringComparison.Ordinal)) Render();
+    }
+
+    public void AttachContextProviders(Func<string?>? dataRootProvider, Func<string?>? projectRootProvider)
+    {
+        _dataRootProvider = dataRootProvider;
+        _projectRootProvider = projectRootProvider;
+        if (string.Equals(Page, "appearance.workspace", StringComparison.Ordinal)) Render();
     }
 
     public void RefreshBrowserHostAvailability()
@@ -155,6 +164,7 @@ public sealed partial class WorkbenchSectionsView : UserControl
             case "appearance": RenderAppearance(vm, rows); break;
             case "appearance.arrange": RenderArrangement(vm, rows); break;
             case "appearance.arrange.aux": RenderAuxiliary(vm, rows); break;
+            case "appearance.workspace": RenderWorkspaceControls(rows); break;
             case "functions": RenderConversation(vm, rows); break;
             case "functions.names": RenderNames(vm, rows); break;
             case "functions.floating": RenderFloating(vm, rows); break;

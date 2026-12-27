@@ -128,6 +128,8 @@ public sealed record KernelHost(string Identity, string Workspace, ToolEffect Al
     /// <summary>宿主实时解析的最新派发策略；null 时退回静态 <see cref="Dispatch"/>。</summary>
     public Func<DispatchPolicy?>? ResolveDispatch { get; init; }
     public DispatchPolicy? EffectiveDispatch => ResolveDispatch is not null ? ResolveDispatch() : Dispatch;
+    /// <summary>人类批准子成员经 ask_user 发起的团队成员级提权（如只读→可写/全权）时的宿主回调。</summary>
+    public Func<string, System.Text.Json.JsonElement?, ElevationApplyResult?>? ElevateTeamMember { get; init; }
     public bool Allows(CapabilityDescriptor tool) => (tool.Effects & ~EffectiveAllowed) == 0 && (Authorize?.Invoke(tool) ?? true);
 }
 
@@ -145,7 +147,7 @@ public static class ApprovalContext
 }
 
 public sealed class SessionApprover(KernelPermissions permissions, Func<PureToolCall, CapabilityDescriptor> describe,
-    Func<PureToolCall, CancellationToken, Task<bool>> ask) : IApprover
+    Func<PureToolCall, CancellationToken, Task<bool>> ask, Func<PureToolCall, bool>? isRuleApproved = null) : IApprover
 {
     private static readonly SemaphoreSlim HumanDialog = new(1, 1);
     public Task<bool> ApproveAsync(PureToolCall call, CancellationToken token) => permissions.Level switch
@@ -153,7 +155,8 @@ public sealed class SessionApprover(KernelPermissions permissions, Func<PureTool
         ApprovalLevel.Full => Task.FromResult(true),
         ApprovalLevel.Automatic when !ApprovalContext.SecurityApprovalRequired &&
             !describe(call).ExternalEffects => Task.FromResult(true),
-        ApprovalLevel.Rules when !ApprovalContext.SecurityApprovalRequired && describe(call).PlanSafeFor(call) => Task.FromResult(true),
+        ApprovalLevel.Rules when !ApprovalContext.SecurityApprovalRequired &&
+            (describe(call).PlanSafeFor(call) || isRuleApproved?.Invoke(call) == true) => Task.FromResult(true),
         _ => AskOne(call, token)
     };
     private async Task<bool> AskOne(PureToolCall call, CancellationToken token)

@@ -119,7 +119,7 @@ internal static class SessionDirectoriesAppTests
         try
         {
             var store = new AppSettingsStore(new AppDataLayout(root));
-            var vm = new AdvancedSettingsViewModel();
+            var vm = new AgentSettingsViewModel();
             vm.Attach(store);
             checks.Check(vm.Current.LoadAdditionalDirectoryInstructions,
                 "LoadAdditionalDirectoryInstructions defaults to true");

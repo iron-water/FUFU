@@ -124,6 +124,16 @@ public sealed record ElevationApplyResult(
     string Message,
     PolicyEntry? Entry = null);
 
+/// <summary>当前会话生效的一条会话级覆写记录（人类临时提权/改值或模型单向自锁，不污染全局磁盘）。</summary>
+public sealed record SessionOverrideEntry(
+    string Key,
+    string Kind,
+    string? Action,
+    JsonElement? Value = null,
+    JsonElement? Bound = null,
+    string SetBy = "human",
+    DateTimeOffset? At = null);
+
 /// <summary>
 /// 统一权限自省与按锁变更契约（由 Core/宿主实现并注入内核元工具与上下文提示构建器）。
 /// 所有通过闸门 1 开放给模型的权限均经此接口实现「全可达查询 + 受锁裁决修改」。
@@ -139,6 +149,10 @@ public interface IPermissionGovernance
     /// <summary>尝试修改权限值。模型侧调用（human=false）在已锁、越界或未开放时拒绝；锁位解锁只能由人类修改。</summary>
     PolicyMutationResult SetValue(string key, JsonElement value, bool human = false);
 
+    /// <summary>按显式作用域（session / global；null 按默认策略）修改权限值。session 仅写入会话覆写层，不修改全局磁盘。</summary>
+    PolicyMutationResult SetValue(string key, JsonElement value, bool human, string? scope) =>
+        SetValue(key, value, human);
+
     /// <summary>模型在 session 层收紧锁（仅允许加锁或收窄 bound，不允许解锁或放宽）。</summary>
     PolicyMutationResult LockByModel(string key, JsonElement? bound = null) =>
         new(false, "当前会话未启用模型自锁通道。");
@@ -147,8 +161,23 @@ public interface IPermissionGovernance
     ValueTask<PolicyEntry?> FindEntryAsync(string key, CancellationToken ct = default) => ValueTask.FromResult(FindEntry(key));
     ValueTask<PolicyMutationResult> SetValueAsync(string key, JsonElement value, CancellationToken ct = default) =>
         ValueTask.FromResult(SetValue(key, value));
+    ValueTask<PolicyMutationResult> SetValueAsync(string key, JsonElement value, string? scope, CancellationToken ct = default) =>
+        string.IsNullOrWhiteSpace(scope)
+            ? SetValueAsync(key, value, ct)
+            : ValueTask.FromResult(SetValue(key, value, human: false, scope));
     ValueTask<PolicyMutationResult> LockByModelAsync(string key, JsonElement? bound = null, CancellationToken ct = default) =>
         ValueTask.FromResult(LockByModel(key, bound));
+
+    /// <summary>列出当前会话内活跃的会话级人类提权、会话值覆写与模型自锁清单。</summary>
+    IReadOnlyList<SessionOverrideEntry> ListSessionOverrides() => [];
+
+    /// <summary>人类主动在当前会话内临时改值、解锁或放宽边界（不改动全局/项目磁盘）。</summary>
+    PolicyMutationResult ApplyHumanSessionOverride(string key, string action, JsonElement? value = null, JsonElement? bound = null) =>
+        new(false, "当前会话未启用会话级人工覆写。");
+
+    /// <summary>人类主动撤回当前会话内对某键的临时提权、会话值覆写或模型自锁。</summary>
+    PolicyMutationResult RevokeSessionOverride(string key) =>
+        new(false, "当前会话未启用会话级覆写撤回。");
 
     /// <summary>供预设系统提示词（闸门 2）生成紧凑的一手权限与自省引导摘要。</summary>
     string? BuildPromptSummary() => null;

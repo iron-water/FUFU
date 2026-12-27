@@ -69,10 +69,45 @@ public static class NativeSessionFactory
         var dispatch = permissions.Dispatch.Validate().Intersect(baseDispatch);
         var effects = permissions.Dispatch.AllowedEffects & baseAllowed;
         var effectiveApproval = (ApprovalLevel)Math.Max((int)host.Permissions.Level, (int)permissions.Approval);
+        // 根会话初始化尊重 fumo.default-approval 以及 locks.json 对 session.approval 的范围锁。
+        var lockStore = new PermissionLockStore(settings.DataRoot, projectRoot);
+        if (agent.OperatorChain.Count == 0)
+        {
+            var configuredDefault = current.Fumo?.EffectiveDefaultApproval ?? ApprovalLevel.Full;
+            if (configuredDefault > effectiveApproval) effectiveApproval = configuredDefault;
+            var approvalLock = lockStore.Resolve(CapabilityRegistry.SessionApproval);
+            if (approvalLock.IsBounded && approvalLock.Bound is { } bound)
+            {
+                if (!PermissionLockBound.Allows(bound, JsonSerializer.SerializeToElement(effectiveApproval.ToString())))
+                {
+                    var allowedLevels = Enum.GetValues<ApprovalLevel>()
+                        .Where(lv => PermissionLockBound.Allows(bound, JsonSerializer.SerializeToElement(lv.ToString())))
+                        .ToArray();
+                    if (allowedLevels.Length > 0)
+                    {
+                        effectiveApproval = allowedLevels.FirstOrDefault(lv => lv >= effectiveApproval);
+                        if (!allowedLevels.Contains(effectiveApproval)) effectiveApproval = allowedLevels[0];
+                    }
+                }
+            }
+        }
         var effectiveDispatch = dispatch with { AllowedEffects = dispatch.AllowedEffects & effects };
         var dynamicAgent = host.ResolveAgent is not null;
         var existingResolveAllowed = host.ResolveAllowed;
         var existingResolveDispatch = host.ResolveDispatch;
+        var resolvedPermissions = host.Permissions;
+        if (effectiveApproval > host.Permissions.Level)
+        {
+            if (agent.OperatorChain.Count == 0 && host.Permissions.Minimum <= effectiveApproval)
+            {
+                resolvedPermissions = new KernelPermissions(host.Permissions.Minimum, host.Permissions.Locked);
+                resolvedPermissions.SetByHost(effectiveApproval);
+            }
+            else
+            {
+                resolvedPermissions = new KernelPermissions(effectiveApproval);
+            }
+        }
         host = host with
         {
             WorkspaceIdentity = identity,
@@ -95,7 +130,7 @@ public static class NativeSessionFactory
                         return currentDispatch with { AllowedEffects = currentDispatch.AllowedEffects & baseAllowed };
                     }
                     : null,
-            Permissions = permissions.Approval > host.Permissions.Level ? new KernelPermissions(effectiveApproval) : host.Permissions,
+            Permissions = resolvedPermissions,
             GrantCeiling = dynamicAgent || permissions.Grants.HasFlag(AgentGrants.DynamicTools) ? host.GrantCeiling :
                 host.GrantCeiling & ~(ModelGrant.SessionScripts | ModelGrant.SessionCSharp),
         };
@@ -125,19 +160,13 @@ public static class NativeSessionFactory
             var identity = CurrentIdentity();
             return identity.Permissions.Dispatch.AllowScripts && (baseDispatch?.AllowScripts ?? true) ? identity.TeamId : null;
         }
-        var evaluator = new Fumo.Security.SecurityPolicyEvaluator(new(settings.DataRoot), workspaceRoot)
-        {
-            AgentGrantsProvider = CurrentGrants,
-            ManagedWorkspaceRoot = host.ManagedWorkspace ? workspaceRoot : null,
-            CommandDirectories = directoryGrants,
-            SessionDirectories = sessionDirectories,
-            CommandPrefixes = prefixGrants
-        };
-        log.RulesStamp = () => $"1:{host.EffectiveAllowed}:{host.Permissions.Level}:{evaluator.Store.Revision}";
+        var securityStore = new Fumo.Security.SecurityPolicyStore(settings.DataRoot);
         var audit = new Fumo.Security.SecurityAuditStore(settings.DataRoot);
         var sessionLocks = new SessionLockTracker(log);
         var sessionElevations = new SessionElevationTracker(log);
-        var authority = new ModelAuthority(() => evaluator.Store.Current.GrantsFor(projectRoot), host.GrantCeiling,
+        var authority = new ModelAuthority(
+            () => securityStore.Current.GrantsFor(projectRoot) & ~sessionElevations.GetRevokedSessionModelGrants(),
+            host.GrantCeiling,
             () => host.ResolveAgent is null ? host.Agent : host.ResolveAgent(),
             sessionElevations.GetElevatedModelGrants);
         var scripts = new ScriptCatalog(projectRoot, settings.DataRoot, authority, log, () => host.Permissions,
@@ -145,7 +174,6 @@ public static class NativeSessionFactory
         PureCSharpAgentEngine? activeEngine = null;
         NativeCSharpChatSession? activeChat = null;
         var effectiveSessionId = string.IsNullOrWhiteSpace(sessionId) ? agent.MemberId : sessionId!;
-        var lockStore = new PermissionLockStore(settings.DataRoot, projectRoot);
         var effectiveSurfaceStore = (surfaces as Surfaces.LocalSurfaceController)?.Store ?? new Surfaces.SurfaceStore(settings.DataRoot);
         var ownsLocalSurfaces = surfaces is null;
         var dynamicSources = new List<IEntrySource>
@@ -177,7 +205,7 @@ public static class NativeSessionFactory
         ExtensionPermissionTarget? ExtensionTarget() => DescribeWorkspaceProvider()?.Target;
         var governance = new PermissionCatalogService(
             settings,
-            evaluator.Store,
+            securityStore,
             host,
             projectRoot,
             extensions,
@@ -194,7 +222,26 @@ public static class NativeSessionFactory
             sessionElevations: sessionElevations,
             extensionTarget: ExtensionTarget,
             extensionDispatcher: permissionDispatcher,
-            sessionDirectories: sessionDirectories);
+            sessionDirectories: sessionDirectories,
+            syncPlanMode: enabled =>
+            {
+                activeChat?.SetPlanModeAsync(enabled).GetAwaiter().GetResult();
+                return null;
+            },
+            auditStore: audit,
+            sessionIdProvider: () => activeChat?.SessionId ?? effectiveSessionId);
+        var evaluator = new Fumo.Security.SecurityPolicyEvaluator(securityStore, workspaceRoot)
+        {
+            EffectiveSettingsProvider = governance.EffectiveSecuritySettings,
+            ApprovalLevelProvider = () => host.Permissions.Level,
+            SessionIdProvider = () => activeChat?.SessionId ?? effectiveSessionId,
+            AgentGrantsProvider = CurrentGrants,
+            ManagedWorkspaceRoot = host.ManagedWorkspace ? workspaceRoot : null,
+            CommandDirectories = directoryGrants,
+            SessionDirectories = sessionDirectories,
+            CommandPrefixes = prefixGrants
+        };
+        log.RulesStamp = () => $"1:{host.EffectiveAllowed}:{host.Permissions.Level}:{evaluator.Store.Revision}";
         Action IssueWorkspaceMutation(WorkspaceBuild build, WorkspacePermissionBinding owner, JsonElement binding,
             IReadOnlyDictionary<string, JsonElement> candidate)
         {
@@ -289,7 +336,7 @@ public static class NativeSessionFactory
                 : (false, "会话尚未初始化，暂时无法读取工具手册。"));
         Fumo.Security.SecuritySettings? RequiredIsolation(PureToolCall call)
         {
-            var policy = evaluator.Store.Current;
+            var policy = governance.EffectiveSecuritySettings();
             if (!policy.WriteIsolation || policy.DisableIsolationInFullMode && host.Permissions.Level == ApprovalLevel.Full) return null;
             using var args = JsonDocument.Parse(call.ArgumentsJson);
             if (Fumo.Security.CommandPrefixGrants.IsEscalateRequested(args.RootElement))
@@ -331,6 +378,7 @@ public static class NativeSessionFactory
             };
         }
         var builtin = new ProductionToolDispatcher(workspaceRoot) { SecurityEvaluator = evaluator, SessionDirectories = sessionDirectories, CommandServices = host.ApplicationServices,
+            FumoSettingsProvider = governance.EffectiveFumoSettings,
             ProcessEnvironment = host.ProcessEnvironment,
             LogicalLeaseFactory = logicalLeaseFactory,
             CommandExecutionRoute = executionRoute,
@@ -398,7 +446,8 @@ public static class NativeSessionFactory
             () => activeBus,
             () => activeDispatcher,
             () => activeChat?.DeclaredTools.Select(d => d.Name).ToHashSet(StringComparer.Ordinal)
-                  ?? new HashSet<string>(StringComparer.Ordinal));
+                  ?? new HashSet<string>(StringComparer.Ordinal),
+            approvalGateProvider: () => activeChat is not null ? activeChat.RequestApprovalForGatewayAsync : null);
         IEnumerable<Capability> BaseRoutes()
         {
             yield return kernelTool;
@@ -514,12 +563,21 @@ public static class NativeSessionFactory
             })
         {
             Governance = governance,
+            AuditStore = audit,
+            IsRuleApproved = call => Security.ApprovalRuleStore.IsAllowed(settings.DataRoot, projectRoot, call.Name),
+            IsProjectTrusted = projectTrusted is null ? null : governance.EffectiveProjectTrusted,
             ExtensionPromptEntries = extensions is not null ? extensions.ComposePromptEntries : null,
             ModelAuthority = authority,
             WorkspaceExecutionPolicy = IssueWorkspaceMutation,
             WorkspaceExecutionPolicySnapshot = () => CaptureExecutionPolicy(null),
             WorkspaceProviderTarget = DescribeWorkspaceProvider
         };
+
+        // 若默认审批档位或范围锁使初始审批高于 Full，同步到 ExecutionMode（不破坏已有 .jsonl 恢复的选择）。
+        if (host.Permissions.Level != ApprovalLevel.Full && string.Equals(chat.ExecutionMode, "full", StringComparison.Ordinal))
+        {
+            chat.SyncApprovalFromGovernance(host.Permissions.Level);
+        }
 
         chat.RefreshSources = async token =>
         {

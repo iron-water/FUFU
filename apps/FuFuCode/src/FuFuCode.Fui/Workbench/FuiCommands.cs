@@ -19,7 +19,7 @@ internal static class FuiCommands
         new("settings", "设置与配置", "系统与设置", Argument: "[分类|关键词|render [max|balanced|minimal]|show|path|set <键> <值>|reload|export|reset [confirm]|theme [值]|border-color [值]|keys|title-model [值]|vim|thoughts|math-syntax [值]|math-size [值]]"),
         new("math-syntax", "切换公式语法 (LaTeX / Typst)", "系统与设置", Argument: "[latex|typst]", Picker: true),
         new("math-size", "调节公式渲染大小", "系统与设置", Argument: "[0.4..2.5|40%..250%|xs|sm|md|lg|xl|+|-|reset]", Picker: true),
-        new("extensions", "扩展管理", "系统与设置", Argument: "[关键词|enable|disable|reset|retry|rescan|info] [id]", Picker: true),
+        new("extensions", "扩展总览", "系统与设置", Argument: "[关键词|enable|disable|reset|retry|rescan|info] [id]", Picker: true),
         new("doctor", "终端与系统诊断", "系统与设置", Argument: "[terminal]"),
         new("host", "FumoHost 宿主权限与重启", "系统与设置", Argument: "[status|restart [force]]"),
         new("update", "检查更新并热切换 FUI", "系统与设置", Argument: "[check|apply|relaunch|--from <归档>]"),
@@ -37,8 +37,9 @@ internal static class FuiCommands
         new("connect", "连接模型提供商", "模型与能力", Argument: "[magpie|preset|URL]", Picker: true),
         new("thinking", "思考等级", "模型与能力", CommandKind.Session, "[等级]", Picker: true),
         new("capabilities", "能力、技能与 MCP 目录", "模型与能力", Argument: "[skills|mcp|关键词]"),
-        // 回合与作业（6）
-        new("mode", "执行模式", "回合与作业", CommandKind.Session, "[模式]", Picker: true),
+        // 回合与作业（7）
+        new("mode", "执行模式", "回合与作业", CommandKind.Session, "[manual|rules|auto|full|plan]", Picker: true),
+        new("perms", "当前会话权限（临时解锁/提权/撤回）", "回合与作业", CommandKind.Session, "[list|unlock|set|revoke]", Picker: true),
         new("steer", "向运行中的回合插话", "回合与作业", CommandKind.Session, "[文本]"),
         new("queue", "查看或追加跟进消息", "回合与作业", CommandKind.Session, "[文本]"),
         new("stop", "停止回合", "回合与作业"),
@@ -46,7 +47,7 @@ internal static class FuiCommands
         new("retry", "重发上一条用户消息", "回合与作业"),
         new("jobs", "后台命令", "回合与作业", Argument: "[命令 ID]"),
         // 工作流、项目与阅读（9）
-        new("plan", "计划与待办清单", "工作流、项目与阅读", Argument: "[expand|collapse|hide|show]"),
+        new("plan", "只读规划模式与待办底栏", "工作流、项目与阅读", Argument: "[on|off|toggle|expand|collapse|hide|show]"),
         new("context", "上下文、统计与导出", "工作流、项目与阅读", Argument: "[export [文件]|usage|stats|info]"),
         new("attach", "附加文件与预览移除", "工作流、项目与阅读", CommandKind.Files, "[路径|preview [路径]|detach [路径]]", Picker: true),
         new("paste", "粘贴剪贴板图片", "工作流、项目与阅读", CommandKind.Files),
@@ -68,6 +69,8 @@ internal static class FuiCommands
         ["tabs"] = "tab",
         ["add-dir"] = "dir",
         ["dirs"] = "dir",
+        ["perm"] = "perms",
+        ["permissions"] = "perms",
         ["exit"] = "quit",
         ["q"] = "quit"
     };

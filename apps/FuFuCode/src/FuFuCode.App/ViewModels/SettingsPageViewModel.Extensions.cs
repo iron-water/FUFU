@@ -122,13 +122,13 @@ public sealed partial class PluginItemViewModel : ObservableObject
         }
     }
 
-    public string StatusBadgeText => (!IsOffered ? "当前端不可用" : Phase switch
+    public string StatusBadgeText => !IsOffered ? "当前端不可用" : Phase switch
     {
         ExtensionPhase.Active => "已启用",
         ExtensionPhase.Waiting => "等待依赖",
         ExtensionPhase.Failed => "加载失败",
         _ => IsEnabled ? "已启用" : "已停用",
-    }) + (IsLocked ? " · 已锁" : "");
+    };
 
     public bool CanToggle => IsOffered && !IsBusy;
     public bool CanToggleLock => IsOffered && !IsBusy;
@@ -632,16 +632,17 @@ public sealed partial class SettingsPageViewModel
 
     internal PermissionLockStore? ResolveExtensionLockStore()
     {
+        var projectRoot = ResolveActiveProjectPath();
         var host = ResolveExtensionHost();
         if (host is not null)
-            return host.CreateSurfaceLockStore();
+            return host.CreateSurfaceLockStore(projectRoot);
         if (_context?.DataRoot is { Length: > 0 } root)
-            return new PermissionLockStore(new AppDataLayout(root).Root);
+            return new PermissionLockStore(new AppDataLayout(root).Root, projectRoot);
         if (_extensionState is not null)
         {
             var stateDir = Path.GetDirectoryName(_extensionState.FilePath);
             if (!string.IsNullOrEmpty(stateDir))
-                return new PermissionLockStore(stateDir);
+                return new PermissionLockStore(stateDir, projectRoot);
         }
         return null;
     }

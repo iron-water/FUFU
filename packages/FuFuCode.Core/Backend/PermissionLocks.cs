@@ -735,6 +735,103 @@ public sealed class PermissionLockStore : IPermissionLocks
         }
     }
 
+    /// <summary>
+    /// 推广版 D3（全权限统一约定）：人类亲手将任意权限项往更严格方向收紧时，同一动作内自动附加开关锁（随时可一键解锁）。
+    /// </summary>
+    public static bool AutoLockOnHumanTighten(
+        IPermissionLocks locks,
+        string key,
+        object? beforeValue,
+        object? afterValue,
+        bool projectLayer = false)
+    {
+        ArgumentNullException.ThrowIfNull(locks);
+        if (string.IsNullOrWhiteSpace(key)) return false;
+        var canonical = CapabilityRegistry.TryCanonicalize(key) ?? key.Trim().ToLowerInvariant();
+        if (!IsHumanTightening(canonical, beforeValue, afterValue)) return false;
+        if (locks.Resolve(canonical).IsLocked) return false;
+        try
+        {
+            var spec = new LockSpec(PermissionLockState.Locked, SetBy: "human");
+            var res = projectLayer && locks is PermissionLockStore { ProjectFilePath: not null }
+                ? locks.SetProject(canonical, spec)
+                : locks.SetHuman(canonical, spec);
+            return res.Success;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or IOException or InvalidDataException)
+        {
+            return false;
+        }
+    }
+
+    private static bool IsHumanTightening(string canonicalKey, object? beforeValue, object? afterValue)
+    {
+        if (Equals(beforeValue, afterValue)) return false;
+        static bool? AsBool(object? v) => v switch
+        {
+            bool b => b,
+            JsonElement je when je.ValueKind == JsonValueKind.True => true,
+            JsonElement je when je.ValueKind == JsonValueKind.False => false,
+            string s when bool.TryParse(s.Trim(), out var pb) => pb,
+            _ => null
+        };
+        static string AsToken(object? v) => v switch
+        {
+            null => "",
+            JsonElement je => je.ValueKind == JsonValueKind.String ? (je.GetString() ?? "") : je.GetRawText(),
+            _ => v.ToString() ?? ""
+        };
+        static int Rank(string token, params string[] orderedFromLooseToStrict)
+        {
+            for (var i = 0; i < orderedFromLooseToStrict.Length; i++)
+                if (string.Equals(token.Trim(), orderedFromLooseToStrict[i], StringComparison.OrdinalIgnoreCase))
+                    return i;
+            return -1;
+        }
+
+        if (canonicalKey is "security.enabled" or "fumo.write-isolation" or "security.high-risk-command"
+            or "security.injection-protection" or "security.sensitive-data" or "security.audit" or "session.plan")
+            return AsBool(beforeValue) == false && AsBool(afterValue) == true;
+
+        if (canonicalKey.StartsWith("fumo.model-grant.", StringComparison.OrdinalIgnoreCase) ||
+            canonicalKey is "fumo.disable-isolation-in-full" or "fumo.allow-command-timeout-override"
+                or "fumo.native-web-search" or "browser.enabled" or "browser.site-tools" or "browser.full-cdp"
+                or "ui.island.chip" or "ui.surface.native-compile"
+                or "fumo.dispatch.enabled" or "fumo.dispatch.allow-attach" or "fumo.dispatch.allow-fork"
+                or "fumo.dispatch.allow-model-override" or "fumo.dispatch.allow-skills" or "fumo.dispatch.allow-mcp"
+                or "fumo.dispatch.allow-scripts" or "fumo.dispatch.allow-extensions"
+                or "project.trusted")
+            return AsBool(beforeValue) == true && AsBool(afterValue) == false;
+
+        var bTok = AsToken(beforeValue);
+        var aTok = AsToken(afterValue);
+        if (canonicalKey is "security.remote-http" or "security.local-http")
+            return Rank(aTok, "allow", "ask", "deny") > Rank(bTok, "allow", "ask", "deny");
+        if (canonicalKey is "browser.default-browse" or "browser.default-download")
+            return Rank(aTok, "allow", "approval", "block") > Rank(bTok, "allow", "approval", "block");
+        if (canonicalKey is "session.approval" or "fumo.default-approval")
+            return Rank(aTok, "Full", "Automatic", "Rules", "Human") > Rank(bTok, "Full", "Automatic", "Rules", "Human");
+        if (canonicalKey == "ui.sidebar.control")
+            return Rank(aTok, "full", "manage-model-tabs", "toggle-only", "readonly") > Rank(bTok, "full", "manage-model-tabs", "toggle-only", "readonly");
+        if (canonicalKey == "ui.sidebar.scripts")
+            return Rank(aTok, "all", "session", "off") > Rank(bTok, "all", "session", "off");
+        if (canonicalKey == "ui.island.control")
+            return Rank(aTok, "full", "cards", "chips-only", "off") > Rank(bTok, "full", "cards", "chips-only", "off");
+
+        if (canonicalKey.StartsWith("security.rules.", StringComparison.OrdinalIgnoreCase))
+            return CountItems(afterValue) > CountItems(beforeValue);
+        return false;
+    }
+
+    private static int CountItems(object? value) => value switch
+    {
+        null => 0,
+        JsonElement je when je.ValueKind == JsonValueKind.Array => je.GetArrayLength(),
+        System.Collections.ICollection col => col.Count,
+        System.Collections.IEnumerable seq when value is not string => seq.Cast<object?>().Count(),
+        _ => 0
+    };
+
     /// <summary>三层合并：约束取并集（global &gt; project &gt; session）；任一 Locked → Locked；多 Bounded 求交，空交 → Locked。</summary>
     public static PermissionLockResolution Merge(
         string canonicalKey,
@@ -1181,6 +1278,27 @@ public sealed class SessionLockTracker
         foreach (var entry in _log.ReadFull(_replayedSequence))
         {
             _replayedSequence = entry.Sequence;
+            if (string.Equals(entry.Kind, SessionElevationTracker.RevokeEventKind, StringComparison.Ordinal))
+            {
+                if (!string.IsNullOrWhiteSpace(entry.Detail))
+                {
+                    try
+                    {
+                        using var doc = JsonDocument.Parse(entry.Detail);
+                        if (doc.RootElement.TryGetProperty("key", out var kElem) && kElem.ValueKind == JsonValueKind.String &&
+                            kElem.GetString() is { Length: > 0 } rawKey)
+                        {
+                            var revCanon = _extensionKeys?.TryResolve(rawKey.Trim())?.Key
+                                           ?? CapabilityRegistry.TryCanonicalize(rawKey)
+                                           ?? rawKey.Trim().ToLowerInvariant();
+                            if (_locks.TryGetValue(revCanon, out var cur) && cur.Sequence < entry.Sequence)
+                                _locks.Remove(revCanon);
+                        }
+                    }
+                    catch (JsonException) { }
+                }
+                continue;
+            }
             if (!string.Equals(entry.Kind, EventKind, StringComparison.Ordinal)) continue;
             _lockSequence = entry.Sequence;
             if (string.IsNullOrWhiteSpace(entry.Detail)) { _invalidEvent = entry.Sequence; continue; }
@@ -1249,13 +1367,23 @@ public sealed record SessionElevationRecord(
     JsonElement? Bound = null,
     DateTimeOffset? At = null);
 
+/// <summary>单条会话级值覆写记录（仅在当前会话生效，绝不修改全局磁盘）。</summary>
+public sealed record SessionValueRecord(
+    string Key,
+    JsonElement Value,
+    string SetBy = "human",
+    DateTimeOffset? At = null);
+
 /// <summary>
-/// 会话层人类提权投影（仅在受信宿主收到人类明确 <c>ask_user</c> 确认后写入 <see cref="KernelEventLog"/> 的
-/// <c>human-elevation</c> 事件）。人类权威高于各层静态锁，但绝不允许突破上级团队成员天花板。
+/// 会话层人类提权与会话值覆写投影（写入 <see cref="KernelEventLog"/> 的 <c>human-elevation</c> /
+/// <c>session-value</c> / <c>human-elevation-revoke</c> 事件并支持幂等回放）。
+/// 实现「仅本次会话」的真·锁覆写与真·值覆写，零污染全局磁盘，且支持人类随时撤回。
 /// </summary>
 public sealed class SessionElevationTracker
 {
     public const string EventKind = "human-elevation";
+    public const string ValueEventKind = "session-value";
+    public const string RevokeEventKind = "human-elevation-revoke";
 
     private sealed record ElevationEventPayload(
         string Key,
@@ -1263,9 +1391,23 @@ public sealed class SessionElevationTracker
         JsonElement? Value = null,
         JsonElement? Bound = null);
 
+    private sealed record SessionValueEventPayload(
+        string Key,
+        JsonElement Value,
+        string SetBy = "human");
+
+    private sealed record RevokeEventPayload(string Key);
+
+    private static readonly JsonSerializerOptions CompactJson = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+    };
+
     private readonly Lock _gate = new();
     private readonly KernelEventLog _log;
     private readonly Dictionary<string, (SessionElevationRecord Record, long Sequence)> _entries = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (SessionValueRecord Record, long Sequence)> _values = new(StringComparer.OrdinalIgnoreCase);
     private long _replayedSequence;
 
     public SessionElevationTracker(KernelEventLog log)
@@ -1286,6 +1428,55 @@ public sealed class SessionElevationTracker
         }
     }
 
+    /// <summary>读取当前会话内对某键的值覆写（涵盖 human-elevation 携带的值与显式 session-value 覆写）。</summary>
+    public JsonElement? GetSessionValue(string key)
+    {
+        var canonical = CapabilityRegistry.TryCanonicalize(key) ?? key.Trim().ToLowerInvariant();
+        lock (_gate)
+        {
+            ReplayLocked();
+            return _values.TryGetValue(canonical, out var rec) ? rec.Record.Value : null;
+        }
+    }
+
+    public IReadOnlyDictionary<string, SessionValueRecord> SnapshotValues()
+    {
+        lock (_gate)
+        {
+            ReplayLocked();
+            return _values.ToDictionary(kv => kv.Key, kv => kv.Value.Record, StringComparer.OrdinalIgnoreCase);
+        }
+    }
+
+    public IReadOnlyList<SessionOverrideEntry> SnapshotOverrides(SessionLockTracker? sessionLocks = null)
+    {
+        var result = new List<SessionOverrideEntry>();
+        lock (_gate)
+        {
+            ReplayLocked();
+            foreach (var (key, item) in _entries.OrderBy(k => k.Key, StringComparer.OrdinalIgnoreCase))
+            {
+                result.Add(new SessionOverrideEntry(
+                    key, "elevation", item.Record.Action, item.Record.Value, item.Record.Bound, "human", item.Record.At));
+            }
+            foreach (var (key, item) in _values.OrderBy(k => k.Key, StringComparer.OrdinalIgnoreCase))
+            {
+                if (_entries.ContainsKey(key) && _entries[key].Sequence >= item.Sequence) continue;
+                result.Add(new SessionOverrideEntry(
+                    key, "value", "set", item.Record.Value, null, item.Record.SetBy, item.Record.At));
+            }
+        }
+        if (sessionLocks is not null)
+        {
+            foreach (var (key, rec) in sessionLocks.Snapshot().OrderBy(k => k.Key, StringComparer.OrdinalIgnoreCase))
+            {
+                result.Add(new SessionOverrideEntry(
+                    key, "self-lock", rec.State.ToString().ToLowerInvariant(), null, rec.Bound, rec.SetBy, rec.At));
+            }
+        }
+        return result;
+    }
+
     public ModelGrant GetElevatedModelGrants()
     {
         lock (_gate)
@@ -1303,7 +1494,29 @@ public sealed class SessionElevationTracker
                         string.Equals(rec.Value.Value.GetString()?.Trim(), "true", StringComparison.OrdinalIgnoreCase));
                 if (granted) grants |= flag;
             }
+            foreach (var (key, valItem) in _values)
+            {
+                if (!FuFuCode.Core.Security.SecurityPolicyKeys.TryParseModelGrantKey(key, out var flag)) continue;
+                var v = valItem.Record.Value;
+                if (v.ValueKind == JsonValueKind.True) grants |= flag;
+                else if (v.ValueKind == JsonValueKind.False) grants &= ~flag;
+            }
             return grants;
+        }
+    }
+
+    public ModelGrant GetRevokedSessionModelGrants()
+    {
+        lock (_gate)
+        {
+            ReplayLocked();
+            var revoked = ModelGrant.None;
+            foreach (var (key, valItem) in _values)
+            {
+                if (!FuFuCode.Core.Security.SecurityPolicyKeys.TryParseModelGrantKey(key, out var flag)) continue;
+                if (valItem.Record.Value.ValueKind == JsonValueKind.False) revoked |= flag;
+            }
+            return revoked;
         }
     }
 
@@ -1319,11 +1532,7 @@ public sealed class SessionElevationTracker
         if (normAction is not ("grant" or "unlock" or "widen"))
             throw new ArgumentException($"无效的会话提权动作：{action}。");
         var payload = new ElevationEventPayload(canonicalKey, normAction, value?.Clone(), bound?.Clone());
-        var detail = JsonSerializer.Serialize(payload, new JsonSerializerOptions
-        {
-            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-            DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
-        });
+        var detail = JsonSerializer.Serialize(payload, CompactJson);
 
         lock (_gate)
         {
@@ -1332,7 +1541,37 @@ public sealed class SessionElevationTracker
             _replayedSequence = Math.Max(_replayedSequence, entry.Sequence);
             var record = new SessionElevationRecord(canonicalKey, normAction, value?.Clone(), bound?.Clone(), entry.Timestamp);
             _entries[canonicalKey] = (record, entry.Sequence);
+            if (value is { ValueKind: not JsonValueKind.Undefined } val)
+                _values[canonicalKey] = (new SessionValueRecord(canonicalKey, val.Clone(), "human", entry.Timestamp), entry.Sequence);
             return record;
+        }
+    }
+
+    public SessionValueRecord AppendSessionValue(string canonicalKey, JsonElement value, string setBy = "model")
+    {
+        var payload = new SessionValueEventPayload(canonicalKey, value.Clone(), string.IsNullOrWhiteSpace(setBy) ? "model" : setBy);
+        var detail = JsonSerializer.Serialize(payload, CompactJson);
+        lock (_gate)
+        {
+            ReplayLocked();
+            var entry = _log.Append(new KernelEvent(ValueEventKind, Detail: detail));
+            _replayedSequence = Math.Max(_replayedSequence, entry.Sequence);
+            var record = new SessionValueRecord(canonicalKey, value.Clone(), payload.SetBy, entry.Timestamp);
+            _values[canonicalKey] = (record, entry.Sequence);
+            return record;
+        }
+    }
+
+    public void AppendRevoke(string canonicalKey)
+    {
+        var detail = JsonSerializer.Serialize(new RevokeEventPayload(canonicalKey), CompactJson);
+        lock (_gate)
+        {
+            ReplayLocked();
+            var entry = _log.Append(new KernelEvent(RevokeEventKind, Detail: detail));
+            _replayedSequence = Math.Max(_replayedSequence, entry.Sequence);
+            _entries.Remove(canonicalKey);
+            _values.Remove(canonicalKey);
         }
     }
 
@@ -1341,27 +1580,59 @@ public sealed class SessionElevationTracker
         foreach (var entry in _log.ReadFull(_replayedSequence))
         {
             _replayedSequence = entry.Sequence;
-            if (!string.Equals(entry.Kind, EventKind, StringComparison.Ordinal)) continue;
             if (string.IsNullOrWhiteSpace(entry.Detail)) continue;
-            ElevationEventPayload? payload;
-            try
+            if (string.Equals(entry.Kind, EventKind, StringComparison.Ordinal))
             {
-                payload = JsonSerializer.Deserialize<ElevationEventPayload>(entry.Detail, new JsonSerializerOptions
+                ElevationEventPayload? payload;
+                try
                 {
-                    PropertyNameCaseInsensitive = true
-                });
+                    payload = JsonSerializer.Deserialize<ElevationEventPayload>(entry.Detail, new JsonSerializerOptions
+                    {
+                        PropertyNameCaseInsensitive = true
+                    });
+                }
+                catch (JsonException) { continue; }
+                if (payload is null || string.IsNullOrWhiteSpace(payload.Key)) continue;
+                var canonical = CapabilityRegistry.TryCanonicalize(payload.Key) ?? payload.Key.Trim().ToLowerInvariant();
+                var action = (payload.Action ?? "grant").Trim().ToLowerInvariant();
+                if (action is not ("grant" or "unlock" or "widen")) continue;
+                _entries[canonical] = (
+                    new SessionElevationRecord(canonical, action, payload.Value?.Clone(), payload.Bound?.Clone(), entry.Timestamp),
+                    entry.Sequence);
+                if (payload.Value is { ValueKind: not JsonValueKind.Undefined } val)
+                    _values[canonical] = (new SessionValueRecord(canonical, val.Clone(), "human", entry.Timestamp), entry.Sequence);
             }
-            catch (JsonException)
+            else if (string.Equals(entry.Kind, ValueEventKind, StringComparison.Ordinal))
             {
-                continue;
+                SessionValueEventPayload? payload;
+                try
+                {
+                    payload = JsonSerializer.Deserialize<SessionValueEventPayload>(entry.Detail, new JsonSerializerOptions
+                    {
+                        PropertyNameCaseInsensitive = true
+                    });
+                }
+                catch (JsonException) { continue; }
+                if (payload is null || string.IsNullOrWhiteSpace(payload.Key)) continue;
+                var canonical = CapabilityRegistry.TryCanonicalize(payload.Key) ?? payload.Key.Trim().ToLowerInvariant();
+                _values[canonical] = (new SessionValueRecord(canonical, payload.Value.Clone(), payload.SetBy ?? "model", entry.Timestamp), entry.Sequence);
             }
-            if (payload is null || string.IsNullOrWhiteSpace(payload.Key)) continue;
-            var canonical = CapabilityRegistry.TryCanonicalize(payload.Key) ?? payload.Key.Trim().ToLowerInvariant();
-            var action = (payload.Action ?? "grant").Trim().ToLowerInvariant();
-            if (action is not ("grant" or "unlock" or "widen")) continue;
-            _entries[canonical] = (
-                new SessionElevationRecord(canonical, action, payload.Value?.Clone(), payload.Bound?.Clone(), entry.Timestamp),
-                entry.Sequence);
+            else if (string.Equals(entry.Kind, RevokeEventKind, StringComparison.Ordinal))
+            {
+                RevokeEventPayload? payload;
+                try
+                {
+                    payload = JsonSerializer.Deserialize<RevokeEventPayload>(entry.Detail, new JsonSerializerOptions
+                    {
+                        PropertyNameCaseInsensitive = true
+                    });
+                }
+                catch (JsonException) { continue; }
+                if (payload is null || string.IsNullOrWhiteSpace(payload.Key)) continue;
+                var canonical = CapabilityRegistry.TryCanonicalize(payload.Key) ?? payload.Key.Trim().ToLowerInvariant();
+                _entries.Remove(canonical);
+                _values.Remove(canonical);
+            }
         }
     }
 }

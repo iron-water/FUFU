@@ -311,7 +311,7 @@ public sealed class SurfaceStore
             PromptVisible: false,
             Lockable: true,
             Advisory: spec.Scope == SurfaceScope.Global ? PolicyAdvisory.Risky : PolicyAdvisory.Safe,
-            Ui: new EntryUiBinding(SettingsSections.Advanced, "已挂载动态表面", spec.Order, Icon: spec.AppIconKey, UiOwner: "surface"),
+            Ui: new EntryUiBinding(SettingsSections.Appearance, "工作台与动态界面", spec.Order, Icon: spec.AppIconKey, UiOwner: "surface"),
             Ref: spec.Id);
     }
 }

@@ -91,7 +91,7 @@ internal static class CliTests
     /// <summary>状态总览只读、会话改名不依赖外部后端运行时。</summary>
     private static async Task TestStatusAndRenameAsync(string root)
     {
-        var layout = new AppDataLayout(Path.Combine(root, "tmp", "cli-status", Guid.NewGuid().ToString("N")));
+        var layout = new AppDataLayout(Path.Combine(Path.GetTempPath(), "fufucode-cli-status-" + Guid.NewGuid().ToString("N")));
         var project = Path.Combine(layout.Root, "project");
         Directory.CreateDirectory(project);
         var metadata = new DesktopMetadataStore(layout);
@@ -157,7 +157,7 @@ internal static class CliTests
 
     private static async Task TestTeamMcpStdioAsync(string root, string dotnet)
     {
-        var layout = new AppDataLayout(Path.Combine(root, "tmp", "cli-labmem-mcp", Guid.NewGuid().ToString("N")));
+        var layout = new AppDataLayout(Path.Combine(Path.GetTempPath(), "fufucode-cli-labmem-mcp-" + Guid.NewGuid().ToString("N")));
         var project = Directory.CreateDirectory(Path.Combine(layout.Root, "project")).FullName;
 
         var cliDll = typeof(FuFuCode.Cli.Program).Assembly.Location;
@@ -180,7 +180,7 @@ internal static class CliTests
     /// <summary>FUMO 会话删除按 fumo/ 租约目录拒绝活会话。</summary>
     private static async Task TestNativeSessionDeletionAsync(string root)
     {
-        var layout = new AppDataLayout(Path.Combine(root, "tmp", "cli-native-delete", Guid.NewGuid().ToString("N")));
+        var layout = new AppDataLayout(Path.Combine(Path.GetTempPath(), "fufucode-cli-native-delete-" + Guid.NewGuid().ToString("N")));
         var project = Path.Combine(layout.Root, "project");
         Directory.CreateDirectory(project);
         var manager = new PersistentSessionManager(layout);
@@ -208,7 +208,7 @@ internal static class CliTests
     /// <summary>FUMO 离线报告、离线查看/导出、--new/--backend 与后端选择。</summary>
     private static async Task TestSessionSurfaceAsync(string root)
     {
-        var layout = new AppDataLayout(Path.Combine(root, "tmp", "cli-session-surface",
+        var layout = new AppDataLayout(Path.Combine(Path.GetTempPath(), "fufucode-cli-session-surface-" +
             Guid.NewGuid().ToString("N")));
         var project = Path.Combine(layout.Root, "project");
         Directory.CreateDirectory(project);
@@ -290,7 +290,7 @@ internal static class CliTests
 
     private static async Task TestAuditRegressionsAsync(string root)
     {
-        var work = Path.Combine(root, "tmp", "cli-audit-regressions", Guid.NewGuid().ToString("N"));
+        var work = Path.Combine(Path.GetTempPath(), "fufucode-cli-audit-regressions-" + Guid.NewGuid().ToString("N"));
         var layout = new AppDataLayout(work);
         var project = Path.Combine(work, "proj");
         Directory.CreateDirectory(project);
@@ -644,7 +644,7 @@ internal static class CliTests
 
     private static async Task TestTopOverviewAsync(string root)
     {
-        var work = Path.Combine(root, "tmp", "cli-top", Guid.NewGuid().ToString("N"));
+        var work = Path.Combine(Path.GetTempPath(), "fufucode-cli-top-" + Guid.NewGuid().ToString("N"));
         var layout = new AppDataLayout(work);
         var projA = Path.Combine(work, "projA");
         var projB = Path.Combine(work, "projB");

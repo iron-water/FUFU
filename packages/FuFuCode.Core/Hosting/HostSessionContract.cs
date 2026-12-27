@@ -39,7 +39,10 @@ public sealed record HostSessionState(
     long? ContextTokens = null,
     double? CompactionThreshold = null,
     string? BlockedWaitingFor = null,
-    IReadOnlyList<SessionDirectoryBinding>? AdditionalDirectories = null)
+    IReadOnlyList<SessionDirectoryBinding>? AdditionalDirectories = null,
+    bool IsPlanMode = false,
+    string? ApprovalLevel = null,
+    int ActiveSessionOverrides = 0)
 {
     public int QueuedCount => Queue.Count;
 }

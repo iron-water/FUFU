@@ -28,7 +28,8 @@ public sealed class ModelAuthority(Func<ModelGrant> grantedByUser, ModelGrant ho
     {
         get
         {
-            var allowed = hostCeiling & ModelGrant.All;
+            var ceiling = hostCeiling & ModelGrant.All;
+            var allowed = ceiling;
             if (_resolveAgent is not null)
             {
                 var agent = _resolveAgent();
@@ -38,8 +39,10 @@ public sealed class ModelAuthority(Func<ModelGrant> grantedByUser, ModelGrant ho
                 if (!p.Dispatch.AllowScripts || !p.Grants.HasFlag(AgentGrants.DynamicTools))
                     allowed &= ~(ModelGrant.SessionScripts | ModelGrant.SessionCSharp);
             }
-            var granted = grantedByUser() | (_sessionHumanGrants?.Invoke() ?? ModelGrant.None);
-            return granted & allowed;
+            var baseEffective = grantedByUser() & allowed;
+            // 人类在本次会话中经 ask_user 显式批准的临时授权可突破 AI 派发上限，但仍受宿主物理上限约束。
+            var humanElevated = (_sessionHumanGrants?.Invoke() ?? ModelGrant.None) & ceiling;
+            return baseEffective | humanElevated;
         }
     }
 

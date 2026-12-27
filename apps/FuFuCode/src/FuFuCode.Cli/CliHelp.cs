@@ -213,7 +213,7 @@ internal static class CliHelp
                 new("-y, --yes", "自动批准工具执行（脚本/非交互常用）", "Auto-approve tool execution"),
                 new("-d, --detach", "提交后立即退出，让 FumoHost 在后台跑", "Submit turn to FumoHost and exit immediately"),
                 new("--plan", "只读规划模式，不修改文件", "Read-only planning mode"),
-                new("--permission-mode <模式>", "权限模式：default|manual|plan|auto|full", "Execution permission mode"),
+                new("--permission-mode <模式>", "权限模式：default|manual|rules|plan|auto|full", "Execution permission mode"),
                 new("--max-iterations <N>", "单轮最大迭代次数（默认不限）", "Optional per-turn iteration limit"),
                 new("--checkpoints <auto|on|off>", "影子 Git 检查点开关（也可用 --no-checkpoints）", "Shadow Git checkpoints override"),
                 new("--project <路径>", "指定项目目录（默认当前目录）", "Project working directory"),
@@ -232,11 +232,13 @@ internal static class CliHelp
             [
                 "未知的普通英文单词会被当成聊天提示词，查命令请用 `fufucode help`。",
                 "如果提示词后面要跟普通参数，用 `--` 分隔防止被误解析成选项。",
+                "REPL 内置会话权限命令：`/mode [manual|rules|auto|full|plan]`、`/plan [on|off|toggle]`、`/perms [list|unlock <键>|set <键> <值>|revoke [<键>|all]]`。",
             ],
             EnNotes:
             [
                 "Unknown plain words are treated as chat prompts; use `fufucode help` to discover commands.",
                 "Use `--` before literal prompts that start with `-`.",
+                "REPL session permission commands: `/mode [manual|rules|auto|full|plan]`, `/plan [on|off|toggle]`, `/perms [list|unlock <key>|set <key> <value>|revoke [<key>|all]]`.",
             ]),
 
         new(
