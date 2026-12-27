@@ -201,7 +201,7 @@
             Name = 'app'
             Globs = @('apps/FuFuCode/src/FuFuCode.App/**', 'packages/FuFuCode.App.ExtensionUi/**')
             Suites = @(
-                @{ Project = 'FuFuCode.App.Tests'; FastCases = @('labmem', 'streaming-rebuilder', 'dock-interaction', 'timeline-history', 'session-directories'); ImpactTags = @('fast', 'heavy') }
+                @{ Project = 'FuFuCode.App.Tests'; FastCases = @('startup', 'labmem', 'streaming-rebuilder', 'dock-interaction', 'timeline-history', 'session-directories'); ImpactTags = @('fast', 'heavy') }
             )
         }
         @{

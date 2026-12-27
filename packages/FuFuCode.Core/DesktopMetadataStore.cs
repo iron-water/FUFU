@@ -21,6 +21,13 @@ internal enum SessionRepointOutcome
     FileClaimed,
 }
 
+/// <summary>共享的会话索引由更新版本写入。禁止旧客户端降级或重建该数据库。</summary>
+public sealed class MetadataSchemaTooNewException(int version)
+    : InvalidOperationException($"Metadata schema {version} is newer than this app.")
+{
+    public int Version { get; } = version;
+}
+
 /// <summary>项目与会话索引、草稿和通用偏好。对话历史以事件日志为准，不依赖旧版展示偏好。</summary>
 public sealed class DesktopMetadataStore
 {
@@ -59,7 +66,7 @@ public sealed class DesktopMetadataStore
         using var versionCommand = connection.CreateCommand();
         versionCommand.CommandText = "PRAGMA user_version";
         var version = Convert.ToInt32(versionCommand.ExecuteScalar());
-        if (version > SchemaVersion) throw new InvalidOperationException($"Metadata schema {version} is newer than this app.");
+        if (version > SchemaVersion) throw new MetadataSchemaTooNewException(version);
         if (version == SchemaVersion) return;
         if (existed)
         {

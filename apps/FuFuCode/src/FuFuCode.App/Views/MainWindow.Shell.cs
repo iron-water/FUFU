@@ -146,7 +146,7 @@ public partial class MainWindow : IMainWindowShell
         $"loadErrors={string.Join("; ", _pluginPageHost?.LoadErrors.Select(pair => pair.Key + "=" + pair.Value) ?? [])}";
     internal ShortcutManagerViewModel ShortcutsForTesting => Shortcuts.ShortcutsForTesting;
     internal Control SideChatHostForTesting => SideChat.SideChatHostForTesting;
-    private void StartupOpenOther_Click(object? sender, RoutedEventArgs e) => Startup.StartupOpenOther_Click(sender, e);
+    private async void StartupOpenOther_Click(object? sender, RoutedEventArgs e) => await BootstrapRealAsync(chooseProject: true);
     private void StartupOpenProject_Click(object? sender, RoutedEventArgs e) => Startup.StartupOpenProject_Click(sender, e);
     private void StartupRecentProject_Click(object? sender, RoutedEventArgs e) => Startup.StartupRecentProject_Click(sender, e);
     private void StartupRetryButton_Click(object? sender, RoutedEventArgs e) => Startup.StartupRetryButton_Click(sender, e);

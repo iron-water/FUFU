@@ -52,38 +52,6 @@ public partial class MainWindow
                 }
                 return;
             }
-            // 显式恢复按会话索引定位项目，不能误用「最近项目」。
-            if (_options.ProjectPath is null && _options.SessionId is { Length: > 0 } id)
-            {
-                var metadata = new DesktopMetadataStore(_options.CreateAppDataLayout());
-                if (metadata.TryGetSession(id) is not { } record)
-                {
-                    Startup.ShowStartup("未找到指定对话：" + id, inProgress: false);
-                    StartupOpenOtherButton.IsVisible = true;
-                    return;
-                }
-                _options = _options with { ProjectPath = metadata.GetProject(record.ProjectId).Path };
-            }
-            // 无显式项目时回退到最近一个仍存在的项目。
-            if (_options.ProjectPath is null)
-            {
-                var metadata = new DesktopMetadataStore(_options.CreateAppDataLayout());
-                var recent = ProjectPreferences.LoadRecent(metadata)
-                    .Where(path => !ScratchWorkspace.Matches(_options.CreateAppDataLayout(), path))
-                    .ToArray();
-                var resolved = ProjectPreferences.ResolveStartupProject(
-                    _options.ProjectPath, recent, Directory.Exists);
-                if (resolved is not null)
-                {
-                    _options = _options with { ProjectPath = resolved };
-                }
-                else
-                {
-                    Startup.ShowProjectPicker(recent.Where(Directory.Exists).Take(5).ToArray());
-                    return;
-                }
-            }
-
             await BootstrapRealAsync();
             return;
         }
@@ -96,16 +64,51 @@ public partial class MainWindow
         ScrollToEnd();
     }
 
+    // 解析项目同样会打开共享数据库，必须在启动和重试的异常处理范围内执行。
+    private bool ResolveStartupProject(bool chooseProject)
+    {
+        if (!chooseProject && _options.ProjectPath is not null) return true;
+
+        var layout = _options.CreateAppDataLayout();
+        var metadata = new DesktopMetadataStore(layout);
+        if (!chooseProject && _options.SessionId is { Length: > 0 } id)
+        {
+            // 指定会话不存在时禁止退回最近项目。
+            if (metadata.TryGetSession(id) is not { } record)
+            {
+                Startup.ShowStartup("未找到指定对话：" + id, inProgress: false);
+                StartupOpenOtherButton.IsVisible = true;
+                return false;
+            }
+            _options = _options with { ProjectPath = metadata.GetProject(record.ProjectId).Path };
+            return true;
+        }
+
+        var recent = ProjectPreferences.LoadRecent(metadata)
+            .Where(path => !ScratchWorkspace.Matches(layout, path)).ToArray();
+        if (!chooseProject && ProjectPreferences.ResolveStartupProject(null, recent, Directory.Exists) is { } path)
+        {
+            _options = _options with { ProjectPath = path };
+            return true;
+        }
+
+        Startup.ShowProjectPicker(recent.Where(Directory.Exists).Take(5).ToArray());
+        return false;
+    }
+
     /// <summary>
     /// 真实组合根：连接 FumoHost、恢复（或新建）持久会话、回放历史，然后才接收新工作
     /// （计划 §7.2）。失败时保留遮罩并给出可操作诊断，不静默退回 mock。
     /// </summary>
-    private async Task BootstrapRealAsync()
+    private async Task BootstrapRealAsync(bool chooseProject = false)
     {
         try
         {
+            Startup.StartupRetry = null;
             StartupRetryButton.IsVisible = false;
+            StartupPickProject.IsVisible = false;
             Startup.ShowStartup("正在启动会话…", inProgress: true);
+            if (!ResolveStartupProject(chooseProject)) return;
             Fumo.Kernel.Diagnostics.StartupProbe.Mark("session.open.begin", "RealSessionHost.OpenAsync");
             var host = await ProjectTrustFlow.RunAsync(
                 () => OpenHostForTesting is { } testOpen
@@ -150,11 +153,15 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
-            // 启动失败记入诊断摘要的 LastStartupFailure。
-            _lastStartupFailure = ex.GetBaseException().Message;
-            Startup.ShowStartup("启动失败：" + _lastStartupFailure, inProgress: false);
+            var cause = ex.GetBaseException();
+            _lastStartupFailure = cause.Message;
+            var message = cause is MetadataSchemaTooNewException newer
+                ? $"会话索引已升级到第 {newer.Version} 版，当前桌面端只支持到第 {DesktopMetadataStore.SchemaVersion} 版。请更新 FuFuCode 并重新启动。无需删除会话或重置数据。"
+                : "启动失败：" + _lastStartupFailure;
+            Startup.ShowStartup(message, inProgress: false);
+            if (chooseProject) Startup.StartupRetry = () => BootstrapRealAsync(chooseProject: true);
             StartupRetryButton.IsVisible = true;
-            StartupOpenOtherButton.IsVisible = true;
+            StartupOpenOtherButton.IsVisible = !chooseProject && cause is not MetadataSchemaTooNewException;
         }
     }
 

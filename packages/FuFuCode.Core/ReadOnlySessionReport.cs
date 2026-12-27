@@ -31,7 +31,7 @@ public static class ReadOnlySessionReport
             if (schema < DesktopMetadataStore.MinimumReadOnlySchemaVersion)
                 throw new InvalidOperationException($"Read-only session reports require metadata schema {DesktopMetadataStore.MinimumReadOnlySchemaVersion} or newer; found {schema}.");
             if (schema > DesktopMetadataStore.SchemaVersion)
-                throw new InvalidOperationException($"Metadata schema {schema} is newer than this app.");
+                throw new MetadataSchemaTooNewException(schema);
         }
         // schema 2/3 还没有 backend_id，schema 4 还没有 source_id；按最小只读 schema 兼容。
         var hasBackendColumn = HasColumn(connection, "sessions", "backend_id");

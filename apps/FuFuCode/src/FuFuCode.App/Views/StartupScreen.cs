@@ -1,26 +1,13 @@
-using Fumo.Kernel;
 using System;
-using System.Diagnostics;
 using System.Collections.Generic;
-using System.ComponentModel;
-using System.IO;
-using System.Linq;
-using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Animation;
 using Avalonia.Animation.Easings;
 using Avalonia.Controls;
-using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
-using FuFuCode.App.Abstractions;
 using FuFuCode.App.Infrastructure;
-using FuFuCode.App.Integration;
-using FuFuCode.App.ViewModels;
-using FuFuCode.Core;
-using FuFuCode.Core.Backend;
-using Avalonia.VisualTree;
 
 namespace FuFuCode.App.Views;
 
@@ -41,14 +28,6 @@ internal sealed class StartupScreen(IMainWindowShell shell)
         // 从失败/未信任态转入：隐藏原操作按钮。
         _shell.StartupRetryButton.IsVisible = false;
         _shell.StartupOpenOtherButton.IsVisible = false;
-    }
-
-    /// <summary>失败/未信任态“打开其他项目…”：进入与首次启动相同的选择项目态（最近列表含当前失败项目）。</summary>
-    internal void StartupOpenOther_Click(object? sender, RoutedEventArgs e)
-    {
-        var metadata = new DesktopMetadataStore(_shell.Options.CreateAppDataLayout());
-        var recent = ProjectPreferences.LoadRecent(metadata).Where(Directory.Exists).Take(5).ToArray();
-        ShowProjectPicker(recent);
     }
 
     internal async void StartupOpenProject_Click(object? sender, RoutedEventArgs e)
