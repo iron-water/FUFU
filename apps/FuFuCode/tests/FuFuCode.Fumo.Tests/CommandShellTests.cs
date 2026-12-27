@@ -1,9 +1,12 @@
 using global::Fumo;
 using global::Fumo.Kernel;
+using global::Fumo.Security;
 using System;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using FuFuCode.Core;
 using FuFuCode.Core.Backend;
@@ -28,6 +31,8 @@ internal static class CommandShellTests
             await PerShellBehaviour(checks, workspace);
             await DispatcherSettings(checks, workspace);
             PromptGuidance(checks);
+            await OutputSpillBehaviorAsync(checks, workspace);
+            await ShellFailureDiagnosticsAsync(checks, workspace);
         }
         finally
         {
@@ -216,5 +221,305 @@ internal static class CommandShellTests
         var cmd = CommandShells.Resolve(CommandShells.Cmd, out _)!;
         checks.Check(CommandShellPrompt.BuildGuidance(cmd).Contains("'&&' 或 '&'"), "cmd 提示保留 cmd 串联规则");
         checks.Check(CommandShellPrompt.BuildGuidance(null).Contains("没有可用的命令解释器"), "无解释器时提示如实说明");
+    }
+
+    private static async Task OutputSpillBehaviorAsync(Checks checks, string workspace)
+    {
+        var spillDir = Directory.CreateDirectory(Path.Combine(workspace, "spills")).FullName;
+
+        // 1) StreamingAnsiStripper + CommandStreamCapture 单元测试：跨分块 ANSI、跨分块代理对、超限惰性落盘与取消清理
+        using (var capture = new CommandStreamCapture(headLimit: 64, tailLimit: 64, "stdout", spillDir, maxSpillBytes: 4096))
+        {
+            // 故意把 CSI 序列 \x1B[31m 和 OSC 序列 \x1B]0;title\x07 以及代理对 😀 劈开在两次 Append 之间（含流式溢出后）
+            capture.Append("HEAD_\x1B[3");
+            capture.Append("1mRED\x1B[0m\x1B]0;tit");
+            capture.Append("le\x07_\uD83D");
+            capture.Append("\uDE00_");
+            capture.Append(new string('A', 60));
+            capture.Append("MIDDLE_NEEDLE_777_\uD83D");
+            capture.Append("\uDE80_");
+            capture.Append(new string('Z', 80));
+            var stream = capture.Finish(keepSpill: true);
+            checks.Check(stream.Dropped && stream.Spill is { } spillInfo && File.Exists(spillInfo.Path),
+                "CommandStreamCapture 超出 Head+Tail 时惰性落盘");
+            var disk = await File.ReadAllTextAsync(stream.Spill!.Value.Path, Encoding.UTF8);
+            checks.Check(!disk.Contains('\x1B') && !disk.Contains('\uFFFD') &&
+                         disk.Contains("HEAD_RED_😀_", StringComparison.Ordinal) &&
+                         disk.Contains("MIDDLE_NEEDLE_777_🚀_", StringComparison.Ordinal),
+                "流式暂存文件干净剥离跨块 ANSI、无损编码跨块代理对并保留中间全文");
+            checks.Check(!stream.Head.Contains('\x1B') && !stream.Tail.Contains('\x1B'),
+                "Head/Tail 内存快照入口即剥离 ANSI");
+        }
+
+        // 未调用 Finish(keepSpill: true) 即释放时（模拟用户取消），自动删除临时暂存文件
+        var beforeCancelFiles = Directory.GetFiles(spillDir).Length;
+        using (var cancelled = new CommandStreamCapture(headLimit: 32, tailLimit: 32, "stdout", spillDir))
+        {
+            cancelled.Append(new string('X', 200));
+            checks.Check(Directory.GetFiles(spillDir).Length > beforeCancelFiles, "超限时在运行中已打开暂存文件");
+        }
+        checks.Equal(beforeCancelFiles, Directory.GetFiles(spillDir).Length, "取消/释放未保留的采集器会自动删除孤儿暂存文件");
+
+        // 2) TTL 清理：25h 旧 cmd-*.log 被删，新鲜 cmd-*.log 与无关文件保留
+        var pruneDir = Directory.CreateDirectory(Path.Combine(workspace, "prune-spills")).FullName;
+        var oldSpill = Path.Combine(pruneDir, "cmd-20260101-000000-aaaaaaaa-stdout.log");
+        var freshSpill = Path.Combine(pruneDir, "cmd-20261228-000000-bbbbbbbb-stdout.log");
+        var unrelated = Path.Combine(pruneDir, "keep-me.txt");
+        await File.WriteAllTextAsync(oldSpill, "old");
+        await File.WriteAllTextAsync(freshSpill, "fresh");
+        await File.WriteAllTextAsync(unrelated, "keep");
+        var nowUtc = DateTime.UtcNow;
+        File.SetLastWriteTimeUtc(oldSpill, nowUtc.AddHours(-25));
+        File.SetLastWriteTimeUtc(freshSpill, nowUtc.AddMinutes(-5));
+        File.SetLastWriteTimeUtc(unrelated, nowUtc.AddHours(-48));
+        CommandOutputSpillStore.PruneDirectory(pruneDir, nowUtc);
+        checks.Check(!File.Exists(oldSpill) && File.Exists(freshSpill) && File.Exists(unrelated),
+            "PruneDirectory 只清理超时 cmd-*.log，保留新鲜暂存与无关文件");
+
+        // 3) 端到端 run_command：小输出零落盘、50KB 二阶落盘、>90KB 流式落盘 + grep_search/read_file 联动 + ManagedWorkspaceRoot 只读放行 + 磁盘上限截断
+        var e2eShell = CommandShells.Resolve(null, out _);
+        if (e2eShell is null)
+        {
+            Console.WriteLine("SKIP 端到端 run_command 溢出落盘验证：无可用解释器");
+            return;
+        }
+
+        var ws = Directory.CreateDirectory(Path.Combine(workspace, "spill-ws")).FullName;
+        var e2eSpillDir = Directory.CreateDirectory(Path.Combine(workspace, "e2e-spills")).FullName;
+        var secData = Directory.CreateDirectory(Path.Combine(workspace, "sec-data")).FullName;
+        var secStore = new SecurityPolicyStore(secData);
+        secStore.Update(_ => new SecuritySettings
+        {
+            Enabled = true,
+            FileRules = [new FileSecurityRule("**", Read: SecurityAction.Deny, Write: SecurityAction.Deny, Delete: SecurityAction.Deny)],
+        });
+        var evaluator = new SecurityPolicyEvaluator(secStore, ws) { ManagedWorkspaceRoot = ws };
+
+        var dispatcher = new ProductionToolDispatcher(ws)
+        {
+            FumoSettingsProvider = () => new FumoSettings(Shell: e2eShell.Kind.Id),
+            CommandOutputSpillDirectory = e2eSpillDir,
+            SecurityEvaluator = evaluator,
+        };
+
+        string BuildEmitCommand(int prefixLines, string needle, int suffixLines, bool withAnsi)
+        {
+            if (e2eShell.Kind.Family == CommandShellFamily.PowerShell)
+            {
+                var ansi = withAnsi ? "$([char]27)[31m" : "";
+                var reset = withAnsi ? "$([char]27)[0m" : "";
+                return $"1..{prefixLines} | ForEach-Object {{ \"PRE-$_-0123456789abcdefghijklmnopqrstuvwxyz0123456789\" }}; " +
+                       $"Write-Output \"{ansi}{needle}{reset}\"; " +
+                       $"1..{suffixLines} | ForEach-Object {{ \"SUF-$_-0123456789abcdefghijklmnopqrstuvwxyz0123456789\" }}";
+            }
+            if (e2eShell.Kind.Family == CommandShellFamily.Cmd)
+            {
+                return $"for /L %i in (1,1,{prefixLines}) do @echo PRE-%i-0123456789abcdefghijklmnopqrstuvwxyz0123456789 & " +
+                       $"echo {needle} & " +
+                       $"for /L %i in (1,1,{suffixLines}) do @echo SUF-%i-0123456789abcdefghijklmnopqrstuvwxyz0123456789";
+            }
+            return $"i=1; while [ $i -le {prefixLines} ]; do echo \"PRE-$i-0123456789abcdefghijklmnopqrstuvwxyz0123456789\"; i=$((i+1)); done; " +
+                   $"echo \"{needle}\"; " +
+                   $"i=1; while [ $i -le {suffixLines} ]; do echo \"SUF-$i-0123456789abcdefghijklmnopqrstuvwxyz0123456789\"; i=$((i+1)); done";
+        }
+
+        // 3a. 小输出：不创建任何暂存文件
+        var smallCmd = e2eShell.Kind.Family == CommandShellFamily.PowerShell ? "Write-Output 'tiny-ok'" : "echo tiny-ok";
+        var smallRes = await dispatcher.DispatchAsync(new PureToolCall("sp-small", "run_command", JsonSerializer.Serialize(new { command = smallCmd })));
+        checks.Check(smallRes.Success && smallRes.Content.Contains("tiny-ok") && Directory.GetFiles(e2eSpillDir).Length == 0,
+            "小输出 run_command 零磁盘写入、不产生暂存文件");
+
+        // 3b. 中等超限（~52KB，40KB < size <= 64KB；头保留 1/3 约 13.6KB、尾保留 2/3 约 27.3KB，故将针放在约 18KB 处确保落入折叠区）
+        var medRes = await dispatcher.DispatchAsync(new PureToolCall("sp-med", "run_command",
+            JsonSerializer.Serialize(new { command = BuildEmitCommand(320, "MID_52KB_SECRET_NEEDLE", 620, withAnsi: false) })));
+        var medPathMatch = Regex.Match(medRes.Content, @"完整输出已暂存至\s+(?<path>[^\s，\]]+\.log)");
+        checks.Check(medRes.Success && medPathMatch.Success && !medRes.Content.Contains("MID_52KB_SECRET_NEEDLE", StringComparison.Ordinal),
+            "52KB 中等超限输出触发二阶折叠落盘并在折叠行附暂存路径");
+        if (medPathMatch.Success)
+        {
+            var medPath = medPathMatch.Groups["path"].Value;
+            checks.Check(File.Exists(medPath), "52KB 暂存文件真实落盘");
+            checks.Equal(SecurityAction.Allow, evaluator.FileAction(medPath, "read"),
+                "受管工作树 + 严格读拒规则下仍放行本会话自身暂存日志的只读访问");
+            checks.Equal(SecurityAction.Deny, evaluator.FileAction(medPath, "write"),
+                "暂存日志绝不放行写入权限");
+
+            // 同目录下非本会话登记的无关文件仍被严格拒绝
+            var foreign = Path.Combine(e2eSpillDir, "foreign-other-session.log");
+            await File.WriteAllTextAsync(foreign, "secret");
+            checks.Equal(SecurityAction.Deny, evaluator.FileAction(foreign, "read"),
+                "非本会话登记的同目录无关文件仍受受管工作树拦截");
+
+            var grepRes = await dispatcher.DispatchAsync(new PureToolCall("sp-grep-med", "grep_search",
+                JsonSerializer.Serialize(new { path = medPath, pattern = "MID_52KB_SECRET_NEEDLE" })));
+            checks.Check(grepRes.Success && grepRes.Content.Contains("MID_52KB_SECRET_NEEDLE", StringComparison.Ordinal),
+                "grep_search 可直接检索暂存日志找回被折叠的中间报错：" + grepRes.Content);
+
+            var readRes = await dispatcher.DispatchAsync(new PureToolCall("sp-read-med", "read_file",
+                JsonSerializer.Serialize(new { path = medPath, offset = 315, limit = 15 })));
+            checks.Check(readRes.Success && readRes.Content.Contains("MID_52KB_SECRET_NEEDLE", StringComparison.Ordinal),
+                "read_file 可直接按行分页读取暂存日志：" + readRes.Content);
+
+            var writeDenied = await dispatcher.DispatchAsync(new PureToolCall("sp-write-med", "write_file",
+                JsonSerializer.Serialize(new { path = medPath, content = "tamper" })));
+            checks.Check(!writeDenied.Success, "write_file 篡改暂存日志被安全策略拒绝");
+        }
+
+        // 3c. 超大流式溢出（>90KB + ANSI）：流式落盘剥离 ANSI + grep_search 命中
+        var bigRes = await dispatcher.DispatchAsync(new PureToolCall("sp-big", "run_command",
+            JsonSerializer.Serialize(new { command = BuildEmitCommand(820, "DEEP_90KB_ANSI_ERROR_42", 820, withAnsi: true) })));
+        var bigPathMatch = Regex.Match(bigRes.Content, @"完整输出已暂存至\s+(?<path>[^\s，\]]+\.log)");
+        checks.Check(bigRes.Success && bigPathMatch.Success &&
+                     !bigRes.Content.Contains("DEEP_90KB_ANSI_ERROR_42", StringComparison.Ordinal) &&
+                     !bigRes.Content.Contains('\x1B'),
+            "90KB+ 含 ANSI 超大输出触发流式落盘且干净剥离 ANSI");
+        if (bigPathMatch.Success)
+        {
+            var bigPath = bigPathMatch.Groups["path"].Value;
+            var grepBig = await dispatcher.DispatchAsync(new PureToolCall("sp-grep-big", "grep_search",
+                JsonSerializer.Serialize(new { path = bigPath, pattern = "DEEP_90KB_ANSI_ERROR_42" })));
+            checks.Check(grepBig.Success && grepBig.Content.Contains("DEEP_90KB_ANSI_ERROR_42", StringComparison.Ordinal),
+                "grep_search 直接命中流式暂存日志中原本带 ANSI 颜色的中间行");
+        }
+
+        // 3d. 单流磁盘上限硬截断：UTF-8 边界不撕裂 + 提示已达上限
+        var capSpillDir = Directory.CreateDirectory(Path.Combine(workspace, "cap-spills")).FullName;
+        var cappedDispatcher = new ProductionToolDispatcher(ws)
+        {
+            FumoSettingsProvider = () => new FumoSettings(Shell: e2eShell.Kind.Id),
+            CommandOutputSpillDirectory = capSpillDir,
+            CommandOutputMaxSpillBytes = 4096,
+        };
+        var capRes = await cappedDispatcher.DispatchAsync(new PureToolCall("sp-cap", "run_command",
+            JsonSerializer.Serialize(new { command = BuildEmitCommand(800, "中文日志边界测试", 800, withAnsi: false) })));
+        var capPathMatch = Regex.Match(capRes.Content, @"已暂存至\s+(?<path>[^\s（，\]]+\.log)");
+        checks.Check(capRes.Success && capPathMatch.Success && capRes.Content.Contains("超出磁盘上限部分已丢弃", StringComparison.Ordinal),
+            "超出单流暂存上限时明确提示截断且不拖垮命令：" + capRes.Content);
+        if (capPathMatch.Success)
+        {
+            var capPath = capPathMatch.Groups["path"].Value;
+            var capBytes = await File.ReadAllBytesAsync(capPath);
+            checks.Check(capBytes.Length <= 4096, $"暂存文件大小严守 4096 字节上限（实际 {capBytes.Length}）");
+            var strictUtf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+            var decoded = strictUtf8.GetString(capBytes);
+            checks.Check(decoded.Length > 0, "磁盘上限截断不撕裂多字节 UTF-8 字符");
+        }
+    }
+
+    private static async Task ShellFailureDiagnosticsAsync(Checks checks, string workspace)
+    {
+        var pwshKind = new CommandShellKind(CommandShells.Pwsh, "PowerShell 7", CommandShellFamily.PowerShell);
+        var ps51Kind = new CommandShellKind(CommandShells.WindowsPowerShell, "Windows PowerShell 5.1", CommandShellFamily.PowerShell);
+        var cmdKind = new CommandShellKind(CommandShells.Cmd, "命令提示符 (cmd.exe)", CommandShellFamily.Cmd);
+        var bashKind = new CommandShellKind(CommandShells.Bash, "bash", CommandShellFamily.Posix);
+        string[] winShells = [CommandShells.Pwsh, CommandShells.Cmd, CommandShells.GitBash];
+        string[] noGitBash = [CommandShells.Pwsh, CommandShells.Cmd];
+
+        // 0. 零误报护栏：退出码 0 永远返回 null；普通构建/测试失败（哪怕命令含 head/grep 字样）返回 null
+        checks.Check(CommandShellDiagnostics.Diagnose(pwshKind, "grep foo", "", "The term 'grep' is not recognized", 0, winShells) is null,
+            "ExitCode=0 时绝不输出诊断提示（成功 0 Token 税）");
+        checks.Check(CommandShellDiagnostics.Diagnose(pwshKind, "dotnet test --filter head", "", "Failed! - Failed: 1, Passed: 10", 1, winShells) is null,
+            "普通业务失败命令即便含 head/grep 关键字也不误报");
+
+        // 1. PowerShell：Unix 命令未识别（中英文）+ 行内环境变量 + < 重定向 / <<EOF + 5.1 && + 别名参数冲突 + 缺 & 调用符
+        var psGrep = CommandShellDiagnostics.Diagnose(pwshKind, "grep -rn foo .", "",
+            "grep: The term 'grep' is not recognized as a name of a cmdlet, function, script file, or executable program.", 1, winShells);
+        checks.Check(psGrep is not null && psGrep.Contains("grep_search") && psGrep.Contains("git-bash"),
+            "pwsh 识别英文 grep 未找到并按本机可用 Shell 推荐 git-bash");
+
+        var psHeadCn = CommandShellDiagnostics.Diagnose(pwshKind, "head -n 20 a.txt", "",
+            "head : 无法将“head”项识别为 cmdlet、函数、脚本文件或可运行程序的名称。", 1, noGitBash);
+        checks.Check(psHeadCn is not null && psHeadCn.Contains("Select-Object -First") && !psHeadCn.Contains("git-bash"),
+            "pwsh 识别中文 head 未找到，且本机无 git-bash 时不瞎推");
+
+        var psEnv = CommandShellDiagnostics.Diagnose(pwshKind, "NODE_ENV=production npm test", "",
+            "NODE_ENV=production: The term 'NODE_ENV=production' is not recognized as a name of a cmdlet.", 1, winShells);
+        checks.Check(psEnv is not null && psEnv.Contains("$env:NAME='VALUE'"),
+            "pwsh 识别 Bash 行内环境变量赋值错误");
+
+        var psHeredoc = CommandShellDiagnostics.Diagnose(pwshKind, "cat << 'EOF'\nhi\nEOF", "",
+            "ParserError: The '<' operator is reserved for future use.", 1, winShells);
+        checks.Check(psHeredoc is not null && psHeredoc.Contains("heredoc") && psHeredoc.Contains("@'"),
+            "pwsh 识别 <<EOF heredoc 报错");
+
+        var ps51Chain = CommandShellDiagnostics.Diagnose(ps51Kind, "echo a && echo b", "",
+            "标记“&&”不是此版本中的有效语句分隔符。", 1, winShells);
+        checks.Check(ps51Chain is not null && ps51Chain.Contains("5.1") && ps51Chain.Contains("pwsh"),
+            "Windows PowerShell 5.1 识别中文 && 分隔符报错并提示切 pwsh");
+
+        var psRmAlias = CommandShellDiagnostics.Diagnose(pwshKind, "rm -rf ./tmp", "",
+            "Remove-Item: A parameter cannot be found that matches parameter name 'rf'.", 1, winShells);
+        checks.Check(psRmAlias is not null && psRmAlias.Contains("Remove-Item -Recurse -Force"),
+            "pwsh 识别 rm -rf 别名参数冲突");
+
+        var psLsAlias = CommandShellDiagnostics.Diagnose(pwshKind, "ls -la", "",
+            "Get-ChildItem : 找不到与参数名称“la”匹配的参数。", 1, winShells);
+        checks.Check(psLsAlias is not null && psLsAlias.Contains("list_dir"),
+            "pwsh 识别中文 ls -la 别名参数冲突");
+
+        var psQuoteCall = CommandShellDiagnostics.Diagnose(pwshKind, "\"C:\\Program Files\\Tool\\app.exe\" --version", "",
+            "ParserError: Unexpected token '--version' in expression or statement.", 1, winShells);
+        checks.Check(psQuoteCall is not null && psQuoteCall.Contains("& "),
+            "pwsh 识别带引号路径漏写 & 调用运算符");
+
+        // 2. cmd.exe：Unix 命令（中英文）+ 行内环境变量 + 分号串联
+        var cmdLs = CommandShellDiagnostics.Diagnose(cmdKind, "ls", "",
+            "'ls' 不是内部或外部命令，也不是可运行的程序或批处理文件。", 1, winShells);
+        checks.Check(cmdLs is not null && cmdLs.Contains("dir") && cmdLs.Contains("list_dir"),
+            "cmd 识别中文 ls 未找到");
+
+        var cmdEnv = CommandShellDiagnostics.Diagnose(cmdKind, "FOO=1 echo hi", "",
+            "'FOO=1' is not recognized as an internal or external command,", 1, winShells);
+        checks.Check(cmdEnv is not null && cmdEnv.Contains("set \"NAME=VALUE\""),
+            "cmd 识别行内环境变量赋值错误");
+
+        var cmdSemi = CommandShellDiagnostics.Diagnose(cmdKind, "echo a; echo b", "",
+            "'echo a;' is not recognized as an internal or external command", 1, winShells);
+        checks.Check(cmdSemi is not null && cmdSemi.Contains("&&"),
+            "cmd 识别分号串联错误");
+
+        // 3. POSIX：PowerShell cmdlet / $env: 错配
+        var posixCmdlet = CommandShellDiagnostics.Diagnose(bashKind, "Get-ChildItem -Force", "",
+            "bash: line 1: Get-ChildItem: command not found", 127, [CommandShells.Bash, CommandShells.Pwsh]);
+        checks.Check(posixCmdlet is not null && posixCmdlet.Contains("POSIX") && posixCmdlet.Contains("pwsh"),
+            "POSIX 识别 PowerShell cmdlet 错配");
+
+        var posixEnv = CommandShellDiagnostics.Diagnose(bashKind, "$env:FOO=1", "",
+            "bash: line 1: :FOO=1: command not found", 127, [CommandShells.Bash]);
+        checks.Check(posixEnv is not null && posixEnv.Contains("$NAME"),
+            "POSIX 识别 PowerShell $env: 语法错配");
+
+        // 4. 真实端到端 run_command 验证（pwsh / cmd）
+        var ws = Directory.CreateDirectory(Path.Combine(workspace, "diag-ws")).FullName;
+        if (CommandShells.FindExecutable(CommandShells.Pwsh) is not null)
+        {
+            var pwshDispatcher = new ProductionToolDispatcher(ws) { FumoSettingsProvider = () => new FumoSettings(Shell: CommandShells.Pwsh) };
+            var badEnv = await pwshDispatcher.DispatchAsync(new PureToolCall("diag-ps-env", "run_command",
+                JsonSerializer.Serialize(new { command = "FUMO_TEST_ENV=1 echo hi" })));
+            checks.Check(badEnv.Success && badEnv.ExitCode != 0 && badEnv.Content.Contains("[Shell 提示]") &&
+                         badEnv.Content.Contains("$env:NAME='VALUE'"),
+                "端到端 pwsh 跑 NAME=VALUE 失败时自动附带 1 行 [Shell 提示]：" + badEnv.Content);
+
+            var badRm = await pwshDispatcher.DispatchAsync(new PureToolCall("diag-ps-rm", "run_command",
+                JsonSerializer.Serialize(new { command = "rm -rf definitely_not_here_xyz" })));
+            checks.Check(badRm.Success && badRm.ExitCode != 0 && badRm.Content.Contains("[Shell 提示]") &&
+                         badRm.Content.Contains("Remove-Item -Recurse -Force"),
+                "端到端 pwsh 跑 rm -rf 失败时自动附带 Remove-Item 提示：" + badRm.Content);
+
+            var cleanOk = await pwshDispatcher.DispatchAsync(new PureToolCall("diag-ps-ok", "run_command",
+                JsonSerializer.Serialize(new { command = "Write-Output 'grep head ok'" })));
+            checks.Check(cleanOk.Success && cleanOk.ExitCode == 0 && !cleanOk.Content.Contains("[Shell 提示]"),
+                "端到端 pwsh 成功执行不附带任何 [Shell 提示]");
+        }
+
+        if (OperatingSystem.IsWindows() && CommandShells.FindExecutable(CommandShells.Cmd) is not null)
+        {
+            var cmdDispatcher = new ProductionToolDispatcher(ws) { FumoSettingsProvider = () => new FumoSettings(Shell: CommandShells.Cmd) };
+            var badCmdEnv = await cmdDispatcher.DispatchAsync(new PureToolCall("diag-cmd-env", "run_command",
+                JsonSerializer.Serialize(new { command = "FUMO_TEST_ENV=1 echo hi" })));
+            checks.Check(badCmdEnv.Success && badCmdEnv.ExitCode != 0 && badCmdEnv.Content.Contains("[Shell 提示]") &&
+                         badCmdEnv.Content.Contains("set \"NAME=VALUE\""),
+                "端到端 cmd 跑 NAME=VALUE 失败时自动附带 [Shell 提示]：" + badCmdEnv.Content);
+        }
     }
 }

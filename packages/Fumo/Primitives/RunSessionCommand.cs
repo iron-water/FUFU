@@ -23,7 +23,8 @@ public sealed partial class ProductionToolDispatcher
         var deadline = InvocationDeadline.Active;
         using var timeout = deadline is null ? new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds)) : new CancellationTokenSource();
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
-        using var output = new SessionOutput();
+        var maxSpillBytes = CommandOutputMaxSpillBytes ?? CommandOutputSpillStore.DefaultMaxSpillBytes;
+        using var output = new SessionOutput(CommandOutputSpillDirectory, maxSpillBytes);
         try
         {
             VerifyIsolation();
@@ -43,8 +44,14 @@ public sealed partial class ProductionToolDispatcher
             if (ct.IsCancellationRequested && deadline?.IsTimedOut != true) ct.ThrowIfCancellationRequested();
             if (result.TimedOut || deadline?.IsTimedOut == true || timeout.IsCancellationRequested)
                 return TimeoutResult();
-            var (stdout, stderr) = output.Finish();
-            return new PureToolResult(call.Id, true, BuildCommandOutput(result.ExitCode, stdout, stderr)) { ExitCode = result.ExitCode };
+            var (stdout, stderr) = output.Finish(keepSpill: true);
+            var formatted = BuildCapturedCommandOutput(result.ExitCode, stdout, stderr, timedOut: false,
+                CommandOutputSpillDirectory, maxSpillBytes, out var spillPaths);
+            RegisterAllowedSpills(spillPaths);
+            var resolvedKind = CommandShells.Find(shell ?? CommandSettings.Shell)
+                ?? CommandShells.Resolve(null, out _)?.Kind;
+            formatted = AppendShellDiagnosticIfNeeded(formatted, resolvedKind, command, stdout, stderr, result.ExitCode);
+            return new PureToolResult(call.Id, true, formatted) { ExitCode = result.ExitCode };
         }
         catch (OperationCanceledException) when (deadline?.IsTimedOut == true || timeout.IsCancellationRequested && !ct.IsCancellationRequested)
         {
@@ -74,16 +81,20 @@ public sealed partial class ProductionToolDispatcher
 
         PureToolResult TimeoutResult()
         {
-            var (stdout, stderr) = output.Finish();
-            return new(call.Id, false, "命令执行超时，已结束。\n" + BuildTimedOutCommandOutput(stdout, stderr));
+            var (stdout, stderr) = output.Finish(keepSpill: true);
+            var formatted = BuildCapturedCommandOutput(-1, stdout, stderr, timedOut: true,
+                CommandOutputSpillDirectory, maxSpillBytes, out var spillPaths);
+            RegisterAllowedSpills(spillPaths);
+            return new(call.Id, false, "命令执行超时，已结束。\n" + formatted);
         }
     }
 
-    // Same bounded head/tail budget as the process path; a split UTF-8 sequence on one pipe must
+    // Same bounded head/tail + lazy disk spill as the process path; a split UTF-8 sequence on one pipe must
     // never consume bytes from the other pipe. The provider owns concurrency, drainage and cleanup.
-    private sealed class SessionOutput : ISessionCommandOutput, IDisposable
+    private sealed class SessionOutput(string? spillDirectory, long maxSpillBytes) : ISessionCommandOutput, IDisposable
     {
-        private readonly CapturedChannel _stdout = new(), _stderr = new();
+        private readonly CapturedChannel _stdout = new("stdout", spillDirectory, maxSpillBytes);
+        private readonly CapturedChannel _stderr = new("stderr", spillDirectory, maxSpillBytes);
 
         public ValueTask WriteAsync(SessionCommandChannel channel, ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken)
         {
@@ -98,16 +109,20 @@ public sealed partial class ProductionToolDispatcher
             return ValueTask.CompletedTask;
         }
 
-        internal (CapturedOutput Stdout, CapturedOutput Stderr) Finish() => (_stdout.Finish(), _stderr.Finish());
-        public void Dispose() { _stdout.Close(); _stderr.Close(); }
+        internal (CommandCapturedStream Stdout, CommandCapturedStream Stderr) Finish(bool keepSpill) =>
+            (_stdout.Finish(keepSpill), _stderr.Finish(keepSpill));
 
-        private sealed class CapturedChannel
+        public void Dispose()
+        {
+            _stdout.Dispose();
+            _stderr.Dispose();
+        }
+
+        private sealed class CapturedChannel(string label, string? spillDirectory, long maxSpillBytes) : IDisposable
         {
             private readonly Lock _gate = new();
             private readonly Decoder _decoder = Encoding.UTF8.GetDecoder();
-            private readonly StringBuilder _head = new(8192);
-            private readonly CircularCharBuffer _tail = new(CommandOutputTailChars);
-            private long _total;
+            private readonly CommandStreamCapture _capture = new(CommandOutputHeadChars, CommandOutputTailChars, label, spillDirectory, maxSpillBytes);
             private bool _closed;
 
             internal void Append(ReadOnlySpan<byte> chunk)
@@ -119,13 +134,13 @@ public sealed partial class ProductionToolDispatcher
                     while (!chunk.IsEmpty)
                     {
                         _decoder.Convert(chunk, text, false, out var bytesUsed, out var charsUsed, out _);
-                        Collect(text[..charsUsed]);
+                        _capture.Append(text[..charsUsed]);
                         chunk = chunk[bytesUsed..];
                     }
                 }
             }
 
-            internal CapturedOutput Finish()
+            internal CommandCapturedStream Finish(bool keepSpill)
             {
                 lock (_gate)
                 {
@@ -133,21 +148,20 @@ public sealed partial class ProductionToolDispatcher
                     {
                         Span<char> text = stackalloc char[8];
                         _decoder.Convert([], text, true, out _, out var written, out _);
-                        Collect(text[..written]);
+                        _capture.Append(text[..written]);
                         _closed = true;
                     }
-                    return new(_head.ToString(), _tail.ToString(), _total > CommandOutputHeadChars + CommandOutputTailChars, _total);
+                    return _capture.Finish(keepSpill);
                 }
             }
 
-            internal void Close() { lock (_gate) _closed = true; }
-
-            private void Collect(ReadOnlySpan<char> chars)
+            public void Dispose()
             {
-                _total += chars.Length;
-                var take = Math.Min(chars.Length, CommandOutputHeadChars - _head.Length);
-                _head.Append(chars[..take]);
-                _tail.Append(chars[take..]);
+                lock (_gate)
+                {
+                    _closed = true;
+                    _capture.Dispose();
+                }
             }
         }
     }

@@ -1,5 +1,6 @@
 using Fumo.Kernel;
 using Fumo.Scripting;
+using System.Collections.Concurrent;
 using System.Net;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -27,6 +28,41 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
     public SessionDirectorySet? SessionDirectories { get; init; }
     /// <summary>本会话授权过的写入隔离外执行简单命令前缀；为 null 时仅允许逐次人工审批。</summary>
     public CommandPrefixGrants? CommandPrefixes { get; init; }
+
+    private const int MaxAllowedSpillFiles = 256;
+    private readonly Lock _spillGate = new();
+    private readonly Queue<string> _allowedSpillOrder = new();
+    private readonly HashSet<string> _allowedSpillFiles = new(PlatformFs.PathComparer);
+
+    /// <summary>
+    /// 登记当前会话自身 run_command 产生的只读溢出暂存文件，使其在受管工作树或严格读规则下也可被 read_file / grep_search 回查；
+    /// 写与删绝不放行。
+    /// </summary>
+    internal void AllowReadOnlySpillFile(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return;
+        try
+        {
+            var full = Path.GetFullPath(path);
+            var real = RealPath(full);
+            if (!string.Equals(full, real, PlatformFs.PathComparison)) return;
+            lock (_spillGate)
+            {
+                if (!_allowedSpillFiles.Add(real)) return;
+                _allowedSpillOrder.Enqueue(real);
+                while (_allowedSpillOrder.Count > MaxAllowedSpillFiles)
+                    _allowedSpillFiles.Remove(_allowedSpillOrder.Dequeue());
+            }
+        }
+        catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException) { }
+    }
+
+    private bool IsAllowedReadOnlySpill(string full, string real)
+    {
+        if (!string.Equals(full, real, PlatformFs.PathComparison)) return false;
+        lock (_spillGate)
+            return _allowedSpillFiles.Contains(real);
+    }
     public SecurityDecision Evaluate(PureToolCall call)
     {
         try { return Evaluate(call, store.Current); }
@@ -293,6 +329,12 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
     {
         var full = KernelPathResolver.ResolvePath(path, workspaceRoot);
         var real = RealPath(full);
+        var isPrivate = IsPrivateDataPath(path, full, real);
+        // 内核私有数据目录的写/删始终拒绝（不可关底线，防止篡改策略与会话库）；关闭安全策略时放行读取。
+        if (isPrivate && (settings.Enabled || operation is "write" or "delete")) return SecurityAction.Deny;
+        // 本会话 run_command 自身溢出的只读暂存日志：只放行精确匹配的只读回查（绝不放行写/删或符号链接跳转）。
+        if (operation == "read" && !isPrivate && IsAllowedReadOnlySpill(full, real))
+            return SecurityAction.Allow;
         if (ManagedWorkspaceRoot is { } managed)
         {
             bool IsManagedSource(string candidate)
@@ -314,9 +356,6 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
                     return SecurityAction.Deny;
             }
         }
-        var isPrivate = IsPrivateDataPath(path, full, real);
-        // 内核私有数据目录的写/删始终拒绝（不可关底线，防止篡改策略与会话库）；关闭安全策略时放行读取。
-        if (isPrivate && (settings.Enabled || operation is "write" or "delete")) return SecurityAction.Deny;
         if (MissingFileGrant(full, real, operation) != AgentGrants.None) return SecurityAction.Deny;
         // 显式以 ro 模式绑定的附加目录：即使关闭安全策略也拒绝 write/delete。
         if (operation is "write" or "delete" &&

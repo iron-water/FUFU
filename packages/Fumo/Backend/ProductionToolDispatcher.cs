@@ -110,7 +110,7 @@ public sealed partial class ProductionToolDispatcher : CodingToolSet, IPureToolD
                     var liveSettings = provider is not null ? provider() : Shell.FumoRuntimeSettings.Current;
                     var shell = CommandShells.Resolve(liveSettings?.Shell, out _);
                     return CommandShellPrompt.BuildGuidance(shell).TrimEnd() +
-                           "\n- 写入隔离阻断时可传 escalate=true 与 justification 请求放开；文件读写检索优先用内置文件工具。";
+                           "\n- 写入隔离阻断时可传 escalate=true 与 justification 请求放开；超长输出折叠时会给出完整暂存日志路径，可直接用 grep_search / read_file 检索，无需重跑命令；文件读写检索优先用内置文件工具。";
                 }
             }
         };

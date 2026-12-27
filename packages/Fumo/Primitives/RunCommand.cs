@@ -106,6 +106,10 @@ public sealed partial class ProductionToolDispatcher
     public Func<PureToolCall, bool>? RequiresWriteIsolation { get; init; }
     public Func<PureToolCall, Action>? CaptureExecutionPolicy { get; init; }
     public Action<PureToolCall, SessionExecutionAudit>? SessionExecutionAudit { get; init; }
+    /// <summary>覆写命令超大输出溢出目录；null 时使用系统私有临时目录。</summary>
+    public string? CommandOutputSpillDirectory { get; init; }
+    /// <summary>覆写单流溢出磁盘上限字节数；null 时使用默认 16 MiB。</summary>
+    public long? CommandOutputMaxSpillBytes { get; init; }
 
     private Task<PureToolResult> RunShellProcessAsync(PureToolCall call, ProcessStartInfo psi, string cmd,
         ResolvedCommandShell shell, string workingDirectory, int timeoutSeconds,
@@ -200,9 +204,12 @@ public sealed partial class ProductionToolDispatcher
         }
         span.Tag("startMs", (long)Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds);
 
-        // 有界读取：只保留头部 32KB 与尾部 32KB，中间内容边读边丢弃（仍需排空管道，防止子进程因管道写满而卡死）。
-        var stdoutTask = ReadHeadTailAsync(process.StandardOutput, CommandOutputHeadChars, CommandOutputTailChars, linkedCts.Token);
-        var stderrTask = ReadHeadTailAsync(process.StandardError, CommandOutputHeadChars, CommandOutputTailChars, linkedCts.Token);
+        // 有界读取：入口剥离 ANSI 并保留头尾各 32KB；一旦超限则在丢弃前惰性镜像到私有临时文件，避免丢失中间关键报错。
+        var maxSpillBytes = CommandOutputMaxSpillBytes ?? CommandOutputSpillStore.DefaultMaxSpillBytes;
+        using var stdoutCapture = new CommandStreamCapture(CommandOutputHeadChars, CommandOutputTailChars, "stdout", CommandOutputSpillDirectory, maxSpillBytes);
+        using var stderrCapture = new CommandStreamCapture(CommandOutputHeadChars, CommandOutputTailChars, "stderr", CommandOutputSpillDirectory, maxSpillBytes);
+        var stdoutTask = PumpStreamAsync(process.StandardOutput, stdoutCapture, linkedCts.Token);
+        var stderrTask = PumpStreamAsync(process.StandardError, stderrCapture, linkedCts.Token);
 
         var timedOut = false;
         try
@@ -237,8 +244,10 @@ public sealed partial class ProductionToolDispatcher
         if (ct.IsCancellationRequested && !deadlineTimedOut) { span.Cancel(); throw new OperationCanceledException(ct); }
         if (deadlineTimedOut || timeoutCts.IsCancellationRequested) timedOut = true;
 
-        var stdout = await SafeReadAsync(stdoutTask).ConfigureAwait(false);
-        var stderr = await SafeReadAsync(stderrTask).ConfigureAwait(false);
+        await SafeAwaitAsync(stdoutTask).ConfigureAwait(false);
+        await SafeAwaitAsync(stderrTask).ConfigureAwait(false);
+        var stdout = stdoutCapture.Finish(keepSpill: true);
+        var stderr = stderrCapture.Finish(keepSpill: true);
 
         span.Tag("exitCode", timedOut ? -1 : process.ExitCode);
         span.Tag("timedOut", timedOut);
@@ -253,7 +262,9 @@ public sealed partial class ProductionToolDispatcher
 
         if (timedOut)
         {
-            var partial = BuildTimedOutCommandOutput(stdout, stderr);
+            var partial = BuildCapturedCommandOutput(-1, stdout, stderr, timedOut: true,
+                CommandOutputSpillDirectory, maxSpillBytes, out var timeoutSpills);
+            RegisterAllowedSpills(timeoutSpills);
             var headline = scheduledDeadline?.WasOverridden == true
                 ? "命令执行超时已被强行终止。"
                 : $"命令执行超时（超过 {timeoutSeconds} 秒）已被强行终止。";
@@ -261,50 +272,67 @@ public sealed partial class ProductionToolDispatcher
         }
 
         // 进程已启动并运行到退出：非零退出码属于命令自身返回语义，不把 run_command 标记为工具失败。
-        var output = BuildCommandOutput(process.ExitCode, stdout, stderr);
+        var output = BuildCapturedCommandOutput(process.ExitCode, stdout, stderr, timedOut: false,
+            CommandOutputSpillDirectory, maxSpillBytes, out var spillPaths);
+        RegisterAllowedSpills(spillPaths);
+        output = AppendShellDiagnosticIfNeeded(output, shell.Kind, cmd, stdout, stderr, process.ExitCode);
         return new PureToolResult(call.Id, true, output) { ExitCode = process.ExitCode };
     }
 
     private const int CommandOutputHeadChars = 32 * 1024;
     private const int CommandOutputTailChars = 32 * 1024;
 
+    private void RegisterAllowedSpills(IReadOnlyList<string> spillPaths)
+    {
+        if (SecurityEvaluator is not { } evaluator || spillPaths.Count == 0) return;
+        foreach (var path in spillPaths)
+            evaluator.AllowReadOnlySpillFile(path);
+    }
+
+    private static string AppendShellDiagnosticIfNeeded(
+        string output,
+        CommandShellKind? shellKind,
+        string command,
+        CommandCapturedStream stdout,
+        CommandCapturedStream stderr,
+        int exitCode)
+    {
+        if (exitCode == 0 || shellKind is null) return output;
+        var stdoutSample = stdout.Head.Length > 0 && stdout.Tail.Length > 0
+            ? stdout.Head + "\n" + stdout.Tail
+            : stdout.Head.Length > 0 ? stdout.Head : stdout.Tail;
+        var stderrSample = stderr.Head.Length > 0 && stderr.Tail.Length > 0
+            ? stderr.Head + "\n" + stderr.Tail
+            : stderr.Head.Length > 0 ? stderr.Head : stderr.Tail;
+        var hint = CommandShellDiagnostics.Diagnose(shellKind, command, stdoutSample, stderrSample, exitCode);
+        return string.IsNullOrWhiteSpace(hint) ? output : output + "\n[Shell 提示] " + hint;
+    }
+
     private static string Head(string value, int limit) =>
         value.Length <= limit ? value : value[..SafeSliceLength(value, limit)];
 
     internal readonly record struct CapturedOutput(string Head, string Tail, bool Dropped, long TotalChars);
 
-    /// <summary>
-    /// 读取命令输出：头部累积到 headLimit；其后内容进入尾部环形缓冲（tailLimit），溢出时丢弃最旧的尾部字符。
-    /// 只统计总长度，不保留中间内容，内存上限约 headLimit + tailLimit。
-    /// </summary>
-    private static async Task<CapturedOutput> ReadHeadTailAsync(StreamReader reader, int headLimit, int tailLimit,
-        CancellationToken ct)
+    private static async Task PumpStreamAsync(StreamReader reader, CommandStreamCapture capture, CancellationToken ct)
     {
-        var head = new StringBuilder(capacity: Math.Min(headLimit, 8192));
-        var tail = new CircularCharBuffer(tailLimit);
         var buffer = new char[8192];
-        long total = 0;
         try
         {
             while (true)
             {
                 var read = await reader.ReadAsync(buffer.AsMemory(), ct).ConfigureAwait(false);
                 if (read == 0) break;
-                total += read;
-                var toHead = Math.Min(read, headLimit - head.Length);
-                if (toHead > 0) head.Append(buffer, 0, toHead);
-                if (toHead < read) tail.Append(buffer.AsSpan(toHead, read - toHead));
+                capture.Append(buffer.AsSpan(0, read));
             }
         }
         catch (OperationCanceledException) { }
         catch (IOException) { }
-        return new CapturedOutput(head.ToString(), tail.ToString(), total > (long)headLimit + tailLimit, total);
     }
 
-    private static async Task<CapturedOutput> SafeReadAsync(Task<CapturedOutput> task)
+    private static async Task SafeAwaitAsync(Task task)
     {
-        try { return await task.ConfigureAwait(false); }
-        catch { return new CapturedOutput(string.Empty, string.Empty, false, 0); }
+        try { await task.ConfigureAwait(false); }
+        catch { }
     }
 
     private static readonly System.Text.RegularExpressions.Regex AnsiEscapeRegex = new(
@@ -315,12 +343,24 @@ public sealed partial class ProductionToolDispatcher
         string.IsNullOrEmpty(text) ? text : AnsiEscapeRegex.Replace(text, string.Empty);
 
     internal static string BuildCommandOutput(int exitCode, CapturedOutput stdout, CapturedOutput stderr) =>
-        BuildCommandOutputCore(exitCode, stdout, stderr, timedOut: false);
+        BuildCapturedCommandOutput(exitCode,
+            new CommandCapturedStream(stdout.Head, stdout.Tail, stdout.Dropped, stdout.TotalChars, null),
+            new CommandCapturedStream(stderr.Head, stderr.Tail, stderr.Dropped, stderr.TotalChars, null),
+            timedOut: false,
+            spillDirectory: null,
+            maxSpillBytes: 0,
+            out _);
 
     internal static string BuildTimedOutCommandOutput(CapturedOutput stdout, CapturedOutput stderr) =>
-        BuildCommandOutputCore(-1, stdout, stderr, timedOut: true);
+        BuildCapturedCommandOutput(-1,
+            new CommandCapturedStream(stdout.Head, stdout.Tail, stdout.Dropped, stdout.TotalChars, null),
+            new CommandCapturedStream(stderr.Head, stderr.Tail, stderr.Dropped, stderr.TotalChars, null),
+            timedOut: true,
+            spillDirectory: null,
+            maxSpillBytes: 0,
+            out _);
 
-    private static CapturedOutput StripCapturedAnsi(CapturedOutput raw)
+    private static CommandCapturedStream StripCapturedAnsi(CommandCapturedStream raw)
     {
         var cleanHead = StripAnsi(raw.Head);
         var cleanTail = StripAnsi(raw.Tail);
@@ -330,10 +370,17 @@ public sealed partial class ProductionToolDispatcher
         var total = raw.Dropped
             ? Math.Max((long)cleanHead.Length + cleanTail.Length + 1, raw.TotalChars - removed)
             : (long)cleanHead.Length + cleanTail.Length;
-        return new CapturedOutput(cleanHead, cleanTail, raw.Dropped, total);
+        return new CommandCapturedStream(cleanHead, cleanTail, raw.Dropped, total, raw.Spill);
     }
 
-    private static string BuildCommandOutputCore(int exitCode, CapturedOutput stdout, CapturedOutput stderr, bool timedOut)
+    private static string BuildCapturedCommandOutput(
+        int exitCode,
+        CommandCapturedStream stdout,
+        CommandCapturedStream stderr,
+        bool timedOut,
+        string? spillDirectory,
+        long maxSpillBytes,
+        out IReadOnlyList<string> spillPaths)
     {
         // 先剥离 ANSI 转义序列再分配 40KB 输出预算与裁剪，避免彩色日志的转义码吞掉有效字符额度。
         stdout = StripCapturedAnsi(stdout);
@@ -365,8 +412,15 @@ public sealed partial class ProductionToolDispatcher
             errBudget = CommandStderrBaseChars;
         }
 
-        var outText = FormatCapturedOutput(stdout, outBudget);
-        var errText = FormatCapturedOutput(stderr, errBudget);
+        var collectedSpills = new List<string>(2);
+        var outSpill = EnsureSpillIfFolded(stdout, outBudget, "stdout", spillDirectory, maxSpillBytes);
+        if (outSpill is { } os) collectedSpills.Add(os.Path);
+        var errSpill = EnsureSpillIfFolded(stderr, errBudget, "stderr", spillDirectory, maxSpillBytes);
+        if (errSpill is { } es) collectedSpills.Add(es.Path);
+        spillPaths = collectedSpills;
+
+        var outText = FormatStreamOutput(stdout with { Spill = outSpill }, outBudget);
+        var errText = FormatStreamOutput(stderr with { Spill = errSpill }, errBudget);
         var code = timedOut
             ? "aborted"
             : exitCode < 0
@@ -375,12 +429,32 @@ public sealed partial class ProductionToolDispatcher
         return $"ExitCode: {code}\nSTDOUT:\n{outText}\nSTDERR:\n{errText}".Trim();
     }
 
+    private static CommandOutputSpillInfo? EnsureSpillIfFolded(
+        CommandCapturedStream stream,
+        int budget,
+        string streamLabel,
+        string? spillDirectory,
+        long maxSpillBytes)
+    {
+        if (stream.Spill is { } existing) return existing;
+        // maxSpillBytes <= 0 用于纯内存格式化调用（如静态 BuildCommandOutput 单测），不触碰磁盘。
+        if (maxSpillBytes <= 0) return null;
+        if (stream.TotalChars <= budget) return null;
+        // 40KB–64KB 区间：流式阶段未丢弃，完整文本仍在 Head + Tail 中，折叠时二阶惰性落盘。
+        var fullText = stream.Head + stream.Tail;
+        if (fullText.Length <= budget) return null;
+        return CommandOutputSpillStore.TryWriteCompleteSpill(fullText, streamLabel, spillDirectory, maxSpillBytes);
+    }
+
     /// <summary>把“头部 + 尾部”的有界快照格式化成与 <see cref="TruncateOutput"/> 相同形状的显示文本（头 1/3、尾 2/3，完全按字符预算填满而非按固定行数截断）。</summary>
-    internal static string FormatCapturedOutput(CapturedOutput captured, int maxChars)
+    internal static string FormatCapturedOutput(CapturedOutput captured, int maxChars) =>
+        FormatStreamOutput(new CommandCapturedStream(captured.Head, captured.Tail, captured.Dropped, captured.TotalChars, null), maxChars);
+
+    private static string FormatStreamOutput(CommandCapturedStream captured, int maxChars)
     {
         // 未超出 head+tail 容量时，两段拼起来就是完整输出。
         if (captured.TotalChars <= captured.Head.Length + captured.Tail.Length)
-            return TruncateOutput(captured.Head + captured.Tail, maxChars);
+            return TruncateStreamOutput(captured.Head + captured.Tail, maxChars, captured.Spill);
 
         var headBudget = Math.Max(1, maxChars / 3);
         var tailBudget = Math.Max(1, maxChars - headBudget);
@@ -434,15 +508,20 @@ public sealed partial class ProductionToolDispatcher
         // 统计实际未展示的全部字符数（含环形缓冲丢弃与头尾二次裁剪部分）。
         var shownChars = (long)head.Length + tail.Length;
         var omitted = Math.Max(0, captured.TotalChars - shownChars);
-        return head + $"\n... [中间内容已折叠截断（总输出 {captured.TotalChars} 字符，折叠 {omitted} 字符）] ...\n\n" + tail;
+        var spillSuffix = CommandOutputSpillStore.BuildFoldSuffix(captured.Spill);
+        return head + $"\n... [中间内容已折叠截断（总输出 {captured.TotalChars} 字符，折叠 {omitted} 字符）{spillSuffix}] ...\n\n" + tail;
     }
 
-    internal static string TruncateOutput(string text, int maxChars)
+    internal static string TruncateOutput(string text, int maxChars) =>
+        TruncateStreamOutput(text, maxChars, spill: null);
+
+    private static string TruncateStreamOutput(string text, int maxChars, CommandOutputSpillInfo? spill)
     {
         if (string.IsNullOrEmpty(text) || text.Length <= maxChars) return text;
 
         var headBudget = Math.Max(1, maxChars / 3);
         var tailBudget = Math.Max(1, maxChars - headBudget);
+        var spillSuffix = CommandOutputSpillStore.BuildFoldSuffix(spill);
 
         // 纯字符预算驱动（头 1/3、尾 2/3，沿行边界贪心填满，不设固定行数上限）。
         var head = new StringBuilder();
@@ -489,10 +568,10 @@ public sealed partial class ProductionToolDispatcher
             var headSlice = SafeSliceLength(text, headBudget);
             var tailSliceStart = SafeTailSliceStart(text, Math.Max(headSlice, text.Length - tailBudget));
             if (tailSliceStart <= headSlice)
-                return text[..SafeSliceLength(text, maxChars)] + $"\n... [已截断，总长度 {text.Length} 字符] ...";
+                return text[..SafeSliceLength(text, maxChars)] + $"\n... [已截断，总长度 {text.Length} 字符{spillSuffix}] ...";
             var omittedChars = text.Length - headSlice - (text.Length - tailSliceStart);
             return text[..headSlice] +
-                   $"\n... [中间 {omittedChars} 字符已折叠截断（总长度 {text.Length} 字符）] ...\n" +
+                   $"\n... [中间 {omittedChars} 字符已折叠截断（总长度 {text.Length} 字符）{spillSuffix}] ...\n" +
                    text[tailSliceStart..];
         }
 
@@ -525,45 +604,8 @@ public sealed partial class ProductionToolDispatcher
             if (mid.Length > 0 && mid[^1] != '\n') omittedLines++;
         }
         if (omittedLines == 0 && tailStartOffset > headEndOffset)
-            return head + $"\n... [中间 {tailStartOffset - headEndOffset} 字符已折叠截断（总输出 {text.Length} 字符）] ...\n\n" + tail;
-        return head + $"\n... [中间 {omittedLines} 行已折叠截断（总输出 {text.Length} 字符）] ...\n\n" + tail;
-    }
-
-    /// <summary>固定容量字符环形缓冲：追加 O(1)，溢出时丢弃最旧字符，只保留最近 tailLimit 个字符。</summary>
-    private sealed class CircularCharBuffer(int capacity)
-    {
-        private readonly char[] _buffer = new char[capacity];
-        private int _start;
-        private int _count;
-
-        public void Append(ReadOnlySpan<char> source)
-        {
-            while (!source.IsEmpty)
-            {
-                // 保留最近 capacity 个字符：先丢弃放不下的最旧字符，再写入。
-                var overflow = _count + source.Length - capacity;
-                var drop = overflow > 0 ? Math.Min(overflow, _count) : 0;
-                _start = (_start + drop) % capacity;
-                _count -= drop;
-
-                var take = Math.Min(source.Length, capacity - _count);
-                var write = (_start + _count) % capacity;
-                var first = Math.Min(take, capacity - write);
-                source[..first].CopyTo(_buffer.AsSpan(write, first));
-                if (take > first) source.Slice(first, take - first).CopyTo(_buffer);
-                _count += take;
-                source = source[take..];
-            }
-        }
-
-        public override string ToString()
-        {
-            if (_count == 0) return string.Empty;
-            var first = Math.Min(_count, capacity - _start);
-            return first == _count
-                ? new string(_buffer, _start, _count)
-                : string.Concat(_buffer.AsSpan(_start, first), _buffer.AsSpan(0, _count - first));
-        }
+            return head + $"\n... [中间 {tailStartOffset - headEndOffset} 字符已折叠截断（总输出 {text.Length} 字符）{spillSuffix}] ...\n\n" + tail;
+        return head + $"\n... [中间 {omittedLines} 行已折叠截断（总输出 {text.Length} 字符）{spillSuffix}] ...\n\n" + tail;
     }
 
     private static int SafeTailSliceStart(string text, int start)
