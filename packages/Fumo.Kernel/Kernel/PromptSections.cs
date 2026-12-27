@@ -510,6 +510,79 @@ public static class PromptSectionEngine
     }
 
     /// <summary>
+    /// 识别内核自行注入的上下文/提示词分节注记（以 <see cref="PureAgentRole.User"/> 进入模型上下文，
+    /// 但绝不是人类发言）。优先看结构化字段 <see cref="PureAgentMessage.Origin"/> 与
+    /// <see cref="PureAgentMessage.SectionPatches"/>；旧日志或纯文本路径再回落到文本格式判定。
+    /// </summary>
+    public static bool IsKernelNote(PureAgentMessage? message)
+    {
+        if (message is null) return false;
+        if (string.Equals(message.Origin, PureAgentMessage.OriginKernelNote, StringComparison.Ordinal))
+            return true;
+        if (message.Role == PureAgentRole.User && message.SectionPatches is { Count: > 0 })
+            return true;
+        return message.Origin is null && message.Role == PureAgentRole.User && IsKernelNoteContent(message.Content);
+    }
+
+    /// <summary>
+    /// 纯文本路径的内核注记识别：与 <see cref="FormatDeltaBlock"/>、<see cref="DiffAndBuildTailNote"/>、
+    /// <see cref="BuildKernelFactNote"/>、<see cref="SessionHandoff.Prepare"/> 共用单一真源。
+    /// </summary>
+    public static bool IsKernelNoteContent(string? content)
+    {
+        if (string.IsNullOrEmpty(content)) return false;
+        var span = content.AsSpan();
+        if (span.StartsWith("【跨宿主交接】", StringComparison.Ordinal))
+            return true;
+        if (span[0] != '【')
+            return false;
+
+        var nl = span.IndexOf('\n');
+        if (nl < 0) return false;
+        var firstLine = span[..nl];
+        if (firstLine.Length > 0 && firstLine[^1] == '\r')
+            firstLine = firstLine[..^1];
+        if (firstLine.Length < 3 || firstLine[^1] != '】')
+            return false;
+
+        var title = firstLine[1..^1];
+        var nextLine = span[(nl + 1)..];
+
+        // 1) 结构化分节/Tombstone 标记：所有 OnDemand 工具手册与已移除分节第二行一律以 <section id="..." ring="..."> 开头。
+        if (nextLine.StartsWith("<section id=\"", StringComparison.Ordinal))
+        {
+            var nextNl = nextLine.IndexOf('\n');
+            var tagLine = nextNl < 0 ? nextLine : nextLine[..nextNl];
+            if (tagLine.Contains(" ring=\"", StringComparison.Ordinal))
+                return true;
+        }
+
+        // 2) 内核固定与参数化标题（覆盖 Live 分节、内核事实与旧版差量注记）。
+        return IsKnownKernelNoteTitle(title);
+    }
+
+    private static bool IsKnownKernelNoteTitle(ReadOnlySpan<char> title) =>
+        title.Equals("工作区", StringComparison.Ordinal) ||
+        title.Equals("计划已更新", StringComparison.Ordinal) ||
+        title.Equals("技能目录已更新", StringComparison.Ordinal) ||
+        title.Equals("MCP 服务已更新", StringComparison.Ordinal) ||
+        title.Equals("扩展提示已更新", StringComparison.Ordinal) ||
+        title.Equals("系统提示约束已更新", StringComparison.Ordinal) ||
+        title.Equals("团队角色模板已更新", StringComparison.Ordinal) ||
+        title.Equals("权限与模式已更新", StringComparison.Ordinal) ||
+        title.Equals("附加目录约定已更新", StringComparison.Ordinal) ||
+        title.Equals("代内热挂载工具已更新", StringComparison.Ordinal) ||
+        title.Equals("扩展异常", StringComparison.Ordinal) ||
+        title.Equals("候选渲染器已拒收", StringComparison.Ordinal) ||
+        title.Equals("渲染策略已退回默认", StringComparison.Ordinal) ||
+        title.Equals("跨宿主交接", StringComparison.Ordinal) ||
+        title.StartsWith("工具手册：", StringComparison.Ordinal) ||
+        title.StartsWith("工具手册已更新：", StringComparison.Ordinal) ||
+        (title.StartsWith("扩展提示（", StringComparison.Ordinal) && title.EndsWith("）已更新", StringComparison.Ordinal)) ||
+        (title.StartsWith("扩展异常（", StringComparison.Ordinal) && title.EndsWith("）", StringComparison.Ordinal)) ||
+        (title.StartsWith("手册异常（", StringComparison.Ordinal) && title.EndsWith("）", StringComparison.Ordinal));
+
+    /// <summary>
     /// 按机制自动划分工具声明面：
     /// - 任意显式标记 <see cref="CapabilityDescriptor.Deferred"/> 的扩展工具，或工具数超过阈值的扩展组，自动延迟收纳到 <c>ext</c> 门面后；
     /// - 内核元工具、原语、已持久脚本与轻量扩展直接声明在顶层工具表。

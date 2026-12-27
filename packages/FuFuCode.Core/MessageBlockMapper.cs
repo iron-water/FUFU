@@ -36,6 +36,13 @@ public static class MessageBlockMapper
             _ => (MessageRole?)null,
         };
         if (role is null) return null;
+        if (role == MessageRole.User && message.Content.Count > 0 &&
+            message.Content.All(b => b is PiTextBlock))
+        {
+            var combined = string.Concat(message.Content.OfType<PiTextBlock>().Select(b => b.Text));
+            if (Backend.NativeCSharpChatSession.IsContextDeltaNote(combined))
+                return null;
+        }
 
         var blocks = message.Content.Select(block => MapBlock(block, message.StopReason))
             .Where(block => block is not null).Cast<MessageBlock>().ToArray();

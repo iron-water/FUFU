@@ -560,15 +560,14 @@ internal sealed partial class HubSession
         native.AddUserContextNote(note);
     }
 
-    /// <summary>重发当前分支最后一条有文字的用户消息；历史不改。</summary>
+    /// <summary>重发当前分支最后一条有文字的真实用户消息；历史不改。</summary>
     public async Task<string> RetryLastAsync(string client)
     {
         if (Session.Chat is not NativeCSharpChatSession native)
             throw new InvalidOperationException("当前会话没有 FUMO 原生发送接口，无法重试。");
-        var previous = native.GetHistoryMessages()
-            .LastOrDefault(m => m.Role == PureAgentRole.User && !string.IsNullOrWhiteSpace(m.Content))
+        var previous = native.LastUserPrompt
             ?? throw new InvalidOperationException("当前分支没有可重发的用户文本消息，历史未修改。");
-        await SendAsync(client, new HostSendArgs(Info.Id, previous.Content)).ConfigureAwait(false);
-        return previous.Content;
+        await SendAsync(client, new HostSendArgs(Info.Id, previous)).ConfigureAwait(false);
+        return previous;
     }
 }

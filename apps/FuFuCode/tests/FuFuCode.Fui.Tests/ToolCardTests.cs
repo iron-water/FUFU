@@ -838,6 +838,50 @@ internal static class ToolCardTests
         var qEmitted = Drain(ch.Reader);
         Eq(1, qEmitted.Count, "complete reply-requested inbound envelope emits collapsible card");
         Eq("tool", qEmitted[0].Kind, "streamed reply-requested inbound envelope emits tool card");
+
+        // 5) 防御性兜底：即使旧宿主或缓存时间线发出三环提示词内核注记（工具手册、计划更新、扩展异常、Tombstone），
+        // FumoEventProjection 实时事件、SeedStreaming 与历史回放均不得将其渲染为用户输入；普通【...】人类发言不受影响。
+        var kernelNotes = new[]
+        {
+            "【工具手册：文件读取与检索（read_file / grep_search）】\n<section id=\"guide:file_read\" ring=\"kernel\" phase=\"on_demand\">\nread_file 用法\n</section>",
+            "【计划已更新】\n1. 当前执行计划\n[>] 步骤 1",
+            "【扩展异常（AntifuFu 逆向工作台）】\n扩展提示段求值超时，本次已故障隔离。\n\n【扩展提示（AntifuFu 逆向工作台）已移除】\n<section id=\"ext:tool.antifufu\" ring=\"external\" removed=\"true\" />"
+        };
+        for (var i = 0; i < kernelNotes.Length; i++)
+        {
+            var mid = $"kn-live-{i}";
+            proj.OnEvent(new SessionEvent.MessageStarted(mid, MessageRole.User, null, 1));
+            proj.OnEvent(new SessionEvent.TextAppended(mid, 0, kernelNotes[i]));
+            proj.OnEvent(new SessionEvent.MessageFinished(mid,
+                new ChatMessage(mid, MessageRole.User, null, [new TextBlock(kernelNotes[i])], null, true), null));
+            Eq(0, Drain(ch.Reader).Count, $"live kernel note #{i} must never render as user input");
+        }
+        const string humanBracketPrompt = "【求助】\n帮我看看为什么这个报错了";
+        proj.OnEvent(new SessionEvent.MessageStarted("human-bracket", MessageRole.User, null, 1));
+        proj.OnEvent(new SessionEvent.TextAppended("human-bracket", 0, humanBracketPrompt));
+        proj.OnEvent(new SessionEvent.MessageFinished("human-bracket",
+            new ChatMessage("human-bracket", MessageRole.User, null, [new TextBlock(humanBracketPrompt)], null, true), null));
+        var humanBracketEmitted = Drain(ch.Reader);
+        Check(humanBracketEmitted.Count > 0 && humanBracketEmitted.All(e => e.Kind == "user"),
+            "ordinary human prompt starting with 【...】 stays visible as user");
+
+        var knEntriesJson = JsonSerializer.Serialize(new
+        {
+            entries = new object[]
+            {
+                new { id = "k1", parentId = (string?)null, type = "message", message = new { role = "user", content = new object[] { new { type = "text", text = kernelNotes[0] } } } },
+                new { id = "k2", parentId = "k1", type = "message", message = new { role = "user", content = new object[] { new { type = "text", text = kernelNotes[2] } } } },
+                new { id = "k3", parentId = "k2", type = "message", message = new { role = "user", content = new object[] { new { type = "text", text = humanBracketPrompt } } } },
+            },
+            leafId = "k3"
+        });
+        using var knDoc = JsonDocument.Parse(knEntriesJson);
+        var knHistory = new SessionHistory();
+        knHistory.ApplyEntriesResponse(knDoc.RootElement, replace: true);
+        var knLines = FumoEventProjection.ReadHistory(knHistory, nativeHistory: null, sessionFilePath: null);
+        Eq(1, knLines.Count, "ReadHistory filters out kernel notes while retaining real human prompt");
+        Eq("user", knLines[0].Kind, "retained line is the real human prompt");
+        Eq(humanBracketPrompt, knLines[0].Text, "real human prompt text preserved verbatim");
     }
 
     private static void ToolRunSummaryCachingAndColdBlockTrimming()

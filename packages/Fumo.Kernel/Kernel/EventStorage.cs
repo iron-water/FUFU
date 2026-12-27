@@ -628,22 +628,7 @@ public sealed partial class KernelEventLog
     private static bool IsInternalUserNote(string content)
     {
         if (string.IsNullOrWhiteSpace(content)) return true;
-        if (content.StartsWith("【工作区】\n", StringComparison.Ordinal) ||
-            content.StartsWith("【工作区】\r\n", StringComparison.Ordinal) ||
-            content.StartsWith("【计划已更新】\n", StringComparison.Ordinal) ||
-            content.StartsWith("【计划已更新】\r\n", StringComparison.Ordinal) ||
-            content.StartsWith("【技能目录已更新】\n", StringComparison.Ordinal) ||
-            content.StartsWith("【技能目录已更新】\r\n", StringComparison.Ordinal) ||
-            content.StartsWith("【MCP 服务已更新】\n", StringComparison.Ordinal) ||
-            content.StartsWith("【MCP 服务已更新】\r\n", StringComparison.Ordinal) ||
-            content.StartsWith("【扩展提示已更新】\n", StringComparison.Ordinal) ||
-            content.StartsWith("【扩展提示已更新】\r\n", StringComparison.Ordinal) ||
-            content.StartsWith("【系统提示约束已更新】\n", StringComparison.Ordinal) ||
-            content.StartsWith("【系统提示约束已更新】\r\n", StringComparison.Ordinal) ||
-            content.StartsWith("【团队角色模板已更新】\n", StringComparison.Ordinal) ||
-            content.StartsWith("【团队角色模板已更新】\r\n", StringComparison.Ordinal) ||
-            content.StartsWith("【权限与模式已更新】\n", StringComparison.Ordinal) ||
-            content.StartsWith("【权限与模式已更新】\r\n", StringComparison.Ordinal) ||
+        if (PromptSectionEngine.IsKernelNoteContent(content) ||
             content.StartsWith("[预算提示]", StringComparison.Ordinal) ||
             content.StartsWith("[上下文摘要", StringComparison.Ordinal) ||
             content.StartsWith("[压缩时保留的状态台账]", StringComparison.Ordinal) ||

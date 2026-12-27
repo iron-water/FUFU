@@ -769,40 +769,18 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
     }
 
     /// <summary>
-    /// 识别由 <see cref="BuildTurnMessages"/> 注入的内核尾部差量注记。
-    /// 优先按结构化字段 <see cref="PureAgentMessage.Origin"/> 判定；旧日志缺失该字段时回落到文本前缀兼容。
+    /// 识别由内核注入的尾部差量/手册/事实注记。
+    /// 优先按结构化字段 <see cref="PureAgentMessage.Origin"/> 与 <see cref="PureAgentMessage.SectionPatches"/> 判定；
+    /// 旧日志缺失该字段时回落到 <see cref="PromptSectionEngine.IsKernelNoteContent"/> 单一真源。
     /// </summary>
-    public static bool IsContextDeltaNote(PureAgentMessage? message)
-    {
-        if (message is null) return false;
-        if (string.Equals(message.Origin, PureAgentMessage.OriginKernelNote, StringComparison.Ordinal))
-            return true;
-        return message.Origin is null && IsContextDeltaNote(message.Content);
-    }
+    public static bool IsContextDeltaNote(PureAgentMessage? message) =>
+        PromptSectionEngine.IsKernelNote(message);
 
     /// <summary>
     /// 旧日志与纯文本消费方的兼容入口；新消息一律优先走 <see cref="IsContextDeltaNote(PureAgentMessage?)"/>。
     /// </summary>
-    public static bool IsContextDeltaNote(string? content)
-    {
-        if (string.IsNullOrEmpty(content)) return false;
-        return content.StartsWith("【工作区】\n", StringComparison.Ordinal) ||
-               content.StartsWith("【工作区】\r\n", StringComparison.Ordinal) ||
-               content.StartsWith("【计划已更新】\n", StringComparison.Ordinal) ||
-               content.StartsWith("【计划已更新】\r\n", StringComparison.Ordinal) ||
-               content.StartsWith("【技能目录已更新】\n", StringComparison.Ordinal) ||
-               content.StartsWith("【技能目录已更新】\r\n", StringComparison.Ordinal) ||
-               content.StartsWith("【MCP 服务已更新】\n", StringComparison.Ordinal) ||
-               content.StartsWith("【MCP 服务已更新】\r\n", StringComparison.Ordinal) ||
-               content.StartsWith("【扩展提示已更新】\n", StringComparison.Ordinal) ||
-               content.StartsWith("【扩展提示已更新】\r\n", StringComparison.Ordinal) ||
-               content.StartsWith("【系统提示约束已更新】\n", StringComparison.Ordinal) ||
-               content.StartsWith("【系统提示约束已更新】\r\n", StringComparison.Ordinal) ||
-               content.StartsWith("【团队角色模板已更新】\n", StringComparison.Ordinal) ||
-               content.StartsWith("【团队角色模板已更新】\r\n", StringComparison.Ordinal) ||
-               content.StartsWith("【权限与模式已更新】\n", StringComparison.Ordinal) ||
-               content.StartsWith("【权限与模式已更新】\r\n", StringComparison.Ordinal);
-    }
+    public static bool IsContextDeltaNote(string? content) =>
+        PromptSectionEngine.IsKernelNoteContent(content);
 
     /// <summary>
     /// 识别内核自动注入的后台命令完成通知（优先看 <see cref="PureAgentMessage.Origin"/>，旧日志回落文本前缀）。

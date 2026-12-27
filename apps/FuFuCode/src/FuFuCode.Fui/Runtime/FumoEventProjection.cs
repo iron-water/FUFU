@@ -88,6 +88,7 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
             switch (message.Blocks[i])
             {
                 case TextBlock t when message.Role == MessageRole.User:
+                    if (NativeCSharpChatSession.IsContextDeltaNote(t.Text)) break;
                     if (!TryEmitUserNotificationRows(message.Id, i, t.Text, images: null, isFinal: true, out _))
                         Row(message.Id, i, role, t.Text);
                     break;
@@ -226,6 +227,9 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
                 switch (block)
                 {
                     case PiTextBlock text:
+                        if (kind == "user" && images is not { Count: > 0 } &&
+                            NativeCSharpChatSession.IsContextDeltaNote(text.Text))
+                            break;
                         if (kind is "user" or "info" &&
                             BackgroundCommandNotificationParser.TrySplit(text.Text, out var notificationSegments))
                         {
@@ -306,7 +310,10 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
                         if (!message.UserBuffers.TryGetValue(text.ContentIndex, out var userBuf))
                             message.UserBuffers[text.ContentIndex] = userBuf = new StringBuilder();
                         userBuf.Append(text.Delta);
-                        if (TryEmitUserNotificationRows(text.MessageId, text.ContentIndex, userBuf.ToString(),
+                        var accumulated = userBuf.ToString();
+                        if (NativeCSharpChatSession.IsContextDeltaNote(accumulated))
+                            break;
+                        if (TryEmitUserNotificationRows(text.MessageId, text.ContentIndex, accumulated,
                                 images: null, isFinal: false, out _))
                             break;
                     }
@@ -349,6 +356,8 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
                         switch (final.FinalMessage.Blocks[i])
                         {
                             case TextBlock t when final.FinalMessage.Role == MessageRole.User:
+                                if (images is not { Count: > 0 } && NativeCSharpChatSession.IsContextDeltaNote(t.Text))
+                                    break;
                                 if (TryEmitUserNotificationRows(final.MessageId, i, t.Text, images, isFinal: true, out var remainingImages))
                                 {
                                     images = remainingImages;

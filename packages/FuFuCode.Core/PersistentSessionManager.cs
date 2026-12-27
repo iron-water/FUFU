@@ -320,7 +320,8 @@ public sealed partial class PersistentSessionManager
                 if (savedMessages.Count > 0)
                 {
                     history.LoadNativeMessages(savedMessages, stableIds: true);
-                    interrupted |= savedMessages[^1].Role == PureAgentRole.User;
+                    interrupted |= savedMessages[^1].Role == PureAgentRole.User &&
+                                   !NativeCSharpChatSession.IsContextDeltaNote(savedMessages[^1]);
                     if (interrupted) chat.MarkInterrupted();
                 }
                 chat.SyncDiskWatermark();
@@ -484,7 +485,9 @@ public sealed class PersistentSession : IAsyncDisposable
         if (native.TrySyncFromDiskIfNewer(out var updated) && updated is not null)
         {
             History.LoadNativeMessages(updated, stableIds: true);
-            Coordinator.RestoreHistory(History, updated.Count > 0 && updated[^1].Role == PureAgentRole.User);
+            Coordinator.RestoreHistory(History,
+                updated.Count > 0 && updated[^1].Role == PureAgentRole.User &&
+                !NativeCSharpChatSession.IsContextDeltaNote(updated[^1]));
             historyChanged = true;
         }
 

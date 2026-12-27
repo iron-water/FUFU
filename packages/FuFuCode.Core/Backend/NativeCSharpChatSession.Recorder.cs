@@ -165,7 +165,14 @@ public sealed partial class NativeCSharpChatSession
         {
             if (message.Role == PureAgentRole.User)
             {
-                // 初始输入由 RunTurnAsync 回放；循环追加的 User 则是真实插话。
+                // 内核注记（按需工具手册、Live 分节差量、Tombstone 撤回等）以 User 角色进入模型上下文，
+                // 但不是人类发言：严禁回放为 MessageRole.User，避免伪冒用户输入并拆断当前助手回合。
+                if (IsContextDeltaNote(message))
+                {
+                    session.PersistHistory();
+                    return;
+                }
+                // 初始输入由 RunTurnAsync 回放；循环追加的 User 则是真实插话或入站消息。
                 CloseMessage();
                 session.ReplayMessage(MessageRole.User, message.Content);
                 session.PersistHistory();

@@ -104,7 +104,8 @@ public static partial class SessionHandoff
             if (m.Role is not (PureAgentRole.User or PureAgentRole.Assistant or PureAgentRole.Tool) ||
                 m.Origin is not null || (m.Role != PureAgentRole.Assistant && m.ToolCalls is { Count: > 0 }) ||
                 (m.Role != PureAgentRole.Tool && m.ToolCallId is not null)) return false;
-            if (m.Role == PureAgentRole.User && m.Content.AsSpan().TrimStart().StartsWith("【权限与模式已更新】", StringComparison.Ordinal))
+            if (PromptSectionEngine.IsKernelNote(m) ||
+                (m.Role == PureAgentRole.User && PromptSectionEngine.IsKernelNoteContent(m.Content.TrimStart())))
                 return false;
         }
         return true;

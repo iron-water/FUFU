@@ -18,6 +18,12 @@ internal static class LabmemBackgroundTests
 
         parent.Append(new("selection") { Selection = new("parent-only-model", "high", "full", ApprovalLevel.Full) });
         parent.Append(new("message", new(PureAgentRole.System, "parent-only-system")));
+        parent.Append(new("message", new(PureAgentRole.User,
+            "【工具手册：文件读取】\n<section id=\"guide:file_read\" ring=\"kernel\" phase=\"on_demand\">\nparent-only-guide\n</section>")
+        {
+            EntryId = "kernel-note-entry",
+            Origin = PureAgentMessage.OriginKernelNote
+        }));
         var user = new PureAgentMessage(PureAgentRole.User, "visible question\nsecond line") { EntryId = "user-entry" };
         parent.Append(new("message", user));
         var tool = new PureToolCall("parent-only-call", "read_file", """{"path":"parent-only-path"}""");

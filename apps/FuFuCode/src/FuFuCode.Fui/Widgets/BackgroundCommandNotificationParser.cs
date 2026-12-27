@@ -90,9 +90,8 @@ internal static class BackgroundCommandNotificationParser
             if (prose.Count == 0) return;
             var text = string.Join('\n', prose).Trim();
             prose.Clear();
-            if (text.Length == 0) return;
-            var kind = NativeCSharpChatSession.IsContextDeltaNote(text) ? "info" : "user";
-            results.Add(new NotificationSegment(kind, text));
+            if (text.Length == 0 || NativeCSharpChatSession.IsContextDeltaNote(text)) return;
+            results.Add(new NotificationSegment("user", text));
         }
 
         for (var i = 0; i < lines.Length; i++)

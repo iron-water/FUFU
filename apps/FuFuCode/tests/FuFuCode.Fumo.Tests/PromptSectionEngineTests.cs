@@ -147,8 +147,46 @@ internal static class PromptSectionEngineTests
                 projectTrusted: () => true,
                 modelClientOverride: client);
 
+            var emittedUserMessages = new List<string>();
+            session.Event += (_, e) =>
+            {
+                if (e is SessionEvent.MessageFinished { FinalMessage: { Role: MessageRole.User } msg })
+                    emittedUserMessages.Add(string.Concat(msg.Blocks.OfType<TextBlock>().Select(b => b.Text)));
+            };
+
             await SendAndWaitAsync(session, "读取并执行");
             checks.Equal(3, client.Requests.Count, "T2: 经过 2 次工具批 + 1 次终态共 3 次模型请求");
+            checks.Equal(1, emittedUserMessages.Count,
+                "T2: 批次收敛安全点追加的 OriginKernelNote 绝不能回放为 MessageRole.User UI 事件");
+            checks.Equal("读取并执行", emittedUserMessages[0],
+                "T2: 唯一回放的 User UI 事件必须是真实人类发言");
+            checks.Equal("读取并执行", session.LastUserPrompt,
+                "T2: LastUserPrompt 跳过批次追加的 OriginKernelNote 工具手册");
+
+            // 校验单一真源 PromptSectionEngine.IsKernelNoteContent 覆盖全部三环分节与异常/撤回格式，且不误伤人类【...】发言
+            checks.Check(PromptSectionEngine.IsKernelNoteContent(
+                "【工具手册：文件读取与检索】\n<section id=\"guide:file_read\" ring=\"kernel\" phase=\"on_demand\">\n内容\n</section>"),
+                "T2: 识别 OnDemand 工具手册注记");
+            checks.Check(PromptSectionEngine.IsKernelNoteContent(
+                "【扩展异常（AntifuFu 逆向工作台）】\n扩展求值超时，本次已故障隔离。\n\n【扩展提示（AntifuFu 逆向工作台）已移除】\n<section id=\"ext:tool.antifufu\" ring=\"external\" removed=\"true\" />"),
+                "T2: 识别扩展异常与 Tombstone 合并注记");
+            checks.Check(PromptSectionEngine.IsKernelNoteContent(
+                "【扩展提示（AntifuFu 逆向工作台）已移除】\n<section id=\"ext:tool.antifufu\" ring=\"external\" removed=\"true\" />"),
+                "T2: 识别独立 Tombstone 移除注记");
+            checks.Check(PromptSectionEngine.IsKernelNoteContent("【扩展提示（demo）已更新】\nbody"),
+                "T2: 识别带扩展名的参数化更新注记");
+            checks.Check(PromptSectionEngine.IsKernelNoteContent("【计划已更新】\n1. step"),
+                "T2: 识别计划更新注记");
+            checks.Check(!PromptSectionEngine.IsKernelNoteContent("【求助】帮我修一下这个 bug"),
+                "T2: 不误伤单行【...】人类提问");
+            checks.Check(!PromptSectionEngine.IsKernelNoteContent("【问题】\n这里构建报错了"),
+                "T2: 不误伤多行普通【标题】人类提问");
+            checks.Check(MessageBlockMapper.MapMessage(
+                new PiMessage("user", [new PiTextBlock(
+                    "【工具手册：文件读取】\n<section id=\"guide:file_read\" ring=\"kernel\" phase=\"on_demand\">\nbody\n</section>", default)],
+                    null, null, null, default),
+                "m", "k1") is null,
+                "T2: MessageBlockMapper 兜底拦截残留的内核注记文本");
 
             var sys1 = client.Requests[0].Messages.First(m => m.Role == PureAgentRole.System).Content;
             var sys2 = client.Requests[1].Messages.First(m => m.Role == PureAgentRole.System).Content;
