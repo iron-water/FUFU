@@ -77,21 +77,22 @@ public sealed class NoteStore
         }
     }
 
-    public void RebuildFromLog(KernelEventLog log)
+    internal (IReadOnlyList<MindNote> Notes, IReadOnlyDictionary<string, long> Triggered, int NextId) Snapshot()
     {
-        ArgumentNullException.ThrowIfNull(log);
-        var all = log.ReadFull();
+        lock (_gate) return (_notes.Values.ToArray(), new Dictionary<string, long>(_triggeredAtSequence), _nextGeneratedId);
+    }
+
+    /// <summary>从换代快照恢复，之后用 <see cref="SyncFromLog"/> 追上快照之后的事件。</summary>
+    internal void Restore(IReadOnlyList<MindNote> notes, IReadOnlyDictionary<string, long> triggered, int nextId, long snapshotSequence)
+    {
         lock (_gate)
         {
             _notes.Clear();
+            foreach (var note in notes) _notes[note.Id] = note;
             _triggeredAtSequence.Clear();
-            _lastProcessedSequence = 0;
-            _nextGeneratedId = 1;
-            foreach (var entry in all)
-            {
-                ApplyEventLocked(entry);
-                _lastProcessedSequence = entry.Sequence;
-            }
+            foreach (var (id, sequence) in triggered) _triggeredAtSequence[id] = sequence;
+            _nextGeneratedId = Math.Max(1, nextId);
+            _lastProcessedSequence = snapshotSequence;
         }
     }
 

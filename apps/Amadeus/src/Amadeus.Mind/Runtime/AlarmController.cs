@@ -33,7 +33,7 @@ public sealed record AlarmBounds(TimeSpan Minimum, TimeSpan Maximum, TimeSpan De
     }
 }
 
-/// <summary>管理独处闹钟间隔，使用 FUMO Bounded 权限锁模型校验上下限，并将修改记录到事件日志。</summary>
+/// <summary>管理没人说话时的闹钟间隔，使用 FUMO Bounded 权限锁模型校验上下限，并将修改记录到事件日志。</summary>
 public sealed class AlarmController
 {
     public const string ToolName = "set_alarm";
@@ -61,22 +61,18 @@ public sealed class AlarmController
         get { lock (_gate) return _currentInterval; }
     }
 
-    /// <summary>从事件日志重放最近一次有效的闹钟设定，并受当前宿主边界约束。</summary>
-    public void RestoreFromLog(KernelEventLog log)
+    /// <summary>恢复上次的间隔，仍受当前宿主边界约束。</summary>
+    internal void Restore(double minutes)
     {
-        ArgumentNullException.ThrowIfNull(log);
-        double? lastMinutes = null;
-        foreach (var e in log.Read())
-        {
-            if (e.Kind != EventKind || e.Payload is not { ValueKind: JsonValueKind.Object } payload) continue;
-            if (payload.TryGetProperty("minutes", out var m) && m.ValueKind == JsonValueKind.Number && m.TryGetDouble(out var val))
-                lastMinutes = val;
-        }
-        if (lastMinutes is { } minutes)
-        {
-            var clamped = TimeSpan.FromMinutes(Math.Clamp(minutes, _bounds.Minimum.TotalMinutes, _bounds.Maximum.TotalMinutes));
-            lock (_gate) _currentInterval = clamped;
-        }
+        lock (_gate)
+            _currentInterval = TimeSpan.FromMinutes(Math.Clamp(minutes, _bounds.Minimum.TotalMinutes, _bounds.Maximum.TotalMinutes));
+    }
+
+    internal void Replay(KernelEvent e)
+    {
+        if (e.Kind == EventKind && e.Payload is { ValueKind: JsonValueKind.Object } payload &&
+            payload.TryGetProperty("minutes", out var m) && m.ValueKind == JsonValueKind.Number && m.TryGetDouble(out var minutes))
+            Restore(minutes);
     }
 
     public bool TrySetIntervalByModel(TimeSpan requested, KernelEventLog log, out string message, string? reason = null)
@@ -96,13 +92,13 @@ public sealed class AlarmController
             bound = _lockRecord.Bound,
         });
         log.Append(new(EventKind, Detail: $"闹钟调整为 {requested.TotalMinutes:0.##} 分钟") { Payload = payload });
-        message = $"下次独处闹钟已设为 {requested.TotalMinutes:0.##} 分钟后。";
+        message = $"以后没人说话时，每隔 {requested.TotalMinutes:0.##} 分钟醒一次。";
         return true;
     }
 
     public static PureToolDefinition ToolDefinition { get; } = new(
         ToolName,
-        "调整没人找你说话时下次独处醒来的闹钟间隔（分钟），受宿主 Bounded 锁上下限约束。",
+        "调整没人说话时隔多久醒来一次（分钟），有上下限。",
         """{"type":"object","properties":{"minutes":{"type":"number","description":"下次醒来间隔（分钟）"},"reason":{"type":"string","description":"可选：调整原因"}},"required":["minutes"]}""");
 
     public Capability CreateCapability(KernelEventLog log) =>

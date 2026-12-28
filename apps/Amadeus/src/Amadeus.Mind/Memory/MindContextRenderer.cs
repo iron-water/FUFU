@@ -43,6 +43,7 @@ public sealed class MindContextRenderer : IContextRenderer
     private readonly int _defaultForcedKeepRecentTurns;
     private GenerationSwitchMode _nextMode = GenerationSwitchMode.Clean;
     private int _nextKeepTurns;
+    private string? _compactionSummary;
 
     public MindContextRenderer(
         int defaultForcedKeepRecentTurns = 3,
@@ -62,6 +63,12 @@ public sealed class MindContextRenderer : IContextRenderer
             _nextMode = mode;
             _nextKeepTurns = Math.Max(0, keepRecentTurns ?? _defaultForcedKeepRecentTurns);
         }
+    }
+
+    /// <summary>取走内核自动压缩时她写下的交接；没有发生过压缩返回 null。</summary>
+    internal string? TakeCompactionSummary()
+    {
+        lock (_gate) { var summary = _compactionSummary; _compactionSummary = null; return summary; }
     }
 
     public IReadOnlyList<PureAgentMessage> Render(RenderContext context)
@@ -102,6 +109,13 @@ public sealed class MindContextRenderer : IContextRenderer
 
         // CarryRecentTurns：从末尾倒数保留最近 keepTurns 轮（按用户发言起算，不拆散工具调用组）
         var recent = TakeRecentTurns(body, keepTurns);
+        // 被内核压缩时，前缀早于交接生成，刚写好的交接要在这里补进视图，否则这一代的事会从眼前消失。
+        if (context.Reason == "compact" && !string.IsNullOrWhiteSpace(context.Summary))
+        {
+            var summary = context.Summary.Trim();
+            lock (_gate) _compactionSummary = summary;
+            recent.Insert(0, new PureAgentMessage(PureAgentRole.User, "前面这段的交接：\n" + summary) { Origin = PureAgentMessage.OriginKernelNote });
+        }
         return prefix is null ? recent : [prefix, .. recent];
     }
 

@@ -104,15 +104,19 @@ public sealed class PersonaAndSpeechTests
     }
 
     [Fact]
-    public void MindTimeFormatter_FormatsShortAndLongGaps()
+    public void MindTimeFormatter_ShowsTimeOnlyWhenItMatters()
     {
         var t0 = new DateTimeOffset(2026, 12, 28, 22, 26, 0, TimeSpan.FromHours(8));
-        var tShort = t0.AddMinutes(10);
-        var tLong = new DateTimeOffset(2026, 12, 29, 7, 26, 0, TimeSpan.FromHours(8));
 
-        Assert.Equal("12月28日 22:36", MindTimeFormatter.FormatInputTimeLine(tShort, t0, someoneSpeaking: true));
-        Assert.Equal("12月29日 07:26，距上次 9 小时。没有人说话。", MindTimeFormatter.FormatInputTimeLine(tLong, t0, someoneSpeaking: false));
-        Assert.Equal("12月29日 07:26，距上次 9 小时。", MindTimeFormatter.FormatInputTimeLine(tLong, t0, someoneSpeaking: true));
+        // 刚告诉过她时间，不重复
+        Assert.Null(MindTimeFormatter.FormatTimeLine(t0.AddMinutes(10), t0, t0, someoneSpeaking: true));
+        // 隔够久才写；距上次说话按人说话算，她中间自己醒来过不影响
+        Assert.Equal("12月29日 07:26，距上次说话 9 小时。", MindTimeFormatter.FormatTimeLine(t0.AddHours(9), t0.AddHours(8), t0, someoneSpeaking: false));
+        // 刚换过代、前缀里有时间，但他隔了很久才开口，仍要让她知道
+        Assert.Equal("12月28日 23:16，距上次说话 50 分钟。", MindTimeFormatter.FormatTimeLine(t0.AddMinutes(50), t0.AddMinutes(30), t0, someoneSpeaking: true));
+        // 跨天即使没隔多久也写
+        Assert.Equal("12月29日 00:06。", MindTimeFormatter.FormatTimeLine(
+            new DateTimeOffset(2026, 12, 29, 0, 6, 0, TimeSpan.FromHours(8)), new DateTimeOffset(2026, 12, 28, 23, 50, 0, TimeSpan.FromHours(8)), new DateTimeOffset(2026, 12, 28, 23, 50, 0, TimeSpan.FromHours(8)), someoneSpeaking: true));
     }
 
     private sealed class DropPersonaRenderer : IContextRenderer

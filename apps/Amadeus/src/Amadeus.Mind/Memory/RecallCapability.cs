@@ -14,7 +14,7 @@ public static class RecallCapability
     public static PureToolDefinition ToolDefinition { get; } = new(
         ToolName,
         "按事件序号区间（from..to）或最近条数（last）展开事件日志的前后文原文。",
-        """{"type":"object","properties":{"from":{"type":"integer","description":"起始事件序号（1 起）"},"to":{"type":"integer","description":"结束事件序号（含）"},"last":{"type":"integer","description":"最近事件条数（省略 from/to 时使用，默认 20）"},"kind":{"type":["string","array"],"items":{"type":"string"},"description":"按事件类型筛选（如 message/note/handover/solitude）"},"offset":{"type":"integer","description":"起始字符偏移，默认 0"},"limit":{"type":"integer","description":"单页字符数（1–32000，默认 16000）"}}}""");
+        """{"type":"object","properties":{"from":{"type":"integer","description":"起始事件序号（1 起）"},"to":{"type":"integer","description":"结束事件序号（含）"},"last":{"type":"integer","description":"最近事件条数（省略 from/to 时使用，默认 20）"},"kind":{"type":["string","array"],"items":{"type":"string"},"description":"按事件类型筛选（如 message/note/handover/material）"},"offset":{"type":"integer","description":"起始字符偏移，默认 0"},"limit":{"type":"integer","description":"单页字符数（1–32000，默认 16000）"}}}""");
 
     public static Capability For(KernelEventLog log)
     {
@@ -51,7 +51,7 @@ public static class RecallCapability
                 if (first < 1 || end < first || end > total)
                     return Task.FromResult(new PureToolResult(call.Id, false, $"事件范围 {first}..{end} 无效（可用范围 1..{total}）。"));
 
-                var slice = log.ReadFull(first - 1).Take(end - first + 1).ToArray();
+                var slice = log.ReadRange(first, end).ToArray();
                 if (kinds is { Count: > 0 })
                     slice = slice.Where(e => kinds.Contains(e.Kind)).ToArray();
 

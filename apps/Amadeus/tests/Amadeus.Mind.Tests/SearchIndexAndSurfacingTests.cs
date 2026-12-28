@@ -90,6 +90,36 @@ public sealed class SearchIndexAndSurfacingTests
     }
 
     [Fact]
+    public async Task Surfacing_PrefersOriginalWords_AndSkipsWhatIsAlreadyInView()
+    {
+        // 一份什么都提到一点的长交接，不能盖过他的原话
+        var log = new KernelEventLog();
+        var knee = log.Append(new("message", new PureAgentMessage(PureAgentRole.User, "膝盖还是有点疼，明天去医院复查")));
+        log.Append(new("message", new PureAgentMessage(PureAgentRole.User, "显卡驱动又崩了要重装")));
+        log.Append(new("message", new PureAgentMessage(PureAgentRole.Assistant, "他又在硬撑膝盖。")));
+        for (var i = 0; i < 20; i++) log.Append(new("message", new PureAgentMessage(PureAgentRole.User, $"今天中午吃了面条 {i}")));
+        log.Append(new(HandoverStore.EventKind, Detail: "他膝盖不太舒服，显卡也不舒服，今天中午吃了面条，下雨没带伞，猫把水杯打翻了，快递三天没到，跑步跑了五公里。"));
+        using var index = new MemorySearchIndex();
+        index.SyncFromLog(log);
+        Assert.Equal(knee.Sequence, index.SurfaceBest("我膝盖不太舒服，去医院看看")!.Sequence);
+        Assert.Contains("你想过“他又在硬撑膝盖。”", index.SurfaceBest("你觉得我在硬撑吗")!.FormatAsSurfacing());
+
+        // 重启后上一代的原话还在眼前，不必再“想起”一次
+        var dir = TestPaths.CreateTempDir("visible");
+        try
+        {
+            var model = new ScriptedModelClient((_, _, _) => Task.FromResult(PureModelResponse.FromText("<say>嗯。</say>")));
+            MindOptions Options() => new() { Persona = PersonaBundle.FromText(PersonaBundle.DefaultPersonaDraft), ModelClient = model, EventLogPath = Path.Combine(dir, "events.jsonl") };
+            using (var mind = new AmadeusMind(Options()))
+                foreach (var text in new[] { "膝盖还是有点疼", "想吃火锅", "驱动又崩了", "下雨没带伞" })
+                    await mind.ConverseAsync(new IncomingMessage(text, "human", text));
+            using var again = new AmadeusMind(Options());
+            Assert.Null((await again.ConverseAsync(new IncomingMessage("later", "human", "膝盖好点了"))).SurfacedMemory);
+        }
+        finally { TestPaths.DeleteDir(dir); }
+    }
+
+    [Fact]
     public async Task EndToEnd_SurfacingAndActiveRememberPlusRecall()
     {
         var clock = new VirtualMindClock(new DateTimeOffset(2026, 12, 28, 10, 0, 0, TimeSpan.FromHours(8)));

@@ -7,7 +7,9 @@ public sealed record HandoverRecord(
     long Sequence,
     long Generation,
     DateTimeOffset Timestamp,
-    string Text);
+    string Text,
+    // 这一代里有没有人和她说过话
+    bool Talked = true);
 
 /// <summary>
 /// 管理换代交接事件（Kind = "handover"）：
@@ -23,6 +25,10 @@ public static class HandoverStore
         "这一代对话即将结束并切换至新一代。请用你自己的话写一份简短交接，只写这一代里发生了什么、没说完的话题和你自己的判断；" +
         "不要重复或合并更早的交接，不要写成客服或工程报告，不要使用 <say> 标签。写完后这份交接不会再被改写。";
 
+    internal static HandoverRecord Parse(KernelEvent entry) =>
+        new(entry.Sequence, entry.Generation, entry.Timestamp ?? DateTimeOffset.UtcNow, (entry.Detail ?? string.Empty).Trim());
+
+    /// <summary>全部交接。会从磁盘读完整日志，只给回看和插件用，热路径用 <see cref="Select"/>。</summary>
     public static IReadOnlyList<HandoverRecord> ReadAll(KernelEventLog log)
     {
         ArgumentNullException.ThrowIfNull(log);
@@ -30,21 +36,21 @@ public static class HandoverStore
         foreach (var entry in log.Read())
         {
             if (entry.Kind != EventKind || string.IsNullOrWhiteSpace(entry.Detail)) continue;
-            list.Add(new HandoverRecord(
-                entry.Sequence,
-                entry.Generation,
-                entry.Timestamp ?? DateTimeOffset.UtcNow,
-                entry.Detail.Trim()));
+            list.Add(Parse(entry));
         }
         return list;
     }
 
-    public static IReadOnlyList<HandoverRecord> ReadRecent(KernelEventLog log, int maxCount = 3)
+    /// <summary>
+    /// 前缀里放哪几份：最近 <paramref name="maxCount"/> 份聊过天的，再加上其后最近一份没聊过天的。
+    /// 否则一夜没人说话的交接会把真正的对话挤出去。
+    /// </summary>
+    internal static IReadOnlyList<HandoverRecord> Select(IEnumerable<HandoverRecord> all, int maxCount)
     {
-        if (maxCount <= 0) return [];
-        var all = ReadAll(log);
-        if (all.Count <= maxCount) return all;
-        return all.Skip(all.Count - maxCount).ToArray();
+        var ordered = all.OrderBy(h => h.Sequence).ToArray();
+        var talked = ordered.Where(h => h.Talked).TakeLast(Math.Max(0, maxCount)).ToArray();
+        var quiet = ordered.LastOrDefault(h => !h.Talked);
+        return quiet is not null && (talked.Length == 0 || quiet.Sequence > talked[^1].Sequence) ? [.. talked, quiet] : talked;
     }
 
     public static async Task<HandoverRecord?> WriteViaForkAsync(
@@ -61,6 +67,6 @@ public static class HandoverStore
             cancellationToken).ConfigureAwait(false);
 
         if (string.IsNullOrWhiteSpace(response.Text)) return null;
-        return ReadAll(engine.Events).LastOrDefault();
+        return engine.Events.ReadWindow().LastOrDefault(e => e.Kind == EventKind) is { } entry ? Parse(entry) : null;
     }
 }

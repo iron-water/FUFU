@@ -163,7 +163,7 @@ public sealed class MemoryAndGenerationTests
     }
 
     [Fact]
-    public async Task QuietTimeoutAndMaxTurns_AutomaticallyTriggerCleanGenerationSwitch()
+    public async Task QuietTimeoutAndMaxTurns_AutomaticallySwitchGeneration()
     {
         var clock = new VirtualMindClock(new DateTimeOffset(2026, 12, 28, 12, 0, 0, TimeSpan.FromHours(8)));
         var model = new ScriptedModelClient((req, _, _) =>
@@ -193,7 +193,8 @@ public sealed class MemoryAndGenerationTests
         clock.Advance(TimeSpan.FromMinutes(2));
         await mind.ConverseAsync(new IncomingMessage("t2", "human", "第二轮"));
         Assert.Equal(2, mind.Events.CurrentGeneration);
-        Assert.Single(mind.Engine.GetState().History!);
+        // 还聊着就被轮数逼着换代：刚说过的话还在眼前
+        Assert.Contains(mind.Engine.GetState().History!, m => m.Role == PureAgentRole.User && m.Content == "第二轮");
 
         // 再聊一轮，然后安静 35 分钟 -> 下一轮前先自动换代到第 3 代
         clock.Advance(TimeSpan.FromMinutes(1));
@@ -205,7 +206,7 @@ public sealed class MemoryAndGenerationTests
         Assert.Equal(3, mind.Events.CurrentGeneration);
         var lastReq = model.Requests.Last();
         // 时间戳注记里应包含距上次间隔，且不包含上一代原文「第三轮」
-        Assert.Contains(lastReq.Messages, m => PromptSectionEngine.IsKernelNote(m) && m.Content.Contains("距上次 35 分钟"));
+        Assert.Contains(lastReq.Messages, m => PromptSectionEngine.IsKernelNote(m) && m.Content.Contains("距上次说话 35 分钟"));
         Assert.DoesNotContain(lastReq.Messages, m => m.Role == PureAgentRole.User && m.Content == "第三轮");
     }
 }

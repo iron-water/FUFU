@@ -15,7 +15,8 @@ public sealed record GenerationSwitchContext(
 public sealed record BeforeSpeakContext(
     string TurnId,
     long Generation,
-    IncomingMessage Incoming,
+    IncomingMessage? Incoming,
+    ExternalMaterial? Material,
     MemorySearchHit? SurfacedMemory,
     DateTimeOffset Timestamp);
 
@@ -25,15 +26,8 @@ public sealed record AfterSpeakContext(
     KernelEventLog Events,
     DateTimeOffset Timestamp);
 
-/// <summary>独处时的插件上下文（兴趣插件如读论文、看动态等挂载点）。</summary>
-public sealed record SolitudeHookContext(
-    DateTimeOffset Timestamp,
-    IReadOnlyList<MindNote> AlwaysRemember,
-    IReadOnlyList<MindNote> PendingReminders,
-    KernelEventLog Events);
-
 /// <summary>
-/// Amadeus 核心预留的四类插件接口（换代前后、开口前、开口后、独处时）。
+/// Amadeus 核心预留的四类插件接口（换代前后、开口前、开口后、没人说话时）。
 /// 后续插件实现此接口即可扩展，无需修改内核。
 /// </summary>
 public interface IMindPlugin
@@ -53,7 +47,7 @@ public interface IMindPlugin
     ValueTask OnAfterSpeakAsync(AfterSpeakContext context, CancellationToken cancellationToken = default) =>
         ValueTask.CompletedTask;
 
-    /// <summary>独处时提供外部兴趣材料；返回 null 表示本次不提供。</summary>
-    ValueTask<ExternalMaterial?> OnSolitudeAsync(SolitudeHookContext context, CancellationToken cancellationToken = default) =>
+    /// <summary>没人说话时提供一样外部材料（读论文、看动态等兴趣插件）；返回 null 表示这次没有。</summary>
+    ValueTask<ExternalMaterial?> OnIdleAsync(IdleContext context, CancellationToken cancellationToken = default) =>
         ValueTask.FromResult<ExternalMaterial?>(null);
 }

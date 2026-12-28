@@ -12,7 +12,6 @@ public sealed record MemorySearchQuery(
     DateTimeOffset? ToTime = null,
     string? Speaker = null,
     string? Kind = null,
-    long? ExcludeGeneration = null,
     long? MaxSequence = null,
     int Limit = 5,
     double MinScore = 0.0,
@@ -33,29 +32,44 @@ public sealed record MemorySearchHit(
     public string FormatAsSurfacing(int maxExcerptChars = 80)
     {
         var raw = !string.IsNullOrWhiteSpace(Spoken) ? Spoken : Content;
-        var single = raw.Replace('\r', ' ').Replace('\n', ' ').Trim();
-        var excerpt = single.Length <= maxExcerptChars ? single : single[..maxExcerptChars] + "…";
         var date = Timestamp.ToLocalTime().ToString("M月d日", CultureInfo.InvariantCulture);
-        return Kind == "message"
-            ? $"想起：{date} {Speaker}说过“{excerpt}”（#{Sequence}）"
-            : $"想起：{date} 记过“{excerpt}”（#{Sequence}）";
+        return $"想起：{date} {Who}“{Excerpt(raw, maxExcerptChars)}”（#{Sequence}）";
+    }
+
+    /// <summary>是谁的话。没说出口的那部分只能算她想过。</summary>
+    internal string Who => Kind != "message" ? "记过" : Role != "assistant" ? $"{Speaker}说过" : string.IsNullOrWhiteSpace(Spoken) ? "你想过" : "你说过";
+
+    // 长文本从最罕见的命中词附近截取，不总是截开头。
+    private string Excerpt(string raw, int max)
+    {
+        var single = raw.Replace('\r', ' ').Replace('\n', ' ').Trim();
+        if (single.Length <= max) return single;
+        var hit = MatchedTokens.Select(t => single.IndexOf(t, StringComparison.OrdinalIgnoreCase)).Where(i => i >= 0).DefaultIfEmpty(0).First();
+        var start = Math.Clamp(hit - max / 4, 0, single.Length - max);
+        return (start > 0 ? "…" : "") + single.Substring(start, max) + (start + max < single.Length ? "…" : "");
     }
 }
 
 /// <summary>
 /// 基于 SQLite 的双字分词 + 罕见度（IDF²）记忆搜索索引：
 /// - 只是可丢弃派生物，删掉数据库文件后可随时从 FUMO 事件日志全量重建；
+/// - 得分按罕见度计，并按篇幅折算（BM25），长文不会因为什么词都沾一点而总排第一；
 /// - 支撑「浮现」（按词有多罕见找最相关的一条往事）与「回想」（remember 工具 + recall 展开前后文）。
 /// </summary>
 public sealed class MemorySearchIndex : IDisposable
 {
     public const string RememberToolName = "remember";
-    private const string SchemaVersion = "1";
+    private const string SchemaVersion = "2";
+    private const string MaterialKind = AmadeusMind.MaterialEventKind;
 
     private readonly Lock _gate = new();
     private readonly SqliteConnection _connection;
     private readonly string _primaryHumanName;
     private readonly string _selfName;
+    private readonly Dictionary<string, KernelInbound> _inbound = new(StringComparer.Ordinal);
+    private long _entryCount;
+    private long _totalLength;
+    private bool _primed;
     private bool _disposed;
 
     public string? DatabasePath { get; }
@@ -122,10 +136,19 @@ public sealed class MemorySearchIndex : IDisposable
             if (lastSeq > log.Count)
                 return RebuildFromLogLocked(log);
 
-            var inboundSenders = BuildInboundSenderMap(log.Read());
+            // 来信只在进程启动时补一次：当前代，加上换代时还没处理的。之后随新事件增量记下。
+            if (!_primed)
+            {
+                foreach (var entry in log.ReadWindow())
+                {
+                    TrackInbound(entry);
+                    foreach (var open in entry.Carry?.Open ?? []) TrackInbound(open);
+                }
+                _primed = true;
+            }
             var pending = lastSeq == 0 ? log.ReadFull() : log.Read(lastSeq);
             if (pending.Count == 0) return 0;
-            return IndexEventsLocked(pending, inboundSenders, lastSeq);
+            return IndexEventsLocked(pending, lastSeq);
         }
     }
 
@@ -143,7 +166,6 @@ public sealed class MemorySearchIndex : IDisposable
     private int RebuildFromLogLocked(KernelEventLog log)
     {
         var all = log.ReadFull();
-        var inboundSenders = BuildInboundSenderMap(all);
 
         using var tx = _connection.BeginTransaction();
         using (var clear = _connection.CreateCommand())
@@ -158,13 +180,13 @@ public sealed class MemorySearchIndex : IDisposable
             clear.ExecuteNonQuery();
         }
         tx.Commit();
+        LoadTotals();
 
-        return IndexEventsLocked(all, inboundSenders, 0);
+        return IndexEventsLocked(all, 0);
     }
 
     private int IndexEventsLocked(
         IReadOnlyList<KernelEvent> events,
-        Dictionary<string, string> inboundSenders,
         long currentLastSequence)
     {
         var indexed = 0;
@@ -174,8 +196,8 @@ public sealed class MemorySearchIndex : IDisposable
         using var insertEntry = _connection.CreateCommand();
         insertEntry.Transaction = tx;
         insertEntry.CommandText = """
-            INSERT OR REPLACE INTO entries(seq, generation, kind, role, speaker, timestamp_utc, content, spoken)
-            VALUES ($seq, $gen, $kind, $role, $speaker, $ts, $content, $spoken)
+            INSERT OR REPLACE INTO entries(seq, generation, kind, role, speaker, timestamp_utc, content, spoken, len)
+            VALUES ($seq, $gen, $kind, $role, $speaker, $ts, $content, $spoken, $len)
             """;
         var pSeq = insertEntry.Parameters.Add("$seq", SqliteType.Integer);
         var pGen = insertEntry.Parameters.Add("$gen", SqliteType.Integer);
@@ -185,6 +207,7 @@ public sealed class MemorySearchIndex : IDisposable
         var pTs = insertEntry.Parameters.Add("$ts", SqliteType.Text);
         var pContent = insertEntry.Parameters.Add("$content", SqliteType.Text);
         var pSpoken = insertEntry.Parameters.Add("$spoken", SqliteType.Text);
+        var pLen = insertEntry.Parameters.Add("$len", SqliteType.Integer);
 
         using var insertBigram = _connection.CreateCommand();
         insertBigram.Transaction = tx;
@@ -205,8 +228,9 @@ public sealed class MemorySearchIndex : IDisposable
         {
             if (entry.Sequence <= currentLastSequence) continue;
             if (entry.Sequence > maxSeq) maxSeq = entry.Sequence;
+            TrackInbound(entry);
 
-            if (!TryExtractIndexable(entry, inboundSenders, out var role, out var speaker, out var content, out var spoken))
+            if (!TryExtractIndexable(entry, out var role, out var speaker, out var content, out var spoken))
                 continue;
 
             pSeq.Value = entry.Sequence;
@@ -217,9 +241,12 @@ public sealed class MemorySearchIndex : IDisposable
             pTs.Value = (entry.Timestamp ?? DateTimeOffset.UtcNow).UtcDateTime.ToString("O", CultureInfo.InvariantCulture);
             pContent.Value = content;
             pSpoken.Value = spoken;
-            insertEntry.ExecuteNonQuery();
-
             var tokens = BigramTokenizer.Tokenize(content);
+            pLen.Value = tokens.Count;
+            insertEntry.ExecuteNonQuery();
+            _entryCount++;
+            _totalLength += tokens.Count;
+
             foreach (var (token, tf) in tokens)
             {
                 bTok.Value = token;
@@ -263,7 +290,7 @@ public sealed class MemorySearchIndex : IDisposable
             if (queryTokens.Count == 0)
                 return SearchMetadataOnlyLocked(query, limit);
 
-            var totalDocs = GetEntryCountLocked();
+            var totalDocs = _entryCount;
             if (totalDocs == 0) return [];
 
             // 1. 查出每个查询 bigram 的文档频次 df，并按罕见度平方加权（罕见词远重于高频口语词）
@@ -283,12 +310,13 @@ public sealed class MemorySearchIndex : IDisposable
             // 2. 拉取命中文档并聚合稀有度得分
             var scores = new Dictionary<long, (double Score, double MaxRarity, List<string> Tokens)>();
             var tokenList = tokenWeights.Keys.ToArray();
+            var averageLength = Math.Max(1.0, _totalLength / (double)totalDocs);
             var placeholders = string.Join(",", tokenList.Select((_, idx) => $"$t{idx}"));
 
             using (var cmd = _connection.CreateCommand())
             {
                 var sql = new StringBuilder();
-                sql.Append("SELECT b.seq, b.token, b.tf FROM bigrams b ");
+                sql.Append("SELECT b.seq, b.token, b.tf, e.len FROM bigrams b ");
                 sql.Append("INNER JOIN entries e ON e.seq = b.seq ");
                 sql.Append("WHERE b.token IN (").Append(placeholders).Append(')');
                 AppendFilters(sql, cmd, query, alias: "e.");
@@ -303,8 +331,8 @@ public sealed class MemorySearchIndex : IDisposable
                     var tok = reader.GetString(1);
                     var tf = reader.GetInt32(2);
                     var (weight, rarity) = tokenWeights[tok];
-                    // 轻微考虑词频对数增益，但主导项始终是罕见度平方
-                    var contribution = weight * (1.0 + 0.25 * Math.Log(tf));
+                    // 主导项是罕见度平方；词频增益按篇幅折算（BM25，k1=1.2，b=0.75）
+                    var contribution = weight * tf * 2.2 / (tf + 1.2 * (0.25 + 0.75 * reader.GetInt64(3) / averageLength));
                     if (!scores.TryGetValue(seq, out var acc))
                     {
                         acc = (0.0, 0.0, []);
@@ -326,15 +354,19 @@ public sealed class MemorySearchIndex : IDisposable
                 .ToArray();
 
             if (topSeqs.Length == 0) return [];
+            foreach (var (_, hit) in topSeqs)
+                hit.Tokens.Sort((a, b) => tokenWeights[b].Weight.CompareTo(tokenWeights[a].Weight));
 
             return LoadEntriesBySequenceLocked(topSeqs);
         }
     }
 
     /// <summary>浮现：每次有人说话时，用这句话搜往事，把最相关且够罕见的一条放到眼前。</summary>
+    /// <remarks>只从说过、想过的原话里找：交接、材料和手的结果是二手的，留给 remember。</remarks>
+    /// <param name="skip">已经在她眼前的内容不必再“想起”。</param>
     public MemorySearchHit? SurfaceBest(
         string utterance,
-        long? excludeGeneration = null,
+        Func<MemorySearchHit, bool>? skip = null,
         long? maxSequence = null,
         double minScore = 1.0,
         double minRarity = 0.85)
@@ -342,18 +374,48 @@ public sealed class MemorySearchIndex : IDisposable
         if (string.IsNullOrWhiteSpace(utterance)) return null;
         var hits = Search(new MemorySearchQuery(
             Text: utterance,
-            ExcludeGeneration: excludeGeneration,
+            Kind: "message",
             MaxSequence: maxSequence,
-            Limit: 1,
+            Limit: 8,
             MinScore: minScore,
             MinTopTokenRarity: minRarity));
-        return hits.Count > 0 ? hits[0] : null;
+        return hits.FirstOrDefault(hit => skip?.Invoke(hit) != true);
     }
+
+    /// <summary>随便想起一件往事：没有新鲜东西可看时，走神用。只取较长的原话。</summary>
+    public MemorySearchHit? RandomPast(long beforeSequence, int minLength = 8)
+    {
+        lock (_gate)
+        {
+            ThrowIfDisposed();
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = """
+                SELECT seq, generation, kind, role, speaker, timestamp_utc, content, spoken FROM entries
+                WHERE kind = 'message' AND seq < $before AND len >= $len ORDER BY RANDOM() LIMIT 1
+                """;
+            cmd.Parameters.AddWithValue("$before", beforeSequence);
+            cmd.Parameters.AddWithValue("$len", minLength);
+            using var reader = cmd.ExecuteReader();
+            return reader.Read() ? ReadHit(reader, 0.0, []) : null;
+        }
+    }
+
+    private static MemorySearchHit ReadHit(SqliteDataReader reader, double score, IReadOnlyList<string> tokens) => new(
+        reader.GetInt64(0),
+        reader.GetInt64(1),
+        reader.GetString(2),
+        reader.GetString(3),
+        reader.GetString(4),
+        DateTimeOffset.Parse(reader.GetString(5), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
+        reader.GetString(6),
+        reader.GetString(7),
+        score,
+        tokens);
 
     public static PureToolDefinition RememberToolDefinition { get; } = new(
         RememberToolName,
         "按文字、时间区间、人物或类型搜索往事，返回原文片段与事件序号（#seq），再用 recall 展开前后文。",
-        """{"type":"object","properties":{"query":{"type":"string","description":"搜索关键词或句子（可选）"},"speaker":{"type":"string","description":"按说话人筛选（可选）"},"kind":{"type":"string","description":"按事件类型筛选（message/note/handover/solitude，可选）"},"from_time":{"type":"string","description":"起始时间 ISO-8601（可选）"},"to_time":{"type":"string","description":"结束时间 ISO-8601（可选）"},"limit":{"type":"integer","description":"返回条数（1–20，默认 5）"}}}""");
+        """{"type":"object","properties":{"query":{"type":"string","description":"搜索关键词或句子（可选）"},"speaker":{"type":"string","description":"按说话人筛选（可选）"},"kind":{"type":"string","description":"按事件类型筛选（message/note/handover/material/hand-result，可选）"},"from_time":{"type":"string","description":"起始时间 ISO-8601（可选）"},"to_time":{"type":"string","description":"结束时间 ISO-8601（可选）"},"limit":{"type":"integer","description":"返回条数（1–20，默认 5）"}}}""");
 
     public Capability CreateRememberCapability(KernelEventLog log) =>
         new(
@@ -415,17 +477,7 @@ public sealed class MemorySearchIndex : IDisposable
         using var reader = cmd.ExecuteReader();
         while (reader.Read())
         {
-            results.Add(new MemorySearchHit(
-                reader.GetInt64(0),
-                reader.GetInt64(1),
-                reader.GetString(2),
-                reader.GetString(3),
-                reader.GetString(4),
-                DateTimeOffset.Parse(reader.GetString(5), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
-                reader.GetString(6),
-                reader.GetString(7),
-                Score: 0.0,
-                MatchedTokens: []));
+            results.Add(ReadHit(reader, 0.0, []));
         }
         return results;
     }
@@ -446,17 +498,7 @@ public sealed class MemorySearchIndex : IDisposable
         {
             var seq = reader.GetInt64(0);
             var info = scoreLookup[seq];
-            map[seq] = new MemorySearchHit(
-                seq,
-                reader.GetInt64(1),
-                reader.GetString(2),
-                reader.GetString(3),
-                reader.GetString(4),
-                DateTimeOffset.Parse(reader.GetString(5), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
-                reader.GetString(6),
-                reader.GetString(7),
-                info.Score,
-                info.Tokens.Distinct(StringComparer.Ordinal).ToArray());
+            map[seq] = ReadHit(reader, info.Score, info.Tokens.Distinct(StringComparer.Ordinal).ToArray());
         }
 
         return ranked.Select(kv => map[kv.Key]).ToArray();
@@ -501,11 +543,6 @@ public sealed class MemorySearchIndex : IDisposable
             sql.Append($" AND {alias}kind = $kind");
             cmd.Parameters.AddWithValue("$kind", query.Kind.Trim());
         }
-        if (query.ExcludeGeneration is { } gen)
-        {
-            sql.Append($" AND {alias}generation != $exGen");
-            cmd.Parameters.AddWithValue("$exGen", gen);
-        }
         if (query.MaxSequence is { } maxSeq)
         {
             sql.Append($" AND {alias}seq <= $maxSeq");
@@ -515,7 +552,6 @@ public sealed class MemorySearchIndex : IDisposable
 
     private bool TryExtractIndexable(
         KernelEvent entry,
-        Dictionary<string, string> inboundSenders,
         out string role,
         out string speaker,
         out string content,
@@ -535,10 +571,16 @@ public sealed class MemorySearchIndex : IDisposable
             if (msg.Role == PureAgentRole.User)
             {
                 role = "user";
-                speaker = entry.ConsumedInboundId is { } id && inboundSenders.TryGetValue(id, out var sender)
-                    ? sender
-                    : _primaryHumanName;
+                speaker = _primaryHumanName;
                 content = msg.Content.Trim();
+                if (entry.ConsumedInboundId is { } id && _inbound.Remove(id, out var input))
+                {
+                    // 手的回报另有 hand-result，宿主提醒不是谁说的话。其余存原话，不存内核加的信封。
+                    if (input.Authority is InboundAuthority.Agent or InboundAuthority.Host) return false;
+                    content = input.Body.Trim();
+                    if (input.Authority != InboundAuthority.Human || input.External || !string.Equals(input.From, "human", StringComparison.OrdinalIgnoreCase))
+                        speaker = input.From;
+                }
                 spoken = content;
                 return true;
             }
@@ -557,7 +599,7 @@ public sealed class MemorySearchIndex : IDisposable
             return false;
         }
 
-        if (entry.Kind is NoteStore.EventKind or HandoverStore.EventKind or SolitudeRunner.EventKind or HandRunner.EventKind)
+        if (entry.Kind is NoteStore.EventKind or HandoverStore.EventKind or MaterialKind or HandRunner.EventKind)
         {
             var text = entry.Detail;
             if (entry.Kind == NoteStore.EventKind &&
@@ -571,31 +613,32 @@ public sealed class MemorySearchIndex : IDisposable
             role = entry.Kind;
             speaker = entry.Kind == HandRunner.EventKind ? "手" : _selfName;
             content = text.Trim();
-            spoken = entry.Kind == SolitudeRunner.EventKind ? SayStreamParser.Parse(content).SpokenText : content;
+            spoken = content;
             return true;
         }
 
         return false;
     }
 
-    private Dictionary<string, string> BuildInboundSenderMap(IReadOnlyList<KernelEvent> events)
+    private void TrackInbound(KernelEvent e)
     {
-        var map = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var e in events)
-        {
-            if (e.Inbound is not { } input) continue;
-            var sender = input.Authority == InboundAuthority.Human && !input.External &&
-                         string.Equals(input.From, "human", StringComparison.OrdinalIgnoreCase)
-                ? _primaryHumanName
-                : input.From;
-            map[input.Id] = sender;
-        }
-        return map;
+        if (e.Inbound is { } input) _inbound[input.Id] = input;
     }
 
     private void InitializeSchema()
     {
         using var cmd = _connection.CreateCommand();
+        // 索引随时可以重建，结构变了就整个丢掉。
+        cmd.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE name = 'meta'";
+        if (Convert.ToInt64(cmd.ExecuteScalar(), CultureInfo.InvariantCulture) > 0)
+        {
+            cmd.CommandText = "SELECT value FROM meta WHERE key = 'schema_version'";
+            if (cmd.ExecuteScalar() as string != SchemaVersion)
+            {
+                cmd.CommandText = "DROP TABLE IF EXISTS bigrams; DROP TABLE IF EXISTS token_df; DROP TABLE IF EXISTS entries; DROP TABLE IF EXISTS meta;";
+                cmd.ExecuteNonQuery();
+            }
+        }
         cmd.CommandText = """
             PRAGMA synchronous = NORMAL;
             CREATE TABLE IF NOT EXISTS meta (
@@ -610,7 +653,8 @@ public sealed class MemorySearchIndex : IDisposable
                 speaker TEXT NOT NULL,
                 timestamp_utc TEXT NOT NULL,
                 content TEXT NOT NULL,
-                spoken TEXT NOT NULL
+                spoken TEXT NOT NULL,
+                len INTEGER NOT NULL
             );
             CREATE TABLE IF NOT EXISTS bigrams (
                 token TEXT NOT NULL,
@@ -630,6 +674,7 @@ public sealed class MemorySearchIndex : IDisposable
             """;
         cmd.Parameters.AddWithValue("$ver", SchemaVersion);
         cmd.ExecuteNonQuery();
+        LoadTotals();
     }
 
     private long ReadLastSequenceLocked()
@@ -640,11 +685,13 @@ public sealed class MemorySearchIndex : IDisposable
         return long.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var val) ? val : 0;
     }
 
-    private long GetEntryCountLocked()
+    private void LoadTotals()
     {
         using var cmd = _connection.CreateCommand();
-        cmd.CommandText = "SELECT COUNT(*) FROM entries";
-        return Convert.ToInt64(cmd.ExecuteScalar(), CultureInfo.InvariantCulture);
+        cmd.CommandText = "SELECT COUNT(*), COALESCE(SUM(len), 0) FROM entries";
+        using var reader = cmd.ExecuteReader();
+        reader.Read();
+        (_entryCount, _totalLength) = (reader.GetInt64(0), reader.GetInt64(1));
     }
 
     private static string? TryString(JsonElement obj, string name) =>
