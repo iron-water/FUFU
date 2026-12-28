@@ -88,7 +88,7 @@ public abstract partial class CodingToolSet
         end ??= fallback.EndLine;
         if (start is { } sv && end is { } ev && ev < sv)
         {
-            error = $"{prefix}end_line（{ev}）不能小于 start_line（{sv}）。";
+            error = $"{prefix}end_line（{ev}）不能小于 start_line（{sv}）：end_line 是绝对行号而非行数（若想从第 {sv} 行起覆盖 {ev} 行，请传 end_line: {sv + ev - 1}）。";
             return false;
         }
 
@@ -134,12 +134,12 @@ public abstract partial class CodingToolSet
         string newStr, EditLineScope scope, string prefix, string relPath)
     {
         if (lines.Length == 0)
-            return (null, $"{prefix}文件 '{relPath}' 为空，无法按 {scope.FormatRange()} 替换。");
+            return (null, $"{prefix}文件 '{relPath}' 为空，无法按 {scope.FormatRange()} 替换；写入新内容请改用 write_file。");
 
         var startLine = scope.StartLine ?? 1;
         var endLine = scope.EndLine ?? startLine;
         if (startLine > lines.Length)
-            return (null, $"{prefix}指定的 {scope.FormatRange()} 超出 '{relPath}' 总行数（共 {lines.Length} 行）。");
+            return (null, $"{prefix}指定的 {scope.FormatRange()} 超出 '{relPath}' 总行数（共 {lines.Length} 行）；若要在文件末尾追加内容，请改用 write_file(path=\"{relPath}\", append=true, content=...)，或先用 read_file 核对末尾行号。");
 
         var firstIdx = startLine - 1;
         var lastIdx = Math.Min(lines.Length - 1, endLine - 1);

@@ -72,6 +72,7 @@ internal static class Program
         new("session-directories", Heavy: false, ParallelSafe: true),
         new("adaptive-mechanisms", Heavy: false, ParallelSafe: true),
         new("prompt-sections", Heavy: false, ParallelSafe: true),
+        new("tool-contracts", Heavy: false, ParallelSafe: true),
     ];
 
     private static async Task<int> Main(string[] args)
@@ -342,6 +343,7 @@ internal static class Program
         "session-directories" => SessionDirectoriesTests.RunAsync(checks),
         "adaptive-mechanisms" => AdaptiveMechanismsTests.RunAsync(checks),
         "prompt-sections" => PromptSectionEngineTests.RunAsync(checks),
+        "tool-contracts" => ToolContractLintTests.RunAsync(checks),
         _ => throw new InvalidOperationException("unknown case " + name),
     };
 

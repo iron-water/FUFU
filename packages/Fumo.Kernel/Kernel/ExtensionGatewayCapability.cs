@@ -208,7 +208,7 @@ public static class ExtensionGatewayCapability
                                 : innerArgs.GetRawText();
                         }
 
-                        var innerCall = new PureToolCall(call.Id, target.Name, innerArgsJson);
+                        var innerCall = ToolContractRuntime.NormalizeCall(new PureToolCall(call.Id, target.Name, innerArgsJson), target);
                         var dispatcher = guardedDispatcherProvider?.Invoke() ?? bus;
                         PureToolResult innerResult;
                         if (dispatcher is IGuardedToolDispatcher guarded)
@@ -225,6 +225,7 @@ public static class ExtensionGatewayCapability
                         {
                             innerResult = await dispatcher.DispatchAsync(innerCall, ct).ConfigureAwait(false);
                         }
+                        innerResult = ToolContractRuntime.EnrichErrorResult(innerCall, innerResult, target);
                         return innerResult with { Id = call.Id };
                     }
 

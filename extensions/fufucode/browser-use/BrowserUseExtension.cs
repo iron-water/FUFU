@@ -120,7 +120,10 @@ public sealed class BrowserUseTools : ICapabilityProvider
     private const string KeySchema =
         "{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\",\"description\":\"按键名（如 Enter/Escape/ArrowDown）\"}," +
         "\"selector\":{\"type\":\"string\",\"description\":\"可选目标 CSS 选择器，默认当前焦点\"}," +
-        "\"ctrl\":{\"type\":\"boolean\"},\"shift\":{\"type\":\"boolean\"},\"alt\":{\"type\":\"boolean\"},\"meta\":{\"type\":\"boolean\"}}," +
+        "\"ctrl\":{\"type\":\"boolean\",\"description\":\"是否同时按住 Ctrl 键\"}," +
+        "\"shift\":{\"type\":\"boolean\",\"description\":\"是否同时按住 Shift 键\"}," +
+        "\"alt\":{\"type\":\"boolean\",\"description\":\"是否同时按住 Alt 键\"}," +
+        "\"meta\":{\"type\":\"boolean\",\"description\":\"是否同时按住 Meta/Win/Cmd 键\"}}," +
         "\"required\":[\"key\"]}";
 
     private const string SelectSchema =

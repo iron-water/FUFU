@@ -29,6 +29,10 @@ internal static class TeamToolsTests
                 d.Suspendable == (d.Name != "board") && !schema.RootElement.GetProperty("additionalProperties").GetBoolean() &&
                 !properties.TryGetProperty("from", out _) && !properties.TryGetProperty("authority", out _),
                 $"{d.Name} trusted descriptor and closed schema");
+            var lintIssues = ToolContractValidator.Validate(d);
+            checks.Equal(0, lintIssues.Count,
+                $"{d.Name} passes structured ToolContractValidator with zero bare fields: " +
+                string.Join(" | ", lintIssues.Select(i => $"{i.RuleId}: {i.Message}")));
         }
 
         static TeamCommand Parse(string tool, string args) => TeamTools.Parse(new("call-1", tool, args), tool);

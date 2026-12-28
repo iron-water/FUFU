@@ -123,7 +123,7 @@ public sealed partial class ProductionToolDispatcher : CodingToolSet, IPureToolD
         var current = provider is not null ? provider() : Shell.FumoRuntimeSettings.Current;
         var definition = current?.AllowCommandTimeoutOverride == false
             ? RunCommandDefinitionWithoutTimeout
-            : RunCommandDefinitionWithTimeout;
+            : BuildRunCommandDefinition(allowTimeoutOverride: true, defaultTimeoutSeconds: current?.CommandTimeoutSeconds);
         return descriptor with
         {
             Definition = definition,

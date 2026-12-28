@@ -67,6 +67,21 @@ internal static class BrowserUseExtensionTests
                 .Where(c => c.Descriptor.Name.StartsWith("external_browser_", StringComparison.Ordinal))
                 .ToArray();
             checks.Equal(3, extTools.Length, "提供 ExternalBrowserBridge 后自动注册 3 个外部浏览器工具");
+            foreach (var cap in extTools)
+            {
+                var issues = ToolContractValidator.Validate(cap.Descriptor);
+                checks.Equal(0, issues.Count,
+                    $"浏览器外部工具 {cap.Descriptor.Name} 通过结构化契约守卫：" +
+                    string.Join(" | ", issues.Select(i => $"{i.RuleId}: {i.Message}")));
+            }
+            var builtinProbeTools = new BrowserUseTools(new FakeBuiltinBrowserBridge(), bridge).Capabilities;
+            foreach (var cap in builtinProbeTools)
+            {
+                var issues = ToolContractValidator.Validate(cap.Descriptor);
+                checks.Equal(0, issues.Count,
+                    $"浏览器内置工具 {cap.Descriptor.Name} 通过结构化契约守卫：" +
+                    string.Join(" | ", issues.Select(i => $"{i.RuleId}: {i.Message}")));
+            }
             checks.Check(runtime.ComposePrompt() is null, "Browser Use 扩展不向系统提示词注入易变实时 URL");
             checks.Check(runtime.Panels.For("agent.browser-use").Count == 1 &&
                          !runtime.Panels.For("agent.browser-use")[0].IsSidebarPanel,
@@ -161,6 +176,16 @@ internal static class BrowserUseExtensionTests
                 if (File.Exists(Path.Combine(dir.FullName, "Fufu.slnx")) ||
                     File.Exists(Path.Combine(dir.FullName, "FuFuCode.sln"))) return dir.FullName;
         throw new DirectoryNotFoundException("未找到 Fufu.slnx 仓库根目录。");
+    }
+
+    private sealed class FakeBuiltinBrowserBridge : BrowserUseBridge
+    {
+        public override Task<string?> CallCdpAsync(string method, string parametersJson, CancellationToken cancellationToken = default) =>
+            Task.FromResult<string?>("{}");
+        public override Task<string?> EvaluateAsync(string javaScript, CancellationToken cancellationToken = default) =>
+            Task.FromResult<string?>("null");
+        public override Task<bool> NavigateAsync(string url, CancellationToken cancellationToken = default) =>
+            Task.FromResult(true);
     }
 
     private sealed class FakeExternalBrowserBridge : ExternalBrowserBridge

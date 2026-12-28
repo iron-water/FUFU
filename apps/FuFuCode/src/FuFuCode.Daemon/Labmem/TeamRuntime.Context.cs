@@ -56,10 +56,17 @@ internal sealed partial class TeamRuntime
             if (boardChanged)
             {
                 var hidden = team.Board.SelectMany(e => e.Supersedes ?? []).ToHashSet(StringComparer.Ordinal);
-                var count = team.Board.Skip(member.BoardCursor).Count(e => e.Author != member.Id && !hidden.Contains(e.Id) && Subscribed(team, member, e));
-                if (count > 0)
-                    log.DeliverInbound(new($"board:{team.Id}:{team.Board.Length}", "host", $"共享事实板有 {count} 条新内容，可按需查看。",
+                var fresh = team.Board.Skip(member.BoardCursor)
+                    .Where(e => e.Author != member.Id && !hidden.Contains(e.Id) && Subscribed(team, member, e))
+                    .ToArray();
+                if (fresh.Length > 0)
+                {
+                    var preview = string.Join("、", fresh.Take(3).Select(e => $"{e.Id}（{e.Title}）"));
+                    var more = fresh.Length > 3 ? $" 等 {fresh.Length} 条" : string.Empty;
+                    var reminder = $"共享事实板有 {fresh.Length} 条新内容（条目 id：{preview}{more}），可按需用 board(action=\"read\", id=\"<条目id>\") 或 board(action=\"list\") 查看。";
+                    log.DeliverInbound(new($"board:{team.Id}:{team.Board.Length}", "host", reminder,
                         InboundAuthority.Host, InboundDelivery.Passive));
+                }
                 member = member with { BoardCursor = team.Board.Length };
                 team = Replace(team, member);
             }

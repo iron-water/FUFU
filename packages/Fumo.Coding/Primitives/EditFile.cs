@@ -37,11 +37,11 @@ public abstract partial class CodingToolSet
                     "new_string": { "type": "string", "description": "新文本，可为 \"\" 删除（支持 new_text/newString/newText）" },
                     "replace_all": { "type": "boolean", "description": "true 替换全部匹配，默认 false（要求唯一）" },
                     "regex": { "type": "boolean", "description": "true 按正则匹配并支持 $1/$2；默认 false（普通文本请勿开启）" },
-                    "start_line": { "type": "integer", "description": "可选起始行（1 起，含；仅按行范围替换或消歧时填写，非必需勿填 0）" },
-                    "end_line": { "type": "integer", "description": "可选结束行（1 起，含；可选）" },
+                    "start_line": { "type": "integer", "description": "可选起始行（1 起，含，须 <= 文件总行数；仅按行范围替换或消歧时填写，文件末尾追加请改用 write_file(append: true)）" },
+                    "end_line": { "type": "integer", "description": "可选结束行绝对行号（1 起，含，须 >= start_line）" },
                     "edits": {
                         "type": "array",
-                        "description": "[同文件批改] 按序原子对当前 path 执行多条编辑（后一条基于前一条生效，任一条失败整体不落盘）",
+                        "description": "[同文件批改] 按序原子对当前 path 执行多条编辑（每项须含 old_string 或 start_line/end_line；文件末尾追加请改用 write_file(append: true)）",
                         "items": {
                             "type": "object",
                             "properties": {

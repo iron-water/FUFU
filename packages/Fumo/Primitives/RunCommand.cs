@@ -64,9 +64,13 @@ public sealed partial class ProductionToolDispatcher
         if (arguments.TryGetProperty("justification", out var justElem) && justElem.ValueKind == JsonValueKind.String)
             justification = justElem.GetString();
 
+        var explicitTimeout = arguments.TryGetProperty("timeout_seconds", out var timeoutElem) &&
+                              timeoutElem.ValueKind == JsonValueKind.Number;
+        var configuredDefaultTimeout = Math.Clamp(fumo.CommandTimeoutSeconds, 1, FumoSettings.MaxCommandTimeoutSeconds);
+
         if (route?.RequiresProvider == true)
             return await RunSessionCommandAsync(route, call, cmd, requestedShell, relativeCwd, workingDirectory,
-                timeoutSeconds, ct).ConfigureAwait(false);
+                timeoutSeconds, explicitTimeout, configuredDefaultTimeout, ct).ConfigureAwait(false);
         try { route?.VerifyLocal(); }
         catch (SessionExecutionException error) { return ProviderFailure(call, error.Reason, error.Message); }
 
@@ -87,7 +91,7 @@ public sealed partial class ProductionToolDispatcher
         try
         {
             return await RunShellProcessAsync(call, psi, cmd, shell, workingDirectory, timeoutSeconds,
-                description, escalate, justification, ct).ConfigureAwait(false);
+                explicitTimeout, configuredDefaultTimeout, description, escalate, justification, ct).ConfigureAwait(false);
         }
         finally
         {
@@ -113,6 +117,7 @@ public sealed partial class ProductionToolDispatcher
 
     private Task<PureToolResult> RunShellProcessAsync(PureToolCall call, ProcessStartInfo psi, string cmd,
         ResolvedCommandShell shell, string workingDirectory, int timeoutSeconds,
+        bool explicitTimeout, int configuredDefaultTimeout,
         string? description, bool escalate, string? justification, CancellationToken ct)
     {
         ISandboxExecutionService? isolated;
@@ -138,14 +143,14 @@ public sealed partial class ProductionToolDispatcher
         if (CommandServices is { } registry && registry.Get<ISandboxExecutionService>() is not null)
             return registry.Call<ISandboxExecutionService, PureToolResult>((provider, token) => new(
                 RunProcessAsync(provider.StartAsync, call, psi, cmd, shell, workingDirectory, timeoutSeconds,
-                    description, escalate, justification, token)), ct).AsTask();
+                    explicitTimeout, configuredDefaultTimeout, description, escalate, justification, token)), ct).AsTask();
         return RunProcessAsync(LocalCommandProcess.Start, call, psi, cmd, shell, workingDirectory, timeoutSeconds,
-            description, escalate, justification, ct);
+            explicitTimeout, configuredDefaultTimeout, description, escalate, justification, ct);
 
         async Task<PureToolResult> Isolated()
         {
             var result = await RunProcessAsync(isolated.StartAsync, call, psi, cmd, shell, workingDirectory, timeoutSeconds,
-                description, escalate, justification, ct).ConfigureAwait(false);
+                explicitTimeout, configuredDefaultTimeout, description, escalate, justification, ct).ConfigureAwait(false);
             return result with { Content = "[此命令在写入隔离下执行]\n" + result.Content };
         }
     }
@@ -153,6 +158,7 @@ public sealed partial class ProductionToolDispatcher
     private async Task<PureToolResult> RunProcessAsync(Func<ProcessStartInfo, CancellationToken, ValueTask<ICommandProcess>> launch,
         PureToolCall call, ProcessStartInfo psi, string cmd,
         ResolvedCommandShell shell, string workingDirectory, int timeoutSeconds,
+        bool explicitTimeout, int configuredDefaultTimeout,
         string? description, bool escalate, string? justification, CancellationToken ct)
     {
         var scheduledDeadline = InvocationDeadline.Active;
@@ -181,7 +187,7 @@ public sealed partial class ProductionToolDispatcher
             span.Fail("timeout");
             var reason = scheduledDeadline?.WasOverridden == true
                 ? "命令在启动阶段超时，已中止。"
-                : $"命令在启动阶段超时（超过 {timeoutSeconds} 秒），已中止。";
+                : $"命令在启动阶段超时（超过 {timeoutSeconds} 秒），已中止。" + FormatShortTimeoutHint(explicitTimeout, timeoutSeconds, configuredDefaultTimeout);
             return new PureToolResult(call.Id, false, reason + "\nExitCode: aborted\nSTDOUT:\n\nSTDERR:");
         }
         catch (OperationCanceledException) { span.Cancel(); throw; }
@@ -267,7 +273,7 @@ public sealed partial class ProductionToolDispatcher
             RegisterAllowedSpills(timeoutSpills);
             var headline = scheduledDeadline?.WasOverridden == true
                 ? "命令执行超时已被强行终止。"
-                : $"命令执行超时（超过 {timeoutSeconds} 秒）已被强行终止。";
+                : $"命令执行超时（超过 {timeoutSeconds} 秒）已被强行终止。" + FormatShortTimeoutHint(explicitTimeout, timeoutSeconds, configuredDefaultTimeout);
             return new PureToolResult(call.Id, false, headline + "\n" + partial);
         }
 
@@ -307,6 +313,11 @@ public sealed partial class ProductionToolDispatcher
         var hint = CommandShellDiagnostics.Diagnose(shellKind, command, stdoutSample, stderrSample, exitCode);
         return string.IsNullOrWhiteSpace(hint) ? output : output + "\n[Shell 提示] " + hint;
     }
+
+    private static string FormatShortTimeoutHint(bool explicitTimeout, int timeoutSeconds, int configuredDefaultTimeout) =>
+        explicitTimeout && timeoutSeconds < configuredDefaultTimeout
+            ? $"（提示：本次显式指定了较短超时 {timeoutSeconds} 秒；省略 timeout_seconds 时默认即为 {configuredDefaultTimeout} 秒，普通或构建/测试命令请直接省略）"
+            : string.Empty;
 
     private static string Head(string value, int limit) =>
         value.Length <= limit ? value : value[..SafeSliceLength(value, limit)];

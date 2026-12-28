@@ -76,7 +76,8 @@ public sealed record CapabilityPromptMetadata(
     IReadOnlyList<string>? Guidelines = null,
     string? GuideKey = null,
     string? GuideTitle = null,
-    Func<PromptGuideContext, string?>? BuildGuide = null);
+    Func<PromptGuideContext, string?>? BuildGuide = null,
+    Func<PromptGuideContext, bool>? ShouldPrime = null);
 
 /// <summary>按上下文窗口比例与内核参数自适应计算提示词/手册预算，避免硬编码散落常量。</summary>
 public static class PromptSectionBudget
@@ -756,6 +757,34 @@ public static class PromptSectionEngine
         {
             error = ex.GetBaseException().Message;
             return null;
+        }
+    }
+
+    /// <summary>安全求值按需手册的事件驱动预热谓词（Ring 2 扩展异常隔离，绝不因扩展故障中断主回合）。</summary>
+    public static bool EvaluateShouldPrime(
+        string guideKey,
+        PromptTrustRing ring,
+        Func<PromptGuideContext, bool>? shouldPrime,
+        PromptGuideContext context,
+        ExtensionPromptCircuitBreaker? circuitBreaker = null)
+    {
+        if (shouldPrime is null) return false;
+        if (ring == PromptTrustRing.External && circuitBreaker is not null)
+        {
+            var outcome = circuitBreaker.Evaluate(
+                GuideSectionId(guideKey) + ":prime",
+                () => shouldPrime(context) ? "1" : null,
+                8);
+            return outcome.Error is null && outcome.Content == "1";
+        }
+
+        try
+        {
+            return shouldPrime(context);
+        }
+        catch
+        {
+            return false;
         }
     }
 }

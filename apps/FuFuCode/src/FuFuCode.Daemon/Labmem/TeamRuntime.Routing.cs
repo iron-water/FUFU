@@ -12,28 +12,87 @@ internal sealed partial class TeamRuntime
     {
         var body = Require(command.Body, "body");
         var ask = command.Action == "ask";
+        KernelInbound? fallbackInbound = null;
+        if (actor != null && command.Action == "reply" && !string.IsNullOrWhiteSpace(command.InReplyTo) &&
+            _hub.FindLive(actor)?.Session.Chat is NativeCSharpChatSession { KernelEvents: { } actorLog })
+        {
+            var replyTargetId = command.InReplyTo.Trim();
+            fallbackInbound = actorLog.Read()
+                .LastOrDefault(e => e.Inbound is { } inbound &&
+                                    string.Equals(inbound.Id, replyTargetId, StringComparison.Ordinal) &&
+                                    !inbound.ReplyRequested &&
+                                    inbound.Delivery != InboundDelivery.Reply)
+                ?.Inbound;
+        }
+
         TeamSnapshot team;
         TeamNotice notice;
+        string? downgradedReplyFromId = null;
         lock (_gate)
         {
             token.ThrowIfCancellationRequested();
             team = Get(teamId);
             var sender = actor == null ? null : Member(team, actor);
             var from = external ? "mcp" : sender?.Id ?? "human";
+            var effectiveAction = command.Action;
+            var effectiveRefs = command.Refs;
+            string? fallbackTargetId = null;
             TeamNotice? question = null;
             if (command.Action == "reply")
             {
                 var callId = Require(command.InReplyTo, "inReplyTo");
                 var matches = team.Inbox.Where(n => n.Delivery == "ask" && (n.Id == callId || n.ReceiptId == callId) &&
                     (command.MemberId == null || n.From == command.MemberId)).Take(2).ToArray();
-                if (matches.Length != 1) throw new InvalidOperationException(matches.Length == 0 ? "问题不存在或已答复。" : "调用编号不唯一，请指定问题的 receiptId。");
-                question = matches[0];
-                if (actor != null && actor != question.To || command.MemberId != null && command.MemberId != question.From)
-                    throw new UnauthorizedAccessException("答复与原问题的收发方不符。");
+                if (matches.Length == 1)
+                {
+                    question = matches[0];
+                    if (actor != null && actor != question.To || command.MemberId != null && command.MemberId != question.From)
+                        throw new UnauthorizedAccessException("答复与原问题的收发方不符。");
+                }
+                else if (matches.Length > 1)
+                {
+                    throw new InvalidOperationException("调用编号不唯一，请指定问题的 receiptId。");
+                }
+                else
+                {
+                    // 模型常对普通 send/steer 误调 reply(inReplyTo=<消息id>)：在严格排除 approval 与已答复 ask 的前提下，
+                    // 若确认 actor 确实收过该非 ask 同伴消息且发信方仍在团队内，则按正常 send 路由与鉴权平滑送达并保留引用。
+                    var isPendingApproval = team.Inbox.Any(n => n.Delivery == "approval" && (n.Id == callId || n.ReceiptId == callId));
+                    if (actor != null && !isPendingApproval && fallbackInbound is { From.Length: > 0 } received &&
+                        team.Members.Any(m => m.Id == received.From) &&
+                        (command.MemberId == null || command.MemberId == received.From))
+                    {
+                        effectiveAction = "send";
+                        fallbackTargetId = received.From;
+                        effectiveRefs = AppendRef(effectiveRefs, callId);
+                        downgradedReplyFromId = callId;
+                    }
+                    else
+                    {
+                        throw new InvalidOperationException(actor != null
+                            ? "问题不存在或已答复（reply 仅用于答复带 ReplyRequested 的 ask 提问；回复普通消息请改用 action=\"send\"）。"
+                            : "问题不存在或已答复。");
+                    }
+                }
             }
-            else if (!string.IsNullOrWhiteSpace(command.InReplyTo)) throw new ArgumentException("只有 reply 可以指定 inReplyTo。");
+            else if (!string.IsNullOrWhiteSpace(command.InReplyTo))
+            {
+                if (actor != null && command.Action == "send")
+                {
+                    var pendingAsk = team.Inbox.FirstOrDefault(n =>
+                        n.Delivery == "ask" && n.To == actor &&
+                        (n.Id == command.InReplyTo || n.ReceiptId == command.InReplyTo));
+                    if (pendingAsk != null)
+                        throw new ArgumentException($"'{command.InReplyTo}' 是来自 {pendingAsk.From} 的挂起提问（ask），请改用 action=\"reply\"（不要用 send）答复以解除对方等待。");
+                    effectiveRefs = AppendRef(effectiveRefs, command.InReplyTo);
+                }
+                else
+                {
+                    throw new ArgumentException("只有 reply 可以指定 inReplyTo。");
+                }
+            }
 
-            var to = question?.From ?? Require(command.MemberId, "memberId");
+            var to = question?.From ?? fallbackTargetId ?? Require(command.MemberId, "memberId");
             if (!forceHuman && to == "human" && sender?.OperatorId is { } upstream && !Allowed(sender, AgentGrants.Escalate))
                 to = upstream;
             var target = to == "human" ? null : Member(team, to);
@@ -45,12 +104,12 @@ internal sealed partial class TeamRuntime
 
             if (ask && sender != null && target != null && !CanRoute(team, target, sender))
                 throw new UnauthorizedAccessException("对方没有可用的答复连接。");
-            if (external && (command.Action is not ("send" or "steer") || sender is not { OperatorId: null } ||
+            if (external && (effectiveAction is not ("send" or "steer") || sender is not { OperatorId: null } ||
                 target?.OperatorId != sender.Id || sender.Identity?.Permissions.Dispatch is not { Enabled: true, AllowAttach: true }))
                 throw new UnauthorizedAccessException("外部操作者未获当前团队或目标的授权。");
-            var delivery = command.Action;
+            var delivery = effectiveAction;
             var passiveSend = false;
-            if (command.Action == "send" && sender != null && target != null && sender.OperatorId == target.Id && IsRoot(target))
+            if (effectiveAction == "send" && sender != null && target != null && sender.OperatorId == target.Id && IsRoot(target))
             {
                 var reports = CurrentReportSettings();
                 if (reports.EffectiveIdleRootSend == FuFuCode.Core.TeamReportSettings.IdleRootPassive)
@@ -60,7 +119,7 @@ internal sealed partial class TeamRuntime
                         ? "passive_in_turn" : "passive";
                 }
             }
-            if (command.Action != "reply" && actor != null && target != null && !passiveSend &&
+            if (effectiveAction != "reply" && actor != null && target != null && !passiveSend &&
                 IsBudgetExceeded(team, out var budgetReason))
             {
                 var noted = WithBudgetNotice(team, budgetReason);
@@ -68,7 +127,7 @@ internal sealed partial class TeamRuntime
                 throw new InvalidOperationException(budgetReason);
             }
             var id = ask ? Require(command.Id) : Key();
-            notice = new(id, from, to, body, delivery, DateTimeOffset.UtcNow, question?.Id, command.Refs, ReceiptId: ask ? Key() : null)
+            notice = new(id, from, to, body, delivery, DateTimeOffset.UtcNow, question?.Id, effectiveRefs, ReceiptId: ask ? Key() : null)
             {
                 ExternalOperatorRoot = external ? sender!.Id : null
             };
@@ -112,7 +171,18 @@ internal sealed partial class TeamRuntime
             if (target == null) team = Save(team, "delivered", notice);
         }
         if (notice.To != "human") Dispatch(teamId, notice);
-        return Task.FromResult(new TeamResult([View(team, actor)], ask ? "suspended" : notice.Id));
+        var message = ask
+            ? "suspended"
+            : downgradedReplyFromId is not null
+                ? $"{notice.Id}（原消息 {downgradedReplyFromId} 非 ask 提问，已自动按普通 send 送达并保留引用；后续回复普通消息请直接用 send）"
+                : notice.Id;
+        return Task.FromResult(new TeamResult([View(team, actor)], message));
+    }
+
+    private static string[] AppendRef(string[]? existing, string reference)
+    {
+        if (existing is null || existing.Length == 0) return [reference];
+        return existing.Contains(reference, StringComparer.Ordinal) ? existing : [.. existing, reference];
     }
 
     private static bool CanRoute(TeamSnapshot team, TeamMember sender, TeamMember? target)

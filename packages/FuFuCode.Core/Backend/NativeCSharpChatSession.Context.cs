@@ -424,11 +424,32 @@ public sealed partial class NativeCSharpChatSession
             }
         }
 
-        // 检查本代已点亮的 OnDemand 手册是否因底座自进化/热重载/权限变化而更新，或因卸载而需 Tombstone 撤回。
+        // 检查本代已点亮的 OnDemand 手册是否因底座自进化/热重载/权限变化而更新，或因卸载而需 Tombstone 撤回；
+        // 同时按机制检查声明了 ShouldPrime 的 OnDemand 手册，在上下文条件满足时（如进入团队协作）提前一拍点亮。
         var (_, _, allCatalog) = ResolveToolPartition();
         var guides = PromptSectionEngine.CollectGuideCatalog(allCatalog);
         var maxGuideChars = PromptSectionBudget.ResolveGuideMaxChars(ResolvedContextWindow, EffectiveParameters);
         HashSet<string>? availNames = null;
+
+        foreach (var (key, entry) in guides.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            if (entry.Meta.ShouldPrime is null) continue;
+            var secId = PromptSectionEngine.GuideSectionId(key);
+            if (addedGuideIds.Contains(secId) ||
+                (_sectionBaseline.TryGetValue(secId, out var existing) && !existing.Removed))
+                continue;
+            availNames ??= allCatalog.Select(d => d.Name).ToHashSet(StringComparer.Ordinal);
+            var ctx = BuildPromptGuideContext(entry.PrimaryTool, availNames);
+            if (!PromptSectionEngine.EvaluateShouldPrime(key, entry.Ring, entry.Meta.ShouldPrime, ctx, _promptBreaker))
+                continue;
+            var content = PromptSectionEngine.EvaluateGuide(
+                key, entry.Ring, entry.Meta.BuildGuide!, ctx, maxGuideChars, _promptBreaker, out _, out _);
+            if (!string.IsNullOrWhiteSpace(content))
+            {
+                desired.Add(new PromptSection(secId, content, entry.Ring, PromptSectionPhase.OnDemand, DisplayTitle: entry.Title));
+                addedGuideIds.Add(secId);
+            }
+        }
 
         foreach (var (id, prior) in _sectionBaseline)
         {

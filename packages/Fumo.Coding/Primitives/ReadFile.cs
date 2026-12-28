@@ -27,7 +27,7 @@ public abstract partial class CodingToolSet
                 "properties": {
                     "path": { "type": "string", "description": "[单文件] 文件或目录路径（支持 file_path 别名；可附 :A-B、:N、:A+C、:-N 行选区）" },
                     "start_line": { "type": "integer", "description": "起始行（1 起，含）" },
-                    "end_line": { "type": "integer", "description": "结束行（1 起，含）" },
+                    "end_line": { "type": "integer", "description": "结束行绝对行号（1 起，含，须 >= start_line；按行数分页请用 limit）" },
                     "offset": { "type": "integer", "description": "起始行（1 起，等效 start_line）" },
                     "limit": { "type": "integer", "description": "分页行数，默认 2000，上限 5000" },
                     "pages": { "type": "string", "description": "仅 PDF：页码（如 \"1-5\"、\"2,7-9\"）" },
@@ -39,7 +39,7 @@ public abstract partial class CodingToolSet
                             "properties": {
                                 "path": { "type": "string", "description": "文件或目录路径（支持 file_path 及 :A-B 选区）" },
                                 "start_line": { "type": "integer", "description": "起始行（1 起，含）" },
-                                "end_line": { "type": "integer", "description": "结束行（1 起，含）" },
+                                "end_line": { "type": "integer", "description": "结束行绝对行号（1 起，含，须 >= start_line；按行数请用 limit）" },
                                 "offset": { "type": "integer", "description": "起始行（1 起，等效 start_line）" },
                                 "limit": { "type": "integer", "description": "分页行数" },
                                 "pages": { "type": "string", "description": "仅 PDF：页码" }
@@ -239,7 +239,11 @@ public abstract partial class CodingToolSet
         if (offsetRaw is < 0) return new PureToolResult(callId, false, $"{prefix}参数 'offset' 必须是大于 0 的整数。");
         if (limitRaw is < 0) return new PureToolResult(callId, false, $"{prefix}参数 'limit' 必须是大于 0 的整数。");
         if (startLineRaw is > 0 && endLineRaw is > 0 && endLineRaw.Value < startLineRaw.Value)
-            return new PureToolResult(callId, false, $"{prefix}end_line（{endLineRaw.Value}）不能小于 start_line（{startLineRaw.Value}）。");
+        {
+            var suggestedEnd = startLineRaw.Value + endLineRaw.Value - 1;
+            return new PureToolResult(callId, false,
+                $"{prefix}end_line（{endLineRaw.Value}）不能小于 start_line（{startLineRaw.Value}）：end_line 是绝对行号而非行数；若想从第 {startLineRaw.Value} 行起读 {endLineRaw.Value} 行，请传 offset: {startLineRaw.Value}, limit: {endLineRaw.Value} 或 end_line: {suggestedEnd}。");
+        }
         return null;
     }
 

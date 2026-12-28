@@ -14,10 +14,16 @@ public abstract partial class CodingToolSet
     internal static readonly PureToolDefinition RunCommandDefinitionWithTimeout = BuildRunCommandDefinition(allowTimeoutOverride: true);
     internal static readonly PureToolDefinition RunCommandDefinitionWithoutTimeout = BuildRunCommandDefinition(allowTimeoutOverride: false);
 
-    private static PureToolDefinition BuildRunCommandDefinition(bool allowTimeoutOverride)
+    internal static PureToolDefinition BuildRunCommandDefinition(bool allowTimeoutOverride, int? defaultTimeoutSeconds = null)
     {
+        var effectiveDefault = Math.Clamp(defaultTimeoutSeconds ?? DefaultCommandSettings.CommandTimeoutSeconds, 1, FumoSettings.MaxCommandTimeoutSeconds);
+        if (!allowTimeoutOverride && defaultTimeoutSeconds is not null)
+            return RunCommandDefinitionWithoutTimeout;
+        if (allowTimeoutOverride && defaultTimeoutSeconds is not null && effectiveDefault == DefaultCommandSettings.CommandTimeoutSeconds)
+            return RunCommandDefinitionWithTimeout;
+
         var timeoutProperty = allowTimeoutOverride
-            ? ",\n                    \"timeout_seconds\": { \"type\": \"integer\", \"description\": \"单次超时秒数（1–3600）；普通命令请直接省略，非必要不改\" }"
+            ? $",\n                    \"timeout_seconds\": {{ \"type\": \"integer\", \"minimum\": 1, \"maximum\": {FumoSettings.MaxCommandTimeoutSeconds}, \"default\": {effectiveDefault}, \"description\": \"单次超时秒数（1–{FumoSettings.MaxCommandTimeoutSeconds}，默认已为 {effectiveDefault} 秒）；普通命令请直接省略，勿为构建/测试设置 10–30 秒短超时\" }}"
             : "";
         return new PureToolDefinition("run_command",
             "在工作区根执行命令并返回退出码与输出，支持 cwd、shell、escalate 与简短 description。",

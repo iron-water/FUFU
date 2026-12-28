@@ -79,9 +79,10 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
                 {
                     var roleNote = member ? "当前为团队成员（已具备 msg / board）" : "当前为普通/根会话（首次 team(summon) 后本回合即开放 msg / board）";
                     return $"{roleNote}。\n" +
-                           "team：召集用 `summon` + `goal` 或 `tasks[]`（每项可指定 `workspace=shared_ro/fork/none`、`model`/`effort`；Plan 模式须用 `shared_ro` 或 `none`）；`list`/`status`/`observe`/`bill`/`read_result` 只读巡检；`send`/`steer` 通信，`wait` 等待（可设 `timeoutSeconds`），`reply` 需 `inReplyTo`；`model` 可热切换空闲/失败下属的模型并保留上下文；`policy` 在授权界内调空闲下属未锁项；`publish`/`sync` 管 fork 分支发布与同步；`stop`/`retire` 停止或退役回收；`connect`/`attach` 建立连接或接入空闲会话。\n" +
-                           "msg / board：`msg` 沿连接边 `send`/`ask`(默认阻塞)/`reply`；`board` 为共享事实板（`post`/`list`/`read`，不唤醒成员）。";
-                }),
+                           "team：召集用 `summon` + `goal` 或 `tasks[]`（模型/档位/工作区请在 `tasks[].model/effort/workspace` 中指定，勿填顶层 `model`/`effort`；Plan 模式须用 `shared_ro` 或 `none`）；`list`/`status`/`observe`/`bill`/`read_result` 只读巡检；`send`/`steer` 通信，`wait` 等待（可设 `timeoutSeconds`），`reply` 仅答复带 `ReplyRequested` 的 `ask`；`model` 可热切换空闲/失败下属的模型并保留上下文；`policy` 在授权界内调空闲下属未锁项；`publish`/`sync` 管 fork 分支发布与同步；`stop`/`retire` 停止或退役回收；`connect`/`attach` 建立连接或接入空闲会话。\n" +
+                           "msg / board：`msg` 沿连接边通信——普通汇报或回复非 `ask` 消息请直接用 `send`，需要对方定向答复再用 `ask`（默认阻塞），`reply` 仅用于答复带 `ReplyRequested` 的 `ask`（传原 `inReplyTo`）；`board` 为共享事实板（`post`/`list`/`read`，不唤醒成员；`read` 的 `id` 须取 `board(action=\"list\")` 或新条目标注的真实条目 ID，勿填被动通知封套 `board:...`）。";
+                },
+                ShouldPrime: static ctx => ctx.HasActiveTeam),
         };
         return new(descriptor, async (call, token) =>
         {
@@ -246,53 +247,134 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
     {
         public string[] Actions { get; } = actions;
         public HashSet<string> Fields { get; } = ["action", "teamId", .. fields];
-        public PureToolDefinition Definition { get; } = new(name, description, Schema(actions, fields));
+        public PureToolDefinition Definition { get; } = new(name, description, Schema(name, actions, fields));
 
-        private static string Schema(string[] actions, string[] fields)
+        private static string Schema(string surfaceName, string[] actions, string[] fields)
         {
-            static object Flags<T>() where T : struct, Enum => new { type = "string", description = string.Join(", ", Enum.GetNames<T>()) };
-            var toggle = new { type = "boolean" };
-            var positive = new { type = "integer", minimum = 1 };
-            var text = new { type = "string" };
-            var workspace = new { type = "string", @enum = new[] { "none", "shared_ro", "shared_rw", "fork" } };
+            static object Flags<T>(string summary) where T : struct, Enum =>
+                new { type = "string", description = $"{summary}（逗号分隔）：{string.Join(", ", Enum.GetNames<T>())}" };
+            static object Toggle(string description) => new { type = "boolean", description };
+            static object Positive(string description) => new { type = "integer", minimum = 1, description };
+            static object Text(string description) => new { type = "string", description };
+            static object TextArray(string description) => new { type = "array", items = new { type = "string" }, description };
+            static object Workspace(string description) => new
+            {
+                type = "string",
+                @enum = new[] { "none", "shared_ro", "shared_rw", "fork" },
+                description,
+            };
+
+            var actionDesc = surfaceName switch
+            {
+                CapabilityNames.Team =>
+                    "团队操作：summon 召集 | list/status/observe/bill/read_result 只读巡检 | send/steer 通信 | wait 等待 | reply 答复 ask | model 切换模型 | policy 调权限 | publish/sync 分支同步 | connect/attach 连接 | stop/retire 停/退役",
+                CapabilityNames.Msg =>
+                    "通信操作：send 普通发信（也用于回复普通消息）| ask 提问并等待对方 reply（默认阻塞）| reply 仅答复带 ReplyRequested 的 ask 提问",
+                CapabilityNames.Board =>
+                    "共享事实板操作（不唤醒成员）：post 发布 | list 列标题与条目 id | read 按条目 id 读全文",
+                _ => "要执行的操作类型",
+            };
+
             var properties = new Dictionary<string, object>
             {
-                ["action"] = new { type = "string", @enum = actions }, ["teamId"] = text,
+                ["action"] = new { type = "string", @enum = actions, description = actionDesc },
+                ["teamId"] = Text("可选团队 ID（单团队成员可省略，自动解析当前团队）"),
             };
+
             foreach (var field in fields)
                 properties[field] = field switch
                 {
                     "policy" => new
                     {
-                        type = "object", additionalProperties = false, minProperties = 1,
+                        type = "object",
+                        additionalProperties = false,
+                        minProperties = 1,
+                        description = "[policy] 下属成员权限补丁对象（仅 policy 动作可传，至少 1 项；禁止提交锁或传递掩码）",
                         properties = new
                         {
-                            approval = new { type = "string", @enum = Enum.GetNames<ApprovalLevel>() },
-                            effects = Flags<ToolEffect>(), grants = Flags<AgentGrants>(), edges = Flags<AgentEdges>(),
-                            modelGrants = Flags<ModelGrant>(), allowModelOverride = toggle,
-                            defaultModel = text, defaultEffort = text, allowedModels = new { type = "array", items = text },
-                            maxTurnsCeiling = positive,
-                            restore = new { type = "string", description = "恢复到宿主授权上限，可用逗号分隔 Tools, MaxDepth, MaxConcurrency, MaxBatchSize, MaxTurnsCeiling, DefaultModel, DefaultEffort" },
-                            workspaces = Flags<MemberWorkspaceFlags>(), tools = new { type = "array", items = text },
-                            enabled = toggle, allowAttach = toggle, allowFork = toggle, requirePublishCheck = toggle,
-                            allowMcp = toggle, allowSkills = toggle, allowScripts = toggle, allowExtensions = toggle,
-                            maxDepth = new { type = "integer", minimum = 0 }, maxConcurrency = positive, maxBatchSize = positive,
+                            approval = new { type = "string", @enum = Enum.GetNames<ApprovalLevel>(), description = "审批档位：Automatic | Rules | Human" },
+                            effects = Flags<ToolEffect>("允许的工具效应标志"),
+                            grants = Flags<AgentGrants>("允许的协作授权标志"),
+                            edges = Flags<AgentEdges>("允许的通信连接类型"),
+                            modelGrants = Flags<ModelGrant>("允许的模型持久化/自进化授权"),
+                            allowModelOverride = Toggle("是否允许该成员或其下属覆盖模型选择"),
+                            defaultModel = Text("成员默认模型名"),
+                            defaultEffort = Text("成员默认思考强度档位"),
+                            allowedModels = TextArray("允许成员使用的模型白名单数组"),
+                            maxTurnsCeiling = Positive("单回合最大工具迭代步数上限（>= 1）"),
+                            restore = Text("恢复指定字段到宿主授权上限（逗号分隔 Tools, MaxDepth, MaxConcurrency, MaxBatchSize, MaxTurnsCeiling, DefaultModel, DefaultEffort）"),
+                            workspaces = Flags<MemberWorkspaceFlags>("允许成员使用的工作区模式标志"),
+                            tools = TextArray("允许成员使用的工具名白名单数组"),
+                            enabled = Toggle("是否允许该成员继续向下派发子成员"),
+                            allowAttach = Toggle("是否允许接入已有空闲会话"),
+                            allowFork = Toggle("是否允许为子成员创建 fork 分支工作区"),
+                            requirePublishCheck = Toggle("publish 合并前是否要求检查"),
+                            allowMcp = Toggle("是否允许成员使用 MCP 工具"),
+                            allowSkills = Toggle("是否允许成员使用技能"),
+                            allowScripts = Toggle("是否允许成员使用动态脚本"),
+                            allowExtensions = Toggle("是否允许成员使用扩展工具"),
+                            maxDepth = new { type = "integer", minimum = 0, description = "允许向下派发的最大层级深度（>= 0）" },
+                            maxConcurrency = Positive("同时运行的下属成员数量上限（>= 1）"),
+                            maxBatchSize = Positive("单次 summon 最多召集成员数（>= 1）"),
                         },
                     },
-                    "workspace" => workspace,
-                    "tasks" => new { type = "array", minItems = 1, items = new
+                    "workspace" => Workspace("[summon] 单任务工作区模式（Plan 模式须用 shared_ro 或 none）：none | shared_ro | shared_rw | fork"),
+                    "tasks" => new
                     {
-                        type = "object", additionalProperties = false, required = new[] { "prompt" },
-                        properties = new { prompt = text, name = text, workspace, template = text, model = text, effort = text,
-                            outputSchema = text, schemaMode = new { type = "string", @enum = new[] { "Permissive", "Strict" } } },
-                    } },
-                    "blocking" => new { type = "boolean" },
-                    "timeoutSeconds" => new { type = "integer", minimum = 1 },
-                    "refs" or "tags" or "supersedes" => new { type = "array", items = text },
-                    _ => text,
+                        type = "array",
+                        minItems = 1,
+                        description = "[summon] 批量召集任务列表（每项必填 prompt；模型与思考档位请在任务项内指定）",
+                        items = new
+                        {
+                            type = "object",
+                            additionalProperties = false,
+                            required = new[] { "prompt" },
+                            properties = new
+                            {
+                                prompt = Text("该成员的任务提示词（必填）"),
+                                name = Text("可选成员显示名"),
+                                workspace = Workspace("成员工作区模式：none 无工作区 | shared_ro 只读共享（Plan 推荐）| shared_rw 读写共享 | fork 独立工作区分叉"),
+                                template = Text("可选角色模板名（来自 .fumo/agents/）"),
+                                model = Text("可选成员模型名（须在可用或允许模型内）"),
+                                effort = Text("可选思考强度档位（如 low/medium/high/max）"),
+                                outputSchema = Text("可选结构化输出 JSON Schema 字符串"),
+                                schemaMode = new { type = "string", @enum = new[] { "Permissive", "Strict" }, description = "outputSchema 校验模式：Permissive（宽容）| Strict（严格）" },
+                            },
+                        },
+                    },
+                    "memberId" => Text(surfaceName == CapabilityNames.Msg
+                        ? "[send/ask] 目标成员 ID（必填）；[reply] 可选校验发问者 ID"
+                        : "[send/steer/wait/stop/retire/status/observe/read_result/connect/attach/policy/model/publish/sync] 目标成员 ID（非显示名）；summon 禁止填写；reply/stop 可省"),
+                    "goal" => Text("[summon] 团队目标或单任务提示词（与 tasks[] 至少填一项）"),
+                    "doneWhen" => Text("[summon] 可选完成判定条件说明"),
+                    "body" => Text(surfaceName switch
+                    {
+                        CapabilityNames.Board => "[post] 事实板条目正文（必填）",
+                        CapabilityNames.Msg => "[send/ask/reply] 消息正文（必填）",
+                        _ => "[send/steer/reply] 消息正文（必填）",
+                    }),
+                    "inReplyTo" => Text("[reply] 原 ask 提问的调用编号或 receiptId（必填）；回复普通消息请改用 send"),
+                    "otherId" => Text("[connect] 与 memberId 建立双向通信连接的另一位成员 ID"),
+                    "timeoutSeconds" => Positive("[wait/connect] 正整数秒数：wait 最长等待时长；connect 临时连接有效期"),
+                    "blocking" => Toggle("[ask] 是否阻塞等待对方 reply，默认 true（false 为非阻塞）"),
+                    "title" => Text("[post] 单行标题（必填，不含换行）"),
+                    "id" => Text("[read] 事实板条目 ID（必填；请取 board(action=\"list\") 返回的条目 id，勿填被动通知封套 board:...）"),
+                    "model" => Text("[model] 目标成员的新模型名（仅 model 动作可用；summon 请写在 tasks[].model）"),
+                    "effort" => Text("[model] 目标成员的新思考强度档位（仅 model 动作可用；summon 请写在 tasks[].effort）"),
+                    "refs" => TextArray(surfaceName == CapabilityNames.Board
+                        ? "[post] 可选关联文件、提交或事件引用列表"
+                        : "[send/steer/ask/reply] 可选关联引用 ID 或路径列表"),
+                    "tags" => TextArray("[post] 可选分类标签列表"),
+                    "supersedes" => TextArray("[post] 可选被本条替代的旧事实板条目 ID 列表"),
+                    _ => Text($"参数 {field}"),
                 };
-            return JsonSerializer.Serialize(new { type = "object", additionalProperties = false, properties,
-                required = new[] { "action" } }, Json);
+            return JsonSerializer.Serialize(new
+            {
+                type = "object",
+                additionalProperties = false,
+                properties,
+                required = new[] { "action" },
+            }, Json);
         }
     }
 }

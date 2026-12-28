@@ -12,7 +12,7 @@ public sealed partial class ProductionToolDispatcher
 
     private async Task<PureToolResult> RunSessionCommandAsync(WorkspaceService.WorkspaceExecutionRoute route,
         PureToolCall call, string command, string? shell, string? originalCwd, string workingDirectory,
-        int timeoutSeconds, CancellationToken ct)
+        int timeoutSeconds, bool explicitTimeout, int configuredDefaultTimeout, CancellationToken ct)
     {
         if (WorkspacePowerShellBatch.OwnsExecution(call, _workspaceRoot))
             return ProviderFailure(call, "hostBatchUnsupported", "This batch requires a real host Windows Job.");
@@ -85,7 +85,10 @@ public sealed partial class ProductionToolDispatcher
             var formatted = BuildCapturedCommandOutput(-1, stdout, stderr, timedOut: true,
                 CommandOutputSpillDirectory, maxSpillBytes, out var spillPaths);
             RegisterAllowedSpills(spillPaths);
-            return new(call.Id, false, "命令执行超时，已结束。\n" + formatted);
+            var shortHint = deadline?.WasOverridden == true
+                ? string.Empty
+                : FormatShortTimeoutHint(explicitTimeout, timeoutSeconds, configuredDefaultTimeout);
+            return new(call.Id, false, "命令执行超时，已结束。" + shortHint + "\n" + formatted);
         }
     }
 

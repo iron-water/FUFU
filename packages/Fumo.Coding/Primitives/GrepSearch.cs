@@ -59,6 +59,12 @@ public abstract partial class CodingToolSet
         "ignoreCase" => "ignoreCase 已改名为 ignore_case。",
         "offset" => "offset 已移除：续页只用上页返回的 next_cursor，它按「文件:行」精确定位，不会跳过文件内的剩余命中。",
         "include" => "include 已改名为 glob（rg --glob 语义，可用数组与 ! 排除）。",
+        "max_output_tokens" or "max_output_chars" or "max_output" or "max_lines" or "head_limit" or "limit" =>
+            "控制返回条数请用 max_matches（默认 100，上限 1000），缩小输出体积请改用 output_mode: \"files_with_matches\" 或 \"count\"。",
+        "max_output_mode" or "mode" =>
+            "输出模式参数名为 output_mode（可选 content / files_with_matches / count）。",
+        "files_only" => "仅列命中文件请传 output_mode: \"files_with_matches\"。",
+        "count" => "统计命中数请传 output_mode: \"count\"。",
         _ => null,
     };
 

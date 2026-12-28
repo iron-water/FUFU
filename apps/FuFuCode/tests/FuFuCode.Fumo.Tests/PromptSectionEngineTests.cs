@@ -23,6 +23,7 @@ internal static class PromptSectionEngineTests
         await T5SelfEvolutionVersionDiffTombstoneAndCircuitBreakerAsync(checks);
         await T6Ring0RendererConstitutionAndRollbackFactAsync(checks);
         await T7DeferredHeavyExtensionAndMidGenFrameFreezeAsync(checks);
+        await T8EventDrivenPreCallPrimingAsync(checks);
     }
 
     private static async Task T1OpeningPrefixAndBudgetGuardAsync(Checks checks)
@@ -530,6 +531,78 @@ internal static class PromptSectionEngineTests
             // 4. 换代后新挂载脚本自然晋升进顶层 DeclaredTools
             checks.Check(session.DeclaredTools.Any(d => d.Name == "hot_echo"),
                 "T7: 换代构建工具清单时 hot_echo 自动晋升为顶层工具");
+        }
+        finally { TestTemp.Delete(root); }
+    }
+
+    private static async Task T8EventDrivenPreCallPrimingAsync(Checks checks)
+    {
+        var root = TestTemp.Create("prompt-sec-t8");
+        try
+        {
+            var dataRoot = Directory.CreateDirectory(Path.Combine(root, "data")).FullName;
+            var settings = new AppSettingsStore(new AppDataLayout(dataRoot));
+            var shouldPrime = false;
+            var step = 0;
+            var client = new ScriptedClient((_, _) =>
+            {
+                step++;
+                return step switch
+                {
+                    2 => PureModelResponse.FromToolCalls([new("p1", "prime_tool", "{}")]),
+                    _ => PureModelResponse.FromText("ok"),
+                };
+            });
+
+            var primeCap = new Capability(
+                CapabilityDescriptor.External(
+                    new PureToolDefinition("prime_tool", "测试事件驱动预热工具", """{"type":"object","properties":{}}"""),
+                    ToolSource.Extension,
+                    origin: "ext.prime") with
+                {
+                    Prompt = new CapabilityPromptMetadata(
+                        Group: "ext:prime",
+                        GroupTitle: "预热测试",
+                        GuideKey: "ext.prime",
+                        GuideTitle: "预热测试手册",
+                        BuildGuide: static _ => "预热测试手册正文：请先核对状态再调用。",
+                        ShouldPrime: _ => shouldPrime),
+                },
+                static (call, _) => Task.FromResult(new PureToolResult(call.Id, true, "done")));
+
+            var host = new KernelHost("prompt-t8", root) { Agent = new AgentIdentity("prompt-t8") };
+            await using var session = (NativeCSharpChatSession)NativeSessionFactory.CreateBound(
+                settings,
+                sessionId: "prompt-t8",
+                workspaceRoot: root,
+                logicalLeaseFactory: null,
+                extensionTools: () => [primeCap],
+                host: host,
+                projectTrusted: () => true,
+                modelClientOverride: client);
+
+            // 第 1 轮：条件未满足 -> 0 token，不注入 guide:ext.prime
+            await SendAndWaitAsync(session, "普通单人任务");
+            checks.Check(!client.Requests[0].Messages.Any(m => m.Content.Contains("预热测试手册正文", StringComparison.Ordinal)),
+                "T8: ShouldPrime=false 时开局与首轮 0 token，不提前注入手册");
+            var sysBefore = client.Requests[0].Messages.First(m => m.Role == PureAgentRole.System).Content;
+
+            // 第 2 轮：事件触发条件满足 -> 在模型首次调用 prime_tool 之前，通过尾部 OriginKernelNote 提前点亮手册且不破坏 System Prefix
+            shouldPrime = true;
+            await SendAndWaitAsync(session, "进入协作场景");
+            var req2 = client.Requests[1];
+            checks.Equal(sysBefore, req2.Messages.First(m => m.Role == PureAgentRole.System).Content,
+                "T8: 事件驱动预热绝不修改 [0] System 前缀，完整保住 KV 缓存");
+            checks.Check(req2.Messages.Any(m =>
+                m.Origin == PureAgentMessage.OriginKernelNote &&
+                m.SectionPatches?.Any(p => p.Id == "guide:ext.prime" && !p.Removed) == true &&
+                m.Content.Contains("预热测试手册正文", StringComparison.Ordinal)),
+                "T8: ShouldPrime=true 时在首次工具调用前自动经尾部 OriginKernelNote 预热手册");
+
+            // 紧接着第 2 轮调用 prime_tool 后的第 3 次请求：基线已登记，绝不重复注入
+            var req3 = client.Requests[2];
+            checks.Check(req3.Messages[^1].Role == PureAgentRole.Tool,
+                "T8: 已预热的手册在工具真正调用后绝不重复注入");
         }
         finally { TestTemp.Delete(root); }
     }

@@ -155,6 +155,7 @@ public sealed class CapabilityBus(Func<IEnumerable<Capability>> routes, KernelHo
     {
         var capability = Available().FirstOrDefault(c => c.Descriptor.Name == call.Name);
         if (capability is null) return new(call.Id, false, $"工具未注册或不在当前角色授权内：{call.Name}");
+        call = ToolContractRuntime.NormalizeCall(call, capability.Descriptor);
         var markerCall = SlimCall(call);
         Observe?.Invoke(new("dispatched", Call: markerCall, ExternalEffects: capability.Descriptor.ExternalEffects) { Effects=capability.Descriptor.Effects });
         KernelScheduler.MarkDispatched(call);
@@ -163,6 +164,7 @@ public sealed class CapabilityBus(Func<IEnumerable<Capability>> routes, KernelHo
         try
         {
             var result = await capability.Execute(call, cancellationToken).ConfigureAwait(false);
+            result = ToolContractRuntime.EnrichErrorResult(call, result, capability.Descriptor);
             // 挂起不是完成；插话移交的在途任务也只能由 resumed 宣告终态。
             if (KernelScheduler.TryFinishDispatch(call) && result.Suspension is null)
                 Observe?.Invoke(new("executed", Call: markerCall, Result: SlimResult(result), ExternalEffects: capability.Descriptor.ExternalEffects));

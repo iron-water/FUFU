@@ -341,18 +341,23 @@ public sealed class NativeAgentLoop
                     toolToken.ThrowIfCancellationRequested();
                     if (IsPending(call.Id))
                         return new(call.Id, false, "调用 ID 正在等待答复，请使用新的 ID。");
+                    var descriptor = Describe(call);
+                    call = ToolContractRuntime.NormalizeCall(call, descriptor);
                     if (Denied(call) is { } denied) return denied;
-                    var needsApproval = !Describe(call).PlanSafeFor(call);
+                    var needsApproval = !descriptor.PlanSafeFor(call);
                     using var toolSpan = PerfTracer.Step("tool", "tool", call.Name);
                     if (_toolDispatcher is IGuardedToolDispatcher guarded)
-                        return await guarded.ExecuteCheckedAsync(call, options.ApprovalGate, needsApproval,
+                    {
+                        var guardedResult = await guarded.ExecuteCheckedAsync(call, options.ApprovalGate, needsApproval,
                             () => Denied(call), toolToken).ConfigureAwait(false);
+                        return ToolContractRuntime.EnrichErrorResult(call, guardedResult, descriptor);
+                    }
                     if (options.ApprovalGate is not null && needsApproval)
                     {
                         bool approved;
                         using (var approvalSpan = PerfTracer.Step("tool.approval", "tool", call.Name))
                         {
-                            approvalSpan.Tag("safe", Describe(call).PlanSafeFor(call));
+                            approvalSpan.Tag("safe", descriptor.PlanSafeFor(call));
                             using var suspendDeadline = InvocationDeadline.Active?.Suspend();
                             approved = await options.ApprovalGate(call, toolToken).ConfigureAwait(false);
                             approvalSpan.Tag("approved", approved);
@@ -375,6 +380,7 @@ public sealed class NativeAgentLoop
                         // 无安全门的 SDK 调度器可能不经过 CapabilityBus，审批已通过，此处即派发边界。
                         if (_toolDispatcher is not ICapabilityBus) KernelScheduler.MarkDispatched(call);
                         var result = await _toolDispatcher.DispatchAsync(call, toolToken).ConfigureAwait(false);
+                        result = ToolContractRuntime.EnrichErrorResult(call, result, descriptor);
                         toolSpan.Tag("ok", result.Success);
                         toolSpan.Tag("outputChars", result.Content?.Length ?? 0);
                         if (!result.Success) toolSpan.Fail("tool_failed");

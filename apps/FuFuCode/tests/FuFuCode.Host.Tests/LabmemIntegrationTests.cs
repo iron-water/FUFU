@@ -83,11 +83,60 @@ internal static class LabmemIntegrationTests
             {
                 var events = ((NativeCSharpChatSession)reader.Session.Chat).KernelEvents.Read();
                 var reminder = events.Single(e => e.Inbound?.Id == $"board:{id}:1");
-                checks.Check(reminder.Inbound is { Delivery: InboundDelivery.Passive, Body: "共享事实板有 1 条新内容，可按需查看。" } &&
+                checks.Check(reminder.Inbound is { Delivery: InboundDelivery.Passive } &&
+                    reminder.Inbound.Body.Contains("共享事实板有 1 条新内容", StringComparison.Ordinal) &&
+                    reminder.Inbound.Body.Contains(entryId, StringComparison.Ordinal) &&
+                    reminder.Inbound.Body.Contains("contract", StringComparison.Ordinal) &&
+                    reminder.Inbound.Body.Contains("board(action=\"read\"", StringComparison.Ordinal) &&
                     events.Count(e => e.ConsumedInboundId == reminder.Inbound.Id) == 1 &&
                     fixture.Model.Requests.All(r => !r.Contains("summary-741", StringComparison.Ordinal)),
-                    "next natural turn gets one passive count, not board content");
+                    "next natural turn gets one passive count with entry id/title hint, not board body");
+                // Event-driven pre-call priming: child team member receives guide:labmem before any msg/board call.
+                checks.Check(fixture.Model.Requests.Any(r =>
+                        r.Contains("first-turn", StringComparison.Ordinal) &&
+                        r.Contains("guide:labmem", StringComparison.Ordinal) &&
+                        r.Contains("ReplyRequested", StringComparison.Ordinal)),
+                    "spawned team member receives pre-primed guide:labmem on first turn before calling msg/board");
             }
+
+            // Graceful routing for model reply/send with inReplyTo on ordinary teammate send vs pending ask.
+            await fixture.Runtime.Hub.Teams.ExecuteAsync(
+                new("send", id, child, Body: "from-root-to-child"), root.Id, default);
+            await WaitAsync(client, id);
+            var childLive = fixture.Runtime.Hub.FindLive(child)!;
+            var childEvents = ((NativeCSharpChatSession)childLive.Session.Chat).KernelEvents.Read();
+            var receivedSendId = childEvents
+                .Last(e => e.Inbound is { Delivery: InboundDelivery.Followup, ReplyRequested: false } &&
+                           e.Inbound.From == root.Id &&
+                           e.Inbound.Body.Contains("from-root-to-child", StringComparison.Ordinal))
+                .Inbound!.Id;
+            // 1) Teammate calling msg(reply, inReplyTo=<non-ask send id>) smoothly routes as send with Refs preserved.
+            var downgraded = await fixture.Runtime.Hub.Teams.ExecuteAsync(
+                new("reply", id, Body: "graceful-reply-to-send", InReplyTo: receivedSendId), child, default);
+            checks.Check(downgraded.Message?.Contains("非 ask 提问", StringComparison.Ordinal) == true &&
+                         downgraded.Message.Contains("已自动按普通 send 送达", StringComparison.Ordinal),
+                "model msg(reply) targeting a received non-ask teammate send degrades cleanly to send: " + downgraded.Message);
+            await WaitAsync(client, id);
+
+            // 2) Teammate calling msg(send, inReplyTo=<non-ask ref>) succeeds and folds into Refs.
+            var sendWithRef = await fixture.Runtime.Hub.Teams.ExecuteAsync(
+                new("send", id, root.Id, Body: "send-with-ref", InReplyTo: receivedSendId), child, default);
+            checks.Check(!string.IsNullOrWhiteSpace(sendWithRef.Message),
+                "model msg(send) with non-ask inReplyTo folds into refs and delivers cleanly");
+            await WaitAsync(client, id);
+
+            // 3) Teammate calling msg(send, inReplyTo=<pending ask id>) is rejected with clear action="reply" hint.
+            fixture.Model.ToolCalls.Enqueue(("msg", $$$"""{"action":"ask","memberId":"{{{root.Id}}}","body":"need-answer","blocking":false}"""));
+            await client.TeamAsync(new("send", id, child, Body: "ask-root-now"));
+            await WaitAsync(client, id);
+            var askNotice = fixture.Runtime.Hub.Teams.List().Single(t => t.Id == id).Inbox.Single(n => n.Delivery == "ask" && n.To == root.Id);
+            var wrongSendErr = await checks.CapturesAsync<ArgumentException>(() =>
+                fixture.Runtime.Hub.Teams.ExecuteAsync(new("send", id, child, Body: "wrong-verb", InReplyTo: askNotice.Id), root.Id, default));
+            checks.Check(wrongSendErr is not null && wrongSendErr.Message.Contains("action=\"reply\"", StringComparison.Ordinal),
+                "model msg(send) targeting a pending ask rejects with explicit action=\"reply\" guidance: " + wrongSendErr?.Message);
+            // Resolve the pending ask cleanly before restart.
+            await fixture.Runtime.Hub.Teams.ExecuteAsync(new("reply", id, child, Body: "proper-answer", InReplyTo: askNotice.Id), root.Id, default);
+            await WaitAsync(client, id);
         }
 
         await fixture.RestartAsync();
