@@ -20,7 +20,7 @@ public sealed class SystemMindClock : IMindClock
 /// <summary>时间只在有意义时出现：隔了够久、跨了一天，或有人隔了很久才开口，才写一行。</summary>
 public static class MindTimeFormatter
 {
-    public static readonly TimeSpan DefaultGapThreshold = TimeSpan.FromMinutes(30);
+    public static readonly TimeSpan DefaultGapThreshold = MindTuning.Default.TimeMentionGap;
 
     /// <param name="lastShown">上一次告诉她时间是什么时候；null 表示还没告诉过。</param>
     /// <param name="lastTalk">上一次有人和她说话是什么时候。她自己醒来不算。</param>

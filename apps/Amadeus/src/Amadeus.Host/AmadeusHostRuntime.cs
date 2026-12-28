@@ -1,0 +1,820 @@
+using System.Globalization;
+using System.Text.Json;
+using Amadeus.Mind;
+using Fumo.Kernel;
+
+namespace Amadeus.Host;
+
+/// <summary>
+/// Amadeus 常驻宿主核心：
+/// - 启动时对照 mind/events.jsonl 里的 im-batch 与 im/archive.db，恢复未读和未跑完的批次；
+/// - 私聊连发短句按 2s / 最多 10s 合并成一轮，她正在私聊说话时直接插话打断；
+/// - 一个 &lt;say&gt; 发一条消息，第一个 &lt;say&gt; 开始后每 4s 续期“正在输入”，纯思考时不显示；
+/// - 打断时通过 ResolveInterruptedSpeech 只保留已发出去的 &lt;say&gt;；
+/// - 发送失败重试耗尽后下一轮告知她；
+/// - 每日 token 限额到达后暂停自己醒来（和看群），主人私聊照常回复；
+/// - 宿主处理主人私聊里的管理命令（/status、/switch 等），不写入她的日志；
+/// - 停机时先停收消息，等当前这一轮说完发完再退。
+/// </summary>
+public sealed class AmadeusHostRuntime : IAsyncDisposable
+{
+    public const string ImBatchEventKind = "im-batch";
+    public const string ImBatchDoneEventKind = "im-batch-done";
+
+    private readonly HostConfig _config;
+    private readonly HostLayout _layout;
+    private readonly IChatChannel _channel;
+    private readonly HostInboxStore _inbox;
+    private readonly HostObserver _observer;
+    private readonly IMindClock _clock;
+    private readonly MindTuning _tuning;
+    private readonly ChatPlace _ownerPlace;
+    private readonly HostOutputSink _outputSink;
+
+    private readonly Lock _privateGate = new();
+    private readonly List<ChatLine> _privateBuffer = [];
+    private DateTimeOffset _privateFirstAt;
+    private DateTimeOffset _privateLastAt;
+    private readonly SemaphoreSlim _dispatchSignal = new(0, int.MaxValue);
+
+    private readonly Lock _usageGate = new();
+    private DateOnly _usageDate;
+    private long _dailyTokensUsed;
+
+    private readonly Lock _activeBatchGate = new();
+    private readonly List<string> _activeTurnLineIds = [];
+
+    private Task? _inFlightTurn;
+    private bool _disposed;
+
+    public AmadeusMind Mind { get; }
+    public long DailyTokensUsed { get { lock (_usageGate) { ResetDailyCounterIfNeededLocked(); return _dailyTokensUsed; } } }
+    public bool IsDailyLimitReached => _config.DailyTokenLimit > 0 && DailyTokensUsed >= _config.DailyTokenLimit;
+
+    /// <summary>可选扩展钩子：接收已配置群聊消息（第 6 步接入 GroupWatcher）。</summary>
+    internal Action<ChatLine>? OnGroupLineReceived { get; set; }
+
+    /// <summary>可选扩展钩子：处理额外的宿主私聊命令（如第 5 步的 /pins /recent /pin /unpin /forget）。</summary>
+    internal Func<string, string, CancellationToken, Task<string?>>? ExtraCommandHandler { get; set; }
+
+    public AmadeusHostRuntime(
+        HostLayout layout,
+        HostConfig config,
+        IPureModelClient modelClient,
+        IChatChannel channel,
+        HostInboxStore inbox,
+        HostObserver? observer = null,
+        IMindClock? clock = null,
+        MindTuning? tuning = null,
+        PersonaBundle? personaOverride = null,
+        Func<string?>? sceneProvider = null,
+        Func<string?>? placeProvider = null,
+        Func<IReadOnlyList<ChatPlace>>? placesProvider = null,
+        Func<IPureToolDispatcher?>? handToolDispatcherFactory = null,
+        Func<IReadOnlyList<PureToolDefinition>>? handToolDefinitionsProvider = null,
+        IPureModelClient? handModelClient = null,
+        IIdleMaterialProvider? idleMaterialProvider = null)
+    {
+        ArgumentNullException.ThrowIfNull(layout);
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(modelClient);
+        ArgumentNullException.ThrowIfNull(channel);
+        ArgumentNullException.ThrowIfNull(inbox);
+
+        _layout = layout;
+        _config = config;
+        _channel = channel;
+        _inbox = inbox;
+        _observer = observer ?? new HostObserver();
+        _clock = clock ?? SystemMindClock.Instance;
+        _tuning = tuning ?? MindTuning.Default;
+        _ownerPlace = config.BuildOwnerPlace();
+        _usageDate = DateOnly.FromDateTime(_clock.Now.LocalDateTime);
+
+        _outputSink = new HostOutputSink(
+            channel,
+            _observer,
+            _clock,
+            _tuning,
+            onSendFailed: notice => Mind?.AddPendingNotice(notice),
+            onTurnUsage: RecordTurnUsage);
+
+        var persona = personaOverride ?? layout.LoadPersonaReadOnly();
+        var effectivePlaces = placesProvider ?? (channel is TelegramChatChannel tg
+            ? tg.CurrentPlaces
+            : config.BuildConfiguredPlaces);
+
+        Mind = new AmadeusMind(new MindOptions
+        {
+            Persona = persona,
+            ModelClient = modelClient,
+            HandModelClient = handModelClient,
+            HandToolDispatcherFactory = handToolDispatcherFactory,
+            HandToolDefinitionsProvider = handToolDefinitionsProvider,
+            ModelId = string.IsNullOrWhiteSpace(config.Mind.Model) ? null : config.Mind.Model,
+            EventLogPath = layout.EventLogPath,
+            SearchIndexPath = layout.MemoryDbPath,
+            PrimaryHumanName = string.IsNullOrWhiteSpace(config.Owner.Name) ? "他" : config.Owner.Name,
+            SelfName = config.SelfName,
+            OwnerPlace = _ownerPlace,
+            Places = effectivePlaces,
+            Place = placeProvider ?? BuildDefaultPlaceDescription,
+            Scene = sceneProvider,
+            Clock = _clock,
+            Tuning = _tuning,
+            IdleMaterialProvider = idleMaterialProvider,
+            OutputSink = _outputSink,
+            SuppressAutonomousWake = () => IsDailyLimitReached,
+        });
+    }
+
+    /// <summary>
+    /// 启动对账：拿日志里的 im-batch 和 im/archive.db 对一遍：
+    /// 1. 日志里已跑完的批次，把 archive.db 中残留未标已读的补标已读；
+    /// 2. 日志里写了 im-batch 但崩溃没跑完的，补跑；
+    /// 3. archive.db 里还没读的私聊消息，按序继续处理。
+    /// </summary>
+    public async Task<int> ReconcileOnStartupAsync(CancellationToken ct = default)
+    {
+        var completedIds = new HashSet<string>(StringComparer.Ordinal);
+        var incompleteBatches = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        var orderedIncompleteKeys = new List<string>();
+
+        var total = Mind.Events.Count;
+        var chunkSize = Math.Max(1, _tuning.RebuildChunkSize);
+        for (long from = 1; from <= total; from += chunkSize)
+        {
+            var to = Math.Min(total, from + chunkSize - 1);
+            var slice = Mind.Events.ReadRange(from, to);
+            foreach (var ev in slice)
+            {
+                if (ev.Kind == ImBatchEventKind && TryReadBatchPayload(ev.Payload, out var batchId, out var ids))
+                {
+                    if (!incompleteBatches.ContainsKey(batchId))
+                        orderedIncompleteKeys.Add(batchId);
+                    incompleteBatches[batchId] = ids;
+                }
+                else if (ev.Kind == ImBatchDoneEventKind && TryReadBatchId(ev.Payload, out var doneId))
+                {
+                    if (incompleteBatches.Remove(doneId, out var doneIds))
+                    {
+                        foreach (var id in doneIds) completedIds.Add(id);
+                    }
+                }
+            }
+        }
+
+        if (completedIds.Count > 0)
+            _inbox.MarkRead(completedIds, _clock.Now);
+
+        var recoveredCount = 0;
+
+        // 先补跑崩溃时未跑完的批次
+        foreach (var batchId in orderedIncompleteKeys)
+        {
+            if (!incompleteBatches.TryGetValue(batchId, out var ids)) continue;
+            var lines = _inbox.GetByIds(ids);
+            if (lines.Count == 0)
+            {
+                AppendBatchDone(batchId);
+                continue;
+            }
+
+            if (lines[0].Place.Kind == PlaceKind.Private)
+            {
+                await ExecuteOwnerPrivateBatchAsync(lines, existingBatchId: batchId, ct).ConfigureAwait(false);
+                recoveredCount += lines.Count;
+            }
+        }
+
+        // 再处理未读且未进任何已完成批次的私聊消息
+        var unreadPrivate = _inbox.GetUnread(PlaceKind.Private)
+            .Where(l => !completedIds.Contains(l.Id))
+            .ToList();
+        if (unreadPrivate.Count > 0)
+        {
+            var regular = new List<ChatLine>();
+            foreach (var line in unreadPrivate)
+            {
+                if (await TryHandleOwnerCommandAsync(line, ct).ConfigureAwait(false))
+                    continue;
+                regular.Add(line);
+            }
+            if (regular.Count > 0)
+            {
+                await ExecuteOwnerPrivateBatchAsync(regular, existingBatchId: null, ct).ConfigureAwait(false);
+                recoveredCount += regular.Count;
+            }
+        }
+
+        // 未读的群消息通知群监听器（不直接进 Mind 日志）
+        if (OnGroupLineReceived is not null)
+        {
+            foreach (var groupLine in _inbox.GetUnread(PlaceKind.Group))
+                OnGroupLineReceived(groupLine);
+        }
+
+        return recoveredCount;
+    }
+
+    /// <summary>运行宿主主循环；取消 ct 时先停收消息，等当前回合处理并发完再退出。</summary>
+    public async Task RunAsync(CancellationToken ct)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        await ReconcileOnStartupAsync(ct).ConfigureAwait(false);
+
+        using var receiveCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using var residentCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using var dispatchCts = new CancellationTokenSource();
+
+        var receiveTask = RunReceiveLoopAsync(receiveCts.Token);
+        var residentTask = Mind.RunResidentLoopAsync(residentCts.Token);
+        var dispatchTask = RunPrivateDispatchLoopAsync(dispatchCts.Token);
+
+        try
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+
+        // 优雅停机：先停收消息、停自主唤醒，再等正在进行的这一轮结束与发送队列排空
+        receiveCts.Cancel();
+        residentCts.Cancel();
+        try { await receiveTask.ConfigureAwait(false); } catch (OperationCanceledException) { }
+        try { await residentTask.ConfigureAwait(false); } catch (OperationCanceledException) { }
+
+        dispatchCts.Cancel();
+        _dispatchSignal.Release();
+        try { await dispatchTask.ConfigureAwait(false); } catch (OperationCanceledException) { }
+
+        if (_inFlightTurn is { } running)
+        {
+            try { await running.ConfigureAwait(false); } catch { }
+        }
+        await _outputSink.DrainAllSendsAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>直接送入一条私聊消息（按连发合并或同场合打断规则调度）。</summary>
+    public async Task EnqueueIncomingLineAsync(ChatLine line, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(line);
+        if (line.Place.Kind == PlaceKind.Group)
+        {
+            OnGroupLineReceived?.Invoke(line);
+            return;
+        }
+
+        if (!line.IsOwner) return;
+
+        if (await TryHandleOwnerCommandAsync(line, ct).ConfigureAwait(false))
+            return;
+
+        // 如果她此刻正在私聊里说话，同场合立刻插话打断
+        if (Mind.ActivePlace is { } active && string.Equals(active.Id, _ownerPlace.Id, StringComparison.Ordinal))
+        {
+            var cutInMsg = new IncomingMessage(
+                line.Id,
+                line.SenderName,
+                line.Text,
+                InboundAuthority.Human,
+                InboundDelivery.Interrupt,
+                IsOwner: true,
+                Timestamp: line.At,
+                External: false,
+                Place: line.Place);
+            if (Mind.TryCutIn(cutInMsg))
+            {
+                lock (_activeBatchGate) _activeTurnLineIds.Add(line.Id);
+                return;
+            }
+        }
+
+        var now = _clock.Now;
+        lock (_privateGate)
+        {
+            if (_privateBuffer.Count == 0)
+                _privateFirstAt = now;
+            _privateLastAt = now;
+            _privateBuffer.Add(line);
+        }
+        _dispatchSignal.Release();
+    }
+
+    /// <summary>立即把当前已缓冲的私聊短句合成一轮执行（测试或优雅关机辅助）。</summary>
+    public async Task<MindTurnResult?> FlushPrivateBufferAsync(CancellationToken ct = default)
+    {
+        ChatLine[] batch;
+        lock (_privateGate)
+        {
+            if (_privateBuffer.Count == 0) return null;
+            batch = [.. _privateBuffer];
+            _privateBuffer.Clear();
+        }
+        return await ExecuteOwnerPrivateBatchAsync(batch, existingBatchId: null, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>执行一批已收到的主人私聊消息，记录 im-batch / im-batch-done 并在完成后标已读。</summary>
+    internal async Task<MindTurnResult> ExecuteOwnerPrivateBatchAsync(
+        IReadOnlyList<ChatLine> lines,
+        string? existingBatchId,
+        CancellationToken ct)
+    {
+        var ids = lines.Select(l => l.Id).ToList();
+        var batchId = existingBatchId ?? Guid.NewGuid().ToString("N");
+        if (existingBatchId is null)
+            AppendBatchStart(batchId, _ownerPlace.Id, ids);
+
+        lock (_activeBatchGate)
+        {
+            _activeTurnLineIds.Clear();
+            _activeTurnLineIds.AddRange(ids);
+        }
+
+        var combinedText = string.Join("\n", lines.Select(l => l.Text));
+        var last = lines[^1];
+        var incoming = new IncomingMessage(
+            Id: ids.Count == 1 ? ids[0] : $"batch:{batchId}",
+            From: last.SenderName,
+            Text: combinedText,
+            InboundAuthority.Human,
+            InboundDelivery.Steer,
+            IsOwner: true,
+            Timestamp: last.At,
+            External: false,
+            Place: _ownerPlace);
+
+        var task = Mind.ConverseAsync(incoming, ct);
+        _inFlightTurn = task;
+        MindTurnResult result;
+        try
+        {
+            result = await task.ConfigureAwait(false);
+            await _outputSink.DrainTurnSendsAsync(result.TurnId).ConfigureAwait(false);
+        }
+        finally
+        {
+            _inFlightTurn = null;
+        }
+
+        List<string> allHandledIds;
+        lock (_activeBatchGate)
+        {
+            allHandledIds = [.. _activeTurnLineIds];
+            _activeTurnLineIds.Clear();
+        }
+
+        AppendBatchDone(batchId);
+        _inbox.MarkRead(allHandledIds, _clock.Now);
+        return result;
+    }
+
+    /// <summary>判断并执行主人私聊里的宿主管理命令（/status、/switch 及可扩展命令），绝不写进 Mind 日志。</summary>
+    public async Task<bool> TryHandleOwnerCommandAsync(ChatLine line, CancellationToken ct = default)
+    {
+        if (!line.IsOwner || line.Place.Kind != PlaceKind.Private) return false;
+        var trimmed = line.Text.Trim();
+        if (!trimmed.StartsWith('/')) return false;
+
+        var space = trimmed.IndexOfAny([' ', '\t', '\n', '\r']);
+        var rawCmd = space < 0 ? trimmed : trimmed[..space];
+        var args = space < 0 ? string.Empty : trimmed[(space + 1)..].Trim();
+        var at = rawCmd.IndexOf('@');
+        var cmd = (at < 0 ? rawCmd : rawCmd[..at]).ToLowerInvariant();
+
+        string? reply = cmd switch
+        {
+            "/status" => FormatStatusReply(),
+            "/switch" => await HandleSwitchCommandAsync(ct).ConfigureAwait(false),
+            _ => ExtraCommandHandler is not null
+                ? await ExtraCommandHandler(cmd, args, ct).ConfigureAwait(false)
+                : null,
+        };
+
+        if (reply is null) return false;
+
+        _inbox.MarkRead([line.Id], _clock.Now);
+        await _channel.SendAsync(line.Place, reply, line.Id.StartsWith("tg:", StringComparison.Ordinal) ? ExtractMessageId(line.Id) : null, ct).ConfigureAwait(false);
+        return true;
+    }
+
+    private async Task RunReceiveLoopAsync(CancellationToken ct)
+    {
+        try
+        {
+            await foreach (var line in _channel.ReceiveAsync(ct).ConfigureAwait(false))
+            {
+                if (ct.IsCancellationRequested) break;
+                await EnqueueIncomingLineAsync(line, ct).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            _observer.Error("IM 接收循环异常退出", ex);
+        }
+    }
+
+    private async Task RunPrivateDispatchLoopAsync(CancellationToken stopToken)
+    {
+        while (!stopToken.IsCancellationRequested)
+        {
+            try
+            {
+                await _dispatchSignal.WaitAsync(stopToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+
+            while (!stopToken.IsCancellationRequested)
+            {
+                DateTimeOffset flushAt;
+                lock (_privateGate)
+                {
+                    if (_privateBuffer.Count == 0) break;
+                    var byDebounce = _privateLastAt + _tuning.PrivateMergeDebounce;
+                    var byMaxWait = _privateFirstAt + _tuning.PrivateMergeMaxWait;
+                    flushAt = byDebounce < byMaxWait ? byDebounce : byMaxWait;
+                }
+
+                var remaining = flushAt - _clock.Now;
+                if (remaining > TimeSpan.Zero)
+                {
+                    using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(stopToken);
+                    var delayTask = _clock.DelayAsync(remaining, waitCts.Token);
+                    var signalTask = _dispatchSignal.WaitAsync(waitCts.Token);
+                    var completed = await Task.WhenAny(delayTask, signalTask).ConfigureAwait(false);
+                    waitCts.Cancel();
+                    if (completed == signalTask)
+                        continue; // 又来了新短句，重新计算合并窗口
+                }
+
+                if (stopToken.IsCancellationRequested) break;
+
+                ChatLine[] batch;
+                lock (_privateGate)
+                {
+                    if (_privateBuffer.Count == 0) break;
+                    batch = [.. _privateBuffer];
+                    _privateBuffer.Clear();
+                }
+
+                // 执行回合时不传 stopToken，保证停机时能把已经开始的这轮说完
+                await ExecuteOwnerPrivateBatchAsync(batch, existingBatchId: null, CancellationToken.None).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private string FormatStatusReply()
+    {
+        var lastTalk = Mind.LastTalkAt is { } lt
+            ? lt.ToLocalTime().ToString("M月d日 HH:mm", CultureInfo.InvariantCulture)
+            : "暂无";
+        var limitText = _config.DailyTokenLimit > 0
+            ? $"{DailyTokensUsed} / {_config.DailyTokenLimit}{(IsDailyLimitReached ? "（已达上限，暂停自主醒来）" : string.Empty)}"
+            : $"{DailyTokensUsed}（不限）";
+        return $"状态：第 {Mind.Events.CurrentGeneration} 代，本代 {Mind.TurnsInCurrentGeneration} 轮。\n" +
+               $"闹钟间隔：{Mind.Alarm.CurrentInterval.TotalMinutes:0.##} 分钟；上次说话：{lastTalk}。\n" +
+               $"今日 Token：{limitText}。";
+    }
+
+    private async Task<string> HandleSwitchCommandAsync(CancellationToken ct)
+    {
+        var beforeGen = Mind.Events.CurrentGeneration;
+        var handover = await Mind.SwitchGenerationAsync("manual", keepRecentTurns: false, ct).ConfigureAwait(false);
+        var afterGen = Mind.Events.CurrentGeneration;
+        if (afterGen > beforeGen)
+        {
+            _observer.LogGenerationSwitch(beforeGen, afterGen, "manual");
+            return handover is null
+                ? $"已换代到第 {afterGen} 代。"
+                : $"已手动换代到第 {afterGen} 代。";
+        }
+        return "换代未完成（可能暂无新内容或模型调用失败）。";
+    }
+
+    private string BuildDefaultPlaceDescription() =>
+        MindEnvironment.DescribeMachine() + "\n" +
+        $"{_config.Owner.Name}可以通过 Telegram 找到你。";
+
+    private void RecordTurnUsage(MindTurnResult result)
+    {
+        long totalToday;
+        lock (_usageGate)
+        {
+            ResetDailyCounterIfNeededLocked();
+            if (result.Usage is { } u)
+                _dailyTokensUsed += Math.Max(0L, u.InputTokens ?? 0L) + Math.Max(0L, u.OutputTokens ?? 0L);
+            totalToday = _dailyTokensUsed;
+        }
+        _observer.LogTurn(result, totalToday, _config.DailyTokenLimit);
+    }
+
+    private void ResetDailyCounterIfNeededLocked()
+    {
+        var today = DateOnly.FromDateTime(_clock.Now.LocalDateTime);
+        if (today != _usageDate)
+        {
+            _usageDate = today;
+            _dailyTokensUsed = 0;
+        }
+    }
+
+    private void AppendBatchStart(string batchId, string placeId, IReadOnlyList<string> lineIds)
+    {
+        Mind.Events.Append(new KernelEvent(ImBatchEventKind, Detail: $"{placeId}:{lineIds.Count}")
+        {
+            Payload = JsonSerializer.SerializeToElement(new { batchId, placeId, ids = lineIds }),
+        });
+    }
+
+    private void AppendBatchDone(string batchId)
+    {
+        Mind.Events.Append(new KernelEvent(ImBatchDoneEventKind, Detail: batchId)
+        {
+            Payload = JsonSerializer.SerializeToElement(new { batchId }),
+        });
+    }
+
+    private static bool TryReadBatchPayload(JsonElement? payload, out string batchId, out List<string> ids)
+    {
+        batchId = string.Empty;
+        ids = [];
+        if (payload is not { ValueKind: JsonValueKind.Object } obj) return false;
+        if (!obj.TryGetProperty("batchId", out var bid) || bid.ValueKind != JsonValueKind.String) return false;
+        batchId = bid.GetString() ?? string.Empty;
+        if (batchId.Length == 0) return false;
+        if (obj.TryGetProperty("ids", out var arr) && arr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in arr.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.String && item.GetString() is { Length: > 0 } id)
+                    ids.Add(id);
+            }
+        }
+        return true;
+    }
+
+    private static bool TryReadBatchId(JsonElement? payload, out string batchId)
+    {
+        batchId = string.Empty;
+        if (payload is not { ValueKind: JsonValueKind.Object } obj) return false;
+        if (!obj.TryGetProperty("batchId", out var bid) || bid.ValueKind != JsonValueKind.String) return false;
+        batchId = bid.GetString() ?? string.Empty;
+        return batchId.Length > 0;
+    }
+
+    private static string? ExtractMessageId(string lineId)
+    {
+        var lastColon = lineId.LastIndexOf(':');
+        return lastColon >= 0 && lastColon + 1 < lineId.Length ? lineId[(lastColon + 1)..] : null;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        await _outputSink.DrainAllSendsAsync().ConfigureAwait(false);
+        _outputSink.Dispose();
+        Mind.Dispose();
+        _dispatchSignal.Dispose();
+    }
+
+    /// <summary>
+    /// 连接 AmadeusMind 输出与 IChatChannel 的流式出口：
+    /// - 首个 &lt;say&gt; 开始才显示 typing，每 4 秒续期；纯内心不发 typing；
+    /// - 每个闭合 &lt;say&gt; 立即串行发出；
+    /// - 被打断时只把已发出的片段汇报给内核。
+    /// </summary>
+    private sealed class HostOutputSink : IMindOutputSink, IDisposable
+    {
+        private readonly IChatChannel _channel;
+        private readonly HostObserver _observer;
+        private readonly IMindClock _clock;
+        private readonly MindTuning _tuning;
+        private readonly Action<string> _onSendFailed;
+        private readonly Action<MindTurnResult> _onTurnUsage;
+
+        private readonly Lock _gate = new();
+        private readonly Dictionary<string, TurnDeliveryState> _turns = new(StringComparer.Ordinal);
+        private string? _activeTurnId;
+
+        public HostOutputSink(
+            IChatChannel channel,
+            HostObserver observer,
+            IMindClock clock,
+            MindTuning tuning,
+            Action<string> onSendFailed,
+            Action<MindTurnResult> onTurnUsage)
+        {
+            _channel = channel;
+            _observer = observer;
+            _clock = clock;
+            _tuning = tuning;
+            _onSendFailed = onSendFailed;
+            _onTurnUsage = onTurnUsage;
+        }
+
+        public void OnSayDelta(string turnId, int segmentIndex, Utterance delta)
+        {
+            TurnDeliveryState state;
+            bool startTyping;
+            lock (_gate)
+            {
+                _activeTurnId = turnId;
+                state = GetOrCreateLocked(turnId);
+                startTyping = state.EnsureTypingStarted(delta.Place, out var cts);
+                if (startTyping)
+                    _ = RunTypingLoopAsync(delta.Place, cts.Token);
+            }
+        }
+
+        public void OnSayCompleted(string turnId, int segmentIndex, Utterance utterance)
+        {
+            TurnDeliveryState state;
+            lock (_gate)
+            {
+                _activeTurnId = turnId;
+                state = GetOrCreateLocked(turnId);
+                state.StopTyping(utterance.Place);
+                state.EnqueueSend(async () =>
+                {
+                    try
+                    {
+                        await _channel.SendAsync(utterance.Place, utterance.Text, replyToId: null, CancellationToken.None).ConfigureAwait(false);
+                        state.RecordSent(utterance);
+                    }
+                    catch (Exception ex)
+                    {
+                        _observer.Error($"向「{utterance.Place.Name}」发送消息失败", ex);
+                        _onSendFailed($"上一轮有一句话没发出去（{utterance.Place.Name}）：{utterance.Text}");
+                    }
+                });
+            }
+        }
+
+        public string? ResolveInterruptedSpeech(string generatedRaw, string streamedSpoken)
+        {
+            lock (_gate)
+            {
+                if (_activeTurnId is null || !_turns.TryGetValue(_activeTurnId, out var state))
+                    return string.Empty;
+                state.StopAllTyping();
+                return state.FormatAlreadySentAsSayTags();
+            }
+        }
+
+        public void OnTurnCompleted(MindTurnResult result)
+        {
+            lock (_gate)
+            {
+                if (_turns.TryGetValue(result.TurnId, out var state))
+                    state.StopAllTyping();
+                if (_activeTurnId == result.TurnId)
+                    _activeTurnId = null;
+            }
+            _onTurnUsage(result);
+        }
+
+        public async Task DrainTurnSendsAsync(string turnId)
+        {
+            Task tail;
+            lock (_gate)
+            {
+                if (!_turns.TryGetValue(turnId, out var state)) return;
+                tail = state.PendingSendTail;
+            }
+            try { await tail.ConfigureAwait(false); }
+            finally
+            {
+                lock (_gate)
+                {
+                    if (_turns.Remove(turnId, out var removed))
+                        removed.StopAllTyping();
+                }
+            }
+        }
+
+        public async Task DrainAllSendsAsync()
+        {
+            TurnDeliveryState[] all;
+            lock (_gate)
+            {
+                all = [.. _turns.Values];
+                _turns.Clear();
+            }
+            foreach (var state in all)
+            {
+                state.StopAllTyping();
+                try { await state.PendingSendTail.ConfigureAwait(false); } catch { }
+            }
+        }
+
+        private async Task RunTypingLoopAsync(ChatPlace place, CancellationToken ct)
+        {
+            var interval = _tuning.TypingRefreshInterval;
+            var maxDeadline = _clock.Now + TimeSpan.FromSeconds(60);
+            try
+            {
+                while (!ct.IsCancellationRequested)
+                {
+                    await _channel.ShowTypingAsync(place, ct).ConfigureAwait(false);
+                    if (_clock.Now >= maxDeadline) break;
+                    await _clock.DelayAsync(interval, ct).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException) { }
+        }
+
+        private TurnDeliveryState GetOrCreateLocked(string turnId)
+        {
+            if (!_turns.TryGetValue(turnId, out var state))
+                _turns[turnId] = state = new TurnDeliveryState();
+            return state;
+        }
+
+        public void Dispose()
+        {
+            lock (_gate)
+            {
+                foreach (var state in _turns.Values)
+                    state.StopAllTyping();
+                _turns.Clear();
+            }
+        }
+
+        private sealed class TurnDeliveryState
+        {
+            private readonly Lock _lock = new();
+            private readonly Dictionary<string, CancellationTokenSource> _typing = new(StringComparer.Ordinal);
+            private readonly List<Utterance> _sent = [];
+            private Task _sendTail = Task.CompletedTask;
+
+            public Task PendingSendTail { get { lock (_lock) return _sendTail; } }
+
+            public bool EnsureTypingStarted(ChatPlace place, out CancellationTokenSource cts)
+            {
+                lock (_lock)
+                {
+                    if (_typing.TryGetValue(place.Id, out var existing) && !existing.IsCancellationRequested)
+                    {
+                        cts = existing;
+                        return false;
+                    }
+                    cts = new CancellationTokenSource();
+                    _typing[place.Id] = cts;
+                    return true;
+                }
+            }
+
+            public void StopTyping(ChatPlace place)
+            {
+                CancellationTokenSource? cts;
+                lock (_lock)
+                {
+                    if (!_typing.Remove(place.Id, out cts)) return;
+                }
+                cts.Cancel();
+                cts.Dispose();
+            }
+
+            public void StopAllTyping()
+            {
+                CancellationTokenSource[] all;
+                lock (_lock)
+                {
+                    all = [.. _typing.Values];
+                    _typing.Clear();
+                }
+                foreach (var cts in all)
+                {
+                    cts.Cancel();
+                    cts.Dispose();
+                }
+            }
+
+            public void EnqueueSend(Func<Task> work)
+            {
+                lock (_lock)
+                {
+                    _sendTail = _sendTail.ContinueWith(_ => work(), TaskScheduler.Default).Unwrap();
+                }
+            }
+
+            public void RecordSent(Utterance utterance)
+            {
+                lock (_lock) _sent.Add(utterance);
+            }
+
+            public string FormatAlreadySentAsSayTags()
+            {
+                lock (_lock)
+                {
+                    if (_sent.Count == 0) return string.Empty;
+                    return string.Join("\n", _sent.Select(u => $"<say>{u.Text}</say>"));
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>Amadeus.Host.Tests</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Amadeus.Host/Amadeus.Host.csproj" />
+    <ProjectReference Include="../../src/Amadeus.Mind/Amadeus.Mind.csproj" />
+    <ProjectReference Include="../../src/Amadeus.Telegram/Amadeus.Telegram.csproj" />
+  </ItemGroup>
+</Project>

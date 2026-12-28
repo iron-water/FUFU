@@ -36,6 +36,7 @@
         'FuFuCode.Extensions.Tests' = @{ Path = 'apps/FuFuCode/tests/FuFuCode.Extensions.Tests/FuFuCode.Extensions.Tests.csproj'; Runner = 'console'; Priority = 6 }
         'Jiii.Core.Tests'       = @{ Path = 'apps/Jiii/tests/Jiii.Core.Tests/Jiii.Core.Tests.csproj'; Runner = 'xunit'; Priority = 4 }
         'Amadeus.Mind.Tests'     = @{ Path = 'apps/Amadeus/tests/Amadeus.Mind.Tests/Amadeus.Mind.Tests.csproj'; Runner = 'xunit'; Priority = 4 }
+        'Amadeus.Host.Tests'     = @{ Path = 'apps/Amadeus/tests/Amadeus.Host.Tests/Amadeus.Host.Tests.csproj'; Runner = 'xunit'; Priority = 4 }
         'Amadeus.Telegram.Tests' = @{ Path = 'apps/Amadeus/tests/Amadeus.Telegram.Tests/Amadeus.Telegram.Tests.csproj'; Runner = 'xunit'; Priority = 4 }
     }
 
@@ -149,6 +150,14 @@
             Globs = @('apps/Amadeus/src/Amadeus.Telegram/**', 'apps/Amadeus/tests/Amadeus.Telegram.Tests/**')
             Suites = @(
                 @{ Project = 'Amadeus.Telegram.Tests' }
+                @{ Project = 'Amadeus.Host.Tests'; Tier = 'impact' }
+            )
+        }
+        @{
+            Name = 'amadeus-host'
+            Globs = @('apps/Amadeus/src/Amadeus.Host/**', 'apps/Amadeus/tests/Amadeus.Host.Tests/**')
+            Suites = @(
+                @{ Project = 'Amadeus.Host.Tests' }
             )
         }
         @{
@@ -156,6 +165,7 @@
             Globs = @('apps/Amadeus/src/**', 'apps/Amadeus/tests/**')
             Suites = @(
                 @{ Project = 'Amadeus.Mind.Tests' }
+                @{ Project = 'Amadeus.Host.Tests' }
             )
         }
         @{

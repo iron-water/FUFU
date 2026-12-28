@@ -6,10 +6,7 @@ namespace Amadeus.Mind;
 /// <summary>闹钟间隔的 Bounded 范围锁边界（由人类设定，模型只能在上下限内自调）。</summary>
 public sealed record AlarmBounds(TimeSpan Minimum, TimeSpan Maximum, TimeSpan DefaultInterval)
 {
-    public static AlarmBounds Default { get; } = new(
-        Minimum: TimeSpan.FromMinutes(2),
-        Maximum: TimeSpan.FromHours(4),
-        DefaultInterval: TimeSpan.FromMinutes(10));
+    public static AlarmBounds Default { get; } = MindTuning.Default.ToAlarmBounds();
 
     public void Validate()
     {

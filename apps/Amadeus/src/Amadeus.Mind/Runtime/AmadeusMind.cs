@@ -79,8 +79,11 @@ public sealed record MindOptions
     /// <summary>此刻：他在不在电脑前、屏幕锁没锁、前台是什么程序。每次醒来前取一次，变了才告诉她。</summary>
     public Func<string?>? Scene { get; init; }
     public IMindClock? Clock { get; init; }
+    public MindTuning? Tuning { get; init; }
     public AlarmBounds? AlarmBounds { get; init; }
     public GenerationTriggerPolicy? GenerationPolicy { get; init; }
+    /// <summary>返回 true 时暂停自己醒来（例如超过每日 token 上限）；主人私聊仍照常处理。</summary>
+    public Func<bool>? SuppressAutonomousWake { get; init; }
     public string? HandoverInstruction { get; init; }
     public Func<KernelInbound, string?>? CustomInboundLabeler { get; init; }
     public IIdleMaterialProvider? IdleMaterialProvider { get; init; }
@@ -92,9 +95,9 @@ public sealed record MindOptions
     public bool EnableSurfacing { get; init; } = true;
     public double SurfacingMinScore { get; init; } = 1.0;
     public double SurfacingMinRarity { get; init; } = 0.85;
-    public TimeSpan TimestampGapThreshold { get; init; } = MindTimeFormatter.DefaultGapThreshold;
+    public TimeSpan TimestampGapThreshold { get; init; } = MindTuning.Default.TimeMentionGap;
     /// <summary>断网等失败之后，隔多久再自己醒来或换代。来信不受影响，照常处理。</summary>
-    public TimeSpan ErrorBackoff { get; init; } = TimeSpan.FromMinutes(1);
+    public TimeSpan ErrorBackoff { get; init; } = MindTuning.Default.ErrorBackoff;
 }
 
 /// <summary>
@@ -110,6 +113,7 @@ public sealed class AmadeusMind : IDisposable
     public const string ErrorEventKind = "mind-error";
 
     private readonly MindOptions _options;
+    private readonly MindTuning _tuning;
     private readonly IMindClock _clock;
     private readonly GenerationTriggerPolicy _generationPolicy;
     private readonly IReadOnlyList<IMindPlugin> _plugins;
@@ -148,6 +152,15 @@ public sealed class AmadeusMind : IDisposable
     public int TurnsInCurrentGeneration { get { lock (_stateGate) return _turns; } }
     /// <summary>上一次有人和她说话的时间。她自己醒来不算。</summary>
     public DateTimeOffset? LastTalkAt { get { lock (_stateGate) return _lastTalkAt; } }
+    /// <summary>她此刻正醒着处理的场合（不在回合中时为 null）。</summary>
+    public ChatPlace? ActivePlace { get { lock (_stateGate) return _awake ? _activePlace : null; } }
+
+    /// <summary>向下一轮开头注入一条宿主提示（如发送失败、主人钉住/放下某件事）。</summary>
+    public void AddPendingNotice(string notice)
+    {
+        if (string.IsNullOrWhiteSpace(notice)) return;
+        lock (_stateGate) _pendingDeliveryNotices.Add(notice.Trim());
+    }
 
     public AmadeusMind(MindOptions options)
     {
@@ -156,9 +169,10 @@ public sealed class AmadeusMind : IDisposable
         ArgumentNullException.ThrowIfNull(options.ModelClient);
 
         _options = options;
+        _tuning = options.Tuning ?? MindTuning.Default;
         Persona = options.Persona;
         _clock = options.Clock ?? SystemMindClock.Instance;
-        _generationPolicy = options.GenerationPolicy ?? GenerationTriggerPolicy.Default;
+        _generationPolicy = options.GenerationPolicy ?? _tuning.ToGenerationPolicy();
         _plugins = options.Plugins is { Count: > 0 } p ? p.ToArray() : [];
         _generationStartedAt = _clock.Now;
 
@@ -167,7 +181,7 @@ public sealed class AmadeusMind : IDisposable
             Events.Bind(options.EventLogPath);
 
         Notes = new NoteStore();
-        Alarm = new AlarmController(options.AlarmBounds, _clock.Now);
+        Alarm = new AlarmController(options.AlarmBounds ?? _tuning.ToAlarmBounds(), _clock.Now);
         Hands = new HandRunner(
             () => options.HandModelClient ?? options.ModelClient,
             options.HandToolDispatcherFactory,
@@ -329,13 +343,18 @@ public sealed class AmadeusMind : IDisposable
                     }
 
                     var due = Notes.GetDueReminders(now).FirstOrDefault();
-                    if (due is not null || now >= nextAlarm)
+                    var suppressWake = _options.SuppressAutonomousWake?.Invoke() == true;
+                    if (!suppressWake && (due is not null || now >= nextAlarm))
                     {
                         var turn = await WakeAsync(due is null ? null : ReminderMaterial(due, now), token).ConfigureAwait(false);
                         if (turn?.Error is not null) holdUntil = _clock.Now + _options.ErrorBackoff;
                         else if (due is not null) Notes.MarkReminderTriggered(Events, due); // 她真的看到了才算提醒过
                         if (turn?.Error is null) nextAlarm = _clock.Now + Alarm.CurrentInterval;
                         continue;
+                    }
+                    if (suppressWake && now >= nextAlarm)
+                    {
+                        nextAlarm = now + Alarm.CurrentInterval;
                     }
                 }
 

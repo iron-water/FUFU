@@ -9,11 +9,7 @@ public sealed record GenerationTriggerPolicy(
     int ForcedKeepRecentTurns = 3,
     int MaxPrefixHandovers = 3)
 {
-    public static GenerationTriggerPolicy Default { get; } = new(
-        QuietDuration: TimeSpan.FromMinutes(30),
-        MaxTurnsPerGeneration: 40,
-        ForcedKeepRecentTurns: 3,
-        MaxPrefixHandovers: 3);
+    public static GenerationTriggerPolicy Default { get; } = MindTuning.Default.ToGenerationPolicy();
 }
 
 public enum GenerationSwitchMode
