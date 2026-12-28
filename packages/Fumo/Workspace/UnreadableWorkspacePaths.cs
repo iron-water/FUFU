@@ -75,9 +75,18 @@ internal static class UnreadableWorkspacePaths
             if (win32.NativeErrorCode is 32 or 33) { isTransientLock = true; return true; }
             return false;
         }
-        var win32Code = ex.HResult & 0xFFFF;
-        if (win32Code == 5) return true;
-        if (win32Code is 32 or 33) { isTransientLock = true; return true; }
+        if (OperatingSystem.IsWindows() || (ex.HResult & unchecked((int)0xFFFF0000)) == unchecked((int)0x80070000))
+        {
+            var win32Code = ex.HResult & 0xFFFF;
+            if (win32Code == 5) return true;
+            if (win32Code is 32 or 33) { isTransientLock = true; return true; }
+            return false;
+        }
+        // POSIX 平台（Linux / macOS）上 .NET 将原始 errno 直接写入 IOException.HResult：
+        // EPERM(1) / EACCES(13) 为权限拒绝；EAGAIN(Linux=11, macOS=35) / ETXTBSY(26) 为锁或占用冲突。
+        if (ex.HResult is 1 or 13) return true;
+        var eagain = OperatingSystem.IsMacOS() ? 35 : 11;
+        if (ex.HResult == eagain || ex.HResult == 26) { isTransientLock = true; return true; }
         return false;
     }
 

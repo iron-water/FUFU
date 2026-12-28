@@ -280,6 +280,7 @@ public sealed partial class RemoteSession : IAsyncDisposable
                     _driveFrames = 0;
                 }
             }
+            var resubscribeInPlace = false;
             try
             {
                 await foreach (var frame in client.Frames.ReadAllAsync(token).ConfigureAwait(false))
@@ -290,7 +291,11 @@ public sealed partial class RemoteSession : IAsyncDisposable
                         _driveFrames++;
                         ReleaseFrameWaitersLocked(client, _driveFrames);
                     }
-                    if (!keepGoing) break;
+                    if (!keepGoing)
+                    {
+                        resubscribeInPlace = true;
+                        break;
+                    }
                 }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
@@ -301,7 +306,9 @@ public sealed partial class RemoteSession : IAsyncDisposable
             }
 
             if (token.IsCancellationRequested) return;
-            var disconnected = client.Completion.IsCompleted;
+            // FumoHostClient.ReadLoopAsync 在 finally 中先完成 _frames 通道，随后才结束 _reader Task；
+            // 若帧循环自然结束或抛异常（而非因 keepGoing==false 主动跳出），连接必然已断开，不能单靠 Completion.IsCompleted 竞态判定。
+            var disconnected = !resubscribeInPlace || client.Completion.IsCompleted;
             if (disconnected)
             {
                 lock (_gate) _toolCalls.Clear();
@@ -406,14 +413,16 @@ public sealed partial class RemoteSession : IAsyncDisposable
     /// <summary>重连（连接已断时）并带 epoch / seq 重订阅；接不上的部分由快照补齐。一直重试到成功或本端释放。</summary>
     private async Task ResubscribeAsync(bool disconnected, CancellationToken token)
     {
+        var needReconnect = disconnected;
         while (!token.IsCancellationRequested)
         {
             try
             {
-                if (_client.Completion.IsCompleted)
+                if (needReconnect || _client.Completion.IsCompleted)
                 {
                     var stale = _client;
                     _client = await ConnectAsync(_options, token).ConfigureAwait(false);
+                    needReconnect = false;
                     await stale.DisposeAsync().ConfigureAwait(false);
                 }
                 string epoch;

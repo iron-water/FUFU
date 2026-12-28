@@ -205,25 +205,36 @@ internal static class WindowsJumpListTests
 
     private static void TestFuiLaunchPlan(Checks checks)
     {
+        var tempBase = Path.TrimEndingDirectorySeparator(Path.GetTempPath());
+        var fuiExe = Path.Combine(tempBase, "CustomPrograms", "FuFuCode", "fui", "fui.exe");
+        var semiDir = Path.Combine(tempBase, "Projects", "semi;dir");
+        var wtExe = Path.Combine(tempBase, "Fixtures", "WindowsApps", "wt.exe");
+        var altData = Path.Combine(tempBase, "tmp", "alt-data");
+        var expectedSemiArg = Path.TrimEndingDirectorySeparator(Path.GetFullPath(semiDir)).Replace(";", "\\;", StringComparison.Ordinal);
+        var expectedDataArg = Path.TrimEndingDirectorySeparator(Path.GetFullPath(altData));
+
         var wtPlan = WindowsJumpListService.BuildFuiLaunchPlan(
-            @"C:\CustomPrograms\FuFuCode\fui\fui.exe",
-            @"C:\Projects\semi;dir",
-            @"C:\Fixtures\WindowsApps\wt.exe",
-            dataRootOverride: @"C:\tmp\alt-data");
+            fuiExe,
+            semiDir,
+            wtExe,
+            dataRootOverride: altData);
         checks.Check(!wtPlan.UseShellExecute &&
                      wtPlan.FileName.EndsWith("wt.exe", StringComparison.OrdinalIgnoreCase) &&
                      wtPlan.Arguments.Contains("new-tab") &&
-                     wtPlan.Arguments.Contains(@"C:\Projects\semi\;dir") &&
-                     wtPlan.Arguments.Contains("--app-data"),
+                     wtPlan.Arguments.Contains(expectedSemiArg) &&
+                     wtPlan.Arguments.Contains("--app-data") &&
+                     wtPlan.Arguments.Contains(expectedDataArg),
             "Windows Terminal launch plan escapes semicolons and forwards --project and --app-data");
 
+        var plainDir = Path.Combine(tempBase, "Projects", "FuFuCode");
+        var expectedPlainDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(plainDir));
         var fallbackPlan = WindowsJumpListService.BuildFuiLaunchPlan(
-            @"C:\CustomPrograms\FuFuCode\fui\fui.exe",
-            @"C:\Projects\FuFuCode",
+            fuiExe,
+            plainDir,
             windowsTerminalExecutable: null);
         checks.Check(fallbackPlan.UseShellExecute &&
                      fallbackPlan.FileName.EndsWith("fui.exe", StringComparison.OrdinalIgnoreCase) &&
-                     fallbackPlan.Arguments.SequenceEqual(["--project", @"C:\Projects\FuFuCode"]),
+                     fallbackPlan.Arguments.SequenceEqual(["--project", expectedPlainDir]),
             "Direct fui.exe fallback uses ShellExecute when wt.exe is unavailable");
     }
 

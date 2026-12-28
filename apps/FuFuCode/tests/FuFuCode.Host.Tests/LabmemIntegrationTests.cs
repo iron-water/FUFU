@@ -140,17 +140,24 @@ internal static class LabmemIntegrationTests
         await client.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(root.Id, "start team"));
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         TeamSnapshot? team = null;
-        while (team is null || team.Members.Length < 2 || team.Members.Any(m => m.OperatorId != null && m.State == "running"))
+        while (true)
         {
             await Task.Delay(25, cts.Token);
             team = (await client.TeamAsync(new("list"))).Teams.FirstOrDefault();
             var s = await client.RequestAsync<HostStatus>(HostProtocol.Ops.Status, null, cts.Token);
-            if (s.Sessions.Any(x => x.Id == root.Id && !x.Busy) && team != null && !team.Members.Any(m => m.OperatorId != null && m.State == "running"))
+            if (team is { Members.Length: >= 2 } &&
+                !team.Members.Any(m => m.OperatorId != null && m.State == "running") &&
+                !s.Sessions.Any(x => x.Id == root.Id && x.Busy))
                 break;
         }
         team = await WaitAsync(client, team!.Id);
+        // 确保根会话已完成 summon 后的总结轮次，避免抢占下一阶段入队的子成员 mock 工具调用。
+        while ((await client.RequestAsync<HostStatus>(HostProtocol.Ops.Status, null, cts.Token)).Sessions.Any(s => s.Id == root.Id && s.Busy))
+            await Task.Delay(25, cts.Token);
         var childId = team.Members.Single(m => m.OperatorId == root.Id).Id;
-        var readerReq = fixture.Model.Requests.Last(r => r.Contains("ask root", StringComparison.Ordinal));
+        var readerReq = fixture.Model.Requests.Last(r =>
+            r.Contains("ask root", StringComparison.Ordinal) &&
+            !r.Contains("start team", StringComparison.Ordinal));
         using (var reqDoc = JsonDocument.Parse(readerReq))
         {
             var toolNames = reqDoc.RootElement.GetProperty("tools").EnumerateArray()

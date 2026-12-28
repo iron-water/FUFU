@@ -234,7 +234,8 @@ public static class SessionExport
         if ((!OperatingSystem.IsLinux() && !OperatingSystem.IsAndroid() && !darwin) ||
             (!arm64 && RuntimeInformation.ProcessArchitecture != Architecture.X64)) throw UnsafeFile();
         // CLOEXEC | NONBLOCK | NOFOLLOW。Linux/Android 的 arm64 asm/fcntl.h 覆盖了通用标志。
-        int flags = darwin ? 0x01000000 | 0x4 | 0x100 : 0x80000 | 0x800 | (arm64 ? 0x8000 : 0x20000);
+        var nonBlock = darwin ? 0x4 : 0x800;
+        int flags = darwin ? 0x01000000 | nonBlock | 0x100 : 0x80000 | nonBlock | (arm64 ? 0x8000 : 0x20000);
         // Search-only ancestors such as Android /data need O_PATH. The leaf still requires read access.
         var directoryFlags = flags | (darwin ? 0x100000 : 0x200000 | (arm64 ? 0x4000 : 0x10000));
         Span<byte> stat = stackalloc byte[256];
@@ -253,7 +254,7 @@ public static class SessionExport
                         // st_nlink in Darwin stat64, Linux/Android arm64 and Linux/Android x86_64.
                         var links = darwin ? MemoryMarshal.Read<ushort>(stat[6..]) :
                             arm64 ? MemoryMarshal.Read<uint>(stat[20..]) : MemoryMarshal.Read<ulong>(stat[16..]);
-                        if (links == 1) return next;
+                        if (links == 1 && ClearNonBlock(next, darwin, arm64, nonBlock)) return next;
                     }
                     next.Dispose();
                     throw UnsafeFile();
@@ -266,11 +267,38 @@ public static class SessionExport
         finally { parent.Dispose(); }
     }
 
+    // openat 阶段带 O_NONBLOCK 防 FIFO 阻塞；固定句柄并核对完链接数后在构造 FileStream 前清除 O_NONBLOCK，
+    // 否则 .NET 11+ 会把该 SafeFileHandle 判定为 IsAsync=true，导致按偏移 seek/pread 退化为从 0 顺序读。
+    private static bool ClearNonBlock(SafeFileHandle handle, bool darwin, bool arm64, int nonBlock)
+    {
+        const int FGetFl = 3;
+        const int FSetFl = 4;
+        var current = FcntlGet(handle, FGetFl);
+        if (current < 0) return false;
+        var cleared = current & ~nonBlock;
+        if (cleared == current) return true;
+        var rc = darwin && arm64
+            ? FcntlSetDarwinArm64(handle, FSetFl, 0, 0, 0, 0, 0, 0, cleared)
+            : FcntlSet(handle, FSetFl, cleared);
+        return rc >= 0;
+    }
+
     [DllImport("libc", EntryPoint = "openat")]
     private static extern SafeFileHandle OpenAt(int parent, [MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags);
 
     [DllImport("libc", EntryPoint = "fstat")]
     private static extern int FStat(SafeFileHandle handle, ref byte stat);
+
+    [DllImport("libc", EntryPoint = "fcntl")]
+    private static extern int FcntlGet(SafeFileHandle handle, int cmd);
+
+    [DllImport("libc", EntryPoint = "fcntl")]
+    private static extern int FcntlSet(SafeFileHandle handle, int cmd, int arg);
+
+    // Apple Silicon ABI 将 variadic 参数放在栈顶（x0..x7 之后的第 1 个槽位）。
+    [DllImport("libc", EntryPoint = "fcntl")]
+    private static extern int FcntlSetDarwinArm64(SafeFileHandle handle, int cmd,
+        nint r2, nint r3, nint r4, nint r5, nint r6, nint r7, nint arg);
 
     private static IEnumerable<string> AssetLeaves(IEnumerable<KernelEvent> events, string directory, CancellationToken ct)
     {

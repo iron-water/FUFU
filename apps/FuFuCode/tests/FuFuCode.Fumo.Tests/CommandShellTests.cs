@@ -500,11 +500,15 @@ internal static class CommandShellTests
                          badEnv.Content.Contains("$env:NAME='VALUE'"),
                 "端到端 pwsh 跑 NAME=VALUE 失败时自动附带 1 行 [Shell 提示]：" + badEnv.Content);
 
-            var badRm = await pwshDispatcher.DispatchAsync(new PureToolCall("diag-ps-rm", "run_command",
-                JsonSerializer.Serialize(new { command = "rm -rf definitely_not_here_xyz" })));
-            checks.Check(badRm.Success && badRm.ExitCode != 0 && badRm.Content.Contains("[Shell 提示]") &&
-                         badRm.Content.Contains("Remove-Item -Recurse -Force"),
-                "端到端 pwsh 跑 rm -rf 失败时自动附带 Remove-Item 提示：" + badRm.Content);
+            if (OperatingSystem.IsWindows())
+            {
+                // 仅 Windows pwsh 将 rm 设为 Remove-Item 别名；Linux/macOS pwsh 会直接调用 /bin/rm 并返回 0。
+                var badRm = await pwshDispatcher.DispatchAsync(new PureToolCall("diag-ps-rm", "run_command",
+                    JsonSerializer.Serialize(new { command = "rm -rf definitely_not_here_xyz" })));
+                checks.Check(badRm.Success && badRm.ExitCode != 0 && badRm.Content.Contains("[Shell 提示]") &&
+                             badRm.Content.Contains("Remove-Item -Recurse -Force"),
+                    "端到端 pwsh 跑 rm -rf 失败时自动附带 Remove-Item 提示：" + badRm.Content);
+            }
 
             var cleanOk = await pwshDispatcher.DispatchAsync(new PureToolCall("diag-ps-ok", "run_command",
                 JsonSerializer.Serialize(new { command = "Write-Output 'grep head ok'" })));
