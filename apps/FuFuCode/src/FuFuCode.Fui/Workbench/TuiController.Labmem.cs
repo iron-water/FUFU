@@ -83,9 +83,19 @@ internal sealed partial class TuiController
             Dirty = true;
             return;
         }
-        var focus = command.Action == "summon" ? result.Teams.SingleOrDefault()?.Id : _labmem?.Team?.Id;
+        var opening = _labmem is null;
+        var conversationId = LabmemConversationId;
+        var focus = command.Action == "summon"
+            ? (result.Teams.SingleOrDefault()?.Id ?? LabmemView.FindTeamForConversation(result.Teams, command.MemberId ?? conversationId)?.Id)
+            : _labmem?.Team?.Id;
         var baseView = _labmem ?? CreateLabmemView([]);
-        _labmem = baseView.Refresh(_labmemTeams, focus).ClearConfirmation() with { Message = message };
+        var next = baseView.Refresh(_labmemTeams, focus, conversationId);
+        if (opening && conversationId is not null && next.Team is { } openTeam &&
+            openTeam.Members.Any(m => m.Id == conversationId))
+        {
+            next = next.FocusMember(openTeam.Id, conversationId, openInspector: false);
+        }
+        _labmem = next.ClearConfirmation() with { Message = message };
         if (!string.IsNullOrWhiteSpace(message)) _status = TerminalText.SingleLine(message);
         Dirty = true;
     }
@@ -118,7 +128,7 @@ internal sealed partial class TuiController
             NotifyEvent(FuiNotificationEventKind.Attention, "Labmem 收件箱有新消息 · /panel r inbox");
         _labmemTeams = snapshot.Teams;
         if (_labmem is null) return; // 后台推送绝不自行弹出拓扑或打断编辑。
-        _labmem = _labmem.Refresh(snapshot.Teams, _labmem.Team?.Id);
+        _labmem = _labmem.Refresh(snapshot.Teams, _labmem.Team?.Id, LabmemConversationId);
         Dirty = true;
     }
 

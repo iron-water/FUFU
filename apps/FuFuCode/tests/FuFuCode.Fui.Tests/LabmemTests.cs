@@ -100,6 +100,7 @@ internal static class LabmemTests
         Bill(team);
         SidebarInbox(forkTeam, review, nested);
         Controller(nested);
+        InitialConversationFocus(nested);
         ResumeTeamFilteringFacts(team);
     }
 
@@ -663,6 +664,70 @@ internal static class LabmemTests
         {
             try { dir.Delete(recursive: true); } catch { }
         }
+    }
+
+    private static void InitialConversationFocus(TeamSnapshot nested)
+    {
+        var now = DateTimeOffset.UnixEpoch;
+        var newer = new TeamSnapshot("newer", "最新团队", now.AddMinutes(10),
+            [new("n1", "root-newer", "lead", "running", null, "shared_rw"),
+             new("n2", "worker-newer", "work", "idle", "n1", "shared_ro")],
+            [new("n1", "n2", "summon")], [], [],
+            new(1, 1, 1, 10, 1, 0, 0, 0, 0));
+        var middle = new TeamSnapshot("middle", "次新团队", now.AddMinutes(5),
+            [new("m1", "root-mid", "lead", "idle", null, "shared_rw")],
+            [], [], [],
+            new(1, 1, 1, 10, 1, 0, 0, 0, 0));
+        var mine = nested with { Id = "mine", Updated = now };
+
+        // 1) Active session is the root of an older team -> opening topology lands on that team, not the newest first team.
+        var rootSession = new Session("aa");
+        var rootUi = new TuiController(rootSession, CancellationToken.None);
+        rootUi.ApplyLabmem(new(rootSession, new("list"), new([newer, middle, mine])));
+        Check(rootUi.View().Labmem is { Team.Id: "mine", Member.Id: "aa", InspectorOpen: false },
+            "Opening topology from a team root selects that session's team instead of the first team");
+
+        // 2) Active session is a collapsed nested member ('cc' under 'bb') -> opens its team, expands ancestor, selects 'cc'.
+        var deepSession = new Session("cc");
+        var deepUi = new TuiController(deepSession, CancellationToken.None);
+        deepUi.ApplyLabmem(new(deepSession, new("list"), new([newer, middle, mine])));
+        var deepView = deepUi.View().Labmem;
+        Check(deepView is { Team.Id: "mine", Member.Id: "cc", InspectorOpen: false } &&
+            deepView.Topology.Nodes.Any(n => n.Member.Id == "cc"),
+            "Opening topology from a nested team member selects that team, expands collapsed ancestors, and focuses the member without forcing Inspector open");
+
+        // 3) Switching teams manually while open is preserved across refresh; if that viewed team disappears, fall back to active session's team.
+        deepUi.Key(new('\0', ConsoleKey.LeftArrow, false, true, false), 22, 0); // Alt+Left -> middle
+        deepUi.Key(new('\0', ConsoleKey.LeftArrow, false, true, false), 22, 0); // Alt+Left -> newer
+        Check(deepUi.View().Labmem?.Team?.Id == "newer", "User can switch away from current session's team");
+        deepUi.ApplyLabmem(new(deepSession, new("list"), new([newer, middle, mine])));
+        Check(deepUi.View().Labmem?.Team?.Id == "newer", "Manual refresh while topology is open stays on user-selected team");
+        deepUi.ApplyLabmem(new(deepSession, new("list"), new([middle, mine])));
+        Check(deepUi.View().Labmem?.Team?.Id == "mine",
+            "When the viewed team is removed, refresh falls back to the active session's team before an unrelated first team");
+
+        // 4) Closing and re-opening topology re-centers on the active session's team and member.
+        deepUi.Key(new('\0', ConsoleKey.F6, false, false, false), 22, 0);
+        Check(deepUi.View().Labmem is null, "F6 closes topology");
+        deepUi.ApplyLabmem(new(deepSession, new("list"), new([newer, middle, mine])));
+        Check(deepUi.View().Labmem is { Team.Id: "mine", Member.Id: "cc", InspectorOpen: false },
+            "Re-opening topology after closing focuses the active session's team and node again");
+
+        // 5) Standalone conversation (not in any team) still falls back to the first team ordered by Updated desc.
+        var standalone = new Session("ordinary-standalone");
+        var standaloneUi = new TuiController(standalone, CancellationToken.None);
+        standaloneUi.ApplyLabmem(new(standalone, new("list"), new([mine, newer, middle])));
+        Check(standaloneUi.View().Labmem is { Team.Id: "newer", Member.Id: "n1", InspectorOpen: false },
+            "Standalone conversation falls back to the first (most recently updated) team");
+
+        // 6) Inbox deep-link into another team is preserved when its follow-up list response arrives.
+        var deepLinkSession = new Session("cc");
+        var deepLinkUi = new TuiController(deepLinkSession, CancellationToken.None);
+        deepLinkUi.ApplyLabmem(new(deepLinkSession, new("list"), new([newer, middle, mine]), OpenView: false));
+        deepLinkUi.FocusLabmemMember("newer", "n2");
+        deepLinkUi.ApplyLabmem(new(deepLinkSession, new("list"), new([newer, middle, mine]), OpenView: true));
+        Check(deepLinkUi.View().Labmem is { Team.Id: "newer", Member.Id: "n2", InspectorOpen: true },
+            "Inbox deep-link into another team is not overridden by active session team focus");
     }
 
     private static void ResumeTeamFilteringFacts(TeamSnapshot team)

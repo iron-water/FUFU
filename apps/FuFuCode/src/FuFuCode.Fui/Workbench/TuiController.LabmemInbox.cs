@@ -643,7 +643,7 @@ internal sealed partial class TuiController
                 {
                     _labmemTeams = teams;
                     if (_labmem is { } cur)
-                        _labmem = cur.Refresh(teams, cur.Team?.Id);
+                        _labmem = cur.Refresh(teams, cur.Team?.Id, LabmemConversationId);
                 }
             }
         }
