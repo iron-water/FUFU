@@ -4,20 +4,29 @@ using Fumo.Kernel;
 
 namespace Amadeus.Mind;
 
-/// <summary>宿主送入 Amadeus 的一条来信（主人类、IM 他人、外部来源、手的回报与立即打断）。</summary>
+/// <summary>宿主送入 Amadeus 的一条来信（主人私聊、群聊、IM 他人、外部来源、手的回报与立即打断）。</summary>
 public sealed record IncomingMessage(
     string Id,
     string From,
     string Text,
     InboundAuthority Authority = InboundAuthority.Human,
     InboundDelivery Delivery = InboundDelivery.Steer,
-    bool IsPrimaryHuman = true,
+    bool IsOwner = true,
     DateTimeOffset? Timestamp = null,
     IReadOnlyList<PureImageAttachment>? Images = null,
-    bool External = false)
+    bool External = false,
+    ChatPlace? Place = null)
 {
     /// <summary>是有人在说话，不是手的回报或宿主提醒。</summary>
     internal bool IsSomeone => Authority is not (InboundAuthority.Agent or InboundAuthority.Host);
+
+    /// <summary>是否由已授权（主人私聊发起）的手返回。</summary>
+    internal bool FromAuthorizedHand { get; init; }
+
+    internal ChatPlace EffectivePlace(ChatPlace ownerPlace) => Place ?? ownerPlace;
+
+    internal bool IsOwnerPrivate(ChatPlace ownerPlace) =>
+        IsOwner && Authority == InboundAuthority.Human && !External && EffectivePlace(ownerPlace).Kind == PlaceKind.Private;
 }
 
 public sealed record MindTurnResult(
@@ -25,7 +34,7 @@ public sealed record MindTurnResult(
     long Generation,
     string RawText,
     string InnerThought,
-    IReadOnlyList<string> SpokenSegments,
+    IReadOnlyList<Utterance> SpokenSegments,
     bool WasInterrupted,
     MemorySearchHit? SurfacedMemory,
     PureUsage? Usage = null,
@@ -35,14 +44,14 @@ public sealed record MindTurnResult(
     string? Error = null)
 {
     public bool IsSilent => SpokenSegments.Count == 0;
-    public string SpokenText => string.Join("\n", SpokenSegments);
+    public string SpokenText => string.Join("\n", SpokenSegments.Select(s => s.Text));
 }
 
 /// <summary>宿主感官/语音出口回调：只接收 &lt;say&gt; 内部流式分片与回合终态，不泄露内心独白。</summary>
 public interface IMindOutputSink
 {
-    void OnSayDelta(string turnId, int segmentIndex, string delta) { }
-    void OnSayCompleted(string turnId, int segmentIndex, string text) { }
+    void OnSayDelta(string turnId, int segmentIndex, Utterance delta) { }
+    void OnSayCompleted(string turnId, int segmentIndex, Utterance utterance) { }
     void OnTurnCompleted(MindTurnResult result) { }
     /// <summary>被打断时由宿主裁决实际说出口的部分（如语音播放进度）；返回 null 使用解析器默认裁决。</summary>
     string? ResolveInterruptedSpeech(string generatedRaw, string streamedSpoken) => null;
@@ -61,6 +70,10 @@ public sealed record MindOptions
     public string? SearchIndexPath { get; init; }
     public string PrimaryHumanName { get; init; } = "他";
     public string SelfName { get; init; } = "Amadeus";
+    /// <summary>和主人的私聊场合；没人说话、自己醒来时的默认出口。</summary>
+    public ChatPlace OwnerPlace { get; init; } = ChatPlaceRules.DefaultOwnerPlace;
+    /// <summary>目前已知的全部场合列表（用于 &lt;say to="名字"&gt; 解析与前缀展示）。</summary>
+    public Func<IReadOnlyList<ChatPlace>>? Places { get; init; }
     /// <summary>她所在的地方：这台电脑、他能从哪里找到她、她能派人做什么。换代时取一次，整代不变。</summary>
     public Func<string?>? Place { get; init; }
     /// <summary>此刻：他在不在电脑前、屏幕锁没锁、前台是什么程序。每次醒来前取一次，变了才告诉她。</summary>
@@ -101,16 +114,21 @@ public sealed class AmadeusMind : IDisposable
     private readonly GenerationTriggerPolicy _generationPolicy;
     private readonly IReadOnlyList<IMindPlugin> _plugins;
     private readonly SemaphoreSlim _consciousnessGate = new(1, 1);
+    private readonly Channel<IncomingMessage> _priorityIncoming = Channel.CreateUnbounded<IncomingMessage>(new UnboundedChannelOptions { SingleReader = true });
     private readonly Channel<IncomingMessage> _incoming = Channel.CreateUnbounded<IncomingMessage>(new UnboundedChannelOptions { SingleReader = true });
     private readonly CancellationTokenSource _disposeCts = new();
     private readonly HashSet<string> _shownMaterials = new(StringComparer.Ordinal);
 
     private readonly Lock _stateGate = new();
     private readonly Dictionary<string, bool> _cutIns = new(StringComparer.Ordinal); // 本轮插进来的话 -> 是否已进日志
+    private readonly List<string> _pendingDeliveryNotices = [];
     private List<HandoverRecord> _handovers = [];
     private DateTimeOffset _generationStartedAt;
     private DateTimeOffset? _lastTalkAt;
     private DateTimeOffset? _lastTimeShown;
+    private string? _lastPlaceId;
+    private ChatPlace? _activePlace;
+    private bool _canDispatchHand;
     private int _turns;
     private bool _talked;
     private bool _awake;
@@ -200,23 +218,32 @@ public sealed class AmadeusMind : IDisposable
         foreach (var abandoned in Hands.AbandonOpen(Events)) OnHandReturned(abandoned);
     }
 
-    /// <summary>投递一条来信。她正醒着且是人在说话时，立刻打断她；否则排队，由常驻循环处理。</summary>
+    /// <summary>投递一条来信。只有同一个场合的话才能打断她；主人私聊在排队时优先于群聊消息。</summary>
     public void EnqueueMessage(IncomingMessage message)
     {
         ArgumentNullException.ThrowIfNull(message);
         ObjectDisposedException.ThrowIf(_disposed, this);
+        var place = message.EffectivePlace(_options.OwnerPlace);
         var interrupt = message.Delivery == InboundDelivery.Interrupt ||
                         (_options.AutoInterruptOnHumanMessage && message.Authority == InboundAuthority.Human && !message.External);
-        if (!interrupt || !TryCutIn(message)) _incoming.Writer.TryWrite(message);
+        if (interrupt && TryCutIn(message))
+            return;
+
+        if (message.IsOwner && place.Kind == PlaceKind.Private)
+            _priorityIncoming.Writer.TryWrite(message);
+        else
+            _incoming.Writer.TryWrite(message);
     }
 
-    /// <summary>她正醒着时把话插进当前这一轮，在途的生成立即停下。没醒着返回 false。</summary>
+    /// <summary>她正醒着且来信与当前轮次属于同一个场合时，把话插进当前这一轮；不同场合返回 false，绝不跨场合打断。</summary>
     public bool TryCutIn(IncomingMessage message)
     {
         ArgumentNullException.ThrowIfNull(message);
+        var place = message.EffectivePlace(_options.OwnerPlace);
         lock (_stateGate)
         {
-            if (!_awake) return false;
+            if (!_awake || _activePlace is null || !string.Equals(_activePlace.Id, place.Id, StringComparison.Ordinal))
+                return false;
             _cutIns[message.Id] = false;
             if (message.IsSomeone) { _talked = true; _lastTalkAt = message.Timestamp ?? _clock.Now; }
         }
@@ -276,6 +303,13 @@ public sealed class AmadeusMind : IDisposable
         {
             try
             {
+                if (_priorityIncoming.Reader.TryRead(out var priorityMessage))
+                {
+                    await ConverseAsync(priorityMessage, token).ConfigureAwait(false);
+                    nextAlarm = _clock.Now + Alarm.CurrentInterval;
+                    continue;
+                }
+
                 if (_incoming.Reader.TryRead(out var message))
                 {
                     await ConverseAsync(message, token).ConfigureAwait(false);
@@ -311,6 +345,7 @@ public sealed class AmadeusMind : IDisposable
                 try
                 {
                     await Task.WhenAny(
+                        _priorityIncoming.Reader.WaitToReadAsync(waiting.Token).AsTask(),
                         _incoming.Reader.WaitToReadAsync(waiting.Token).AsTask(),
                         _clock.DelayAsync(wakeAt - now, waiting.Token)).ConfigureAwait(false);
                 }
@@ -335,6 +370,9 @@ public sealed class AmadeusMind : IDisposable
     {
         var now = message?.Timestamp ?? _clock.Now;
         var someone = message?.IsSomeone == true;
+        var turnPlace = message?.EffectivePlace(_options.OwnerPlace) ?? _options.OwnerPlace;
+        var isOwnerPrivate = message is not null && message.IsOwnerPrivate(_options.OwnerPlace);
+        var canDispatch = isOwnerPrivate || (message is { Authority: InboundAuthority.Agent, FromAuthorizedHand: true });
 
         // 常驻循环通常已经趁安静换过代；宿主直接调用或恰好赶在前面时在这里补上。
         if (someone && QuietSwitchAt is { } quietAt && now >= quietAt)
@@ -352,11 +390,11 @@ public sealed class AmadeusMind : IDisposable
 
         var turnId = Guid.NewGuid().ToString("N");
         var turnMessages = new List<PureAgentMessage>();
-        if (await BuildNoteAsync(turnId, message, material, surfaced, history, now, cancellationToken).ConfigureAwait(false) is { } note)
+        if (await BuildNoteAsync(turnId, message, turnPlace, material, surfaced, history, now, cancellationToken).ConfigureAwait(false) is { } note)
             turnMessages.Add(note);
 
-        if (message is { IsPrimaryHuman: true, Authority: InboundAuthority.Human, External: false })
-            turnMessages.Add(new PureAgentMessage(PureAgentRole.User, message.Text, Images: message.Images));
+        if (isOwnerPrivate)
+            turnMessages.Add(new PureAgentMessage(PureAgentRole.User, message!.Text, Images: message.Images));
         else if (message is not null)
             Events.DeliverInbound(ToInbound(message, InboundDelivery.Wake)); // 来源由内核核验并经 LabelInbound 标注
 
@@ -369,13 +407,19 @@ public sealed class AmadeusMind : IDisposable
         {
             if (someone) { _talked = true; _lastTalkAt = now; }
             _cutIns.Clear();
+            _activePlace = turnPlace;
+            _canDispatchHand = canDispatch;
             _awake = true;
         }
 
+        var knownPlaces = AllPlaces();
+        ChatPlace? ResolveTarget(string? target) => ChatPlaceRules.ResolveTarget(target, turnPlace, knownPlaces);
         var sink = _options.OutputSink;
         var parser = new SayStreamParser(
             onSayDelta: (idx, delta) => sink?.OnSayDelta(turnId, idx, delta),
-            onSayCompleted: (idx, text) => sink?.OnSayCompleted(turnId, idx, text));
+            onSayCompleted: (idx, utterance) => sink?.OnSayCompleted(turnId, idx, utterance),
+            defaultPlace: turnPlace,
+            resolvePlace: ResolveTarget);
         var wasInterrupted = false;
         var callbacks = new NativeAgentCallbacks
         {
@@ -388,7 +432,11 @@ public sealed class AmadeusMind : IDisposable
             OnInterrupted = generatedRaw =>
             {
                 wasInterrupted = true;
-                var partial = SayStreamParser.BuildInterruptedContent(generatedRaw, sink is null ? null : sink.ResolveInterruptedSpeech);
+                var partial = SayStreamParser.BuildInterruptedContent(
+                    generatedRaw,
+                    sink is null ? null : sink.ResolveInterruptedSpeech,
+                    defaultPlace: turnPlace,
+                    resolvePlace: ResolveTarget);
                 parser.ResetAfterInterrupt();
                 return partial;
             },
@@ -411,7 +459,12 @@ public sealed class AmadeusMind : IDisposable
         }
         finally
         {
-            lock (_stateGate) _awake = false;
+            lock (_stateGate)
+            {
+                _awake = false;
+                _activePlace = null;
+                _canDispatchHand = false;
+            }
         }
 
         // 如果是非流式客户端，补一次完整解析通知
@@ -419,11 +472,20 @@ public sealed class AmadeusMind : IDisposable
         var parsed = parser.Complete();
         if (string.IsNullOrEmpty(parsed.Raw) && !string.IsNullOrEmpty(raw))
         {
-            parsed = SayStreamParser.Parse(raw);
+            parsed = SayStreamParser.Parse(raw, defaultPlace: turnPlace, resolvePlace: ResolveTarget);
             for (var i = 0; i < parsed.SpokenSegments.Count; i++)
             {
                 sink?.OnSayDelta(turnId, i, parsed.SpokenSegments[i]);
                 sink?.OnSayCompleted(turnId, i, parsed.SpokenSegments[i]);
+            }
+        }
+
+        if (parsed.UnresolvedTargets.Count > 0)
+        {
+            lock (_stateGate)
+            {
+                foreach (var missing in parsed.UnresolvedTargets)
+                    _pendingDeliveryNotices.Add(ChatPlaceRules.FormatMissingTargetNotice(missing));
             }
         }
 
@@ -450,14 +512,28 @@ public sealed class AmadeusMind : IDisposable
         return result;
     }
 
-    /// <summary>放在这一轮最前面的一条注记：环境变化、时间、想起的往事、插件提示，以及没人说话时眼前的东西。没有内容就没有注记。</summary>
+    /// <summary>放在这一轮最前面的一条注记：环境变化、场合变化、未发出去提示、时间、想起的往事、插件提示，以及没人说话时眼前的东西。</summary>
     private async Task<PureAgentMessage?> BuildNoteAsync(
-        string turnId, IncomingMessage? message, ExternalMaterial? material, MemorySearchHit? surfaced,
+        string turnId, IncomingMessage? message, ChatPlace turnPlace, ExternalMaterial? material, MemorySearchHit? surfaced,
         IReadOnlyList<PureAgentMessage> history, DateTimeOffset now, CancellationToken cancellationToken)
     {
         var scene = MindEnvironment.SceneDelta(history, Sense(_options.Scene, "scene"));
         var lines = new List<string>();
         if (scene is not null) lines.Add(scene.Content);
+
+        string[] notices;
+        bool placeChanged;
+        lock (_stateGate)
+        {
+            placeChanged = !string.Equals(_lastPlaceId, turnPlace.Id, StringComparison.Ordinal);
+            if (placeChanged) _lastPlaceId = turnPlace.Id;
+            notices = _pendingDeliveryNotices.Count > 0 ? [.. _pendingDeliveryNotices] : [];
+            _pendingDeliveryNotices.Clear();
+        }
+        if (placeChanged)
+            lines.Add(ChatPlaceRules.FormatEyeLine(turnPlace, _options.PrimaryHumanName));
+        lines.AddRange(notices);
+
         if (MindTimeFormatter.FormatTimeLine(now, _lastTimeShown, _lastTalkAt, message?.IsSomeone == true, _options.TimestampGapThreshold) is { } time)
         {
             lines.Add(time);
@@ -559,6 +635,7 @@ public sealed class AmadeusMind : IDisposable
         {
             _generationStartedAt = _clock.Now;
             _lastTimeShown = _generationStartedAt; // 新前缀里写着这一代几点开始
+            _lastPlaceId = null; // 换代后重新写一次“眼前：……”
             _turns = 0;
             _talked = false;
         }
@@ -606,7 +683,19 @@ public sealed class AmadeusMind : IDisposable
             $"你派去做「{result.Task}」的手回来了（{(result.Success ? "做成了" : "没做成")}）：\n{result.Output}",
             InboundAuthority.Agent,
             InboundDelivery.Wake,
-            IsPrimaryHuman: false));
+            IsOwner: false,
+            Place: _options.OwnerPlace)
+        {
+            FromAuthorizedHand = result.AuthorizedByOwner,
+        });
+    }
+
+    private IReadOnlyList<ChatPlace> AllPlaces()
+    {
+        var list = _options.Places?.Invoke();
+        if (list is not { Count: > 0 }) return [_options.OwnerPlace];
+        if (list.Any(p => string.Equals(p.Id, _options.OwnerPlace.Id, StringComparison.Ordinal))) return list;
+        return [_options.OwnerPlace, .. list];
     }
 
     private PureAgentMessage BuildPrefix()
@@ -620,7 +709,8 @@ public sealed class AmadeusMind : IDisposable
             _generationStartedAt,
             Notes.AlwaysRemember,
             Notes.PendingReminders,
-            _handovers);
+            _handovers,
+            AllPlaces());
     }
 
     private IEnumerable<Capability> BuildCapabilities() =>
@@ -628,7 +718,7 @@ public sealed class AmadeusMind : IDisposable
         Notes.CreateCapability(Events, _clock),
         SearchIndex.CreateRememberCapability(Events),
         RecallCapability.For(Events),
-        Hands.CreateCapability(Events, OnHandReturned),
+        Hands.CreateCapability(Events, OnHandReturned, () => { lock (_stateGate) return _canDispatchHand; }),
         Alarm.CreateCapability(Events),
     ];
 
@@ -647,7 +737,7 @@ public sealed class AmadeusMind : IDisposable
         var (notes, triggered, nextId) = Notes.Snapshot();
         lock (_stateGate)
             return new MindState(notes, triggered, nextId, _handovers, Alarm.CurrentInterval.TotalMinutes,
-                _generationStartedAt, _lastTalkAt, _turns, _talked, Hands.Open).ToPayload();
+                _generationStartedAt, _lastTalkAt, _turns, _talked, Hands.Open, _lastPlaceId).ToPayload();
     }
 
     /// <summary>从最近一次换代的快照恢复，再重放这一代的事件。没有快照的日志就整份重放。</summary>
@@ -660,7 +750,8 @@ public sealed class AmadeusMind : IDisposable
             Alarm.Restore(state.AlarmMinutes);
             Hands.Restore(state.Hands);
             _handovers = [.. state.Handovers];
-            (_generationStartedAt, _lastTalkAt, _turns, _talked) = (state.GenerationStartedAt, state.LastTalkAt, state.Turns, state.Talked);
+            (_generationStartedAt, _lastTalkAt, _turns, _talked, _lastPlaceId) =
+                (state.GenerationStartedAt, state.LastTalkAt, state.Turns, state.Talked, state.LastPlaceId);
             events = events.Skip(1);
         }
         else events = Events.Read();
@@ -720,6 +811,7 @@ public sealed class AmadeusMind : IDisposable
             _disposed = true;
         }
         _disposeCts.Cancel();
+        _priorityIncoming.Writer.TryComplete();
         _incoming.Writer.TryComplete();
         Hands.Dispose();
         SearchIndex.Dispose();

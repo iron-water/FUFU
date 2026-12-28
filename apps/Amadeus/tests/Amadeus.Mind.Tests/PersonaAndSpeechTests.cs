@@ -53,8 +53,8 @@ public sealed class PersonaAndSpeechTests
     [Fact]
     public void SayStreamParser_HandlesSingleCharChunksMultipleSegmentsAndSilence()
     {
-        var deltas = new List<(int Index, string Delta)>();
-        var completed = new List<(int Index, string Text)>();
+        var deltas = new List<(int Index, Utterance Delta)>();
+        var completed = new List<(int Index, Utterance Utterance)>();
         var inners = new List<string>();
 
         var parser = new SayStreamParser(
@@ -69,12 +69,12 @@ public sealed class PersonaAndSpeechTests
         var utterance = parser.Complete();
         Assert.False(utterance.IsSilent);
         Assert.Equal(2, utterance.SpokenSegments.Count);
-        Assert.Equal("第 12 行，没判空。", utterance.SpokenSegments[0]);
-        Assert.Equal("……你是不是该睡了。", utterance.SpokenSegments[1]);
+        Assert.Equal("第 12 行，没判空。", utterance.SpokenSegments[0].Text);
+        Assert.Equal("……你是不是该睡了。", utterance.SpokenSegments[1].Text);
         Assert.Contains("又是空引用", utterance.InnerThought);
         Assert.Contains("都三点了", utterance.InnerThought);
-        Assert.DoesNotContain("<say>", string.Concat(deltas.Select(d => d.Delta)));
-        Assert.DoesNotContain("</say>", string.Concat(deltas.Select(d => d.Delta)));
+        Assert.DoesNotContain("<say>", string.Concat(deltas.Select(d => d.Delta.Text)));
+        Assert.DoesNotContain("</say>", string.Concat(deltas.Select(d => d.Delta.Text)));
         Assert.Equal(2, completed.Count);
         Assert.Equal(0, completed[0].Index);
         Assert.Equal(1, completed[1].Index);
@@ -117,6 +117,40 @@ public sealed class PersonaAndSpeechTests
         // 跨天即使没隔多久也写
         Assert.Equal("12月29日 00:06。", MindTimeFormatter.FormatTimeLine(
             new DateTimeOffset(2026, 12, 29, 0, 6, 0, TimeSpan.FromHours(8)), new DateTimeOffset(2026, 12, 28, 23, 50, 0, TimeSpan.FromHours(8)), new DateTimeOffset(2026, 12, 28, 23, 50, 0, TimeSpan.FromHours(8)), someoneSpeaking: true));
+    }
+
+    [Fact]
+    public void SayStreamParser_RoutesToAttrSingleCharNoLeak_AndDropsUnknownTarget()
+    {
+        var owner = new ChatPlace("tg:1", PlaceKind.Private, "私聊");
+        var group = new ChatPlace("tg:-100", PlaceKind.Group, "调试群") { MemberCount = 12 };
+        var deltas = new List<Utterance>();
+        var completed = new List<Utterance>();
+
+        var parser = new SayStreamParser(
+            onSayDelta: (_, d) => deltas.Add(d),
+            onSayCompleted: (_, u) => completed.Add(u),
+            defaultPlace: owner,
+            resolvePlace: name => ChatPlaceRules.ResolveTarget(name, owner, [owner, group]));
+
+        const string input = "先想想 < 5 和 <saying>。\n<say>私聊一句</say>\n<SAY to=\"调试群\">群里一句</SAY>\n<say to='不存在'>绝不能发</say>\n<say to=\"私聊\">回来一句</say>";
+        foreach (var ch in input)
+            parser.Feed(ch.ToString());
+
+        var parsed = parser.Complete();
+        Assert.Equal(3, parsed.SpokenSegments.Count);
+        Assert.Equal(new Utterance("私聊一句", owner), parsed.SpokenSegments[0]);
+        Assert.Equal(new Utterance("群里一句", group), parsed.SpokenSegments[1]);
+        Assert.Equal(new Utterance("回来一句", owner), parsed.SpokenSegments[2]);
+        Assert.Equal(["不存在"], parsed.UnresolvedTargets);
+        Assert.Equal(3, completed.Count);
+        var combinedDelta = string.Concat(deltas.Select(d => d.Text));
+        Assert.DoesNotContain("to=", combinedDelta);
+        Assert.DoesNotContain("调试群", combinedDelta);
+        Assert.DoesNotContain("绝不能发", combinedDelta);
+        Assert.DoesNotContain("<say", combinedDelta);
+        Assert.DoesNotContain("</say>", combinedDelta);
+        Assert.Contains("< 5 和 <saying>", parsed.InnerThought);
     }
 
     private sealed class DropPersonaRenderer : IContextRenderer

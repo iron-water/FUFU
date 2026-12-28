@@ -16,7 +16,8 @@ public sealed record HandTaskResult(
     string Output,
     int ToolCallsCount,
     PureUsage? Usage = null,
-    string? Error = null);
+    string? Error = null,
+    bool AuthorizedByOwner = true);
 
 /// <summary>
 /// 「手」（多步工具执行代理）：
@@ -41,7 +42,7 @@ public sealed class HandRunner : IDisposable
     private readonly int _defaultMaxIterations;
     private readonly SemaphoreSlim _concurrencyGate;
     private readonly Lock _gate = new();
-    private readonly Dictionary<string, string> _open = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (string Task, bool Authorized)> _open = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _stop = new();
 
     public HandRunner(
@@ -62,10 +63,12 @@ public sealed class HandRunner : IDisposable
 
     public int ActiveCount { get { lock (_gate) return _open.Count; } }
 
+    public const string RefusedMessage = "这一轮不是他在私聊里说话，手不动。想做就先私下问他。";
+
     /// <summary>
     /// 派出一只手，立刻返回编号，不等它做完。做完后写一条 hand-result，再经 <paramref name="returned"/> 交回给她。
     /// </summary>
-    public string Start(HandTaskRequest request, KernelEventLog log, Action<HandTaskResult> returned)
+    public string Start(HandTaskRequest request, KernelEventLog log, Action<HandTaskResult> returned, bool authorizedByOwner = true)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(log);
@@ -75,13 +78,13 @@ public sealed class HandRunner : IDisposable
 
         // 编号取自日志序号，重启后也不会重复。
         var handId = $"hand-{log.Append(new(StartedEventKind, Detail: request.Task.Trim())).Sequence}";
-        lock (_gate) _open[handId] = request.Task.Trim();
+        lock (_gate) _open[handId] = (request.Task.Trim(), authorizedByOwner);
         _ = Task.Run(async () =>
         {
             HandTaskResult result;
-            try { result = await RunAsync(handId, request, _stop.Token).ConfigureAwait(false); }
+            try { result = await RunAsync(handId, request, authorizedByOwner, _stop.Token).ConfigureAwait(false); }
             catch (Exception) when (_stop.IsCancellationRequested) { return; } // 正在退出：留作未完成，下次启动时告诉她
-            catch (Exception error) { result = new(handId, request.Task.Trim(), false, "没做成：" + error.Message, 0, Error: error.Message); }
+            catch (Exception error) { result = new(handId, request.Task.Trim(), false, "没做成：" + error.Message, 0, Error: error.Message, AuthorizedByOwner: authorizedByOwner); }
             Finish(log, result);
             returned(result);
         });
@@ -92,27 +95,27 @@ public sealed class HandRunner : IDisposable
     internal IReadOnlyList<HandTaskResult> AbandonOpen(KernelEventLog log)
     {
         OpenHand[] open;
-        lock (_gate) open = [.. _open.Select(h => new OpenHand(h.Key, h.Value))];
+        lock (_gate) open = [.. _open.Select(h => new OpenHand(h.Key, h.Value.Task, h.Value.Authorized))];
         return open.Select(h =>
         {
-            var result = new HandTaskResult(h.Id, h.Task, false, "程序中途重启，这件事没做完。", 0, Error: "restarted");
+            var result = new HandTaskResult(h.Id, h.Task, false, "程序中途重启，这件事没做完。", 0, Error: "restarted", AuthorizedByOwner: h.Authorized);
             Finish(log, result);
             return result;
         }).ToArray();
     }
 
-    internal IReadOnlyList<OpenHand> Open { get { lock (_gate) return [.. _open.Select(h => new OpenHand(h.Key, h.Value))]; } }
+    internal IReadOnlyList<OpenHand> Open { get { lock (_gate) return [.. _open.Select(h => new OpenHand(h.Key, h.Value.Task, h.Value.Authorized))]; } }
 
     internal void Restore(IEnumerable<OpenHand> open)
     {
-        lock (_gate) foreach (var hand in open) _open[hand.Id] = hand.Task;
+        lock (_gate) foreach (var hand in open) _open[hand.Id] = (hand.Task, hand.Authorized);
     }
 
     internal void Replay(KernelEvent e)
     {
         lock (_gate)
         {
-            if (e.Kind == StartedEventKind) _open[$"hand-{e.Sequence}"] = e.Detail ?? string.Empty;
+            if (e.Kind == StartedEventKind) _open[$"hand-{e.Sequence}"] = (e.Detail ?? string.Empty, true);
             else if (e.Kind == EventKind && e.Payload is { ValueKind: JsonValueKind.Object } payload &&
                      payload.TryGetProperty("handId", out var id) && id.GetString() is { } handId) _open.Remove(handId);
         }
@@ -129,12 +132,13 @@ public sealed class HandRunner : IDisposable
                 task = result.Task,
                 success = result.Success,
                 toolCalls = result.ToolCallsCount,
+                authorizedByOwner = result.AuthorizedByOwner,
             }),
             Usage = result.Usage,
         });
     }
 
-    private async Task<HandTaskResult> RunAsync(string handId, HandTaskRequest request, CancellationToken cancellationToken)
+    private async Task<HandTaskResult> RunAsync(string handId, HandTaskRequest request, bool authorizedByOwner, CancellationToken cancellationToken)
     {
         await _concurrencyGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -159,7 +163,7 @@ public sealed class HandRunner : IDisposable
             var output = !string.IsNullOrWhiteSpace(turn.Response.Text)
                 ? turn.Response.Text.Trim()
                 : (turn.Error ?? (ok ? "（任务已完成，无输出）" : "手执行失败。"));
-            return new HandTaskResult(handId, request.Task.Trim(), ok, output, turn.ToolResults.Count, turn.Usage, turn.Error);
+            return new HandTaskResult(handId, request.Task.Trim(), ok, output, turn.ToolResults.Count, turn.Usage, turn.Error, AuthorizedByOwner: authorizedByOwner);
         }
         finally
         {
@@ -172,7 +176,7 @@ public sealed class HandRunner : IDisposable
         "把要多步才能做完的活派给一只「手」。派出后立刻返回，它在后台做，做完会来告诉你；可以同时派好几只。",
         """{"type":"object","properties":{"task":{"type":"string","description":"清晰具体的任务说明与期望返回什么结果"},"max_iterations":{"type":"integer","description":"可选：最大工具轮数"}},"required":["task"]}""");
 
-    public Capability CreateCapability(KernelEventLog log, Action<HandTaskResult> returned) =>
+    public Capability CreateCapability(KernelEventLog log, Action<HandTaskResult> returned, Func<bool>? canDispatch = null) =>
         new(
             new CapabilityDescriptor(ToolDefinition, ToolEffect.Execute)
             {
@@ -182,6 +186,10 @@ public sealed class HandRunner : IDisposable
             (call, ct) =>
             {
                 ct.ThrowIfCancellationRequested();
+                // 工具清单保持不变（保护前缀缓存），只按本轮来源判定是否放行
+                if (canDispatch is not null && !canDispatch())
+                    return Task.FromResult(new PureToolResult(call.Id, false, RefusedMessage));
+
                 using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(call.ArgumentsJson) ? "{}" : call.ArgumentsJson);
                 var args = doc.RootElement;
                 if (args.ValueKind != JsonValueKind.Object ||
@@ -196,7 +204,7 @@ public sealed class HandRunner : IDisposable
                                mElem.ValueKind == JsonValueKind.Number && mElem.TryGetInt32(out var parsed) && parsed > 0
                     ? parsed : null;
 
-                var handId = Start(new HandTaskRequest(tElem.GetString()!, MaxIterations: maxIter), log, returned);
+                var handId = Start(new HandTaskRequest(tElem.GetString()!, MaxIterations: maxIter), log, returned, authorizedByOwner: true);
                 return Task.FromResult(new PureToolResult(call.Id, true, $"已派出 {handId}，做完会来告诉你。"));
             });
 

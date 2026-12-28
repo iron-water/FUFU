@@ -26,7 +26,8 @@ public static class PersonaPromptBuilder
         DateTimeOffset generationStartedAt,
         IReadOnlyList<MindNote> alwaysRemember,
         IReadOnlyList<MindNote> pendingReminders,
-        IReadOnlyList<HandoverRecord> recentHandovers)
+        IReadOnlyList<HandoverRecord> recentHandovers,
+        IReadOnlyList<ChatPlace>? places = null)
     {
         ArgumentNullException.ThrowIfNull(persona);
         var sections = new List<PromptSection>
@@ -47,6 +48,8 @@ public static class PersonaPromptBuilder
         var genInfo = new StringBuilder();
         genInfo.AppendLine("要动手多步才能做完的事，派给 dispatch_hand（手）。它在后台做，做完会来告诉你，不用等。");
         genInfo.AppendLine("想记住或惦记的事用 note 逐条增改；翻旧事用 remember 搜，再用 recall 展开前后文。");
+        if (places is { Count: > 1 })
+            genInfo.AppendLine($"说话用 <say> 发到眼前这个场合；发到别的场合写 <say to=\"名字\">。目前有：{string.Join("、", places.Select(p => p.Name))}。");
         genInfo.Append("没人说话时你也会醒来，眼前会放一样东西。想说就写在 <say> 里，不想说就不写。");
         genInfo.Append($"隔多久醒一次用 set_alarm 定（{alarm.Bounds.Minimum.TotalMinutes:0.##}–{alarm.Bounds.Maximum.TotalMinutes:0.##} 分钟，现在 {alarm.CurrentInterval.TotalMinutes:0.##} 分钟）。");
         sections.Add(new(SectionIdGeneration, genInfo.ToString(), PromptTrustRing.Workspace, PromptSectionPhase.Prefix, DisplayTitle: "日常"));

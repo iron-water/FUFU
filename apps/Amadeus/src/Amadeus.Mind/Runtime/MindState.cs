@@ -3,7 +3,7 @@ using System.Text.Json;
 namespace Amadeus.Mind;
 
 /// <summary>派出去还没回来的手。</summary>
-public sealed record OpenHand(string Id, string Task);
+public sealed record OpenHand(string Id, string Task, bool Authorized = true);
 
 /// <summary>
 /// 换代时随 generation 行落盘的全部状态。日志只加载当前代，重启后先从这里恢复，再重放这一代的事件；
@@ -19,7 +19,8 @@ public sealed record MindState(
     DateTimeOffset? LastTalkAt,
     int Turns,
     bool Talked,
-    IReadOnlyList<OpenHand> Hands)
+    IReadOnlyList<OpenHand> Hands,
+    string? LastPlaceId = null)
 {
     private const string Marker = "amadeus-mind";
 

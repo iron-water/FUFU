@@ -168,7 +168,7 @@ public sealed class ResidentLoopTests
         await using (var loop = new ResidentLoop(mind))
         {
             // 1. 来信立即处理（含插件开口前提示、开口后回调、故障插件隔离）
-            mind.EnqueueMessage(new IncomingMessage("im-1", "friend", "早上好", IsPrimaryHuman: false));
+            mind.EnqueueMessage(new IncomingMessage("im-1", "friend", "早上好", IsOwner: false));
             Assert.Equal("嗯。", (await loop.NextTurnAsync()).SpokenText);
             Assert.Contains(model.Requests[0].Messages, m => m.Content.Contains("[他人来信]") && m.Content.Contains("\"From\":\"friend\""));
             Assert.Contains(model.Requests[0].Messages, m => PromptSectionEngine.IsKernelNote(m) && m.Content.Contains("[插件锚定]"));
@@ -339,9 +339,11 @@ public sealed class ResidentLoopTests
         var seen = model.Requests.Last().Messages;
         Assert.Contains("LAB-PC", seen[0].Content);
         Assert.Contains("前台是 VS Code", seen[0].Content);
-        // 四句话里环境变了一次，时间也没必要说：只多出一条注记
-        var note = Assert.Single(seen.Where(PromptSectionEngine.IsKernelNote));
-        Assert.Contains("他离开了电脑，屏幕锁着。", note.Content);
+        // 四句话里环境变了一次，时间也没必要说：除开场场合提示外，只多出一条此刻更新注记
+        var notes = seen.Where(PromptSectionEngine.IsKernelNote).ToArray();
+        Assert.Equal(2, notes.Length);
+        Assert.Contains("眼前：和他私聊", notes[0].Content);
+        Assert.Contains("他离开了电脑，屏幕锁着。", notes[1].Content);
         // 每次请求都原样接着上一次，前缀缓存不断
         for (var i = 1; i < model.Requests.Count; i++)
             Assert.Equal(model.Requests[i - 1].Messages.Select(m => m.Content), model.Requests[i].Messages.Take(model.Requests[i - 1].Messages.Count).Select(m => m.Content));

@@ -103,19 +103,19 @@ internal sealed class ScriptedModelClient(
 internal sealed class RecordingOutputSink : IMindOutputSink
 {
     private readonly Lock _gate = new();
-    public List<(string TurnId, int Segment, string Delta)> Deltas { get; } = [];
-    public List<(string TurnId, int Segment, string Text)> CompletedSegments { get; } = [];
+    public List<(string TurnId, int Segment, Utterance Delta)> Deltas { get; } = [];
+    public List<(string TurnId, int Segment, Utterance Utterance)> CompletedSegments { get; } = [];
     public List<MindTurnResult> CompletedTurns { get; } = [];
     public Func<string, string, string?>? InterruptResolver { get; set; }
 
-    public void OnSayDelta(string turnId, int segmentIndex, string delta)
+    public void OnSayDelta(string turnId, int segmentIndex, Utterance delta)
     {
         lock (_gate) Deltas.Add((turnId, segmentIndex, delta));
     }
 
-    public void OnSayCompleted(string turnId, int segmentIndex, string text)
+    public void OnSayCompleted(string turnId, int segmentIndex, Utterance utterance)
     {
-        lock (_gate) CompletedSegments.Add((turnId, segmentIndex, text));
+        lock (_gate) CompletedSegments.Add((turnId, segmentIndex, utterance));
     }
 
     public void OnTurnCompleted(MindTurnResult result)
