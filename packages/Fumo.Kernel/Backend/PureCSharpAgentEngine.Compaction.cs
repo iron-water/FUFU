@@ -461,7 +461,7 @@ public sealed partial class PureCSharpAgentEngine
             history.AddRange(kept);
             _lastPromptTokens = 0;
             ActivatePendingClient();
-            NewGeneration("compact", history, BuildNextGenerationFrame(_requestedFrame ?? Events.Frame));
+            NewGeneration("compact", history, BuildNextGenerationFrame(_requestedFrame ?? Events.Frame), modelSummary);
         }
         return new(true);
     }
@@ -727,7 +727,7 @@ public sealed partial class PureCSharpAgentEngine
         var forkMessages = new PureAgentMessage[baseMessages.Length + 1];
         Array.Copy(baseMessages, forkMessages, baseMessages.Length);
         forkMessages[^1] = new PureAgentMessage(PureAgentRole.User,
-            BuildPrefixForkPrompt(omitted, fileHint, ledger, hasPriorSummary));
+            HandoverInstruction?.Invoke() ?? BuildPrefixForkPrompt(omitted, fileHint, ledger, hasPriorSummary));
 
         var forkRequest = new PureModelRequest(
             forkMessages,
@@ -869,7 +869,7 @@ public sealed partial class PureCSharpAgentEngine
                 new[]
                 {
                     new PureAgentMessage(PureAgentRole.System,
-                        "你是编码 Agent 的上下文压缩器。把以下对话压缩为可继续工作的交接摘要。" +
+                        HandoverInstruction?.Invoke() ?? "你是编码 Agent 的上下文压缩器。把以下对话压缩为可继续工作的交接摘要。" +
                         SummarySectionsPrompt + mergeHint),
                     new PureAgentMessage(PureAgentRole.User,
                         $"{fileHint}\n{previewLedger}\n\n--- 对话记录 ---\n{transcript}")

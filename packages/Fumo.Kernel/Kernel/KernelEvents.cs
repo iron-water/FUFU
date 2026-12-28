@@ -13,6 +13,10 @@ public sealed record KernelEvent(string Kind, PureAgentMessage? Message = null, 
     public long Sequence { get; init; }
     public long Generation { get; init; }
     public string? Checkpoint { get; init; }
+    /// <summary>本事件依据的原始事件序号；内核只保存，不解释。</summary>
+    public IReadOnlyList<long>? Refs { get; init; }
+    /// <summary>宿主自定义内容；内核只保存，不解释。</summary>
+    public System.Text.Json.JsonElement? Payload { get; init; }
     public ToolEffect? Effects { get; init; }
     public string RulesVersion { get; init; } = "1";
     public string ToolsVersion { get; init; } = "1";
@@ -40,9 +44,13 @@ public interface IKernelEventLog
     IReadOnlyList<KernelEvent> ReadFull(long after = 0) => Read(after);
     IAsyncEnumerable<KernelEvent> Subscribe(long after = 0, CancellationToken token = default);
 }
+/// <summary>换代时交给渲染策略的材料。Prefix 是新一代的系统前缀，Current 是当前代视图。</summary>
+public sealed record RenderContext(string Reason, PureAgentMessage? Prefix, IReadOnlyList<PureAgentMessage> Current, IReadOnlyList<KernelEvent> Events, string? Summary = null);
 public interface IContextRenderer
 {
-    IReadOnlyList<PureAgentMessage> Render(IReadOnlyList<KernelEvent> events);
+    IReadOnlyList<PureAgentMessage> Render(RenderContext context);
+    /// <summary>入站来源的措辞；返回 null 用内核默认标签。来源核验仍由内核完成。</summary>
+    string? LabelInbound(KernelInbound input) => null;
     /// <summary>只投影入站正文。角色、来源、权威标签、关联和附件由内核封装，重放使用落盘消息。</summary>
     string RenderInbound(KernelInbound input) => input.Body;
 }
@@ -71,6 +79,8 @@ public sealed partial class KernelEventLog : IKernelEventLog
                 Checkpoint = entry.Checkpoint ?? CurrentCheckpoint, RulesVersion = RulesStamp?.Invoke() ?? entry.RulesVersion,
                 ToolsVersion = ToolVersion(entry), Usage = entry.Usage ?? entry.Message?.Usage,
                 Cost = entry.Cost ?? entry.Usage?.Cost ?? entry.Message?.Usage?.Cost,
+                Refs = entry.Refs is null ? null : Array.AsReadOnly(entry.Refs.ToArray()),
+                Payload = entry.Payload is { ValueKind: not System.Text.Json.JsonValueKind.Undefined } payload ? payload.Clone() : null,
                 Timestamp = entry.Timestamp ?? DateTimeOffset.UtcNow };
             Persist(entry);
             AddToMemoryLocked(entry);

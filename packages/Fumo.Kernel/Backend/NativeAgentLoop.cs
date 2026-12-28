@@ -146,6 +146,23 @@ public sealed class NativeAgentLoop
                 NativeWebSearch: frame?.NativeWebSearch ?? options.NativeWebSearch);
             RequestContext? context = null;
             PureModelResponse response;
+            var spoken = new System.Text.StringBuilder();
+            using var cut = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            using var watching = options.WatchInterrupt?.Invoke(cut);
+            if (options.TakeInbound is not null && cut.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+                continue;
+            // 重连或重发时模型从头再说一遍，之前的半句作废。
+            var stream = options.StreamCallbacks is { } s ? s with
+            {
+                OnTextDelta = delta => { spoken.Append(delta); s.OnTextDelta?.Invoke(delta); },
+                OnRestart = () => { spoken.Clear(); s.OnRestart?.Invoke(); },
+                OnRetry = (attempt, max, delay, error) => { spoken.Clear(); s.OnRetry?.Invoke(attempt, max, delay, error); },
+            } : _streamingEnabled && (options.WatchInterrupt is not null || options.OnInterrupted is not null) ? new ModelStreamCallbacks
+            {
+                OnTextDelta = delta => spoken.Append(delta),
+                OnRestart = () => spoken.Clear(),
+                OnRetry = (_, _, _, _) => spoken.Clear(),
+            } : null;
             try
             {
                 using (var modelSpan = PerfTracer.Step("model.request", "tools", PerfTracer.Invariant(roundNames.Count)))
@@ -158,8 +175,26 @@ public sealed class NativeAgentLoop
                     {
                         context = RequestContextCapture.Capture(request, options.ContextCapacity?.Invoke(request.ModelId));
                         options.RecordEvent?.Invoke(new("model-request") { Request = context });
-                        response = await RequestModelAsync(request, options.StreamCallbacks, cancellationToken).ConfigureAwait(false);
+                        response = await RequestModelAsync(request, stream, cut.Token).ConfigureAwait(false);
                     }
+                    catch (OperationCanceledException) when (cut.IsCancellationRequested && context is not null && spoken.Length > 0)
+                    {
+                        // 说出口的部分是事实：无论插话还是整轮取消，都先落盘再决定是否继续。
+                        var heard = options.OnInterrupted?.Invoke(spoken.ToString()) ?? spoken.ToString();
+                        if (heard.Length > 0)
+                        {
+                            var partial = new PureAgentMessage(PureAgentRole.Assistant, heard) { EntryId = context.ResponseId, Interrupted = true };
+                            AppendHistory(partial);
+                            options.OnMessageAppended?.Invoke(partial);
+                        }
+                        else if (!cancellationToken.IsCancellationRequested)
+                            options.RecordEvent?.Invoke(new("request-failed", Detail: "开口前被打断"));
+                        modelSpan.Cancel();
+                        cancellationToken.ThrowIfCancellationRequested();
+                        continue;
+                    }
+                    catch (OperationCanceledException) when (cut.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+                    { options.RecordEvent?.Invoke(new("request-failed", Detail: "开口前被打断")); modelSpan.Cancel(); continue; }
                     catch (OperationCanceledException) { modelSpan.Cancel(); throw; }
                     catch (Exception error) { modelSpan.Fail(error.GetType().Name); throw; }
                 }

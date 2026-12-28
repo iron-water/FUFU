@@ -315,8 +315,8 @@ internal static class Case05HistoryIdentityTests
     }
     private sealed class Candidate(bool fail = false) : IContextRenderer
     {
-        public IReadOnlyList<PureAgentMessage> Render(IReadOnlyList<KernelEvent> events) => fail ? throw new InvalidOperationException("fixture") :
-            new ContextRenderer().Render(events).Select(m => m.Role == PureAgentRole.System ? m with { Content = "candidate" } : m).ToArray();
+        public IReadOnlyList<PureAgentMessage> Render(RenderContext context) => fail ? throw new InvalidOperationException("fixture") :
+            new ContextRenderer().Render(context).Select(m => m.Role == PureAgentRole.System ? m with { Content = "candidate" } : m).ToArray();
     }
 
     private sealed class Summary : IPureModelClient

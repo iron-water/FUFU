@@ -6,6 +6,8 @@ public sealed record LoopOptions
     public Func<CancellationToken,Task>? EndRound { get; init; }
     public Action<PureAgentMessage>? OnMessageAppended { get; init; }
     public ModelStreamCallbacks? StreamCallbacks { get; init; }
+    internal Func<string, string>? OnInterrupted { get; init; }
+    internal Func<CancellationTokenSource, IDisposable>? WatchInterrupt { get; init; }
     public Action<PureToolCall>? OnToolStarting { get; init; }
     /// <summary>单条工具在调度器内实际完成时立即回调（先于批次按序落盘，供 UI 并行实时更新与精确计时）。</summary>
     public Action<PureToolCall, PureToolResult>? OnToolSettled { get; init; }

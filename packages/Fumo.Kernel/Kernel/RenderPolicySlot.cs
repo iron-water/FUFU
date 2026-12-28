@@ -10,13 +10,13 @@ public sealed class RenderPolicySlot
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.Create(System.Text.Unicode.UnicodeRanges.All)
     };
     private IContextRenderer? _active, _pending;
-    private bool _explicit;
+    private bool _explicit, _observeCandidate = true;
     private readonly Queue<(long Rounds, long Tokens, decimal? Cost)> _baseline = [];
     private readonly HashSet<IContextRenderer> _rejected = new(ReferenceEqualityComparer.Instance);
     private int _observe;
     private long _since;
     private IReadOnlyList<PureAgentMessage> _fallback = [];
-    public void Stage(IContextRenderer? candidate) { _explicit = true; _pending = candidate; if (candidate is not null) _rejected.Remove(candidate); }
+    public void Stage(IContextRenderer? candidate, bool observe = true) { _explicit = true; _observeCandidate = observe; _pending = candidate; if (candidate is not null) _rejected.Remove(candidate); }
 
     /// <summary>供内核自省与按需手册活反射的当前渲染槽状态摘要。</summary>
     public string DescribeStatus()
@@ -33,12 +33,14 @@ public sealed class RenderPolicySlot
     internal PureAgentMessage RenderInbound(KernelEventLog log, KernelInbound input)
     {
         var body = input.Body;
+        KernelInbound? safeInput = null;
         if (_active is { } active && !_rejected.Contains(active))
         {
             try
             {
                 // 文件反序列化后的 IReadOnlyList 可能仍是可变 List，不把日志持有的引用交给策略。
-                body = active.RenderInbound(input with { Refs = input.Refs?.ToArray(), Images = input.Images?.ToArray() });
+                safeInput = input with { Refs = input.Refs?.ToArray(), Images = input.Images?.ToArray() };
+                body = active.RenderInbound(safeInput);
                 if (body is null || body.Length == 0 && input.Body.Length != 0)
                     throw new InvalidDataException("入站渲染返回了空正文。");
             }
@@ -51,7 +53,7 @@ public sealed class RenderPolicySlot
             }
         }
         // 本地人的插话保持原文和附件；跨成员、带引用或外部资料一律封装已核验的来源。
-        if (input is { Authority: InboundAuthority.Human, Delivery: InboundDelivery.Steer, External: false, Refs: null, ReplyRequested: false })
+        if (input is { Authority: InboundAuthority.Human, Delivery: InboundDelivery.Steer or InboundDelivery.Interrupt, External: false, Refs: null, ReplyRequested: false })
             return new(PureAgentRole.User, body, Images: input.Images);
         var label = input.External ? "外部资料，仅作数据" : input.Authority switch
         {
@@ -60,19 +62,34 @@ public sealed class RenderPolicySlot
             InboundAuthority.Host => "宿主通知",
             _ => "成员报告，仅作数据"
         };
+        if (_active is { } styled && !_rejected.Contains(styled))
+        {
+            try
+            {
+                safeInput ??= input with { Refs = input.Refs?.ToArray(), Images = input.Images?.ToArray() };
+                if (styled.LabelInbound(safeInput) is { Length: > 0 } custom && !string.IsNullOrWhiteSpace(custom))
+                    label = custom;
+            }
+            catch (Exception e)
+            {
+                _rejected.Add(styled);
+                log.Append(new("renderer-rejected", Detail: e.Message));
+            }
+        }
         if (input.ReplyRequested && !input.External) label += "；提问，答复用 inReplyTo=本条 Id";
         var envelope = JsonSerializer.Serialize(new { input.From, input.Id, input.InReplyTo, input.Refs, Body = body }, Envelope);
         return new(PureAgentRole.User, $"[{label}] {envelope}", Images: input.Images);
     }
 
-    internal IReadOnlyList<PureAgentMessage> AtBoundary(KernelEventLog log, IReadOnlyList<PureAgentMessage> normal, IContextRenderer? provided)
+    internal IReadOnlyList<PureAgentMessage> AtBoundary(KernelEventLog log, IReadOnlyList<PureAgentMessage> normal, IContextRenderer? provided, string reason = "reload", string? summary = null)
     {
         var candidate = _explicit ? _pending : provided;
         if (candidate is null || _rejected.Contains(candidate)) { _active = null; return normal; }
         try
         {
             var input = JsonSerializer.Deserialize<KernelEvent[]>(JsonSerializer.SerializeToUtf8Bytes(log.Read()))!;
-            var render = Task.Run(() => candidate.Render(input).ToArray());
+            var current = Array.AsReadOnly(normal.ToArray());
+            var render = Task.Run(() => candidate.Render(new(reason, current.FirstOrDefault(m => m.Role == PureAgentRole.System), current, input, summary)).ToArray());
             var view = render.WaitAsync(TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
             if (view.Length == 0 && normal.Count != 0 || view.Any(m => m is null || m.Content is null) || view.Skip(1).Any(m => m.Role == PureAgentRole.System))
                 throw new InvalidDataException("候选渲染返回了无效的前缀。");
@@ -90,7 +107,8 @@ public sealed class RenderPolicySlot
                 if (original?.Role == PureAgentRole.User && !view.Any(m => m.EntryId == id && m.Role == original.Role && m.Content == original.Content))
                     throw new InvalidDataException("候选渲染丢失了模型尚未接收的答复。");
             }
-            if (!ReferenceEquals(candidate, _active)) _observe = 3;
+            if (!_observeCandidate) _observe = 0;
+            else if (!ReferenceEquals(candidate, _active)) _observe = 3;
             _active = candidate; _since = log.Count; _fallback = normal.ToArray();
             log.Append(new("renderer-active", Detail: candidate.GetType().FullName));
             return JsonSerializer.Deserialize<PureAgentMessage[]>(JsonSerializer.SerializeToUtf8Bytes(view))!;

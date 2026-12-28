@@ -69,7 +69,7 @@ internal static class ServiceRegistryTests
 public static class AlcServiceFixture
 {
     private sealed class Reader : IContextRenderer
-    { public IReadOnlyList<PureAgentMessage> Render(IReadOnlyList<KernelEvent> events) => [new(PureAgentRole.User, "ALC")]; }
+    { public IReadOnlyList<PureAgentMessage> Render(RenderContext context) => [new(PureAgentRole.User, "ALC")]; }
     public static IAsyncDisposable Install(KernelServices services) => services.ProvideAsync<IContextRenderer>(new Reader()).AsTask().GetAwaiter().GetResult();
-    public static bool Read(KernelServices services) => services.Get<IContextRenderer>()?.Render([]).Single().Content == "ALC";
+    public static bool Read(KernelServices services) => services.Get<IContextRenderer>()?.Render(new RenderContext("test", null, [], [])).Single().Content == "ALC";
 }

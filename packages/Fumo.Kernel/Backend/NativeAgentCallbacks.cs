@@ -9,6 +9,8 @@ public sealed class NativeAgentCallbacks
 {
     public ModelStreamCallbacks Stream { get; init; } = ModelStreamCallbacks.None;
     public Action<PureAgentMessage>? OnMessageAppended { get; init; }
+    /// <summary>被打断时由宿主说明实际说出口的部分；null 表示已生成的都算说出口。</summary>
+    public Func<string, string>? OnInterrupted { get; init; }
     public Action<PureToolCall>? OnToolStarting { get; init; }
     public Action<PureToolCall, PureToolResult>? OnToolSettled { get; init; }
     public Action<PureToolCall, PureToolResult>? OnToolCompleted { get; init; }

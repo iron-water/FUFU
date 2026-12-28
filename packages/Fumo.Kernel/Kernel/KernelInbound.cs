@@ -2,7 +2,7 @@ namespace Fumo.Kernel;
 
 /// <summary>宿主根据已验证的关系填入来源，不解析正文里的身份声明。</summary>
 public enum InboundAuthority { Agent, Operator, Human, Host }
-public enum InboundDelivery { Steer, Followup, Wake, Reply, Passive }
+public enum InboundDelivery { Steer, Followup, Wake, Reply, Passive, /* 立即打断正在生成的话 */ Interrupt }
 public sealed record KernelInbound(string Id, string From, string Body, InboundAuthority Authority = InboundAuthority.Agent,
     InboundDelivery Delivery = InboundDelivery.Steer, string? InReplyTo = null, IReadOnlyList<string>? Refs = null,
     string? BatchId = null, bool External = false)
@@ -133,8 +133,22 @@ public sealed partial class KernelEventLog
         }
     }
 
+    private event Action? InterruptArrived;
+    internal IDisposable WatchInterrupt(CancellationTokenSource cut)
+    {
+        void Cut() { try { cut.Cancel(); } catch (ObjectDisposedException) { } }
+        InterruptArrived += Cut;
+        lock (_gate) if (_queuedInbound.Any(m => m.Delivery == InboundDelivery.Interrupt)) Cut();
+        return new Subscription(() => InterruptArrived -= Cut);
+    }
+
     /// <summary>返回已落盘的接收事件。重复 ID 幂等，错误关联的答复拒绝入队。唤醒和开启新回合由宿主负责。</summary>
-    public KernelEvent DeliverInbound(KernelInbound input) => DeliverInbound(input, null);
+    public KernelEvent DeliverInbound(KernelInbound input)
+    {
+        var entry = DeliverInbound(input, null, out var added);
+        if (added && entry.Inbound?.Delivery == InboundDelivery.Interrupt) InterruptArrived?.Invoke();
+        return entry;
+    }
 
     internal void ResumeBackground(string batch, PureToolCall call, PureToolResult result, KernelParameters parameters, int? maxChars)
     {
@@ -145,18 +159,19 @@ public sealed partial class KernelEventLog
             var state = result.Cancelled ? "已取消" : result.Success ? "完成" : "失败";
             DeliverInbound(new($"background:{batch}:{call.Id}", "kernel", $"[后台 {call.Name} {state}]\n{output}",
                 InboundAuthority.Host, InboundDelivery.Reply, call.Id, BatchId: batch, External: true)
-                { Images = result.Images }, result);
+                { Images = result.Images }, result, out _);
         }
     }
 
-    private KernelEvent DeliverInbound(KernelInbound input, PureToolResult? outcome)
+    private KernelEvent DeliverInbound(KernelInbound input, PureToolResult? outcome, out bool added)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(input.Id);
         ArgumentException.ThrowIfNullOrWhiteSpace(input.From);
         ArgumentNullException.ThrowIfNull(input.Body);
         lock (_gate)
         {
-            if (_received.TryGetValue(input.Id, out var prior)) return prior;
+            if (_received.TryGetValue(input.Id, out var prior)) { added = false; return prior; }
+            added = true;
             input = input with
             {
                 Refs = input.Refs is null ? null : Array.AsReadOnly(input.Refs.ToArray()),
@@ -182,7 +197,7 @@ public sealed partial class KernelEventLog
     {
         // 回合闸门保证单一消费方。外部渲染代码不在日志锁内执行，投递可继续追加。
         KernelInbound? next;
-        lock (_gate) next = _queuedInbound.Find(m => turnStart || m.SafePoint || m.Delivery is InboundDelivery.Steer or InboundDelivery.Reply);
+        lock (_gate) next = _queuedInbound.Find(m => turnStart || m.SafePoint || m.Delivery is InboundDelivery.Steer or InboundDelivery.Reply or InboundDelivery.Interrupt);
         if (next is null) return null;
         var message = rendering.RenderInbound(this, next);
         lock (_gate)

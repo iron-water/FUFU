@@ -17,7 +17,7 @@ public delegate void ToolCallChunkHandler(int index, string? id, string? name, s
 /// <summary>
 /// 流式消费回调集合。默认全部为 null，表示调用方只关心最终聚合结果。
 /// </summary>
-public sealed class ModelStreamCallbacks
+public sealed record ModelStreamCallbacks
 {
     /// <summary>增量文本回调（对应 OpenAI delta.content）。</summary>
     public TextDeltaHandler? OnTextDelta { get; init; }

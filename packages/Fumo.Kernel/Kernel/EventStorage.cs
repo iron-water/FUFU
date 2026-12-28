@@ -20,6 +20,7 @@ internal sealed partial class KernelEventJsonContext : JsonSerializerContext;
 public sealed partial class KernelEventLog
 {
     private static readonly JsonSerializerOptions Json = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
+    private static readonly KernelEventJsonContext Readable = new(new JsonSerializerOptions { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
     private string? _file;
     private long _length;
     private string? _recoveryNotice;
@@ -681,7 +682,7 @@ public sealed partial class KernelEventLog
         // 先流式序列化到独立 MemoryStream，避免大 generation 事件走 SerializeToUtf8Bytes 时向 ArrayPool<byte>.Shared 永久驻留 LOH 数组；
         // 且序列化异常时不会产生半行落盘。
         using var payload = new MemoryStream(1024);
-        JsonSerializer.Serialize(payload, stored, KernelEventJsonContext.Default.KernelEvent);
+        JsonSerializer.Serialize(payload, stored, Readable.KernelEvent);
         payload.WriteByte((byte)'\n');
         var segment = payload.TryGetBuffer(out var buffer) ? buffer : new ArraySegment<byte>(payload.ToArray());
         stream.Write(segment);
@@ -708,6 +709,7 @@ public sealed partial class KernelEventLog
 /// <summary>换代记录只决定视图；原始消息、工具原文和已退休的视图仍可按事件序号读取。</summary>
 public sealed class ContextRenderer : IContextRenderer
 {
+    public IReadOnlyList<PureAgentMessage> Render(RenderContext context) => Project(context.Events, applyViews: true);
     public IReadOnlyList<PureAgentMessage> Render(IReadOnlyList<KernelEvent> events) => Project(events, applyViews: true);
     public static List<PureAgentMessage> Transcript(IEnumerable<KernelEvent> events) => Project(events, applyViews: false);
 

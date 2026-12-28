@@ -23,6 +23,7 @@ internal static class KernelEventLifecycleTests
             await InboundProjection(checks, dir);
             await BackgroundResult(checks, dir);
             ObservedFailureVsUnownedUnknown(checks);
+            await KernelInterfaceUpgradesAsync(checks, dir);
         }
         finally { TestTemp.Delete(dir); }
     }
@@ -497,12 +498,222 @@ internal static class KernelEventLifecycleTests
     private sealed class Renderer : IContextRenderer
     {
         public int Calls { get; private set; }
-        public IReadOnlyList<PureAgentMessage> Render(IReadOnlyList<KernelEvent> events) => new ContextRenderer().Render(events);
+        public IReadOnlyList<PureAgentMessage> Render(RenderContext context) => new ContextRenderer().Render(context);
         public string RenderInbound(KernelInbound input)
         {
             Calls++;
             if (input.Id == "bad") throw new InvalidOperationException("fixture");
             return input.Authority == InboundAuthority.Human ? input.Body : "policy:" + input.Body;
         }
+    }
+
+    private static async Task KernelInterfaceUpgradesAsync(Checks checks, string dir)
+    {
+        // 1. 中文/标签直存 + Refs / Payload（含 JsonDocument 释放隔离与 default(JsonElement) 防护）+ 落盘重载 + InspectSummary
+        var readablePath = Path.Combine(dir, "readable-refs-payload.jsonl");
+        var log = new KernelEventLog();
+        log.Bind(readablePath);
+        var refs = new List<long> { 1, 2 };
+        using (var doc = System.Text.Json.JsonDocument.Parse("{\"what\":\"不吃香菜\",\"when\":null}"))
+        {
+            log.Append(new("note", Detail: "<say>不吃香菜</say>") { Refs = refs, Payload = doc.RootElement });
+        }
+        refs.Add(99);
+        log.Append(new("empty-payload") { Payload = default(System.Text.Json.JsonElement) });
+        var rawJsonl = File.ReadAllText(readablePath);
+        checks.Check(rawJsonl.Contains("<say>不吃香菜</say>", StringComparison.Ordinal) &&
+            rawJsonl.Contains("\"what\":\"不吃香菜\"", StringComparison.Ordinal) &&
+            !rawJsonl.Contains("\\u4e0d", StringComparison.OrdinalIgnoreCase),
+            "事件日志直接存储 UTF-8 汉字与尖括号，不再转义为 \\uXXXX");
+        var inMemNote = log.Read()[0];
+        checks.Check(inMemNote.Refs?.SequenceEqual([1L, 2L]) == true &&
+            inMemNote.Payload?.GetProperty("what").GetString() == "不吃香菜" &&
+            log.Read()[1].Payload is null,
+            "内存事件隔离调用方 Refs 列表和已释放 JsonDocument，且忽略 Undefined Payload");
+        var reloadedLog = new KernelEventLog();
+        reloadedLog.Bind(readablePath);
+        var reloadedNote = reloadedLog.Read()[0];
+        checks.Check(reloadedNote.Refs?.SequenceEqual([1L, 2L]) == true &&
+            reloadedNote.Payload?.GetProperty("what").GetString() == "不吃香菜" &&
+            reloadedNote.Detail == "<say>不吃香菜</say>",
+            "Refs 与 Payload 经持久化落盘重载后完整保留");
+        using (var summaryStream = File.OpenRead(readablePath))
+        {
+            var summary = KernelEventLog.InspectSummary(summaryStream);
+            checks.Equal(2L, summary.EventCount, "InspectSummary 兼容带 Refs/Payload 与直存汉字的日志");
+        }
+
+        // 2. Render(RenderContext) + Stage(observe: false) + HandoverInstruction + LabelInbound（含抛错兜底）+ ForkAsync
+        var capturedRequests = new List<PureModelRequest>();
+        var handoverModel = new ScriptedStreamingModel((req, _, _) =>
+        {
+            capturedRequests.Add(req);
+            var lastText = req.Messages.LastOrDefault()?.Content ?? "";
+            if (lastText == "自定义交接指令")
+                return Task.FromResult(new PureModelResponse("这是自定义交接摘要", [], Usage: new PureUsage(10, 5, 15)));
+            if (lastText == "旁路思考")
+                return Task.FromResult(new PureModelResponse("旁路结论", [], Usage: new PureUsage(20, 8, 28)));
+            return Task.FromResult(new PureModelResponse("收到", [], Usage: new PureUsage(5000, 1000, 6000)));
+        });
+        var prefixVersion = 0;
+        var upgradeEngine = new PureCSharpAgentEngine(modelClient: handoverModel)
+        {
+            Parameters = new(RecentMessages: 1),
+            GenerationPrefix = () => new(PureAgentRole.System, $"persona-v{++prefixVersion}"),
+            HandoverInstruction = () => "自定义交接指令",
+            ImageInput = _ => false,
+        };
+        var policyRenderer = new UpgradeRenderer();
+        await checks.ThrowsAsync<InvalidOperationException>(() => upgradeEngine.ForkAsync("旁路思考", "reflection"),
+            "尚未建立首代帧时 ForkAsync 明确报错");
+        await checks.ThrowsAsync<ArgumentException>(() => upgradeEngine.ForkAsync("旁路思考", " "),
+            "ForkAsync 拒绝空事件 Kind");
+
+        // 跑两轮以建立基线和可压缩历史（带图片验证 ForkAsync 尊重 ImageInput）
+        await upgradeEngine.RunTurnAsync(new([new(PureAgentRole.System, "persona-v0"), new(PureAgentRole.User, "第一句", Images: [new("AQID", "image/png")])], [], "m1"));
+        await upgradeEngine.RunTurnAsync(new([new(PureAgentRole.User, "第二句")], [], "m1"));
+        var historyCountBeforeFork = upgradeEngine.GetState().MessageCount;
+        var forkRes = await upgradeEngine.ForkAsync("旁路思考", "reflection");
+        var forkEvent = upgradeEngine.Events.Read().Last();
+        checks.Check(forkRes.Text == "旁路结论" &&
+            upgradeEngine.GetState().MessageCount == historyCountBeforeFork &&
+            forkEvent is { Kind: "reflection", Detail: "旁路结论", Usage.TotalTokens: 28 } &&
+            capturedRequests.Last().Messages.Last().Content == "旁路思考" &&
+            capturedRequests.Last().Messages.All(m => m.Images is null),
+            "ForkAsync 复用当前代前缀和模型参数、尊重 ImageInput 剥图、只写自定义事件且不污染对话");
+
+        // observe: false 换代并验证 RenderContext（Reason/Prefix/Current/Events/Summary）
+        upgradeEngine.Rendering.Stage(policyRenderer, observe: false);
+        upgradeEngine.ReloadGeneration();
+        checks.Check(policyRenderer.LastContext is { Reason: "reload", Prefix.Content: "persona-v1", Summary: null } &&
+            policyRenderer.LastContext.Current.Count > 0 && policyRenderer.LastContext.Events.Count > 0,
+            "ReloadGeneration 将 Reason/Prefix/Current/Events 交给 RenderContext");
+
+        // observe: false 下高 token 回合不触发观察期回退；同时验证 LabelInbound 自定义来源标签与故障隔离
+        upgradeEngine.Events.DeliverInbound(new("notice-1", "clock", "到点了", InboundAuthority.Host));
+        await upgradeEngine.RunTurnAsync(new([], [], "m1"));
+        var noticeMsg = upgradeEngine.Events.Read().Single(e => e.ConsumedInboundId == "notice-1").Message!;
+        checks.Check(noticeMsg.Content.StartsWith("[时间提醒] ", StringComparison.Ordinal) &&
+            noticeMsg.Content.Contains("\"From\":\"clock\"", StringComparison.Ordinal) &&
+            upgradeEngine.Events.Read().All(e => e.Kind != "renderer-rollback"),
+            "Stage(observe: false) 跳过观察期回退，LabelInbound 替换来源措辞并保留内核封装");
+
+        // 压缩传 HandoverInstruction 与 RenderContext.Summary
+        var compacted = await upgradeEngine.CompactNowAsync();
+        checks.Check(compacted.Compacted &&
+            capturedRequests.Any(r => r.Messages.LastOrDefault()?.Content == "自定义交接指令") &&
+            policyRenderer.LastContext is { Reason: "compact", Summary: "这是自定义交接摘要" },
+            "HandoverInstruction 替换压缩交接提示词，并将模型摘要透传到 RenderContext.Summary");
+
+        // LabelInbound 抛错时拒收故障渲染器并回退默认标签，不中断会话
+        upgradeEngine.Events.DeliverInbound(new("label-boom", "clock", "容错消息", InboundAuthority.Host));
+        await upgradeEngine.RunTurnAsync(new([], [], "m1"));
+        var fallbackNotice = upgradeEngine.Events.Read().Single(e => e.ConsumedInboundId == "label-boom").Message!;
+        checks.Check(fallbackNotice.Content.StartsWith("[宿主通知] ", StringComparison.Ordinal) &&
+            upgradeEngine.Events.Read().Any(e => e.Kind == "renderer-rejected"),
+            "LabelInbound 抛错时自动拒收策略并回退内核默认标签");
+
+        // 3. InboundDelivery.Interrupt + OnInterrupted + PureAgentMessage.Interrupted + 取消保留半句
+        var interruptPath = Path.Combine(dir, "interrupt.jsonl");
+        var startedFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var streamRequests = new List<PureModelRequest>();
+        var round = 0;
+        var streamModel = new ScriptedStreamingModel(async (req, cb, ct) =>
+        {
+            streamRequests.Add(req);
+            var n = ++round;
+            if (n == 1)
+            {
+                cb?.OnTextDelta?.Invoke("已经说出");
+                cb?.OnTextDelta?.Invoke("未说完的尾巴");
+                startedFirst.TrySetResult();
+                await Task.Delay(Timeout.Infinite, ct);
+            }
+            if (n == 2)
+                return PureModelResponse.FromText("接上插话");
+            if (n == 3)
+            {
+                cb?.OnTextDelta?.Invoke("内心独白未发声");
+                startedFirst.TrySetResult();
+                await Task.Delay(Timeout.Infinite, ct);
+            }
+            if (n == 4)
+                return PureModelResponse.FromText("开口前打断后回复");
+            if (n == 5)
+            {
+                cb?.OnTextDelta?.Invoke("取消前已说出");
+                startedFirst.TrySetResult();
+                await Task.Delay(Timeout.Infinite, ct);
+            }
+            return PureModelResponse.FromText("done");
+        });
+        var interruptEngine = new PureCSharpAgentEngine(modelClient: streamModel);
+        interruptEngine.Events.Bind(interruptPath);
+
+        string? rawSpokenSeen = null;
+        var turn1Task = interruptEngine.RunObservedTurnAsync(
+            new([new(PureAgentRole.User, "讲个故事")], [], "m1"),
+            new NativeAgentCallbacks
+            {
+                OnInterrupted = spoken => { rawSpokenSeen = spoken; return "已经说出"; }
+            });
+        await startedFirst.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        interruptEngine.Events.DeliverInbound(new("cut-1", "human", "等等先停一下", InboundAuthority.Human, InboundDelivery.Interrupt));
+        var turn1 = await turn1Task.WaitAsync(TimeSpan.FromSeconds(5));
+        checks.Check(turn1.Status == PureAgentTurnStatus.Completed && turn1.Response.Text == "接上插话" &&
+            rawSpokenSeen == "已经说出未说完的尾巴" && streamRequests.Count == 2 &&
+            streamRequests[1].Messages.Any(m => m is { Role: PureAgentRole.Assistant, Content: "已经说出", Interrupted: true }) &&
+            streamRequests[1].Messages.Last() is { Role: PureAgentRole.User, Content: "等等先停一下" },
+            "InboundDelivery.Interrupt 立即打断流式生成，经 OnInterrupted 落盘实际说出口的半句并原地接续");
+
+        // OnInterrupted 返回空串时（尚未真正开口），不落盘空助手消息，记 request-failed 后继续
+        startedFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var turn2Task = interruptEngine.RunObservedTurnAsync(
+            new([new(PureAgentRole.User, "再来一段")], [], "m1"),
+            new NativeAgentCallbacks { OnInterrupted = _ => "" });
+        await startedFirst.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        // 重复投递已消费的 cut-1 不得误触发打断；新 ID cut-2 才打断
+        interruptEngine.Events.DeliverInbound(new("cut-1", "human", "重复ID", InboundAuthority.Human, InboundDelivery.Interrupt));
+        await Task.Delay(30);
+        checks.Check(!turn2Task.IsCompleted, "重复投递已消费的 Interrupt ID 不会误打断在途生成");
+        interruptEngine.Events.DeliverInbound(new("cut-2", "human", "换个话题", InboundAuthority.Human, InboundDelivery.Interrupt));
+        var turn2 = await turn2Task.WaitAsync(TimeSpan.FromSeconds(5));
+        checks.Check(turn2.Status == PureAgentTurnStatus.Completed && turn2.Response.Text == "开口前打断后回复" &&
+            !interruptEngine.GetState().History!.Any(m => m is { Role: PureAgentRole.Assistant, Interrupted: true, Content.Length: 0 }) &&
+            interruptEngine.Events.Read().Any(e => e is { Kind: "request-failed", Detail: "开口前被打断" }),
+            "OnInterrupted 返回空串时不写空助手消息，记开口前被打断并接续");
+
+        // 整轮取消（即使通过 RunTurnAsync 无 StreamCallbacks）也保留已说出的半句并持久化 Interrupted 标记
+        startedFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cancelCts = new CancellationTokenSource();
+        var turn3Task = interruptEngine.RunTurnAsync(new([new(PureAgentRole.User, "最后一句")], [], "m1"), cancelCts.Token);
+        await startedFirst.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        cancelCts.Cancel();
+        await checks.ThrowsAsync<OperationCanceledException>(() => turn3Task, "整轮取消仍向上抛出 OperationCanceledException");
+        var reopenedInterrupt = new KernelEventLog();
+        reopenedInterrupt.Bind(interruptPath);
+        checks.Check(reopenedInterrupt.Read().Any(e => e.Message is { Role: PureAgentRole.Assistant, Content: "取消前已说出", Interrupted: true }),
+            "RunTurnAsync 取消时也捕获并持久化已说出口的半句与 Interrupted 标记");
+    }
+
+    private sealed class UpgradeRenderer : IContextRenderer
+    {
+        public RenderContext? LastContext { get; private set; }
+        public IReadOnlyList<PureAgentMessage> Render(RenderContext context)
+        {
+            LastContext = context;
+            return context.Current;
+        }
+        public string? LabelInbound(KernelInbound input) => input.Id == "label-boom"
+            ? throw new InvalidOperationException("bad label")
+            : input.Authority == InboundAuthority.Host ? "时间提醒" : null;
+    }
+
+    private sealed class ScriptedStreamingModel(Func<PureModelRequest, ModelStreamCallbacks?, CancellationToken, Task<PureModelResponse>> run)
+        : IPureModelClient, IStreamingModelClient
+    {
+        public Task<PureModelResponse> GenerateAsync(PureModelRequest request, CancellationToken ct = default) => run(request, null, ct);
+        public Task<PureModelResponse> GenerateStreamingAsync(PureModelRequest request, ModelStreamCallbacks? callbacks = null, CancellationToken ct = default) =>
+            run(request, callbacks, ct);
     }
 }

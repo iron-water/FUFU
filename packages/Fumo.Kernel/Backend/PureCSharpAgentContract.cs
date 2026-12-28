@@ -135,6 +135,9 @@ public sealed record PureAgentMessage(
     /// <summary>供应商返回的独立推理内容；工具续轮与历史恢复须原样保留。</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? ReasoningContent { get; init; }
+    /// <summary>说到一半被打断；Content 只含实际说出口的部分。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Interrupted { get; init; }
 
     /// <summary>
     /// 协议私有的回传状态（JSON）：Anthropic 的签名思考块、OpenAI Responses 的加密推理项等。

@@ -24,7 +24,7 @@ public sealed partial class NativeCSharpChatSession
             _inboundWakes[input.Id] = receipt.Sequence;
             if (log.IsBlocked) return false;
             if (_activity == SessionActivity.Idle) return true;
-            if (receipt.Inbound.Delivery is InboundDelivery.Steer or InboundDelivery.Reply &&
+            if (receipt.Inbound.Delivery is InboundDelivery.Steer or InboundDelivery.Reply or InboundDelivery.Interrupt &&
                 _pendingApprovals.Count == 0 && _pendingInteractiveUi.Count == 0 && !_stopRequested)
                 _steerSignal.TrySetResult(true);
             return false;

@@ -72,6 +72,27 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
     private GenerationFrame? _requestedFrame;
     private IPureModelClient? _pendingClient;
     public Func<PureAgentMessage?>? GenerationPrefix { get; set; }
+    /// <summary>换代交接的写法；null 用内置的工程摘要。</summary>
+    public Func<string>? HandoverInstruction { get; set; }
+    /// <summary>借用当前代的前缀旁路想一次：命中同一份 KV 缓存，结果只写成 kind 事件，不进入对话。</summary>
+    public async Task<PureModelResponse> ForkAsync(string instruction, string kind, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(instruction);
+        ArgumentException.ThrowIfNullOrWhiteSpace(kind);
+        PureAgentMessage[] messages; GenerationFrame frame; string? model;
+        lock (_gate)
+        {
+            frame = Events.Frame ?? throw new InvalidOperationException("还没有开始第一代。");
+            model = frame.Model ?? _modelId;
+            var last = NativeHistoryGroups.Enumerate(_history).TakeWhile(g => g.Complete).LastOrDefault();
+            var prefix = _history.Take(last.End).ToArray();
+            if (ImageInput?.Invoke(model) == false) prefix = NativeAgentLoop.WithoutImages(prefix);
+            messages = [.. prefix, new(PureAgentRole.User, instruction)];
+        }
+        var response = await InvokeSummarizerAsync(new(messages, frame.Names, model, frame.Tools, frame.Reasoning, NativeWebSearch: frame.NativeWebSearch), cancellationToken).ConfigureAwait(false);
+        Events.Append(new(kind, Detail: response.Text) { Usage = response.Usage });
+        return response;
+    }
     /// <summary>批次收敛安全点回调：在整批工具结果按序回填后、下一次模型请求前，按需产出单条尾部 OriginKernelNote（OnDemand 手册与 Live 差量）。</summary>
     public Func<IReadOnlyList<PureToolCall>, IReadOnlyList<PureToolResult>, PureAgentMessage?>? OnAfterToolBatch { get; set; }
     private void ActivatePendingClient()
@@ -92,9 +113,9 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
             _history.AddRange(_renderer.Render(Events.Read()));
         }
     }
-    private KernelEvent NewGeneration(string reason, IReadOnlyList<PureAgentMessage> view, GenerationFrame? frame = null)
+    private KernelEvent NewGeneration(string reason, IReadOnlyList<PureAgentMessage> view, GenerationFrame? frame = null, string? summary = null)
     {
-        var chosen = reason is "compact" or "reload" ? Rendering.AtBoundary(Events, view, Host?.ApplicationServices?.Get<IContextRenderer>()) : view;
+        var chosen = reason is "compact" or "reload" ? Rendering.AtBoundary(Events, view, Host?.ApplicationServices?.Get<IContextRenderer>(), reason, summary) : view;
         // 新会话可能从首帧、导入历史或手动重载开始。首次只标记种子代，不跳到第二代。
         var generation = Events.CurrentGeneration;
         if (generation != 1 || Events.HasGeneration || Events.Frame is not null) generation++;
@@ -536,6 +557,8 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
                 Execution = Scheduler,
                 Parameters = Parameters,
                 StreamCallbacks = callbacks?.Stream,
+                OnInterrupted = callbacks?.OnInterrupted,
+                WatchInterrupt = Events.WatchInterrupt,
                 OnToolStarting = callbacks?.OnToolStarting,
                 OnToolSettled = callbacks?.OnToolSettled,
                 OnToolCompleted = callbacks?.OnToolCompleted,
