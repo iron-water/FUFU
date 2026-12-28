@@ -1,4 +1,4 @@
-<#
+﻿<#
 Deterministic public-repository privacy & hygiene guard (zero AI / zero external API calls).
 
 Single repository-level version, run from the FUFU monorepo root. Every path it judges is
@@ -81,6 +81,7 @@ $privateDotDirs = @('.claude', '.fufucode', '.devin', '.workbuddy', '.playwright
 $privateScopes = @(
     @{ Root = ''; Allow = @('fufucode') }
     @{ Root = 'apps/FuFuCode'; Allow = @() }
+    @{ Root = 'apps/Amadeus'; Allow = @() }
     @{ Root = 'apps/Jiii'; Allow = @() }
     @{ Root = 'apps/FuFuJiii'; Allow = @() }
     @{ Root = 'apps/FuFuBot'; Allow = @('docs') }

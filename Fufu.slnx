@@ -29,6 +29,10 @@
     <Project Path="apps/FuFuCode/tests/FuFuCode.Host.Tests/FuFuCode.Host.Tests.csproj" />
     <Project Path="apps/FuFuCode/tests/FuFuCode.Rendering.Tests/FuFuCode.Rendering.Tests.csproj" />
   </Folder>
+  <Folder Name="/apps/Amadeus/">
+    <Project Path="apps/Amadeus/src/Amadeus.Mind/Amadeus.Mind.csproj" />
+    <Project Path="apps/Amadeus/tests/Amadeus.Mind.Tests/Amadeus.Mind.Tests.csproj" />
+  </Folder>
   <Folder Name="/apps/Jiii/">
     <Project Path="apps/Jiii/tests/Jiii.Core.Tests/Jiii.Core.Tests.csproj" />
     <Project Path="apps/Jiii/src/Jiii.Core/Jiii.Core.csproj" />

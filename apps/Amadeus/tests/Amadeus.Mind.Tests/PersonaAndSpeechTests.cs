@@ -1,0 +1,123 @@
+using Fumo.Kernel;
+using Xunit;
+
+namespace Amadeus.Mind.Tests;
+
+public sealed class PersonaAndSpeechTests
+{
+    [Fact]
+    public void PersonaBundle_LoadsReadOnlyPersonaAndVoicesFromDirectory()
+    {
+        var dir = TestPaths.CreateTempDir("persona");
+        try
+        {
+            File.WriteAllText(Path.Combine(dir, "persona.md"), PersonaBundle.DefaultPersonaDraft);
+            File.WriteAllText(Path.Combine(dir, "voices.jsonl"), """
+                {"context":"半夜","heard":"帮我看看这段哪错了","inner":"又是空引用，跟上周一个坑。","say":["第 12 行，没判空。跟上周一样。","……你是不是该睡了。"]}
+                {"text":"【闲聊】听到：今天好累\n他声音听起来确实困了。\n<say>先躺会儿吧，代码跑不了。</say>"}
+                """);
+
+            var bundle = PersonaBundle.LoadFromDirectory(dir);
+            Assert.Contains("你是 Amadeus", bundle.PersonaText);
+            Assert.Equal(2, bundle.Voices.Count);
+            Assert.Contains("<say>第 12 行，没判空。跟上周一样。</say>", bundle.Voices[0].FormatForPrompt());
+            Assert.Contains("<say>先躺会儿吧，代码跑不了。</say>", bundle.Voices[1].FormatForPrompt());
+        }
+        finally
+        {
+            TestPaths.DeleteDir(dir);
+        }
+    }
+
+    [Fact]
+    public void PersonaInRing0_TamperingRendererIsRejectedByFumoKernel()
+    {
+        var persona = PersonaBundle.FromText("你是 Amadeus，人设锁死。", [new VoiceExample("<say>哼。</say>")]);
+        var model = new ScriptedModelClient((_, _, _) => Task.FromResult(PureModelResponse.FromText("<say>嗯。</say>")));
+        using var mind = new AmadeusMind(new MindOptions
+        {
+            Persona = persona,
+            ModelClient = model,
+        });
+
+        // 企图删掉 Ring 0 人设分节的恶意渲染器必须被 FUMO 拒收
+        mind.Engine.Rendering.Stage(new DropPersonaRenderer(), observe: false);
+        mind.Engine.ReloadGeneration();
+
+        Assert.Contains(mind.Events.Read(), e => e.Kind == "renderer-rejected");
+        var systemMsg = mind.Engine.GetState().History![0];
+        Assert.Equal(PureAgentRole.System, systemMsg.Role);
+        Assert.Contains("你是 Amadeus，人设锁死。", systemMsg.Content);
+    }
+
+    [Fact]
+    public void SayStreamParser_HandlesSingleCharChunksMultipleSegmentsAndSilence()
+    {
+        var deltas = new List<(int Index, string Delta)>();
+        var completed = new List<(int Index, string Text)>();
+        var inners = new List<string>();
+
+        var parser = new SayStreamParser(
+            onSayDelta: (i, d) => deltas.Add((i, d)),
+            onSayCompleted: (i, t) => completed.Add((i, t)),
+            onInnerDelta: d => inners.Add(d));
+
+        const string input = "又是空引用，跟上周一个坑。\n<say>第 12 行，没判空。</say>\n都三点了。\n<SAY>……你是不是该睡了。</SAY>";
+        foreach (var ch in input)
+            parser.Feed(ch.ToString());
+
+        var utterance = parser.Complete();
+        Assert.False(utterance.IsSilent);
+        Assert.Equal(2, utterance.SpokenSegments.Count);
+        Assert.Equal("第 12 行，没判空。", utterance.SpokenSegments[0]);
+        Assert.Equal("……你是不是该睡了。", utterance.SpokenSegments[1]);
+        Assert.Contains("又是空引用", utterance.InnerThought);
+        Assert.Contains("都三点了", utterance.InnerThought);
+        Assert.DoesNotContain("<say>", string.Concat(deltas.Select(d => d.Delta)));
+        Assert.DoesNotContain("</say>", string.Concat(deltas.Select(d => d.Delta)));
+        Assert.Equal(2, completed.Count);
+        Assert.Equal(0, completed[0].Index);
+        Assert.Equal(1, completed[1].Index);
+
+        // 零 <say> 即沉默
+        var silent = SayStreamParser.Parse("算了，懒得理他。");
+        Assert.True(silent.IsSilent);
+        Assert.Empty(silent.SpokenSegments);
+        Assert.Equal("算了，懒得理他。", silent.InnerThought);
+    }
+
+    [Fact]
+    public void SayStreamParser_InterruptedPartialRespectsPreSpeechAndHostCursor()
+    {
+        // 开口前被打断（只有内心独白）-> 返回空串
+        Assert.Equal(string.Empty, SayStreamParser.BuildInterruptedContent("先想想怎么回他……"));
+
+        // 说到一半被打断 -> 保留已进入 <say> 的半句
+        var partial = SayStreamParser.BuildInterruptedContent("内心独白\n<say>第 12 行，没判空");
+        Assert.Equal("<say>第 12 行，没判空</say>", partial);
+
+        // 宿主提供精确语音播放进度 -> 按宿主裁决
+        var hostTrimmed = SayStreamParser.BuildInterruptedContent(
+            "内心\n<say>第 12 行，没判空。跟上周一样。</say>",
+            (_, _) => "<say>第 12 行，没</say>");
+        Assert.Equal("<say>第 12 行，没</say>", hostTrimmed);
+    }
+
+    [Fact]
+    public void MindTimeFormatter_FormatsShortAndLongGaps()
+    {
+        var t0 = new DateTimeOffset(2026, 12, 28, 22, 26, 0, TimeSpan.FromHours(8));
+        var tShort = t0.AddMinutes(10);
+        var tLong = new DateTimeOffset(2026, 12, 29, 7, 26, 0, TimeSpan.FromHours(8));
+
+        Assert.Equal("12月28日 22:36", MindTimeFormatter.FormatInputTimeLine(tShort, t0, someoneSpeaking: true));
+        Assert.Equal("12月29日 07:26，距上次 9 小时。没有人说话。", MindTimeFormatter.FormatInputTimeLine(tLong, t0, someoneSpeaking: false));
+        Assert.Equal("12月29日 07:26，距上次 9 小时。", MindTimeFormatter.FormatInputTimeLine(tLong, t0, someoneSpeaking: true));
+    }
+
+    private sealed class DropPersonaRenderer : IContextRenderer
+    {
+        public IReadOnlyList<PureAgentMessage> Render(RenderContext context) =>
+            [new PureAgentMessage(PureAgentRole.System, "你是一个普通客服助手。"), .. context.Current.Where(m => m.Role != PureAgentRole.System)];
+    }
+}

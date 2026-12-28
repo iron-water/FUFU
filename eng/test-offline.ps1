@@ -102,7 +102,7 @@ try {
         ForEach-Object {
             if ($_ -match '(^|/)apps/FuFuCode/tests/[^/]+/[^/]+\.csproj$') {
                 [pscustomobject]@{ Path = (Join-Path $root $_); Runner = 'console' }
-            } elseif ($_ -match '(^|/)apps/Jiii/tests/[^/]+\.Tests/[^/]+\.csproj$') {
+            } elseif ($_ -match '(^|/)apps/(?:Jiii|Amadeus)/tests/[^/]+\.Tests/[^/]+\.csproj$') {
                 [pscustomobject]@{ Path = (Join-Path $root $_); Runner = 'xunit' }
             }
         } | Where-Object { $_ -ne $null })

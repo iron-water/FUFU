@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Amadeus.Mind</RootNamespace>
+
+    <FumoSourceDir Condition="'$(FumoSourceDir)' == ''">$(MSBuildThisFileDirectory)../../../../packages</FumoSourceDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(FumoSourceDir)/Fumo.Kernel/Fumo.Kernel.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" />
+  </ItemGroup>
+  <Target Name="CheckFumoProjects" BeforeTargets="PrepareForBuild">
+    <Error Condition="!Exists('%(ProjectReference.FullPath)')" Text="Missing %(ProjectReference.FullPath). Set FumoSourceDir to the repository packages directory." />
+  </Target>
+</Project>

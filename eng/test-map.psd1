@@ -35,6 +35,7 @@
         'FuFuCode.Fui.Tests'        = @{ Path = 'apps/FuFuCode/tests/FuFuCode.Fui.Tests/FuFuCode.Fui.Tests.csproj'; Runner = 'console'; ForceColor = $true; Priority = 4 }
         'FuFuCode.Extensions.Tests' = @{ Path = 'apps/FuFuCode/tests/FuFuCode.Extensions.Tests/FuFuCode.Extensions.Tests.csproj'; Runner = 'console'; Priority = 6 }
         'Jiii.Core.Tests'       = @{ Path = 'apps/Jiii/tests/Jiii.Core.Tests/Jiii.Core.Tests.csproj'; Runner = 'xunit'; Priority = 4 }
+        'Amadeus.Mind.Tests'    = @{ Path = 'apps/Amadeus/tests/Amadeus.Mind.Tests/Amadeus.Mind.Tests.csproj'; Runner = 'xunit'; Priority = 4 }
     }
 
     # Single source of truth for non-.NET script/frontend/packaging suites (consumed by test.ps1 and test-offline.ps1).
@@ -67,6 +68,7 @@
             Suites = @(
                 @{ Project = 'FuFuCode.Fumo.Tests'; FastCases = @('kernel', 'microkernel', 'contracts'); ImpactTags = @('fast') }
                 @{ Project = 'FuFuCode.Host.Tests'; FastCases = @('daemon:protocol:'); ImpactCases = @('arch', 'daemon:protocol:') }
+                @{ Project = 'Amadeus.Mind.Tests'; Tier = 'impact' }
                 @{ Project = 'Jiii.Core.Tests'; Tier = 'impact' }
             )
         }
@@ -99,6 +101,7 @@
             Globs = @('packages/Fumo.Kernel/**')
             Suites = @(
                 @{ Project = 'FuFuCode.Fumo.Tests'; FastCases = @('kernel', 'microkernel', 'kernel-events', 'kernel-inbound', 'inbound-wake', 'scheduler', 'services'); ImpactTags = @('fast') }
+                @{ Project = 'Amadeus.Mind.Tests'; Tier = 'impact' }
                 @{ Project = 'Jiii.Core.Tests'; Tier = 'impact' }
             )
         }
@@ -138,6 +141,13 @@
             Globs = @('packages/Fumo/**')
             Suites = @(
                 @{ Project = 'FuFuCode.Fumo.Tests'; FastTags = @('fast'); ImpactCases = @('grep', 'output', '19', 'shell', 'context', 'sandbox', 'gitsnapshot', 'checkpoint-backend', 'security', 'session-directories') }
+            )
+        }
+        @{
+            Name = 'amadeus'
+            Globs = @('apps/Amadeus/src/**', 'apps/Amadeus/tests/**')
+            Suites = @(
+                @{ Project = 'Amadeus.Mind.Tests' }
             )
         }
         @{
