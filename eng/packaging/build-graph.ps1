@@ -50,6 +50,7 @@ function Invoke-UnifiedRestore {
         [string]$CommitSha = '',
         [string]$OverlaySignature = '',
         [string]$NuGetConfigPath = '',
+        [switch]$ReadyToRun,
         [switch]$Force
     )
     if ($Projects.Count -eq 0) { return $false }
@@ -74,7 +75,8 @@ function Invoke-UnifiedRestore {
                 if (!$stampedSet.Contains($req)) { $allRequestedStamped = $false; break }
             }
             $ridMatch = ([string]$stamp.rid -eq $RuntimeIdentifier) -or ([string]::IsNullOrWhiteSpace([string]$stamp.rid) -and $RuntimeIdentifier -eq 'win-x64')
-            if ($ridMatch -and $stamp.overlaySig -eq $OverlaySignature -and $allRequestedStamped) {
+            $r2rMatch = ([bool]$stamp.r2r -eq [bool]$ReadyToRun)
+            if ($ridMatch -and $r2rMatch -and $stamp.overlaySig -eq $OverlaySignature -and $allRequestedStamped) {
                 if ($stamp.sha -eq $CommitSha -and ![string]::IsNullOrWhiteSpace($CommitSha)) {
                     $needRestore = $false
                 } elseif (![string]::IsNullOrWhiteSpace([string]$stamp.sha) -and ![string]::IsNullOrWhiteSpace($CommitSha)) {
@@ -118,6 +120,9 @@ $refs
 "@
     Set-Content -LiteralPath $restoreProj -Value $restoreXml -Encoding UTF8
     $restoreArgs = @('restore', $restoreProj, '--artifacts-path', $ArtifactsPath, '-p:RuntimeIdentifier=', '-r', $RuntimeIdentifier, '--nologo', '-v', 'q')
+    if ($ReadyToRun) {
+        $restoreArgs += @('-p:Configuration=Release', '-p:PublishReadyToRun=true')
+    }
     if (![string]::IsNullOrWhiteSpace($NuGetConfigPath) -and (Test-Path -LiteralPath $NuGetConfigPath -PathType Leaf)) {
         $restoreArgs += @('--configfile', $NuGetConfigPath)
     }
@@ -128,6 +133,7 @@ $refs
         [pscustomobject]@{
             sha        = $CommitSha
             rid        = $RuntimeIdentifier
+            r2r        = [bool]$ReadyToRun
             overlaySig = $OverlaySignature
             projects   = ($normProjects -join ';')
         } | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath $StampPath -Encoding UTF8

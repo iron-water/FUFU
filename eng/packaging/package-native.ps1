@@ -67,7 +67,7 @@ $buildProjects.Add('../build/Plugins.Build.csproj')
 
 $pluginMap = Join-Path $ArtifactsPath 'native-plugins.txt'
 Invoke-UnifiedRestore -RepoRoot $root -ArtifactsPath $ArtifactsPath -RuntimeIdentifier $RuntimeIdentifier `
-    -Projects @($buildProjects) | Out-Null
+    -Projects @($buildProjects) -ReadyToRun | Out-Null
 Invoke-UnifiedBuild -RepoRoot $root -ArtifactsPath $ArtifactsPath -RuntimeIdentifier $RuntimeIdentifier `
     -Configuration Release -Projects @($buildProjects) -AppVersion $AppVersion `
     -PluginOutputMapFile $pluginMap -DisableSourceLink:$false
@@ -278,8 +278,13 @@ foreach ($name in $forbidden) {
         throw "Native package must not contain '$name'."
     }
 }
+$runtimeSharedRoot = (Join-Path $packageRoot 'cli/dotnet/shared/Microsoft.NETCore.App') + [IO.Path]::DirectorySeparatorChar
 $localLeak = @(Get-ChildItem -LiteralPath $packageRoot -Recurse -Force -ErrorAction SilentlyContinue |
-    Where-Object { $_.Name -match '(?i)\.local(?:\.|$)' })
+    Where-Object {
+        $_.Name -match '(?i)\.local(?:\.|$)' -and
+        -not ($_.Name -ieq 'System.Transactions.Local.dll' -and
+              $_.FullName.StartsWith($runtimeSharedRoot, [StringComparison]::OrdinalIgnoreCase))
+    })
 if ($localLeak.Count -gt 0) {
     throw "Native package contains local-only file(s): $(($localLeak | Select-Object -First 5 | ForEach-Object { $_.FullName }) -join ', ')"
 }

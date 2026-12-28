@@ -1,4 +1,4 @@
-<#
+﻿<#
 Pre-warms the content-addressed native host & launcher cache in a single MSVC vcvars64.bat
 session (or gcc), eliminating 4x ~15s cold vcvars64 startups during full deployment.
 #>
@@ -120,6 +120,8 @@ New-Item -ItemType Directory -Force -Path $batchRoot | Out-Null
 try {
     $lines = [Collections.Generic.List[string]]::new()
     $lines.Add('@echo off')
+    # 收缩 PATH，避免宿主机/CI 超过 8191 字符触发 vcvars64.bat "The input line is too long"。
+    $lines.Add('set "PATH=%SystemRoot%\System32;%SystemRoot%;%SystemRoot%\System32\Wbem;%SystemRoot%\System32\WindowsPowerShell\v1.0"')
     $lines.Add("call `"$($toolchain.VcvarsPath)`" >nul")
     $lines.Add('if errorlevel 1 exit /b 1')
 

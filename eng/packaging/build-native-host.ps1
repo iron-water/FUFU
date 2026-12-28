@@ -99,6 +99,7 @@ try {
         $linkSub = if ($isGui) { '/SUBSYSTEM:WINDOWS' } else { '/SUBSYSTEM:CONSOLE' }
         $bat = @"
 @echo off
+set "PATH=%SystemRoot%\System32;%SystemRoot%;%SystemRoot%\System32\Wbem;%SystemRoot%\System32\WindowsPowerShell\v1.0"
 call "$($toolchain.VcvarsPath)" >nul
 if errorlevel 1 exit /b 1
 cd /d "$hostDir" || exit /b 1
