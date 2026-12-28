@@ -286,6 +286,24 @@ internal static class UpdateDiscoveryTests
                          githubManifest.PackageUrl == "https://example.invalid/FuFuCode-Native-Setup.exe",
                 "feed.json 的相对 packageUrl 按资产地址补全为绝对下载地址");
             checks.Equal("* 修复若干问题", githubResult.Manifest?.ReleaseNotes, "发布说明取 Release 正文");
+
+            // 10. 总仓多产品标签：fufucode/vX.Y.Z 可解析，/releases/latest 指向其他产品（如 jiii-v*）时回退筛选 FuFuCode 最高正式版。
+            var jiiiLatestJson =
+                "{\"tag_name\":\"jiii-v0.1.0\",\"body\":\"Jiii preview\",\"published_at\":\"2026-12-28T10:00:00Z\",\"assets\":[]}";
+            var monorepoListJson =
+                "[{\"tag_name\":\"jiii-v0.1.0\",\"draft\":false,\"prerelease\":false,\"body\":\"Jiii preview\",\"assets\":[]}," +
+                "{\"tag_name\":\"fufucode/v3.1.0\",\"draft\":false,\"prerelease\":false,\"body\":\"FuFuCode 3.1\",\"published_at\":\"2026-12-28T09:00:00Z\"," +
+                "\"assets\":[{\"name\":\"FuFuCode-Native-Setup.exe\",\"browser_download_url\":\"https://example.invalid/fufucode-3.1.0.exe\"," +
+                "\"size\":20,\"digest\":\"sha256:" + new string('c', 64) + "\"}]}]";
+            using var monorepoGithub = new UpdateService(new HttpClient(new StubHttpHandler(request =>
+                request.RequestUri!.AbsolutePath.EndsWith("/releases/latest", StringComparison.Ordinal)
+                    ? (System.Net.HttpStatusCode.OK, jiiiLatestJson)
+                    : (System.Net.HttpStatusCode.OK, monorepoListJson))));
+            var monorepoResult = await monorepoGithub.CheckAsync("3.0.35", "iron-water/FUFU");
+            checks.Equal(UpdateCheckStatus.UpdateAvailable, monorepoResult.Status,
+                "总仓 /releases/latest 为其他产品标签时自动回退筛选 fufucode/v* 正式版");
+            checks.Equal("3.1.0", monorepoResult.Manifest?.Version, "正确解析总仓标签 fufucode/v3.1.0");
+            checks.Equal("iron-water/FUFU", BuildInfo.DefaultGitHubRepository, "默认 GitHub 仓库坐标已对齐总仓 iron-water/FUFU");
             _ = Task.CompletedTask;
         }
         finally

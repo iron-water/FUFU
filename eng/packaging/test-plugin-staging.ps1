@@ -146,17 +146,20 @@ try {
         (Join-Path $tmp 'extensions/shared/sample/eval.proj'),
         (Join-Path $tmp 'extensions/jiii/sample/eval.proj')
     )
+    [xml]$versionPropsXml = Get-Content -LiteralPath (Join-Path $root 'build/Version.props') -Raw
+    $expectedRepoVersion = ($versionPropsXml.SelectSingleNode('/Project/PropertyGroup/Version')).InnerText.Trim()
+    if ([string]::IsNullOrWhiteSpace($expectedRepoVersion)) { throw 'build/Version.props has no <Version> value.' }
     $propNames = @('Version', 'EnableDevTooling', 'LocalPreviewFeatures', 'FuFuCodeProbeMarker', 'FuFuCodeTargetFramework')
     foreach ($probePath in $productProbes) {
         $p = Get-EvaluatedProperties -project $probePath -names $propNames -environment $evalEnv -logDir $tmp
-        Assert-Property $p 'Version' '3.0.35' "$probePath default"
+        Assert-Property $p 'Version' $expectedRepoVersion "$probePath default"
         Assert-Property $p 'EnableDevTooling' 'false' "$probePath default"
         Assert-Property $p 'LocalPreviewFeatures' '' "$probePath implicit USERPROFILE import"
         Assert-Property $p 'FuFuCodeProbeMarker' '' "$probePath implicit USERPROFILE import"
         Assert-Property $p 'FuFuCodeTargetFramework' 'net11.0' "$probePath default"
 
         $p = Get-EvaluatedProperties -project $probePath -names $propNames -environment $evalEnv -logDir $tmp -arguments @("-p:FuFuCodeLocalProps=$localProps")
-        Assert-Property $p 'Version' '3.0.35' "$probePath explicit local props"
+        Assert-Property $p 'Version' $expectedRepoVersion "$probePath explicit local props"
         Assert-Property $p 'EnableDevTooling' 'true' "$probePath explicit local props"
         Assert-Property $p 'LocalPreviewFeatures' 'true' "$probePath explicit local props"
         Assert-Property $p 'FuFuCodeProbeMarker' 'explicit' "$probePath explicit local props"

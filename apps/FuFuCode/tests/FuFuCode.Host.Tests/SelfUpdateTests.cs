@@ -167,6 +167,51 @@ internal static class SelfUpdateTests
         var arm64Check = await service.CheckPackageAsync("1.9.0", "iron-water/FuFuCode", runtimeIdentifier: "linux-arm64");
         checks.Check(arm64Check.Status != UpdateCheckStatus.UpdateAvailable && arm64Check.Archive is null,
             "Linux ARM64 缺少对应架构归档时绝不静默回落 linux-x64");
+
+        // 总仓命名空间标签（fufucode/v3.1.0）与多产品共存场景：忽略 jiii-v*，准确命中 fufucode/v3.1.0 双端归档。
+        var monoReleases = $$"""
+        [
+          {
+            "tag_name": "jiii-v0.2.0",
+            "draft": false,
+            "prerelease": false,
+            "body": "Jiii preview",
+            "published_at": "2026-12-28T11:00:00Z",
+            "assets": []
+          },
+          {
+            "tag_name": "fufucode/v3.1.0",
+            "draft": false,
+            "prerelease": false,
+            "body": "FuFuCode 3.1.0",
+            "published_at": "2026-12-28T10:00:00Z",
+            "assets": [
+              {"name": "FuFuCodeNative.zip", "browser_download_url": "https://example.invalid/3.1.0/FuFuCodeNative.zip", "size": 1200, "digest": "sha256:{{winZipSha}}"},
+              {"name": "FuFuCode-3.1.0-linux-x64.tar.gz", "browser_download_url": "https://example.invalid/3.1.0/FuFuCode-3.1.0-linux-x64.tar.gz", "size": 1100, "digest": "sha256:{{linuxTarSha}}"}
+            ]
+          }
+        ]
+        """;
+        var monoLatest = """
+        {
+          "tag_name": "jiii-v0.2.0",
+          "draft": false,
+          "prerelease": false,
+          "body": "Jiii preview",
+          "published_at": "2026-12-28T11:00:00Z",
+          "assets": []
+        }
+        """;
+        using var monoService = new UpdateService(new HttpClient(new StubHttpHandler(req =>
+            req.RequestUri!.AbsolutePath.EndsWith("/releases/latest", StringComparison.Ordinal)
+                ? (HttpStatusCode.OK, monoLatest)
+                : (HttpStatusCode.OK, monoReleases))));
+        var monoWin = await monoService.CheckPackageAsync("3.0.35", "iron-water/FUFU", runtimeIdentifier: "win-x64");
+        checks.Equal(UpdateCheckStatus.UpdateAvailable, monoWin.Status, "总仓 CheckPackageAsync(win-x64) 忽略 jiii-v* 并发现 fufucode/v3.1.0");
+        checks.Equal("3.1.0", monoWin.TargetVersion, "总仓 Windows 目标版本为 3.1.0");
+        var monoLinux = await monoService.CheckPackageAsync("3.0.35", "iron-water/FUFU", runtimeIdentifier: "linux-x64");
+        checks.Equal(UpdateCheckStatus.UpdateAvailable, monoLinux.Status, "总仓 CheckPackageAsync(linux-x64) 发现 fufucode/v3.1.0");
+        checks.Equal("FuFuCode-3.1.0-linux-x64.tar.gz", monoLinux.Archive?.Name, "总仓 Linux 命中 3.1.0 tar.gz 归档");
     }
 
     private static async Task TestApplyZipHotSwitchAndSafetyAsync(Checks checks)

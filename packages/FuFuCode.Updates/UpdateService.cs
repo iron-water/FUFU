@@ -478,7 +478,23 @@ public sealed class UpdateService : IDisposable
             .ConfigureAwait(false);
         var root = document.RootElement;
 
-        if (!includePreReleases) return ReadRelease(root, repository);
+        if (!includePreReleases)
+        {
+            var latestCandidate = ReadRelease(root, repository);
+            if (latestCandidate.Error is null) return latestCandidate;
+
+            // 总仓（多产品共存）下 /releases/latest 可能指向其他产品（如 jiii-v*）：
+            // 回退扫描 /releases 列表并筛选 FuFuCode 自身最高正式版。
+            var (formalReleases, listError) = await ListReleasesAsync(repository, includePreReleases: false, cancellationToken)
+                .ConfigureAwait(false);
+            if (listError is null && formalReleases.Count > 0)
+            {
+                return formalReleases
+                    .OrderByDescending(c => c.Version!, Comparer<string>.Create(UpdateVersion.Compare))
+                    .First();
+            }
+            return latestCandidate;
+        }
 
         if (root.ValueKind != JsonValueKind.Array)
             return new ReleaseCandidate(null, null, null, default, "GitHub Release 列表格式无效。");
@@ -486,10 +502,11 @@ public sealed class UpdateService : IDisposable
         ReleaseCandidate? best = null;
         foreach (var item in root.EnumerateArray())
         {
+            if (item.ValueKind != JsonValueKind.Object) continue;
+            if (item.TryGetProperty("draft", out var draft) && draft.ValueKind == JsonValueKind.True) continue;
             // 测试渠道只看测试版本的 Release：正式版的安装身份、协议名与数据根都不同，
             // 把正式版当成"更新"装进来会破坏当前安装。
-            if (item.ValueKind == JsonValueKind.Object &&
-                item.TryGetProperty("prerelease", out var preRelease) &&
+            if (item.TryGetProperty("prerelease", out var preRelease) &&
                 preRelease.ValueKind == JsonValueKind.False) continue;
             var candidate = ReadRelease(item, repository);
             if (candidate.Error is not null) continue;
@@ -533,13 +550,18 @@ public sealed class UpdateService : IDisposable
             ? value.GetString()
             : null;
 
-    /// <summary>Release tag → 版本号：剥掉可选的 <c>v</c> 前缀；非数字开头的一律拒绝。</summary>
+    /// <summary>
+    /// Release tag → 版本号：支持总仓 FuFuCode 标签前缀 <c>fufucode/v</c>（或 <c>fufucode/</c>）以及旧单仓 <c>v</c> 前缀；
+    /// 非 FuFuCode 产品标签（如 <c>jiii-v*</c>）或非数字开头一律拒绝。
+    /// </summary>
     private static string? NormalizeTag(string? tag)
     {
         if (string.IsNullOrWhiteSpace(tag)) return null;
         var value = tag.Trim();
+        if (value.StartsWith("fufucode/", StringComparison.OrdinalIgnoreCase))
+            value = value["fufucode/".Length..];
         if (value.StartsWith('v') || value.StartsWith('V')) value = value[1..];
-        return value.Length > 0 && char.IsAsciiDigit(value[0]) ? value : null;
+        return value.Length > 0 && char.IsAsciiDigit(value[0]) && !value.Contains('/') ? value : null;
     }
 
     public void Dispose()

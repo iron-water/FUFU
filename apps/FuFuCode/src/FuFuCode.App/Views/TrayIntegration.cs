@@ -166,7 +166,7 @@ internal sealed class TrayIntegration(IMainWindowShell shell)
         {
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
             {
-                FileName = "https://github.com/iron-water/FuFuCode",
+                FileName = "https://github.com/iron-water/FUFU",
                 UseShellExecute = true,
             });
         }
