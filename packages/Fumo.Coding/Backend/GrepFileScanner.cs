@@ -390,9 +390,9 @@ internal static class GrepFileScanner
         return false;
     }
 
-    private static GrepFileResult ScanSingleUtf8Segment(ReadOnlySpan<byte> body, bool isAscii, byte[] backingArray,
+    private static GrepFileResult ScanSingleUtf8Segment(ReadOnlySpan<byte> body, bool isAscii, byte[]? backingArray,
         int backingLen, GrepMatcher matcher, in GrepScanOptions options, Func<bool> stop, CancellationToken ct,
-        Scratch scratch, bool hasStandaloneCrCheck)
+        Scratch scratch, bool hasStandaloneCrCheck, ReadOnlySpan<byte> rawFallback = default)
     {
         // Phase A：零解码或 SIMD Char 预过滤
         ReadOnlySpan<char> preDecodedChars = default;
@@ -411,15 +411,19 @@ internal static class GrepFileScanner
         // 极少数仅含独立 \r 的文件回退常规流保持 ReadLine 语义
         if (hasStandaloneCrCheck && HasStandaloneCr(body))
         {
-            using var ms = new MemoryStream(backingArray, 0, backingLen, writable: false);
-            return ScanStreamDecodedText(ms, backingLen, matcher, options, 0, stop, ct, GrepMatcher.StrictUtf8);
+            var copy = backingArray ?? rawFallback.ToArray();
+            var len = backingArray is not null ? backingLen : copy.Length;
+            using var ms = new MemoryStream(copy, 0, len, writable: false);
+            return ScanStreamDecodedText(ms, len, matcher, options, 0, stop, ct, GrepMatcher.StrictUtf8);
         }
 
         // Phase B：Context > 0 或 OnlyMatching 在预过滤命中后交内存 MemoryStream 走精确边界/折叠逻辑（零二次磁盘打开）
         if (options.Mode == GrepOutputMode.Content && (options.Context > 0 || matcher.OnlyMatching))
         {
-            using var ms = new MemoryStream(backingArray, 0, backingLen, writable: false);
-            return ScanStreamDecodedText(ms, backingLen, matcher, options, 0, stop, ct, GrepMatcher.StrictUtf8);
+            var copy = backingArray ?? rawFallback.ToArray();
+            var len = backingArray is not null ? backingLen : copy.Length;
+            using var ms = new MemoryStream(copy, 0, len, writable: false);
+            return ScanStreamDecodedText(ms, len, matcher, options, 0, stop, ct, GrepMatcher.StrictUtf8);
         }
 
         if (options.Mode == GrepOutputMode.FilesWithMatches)
@@ -994,6 +998,61 @@ internal static class GrepFileScanner
         if (PlatformFs.TryGetNonRegularFileKind(path, out _)) return GrepFileResult.Skip();
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 64 * 1024);
         return ScanStreamCore(stream, stream.Length, matcher, options, startAfter, stop, ct, strict, fallbackEncoding);
+    }
+
+    /// <summary>
+    /// 零拷贝 Span 扫描入口（供 <c>ReFS.ReadFilesBatch</c> / <c>SnapshotStore.VisitFilesBatch</c> 异步冷批读复用）。
+    /// 常见 UTF-8 单行正选路径直接扫描调用方缓冲，仅宽 BOM / 非 UTF-8 / 多行 / 续页 / 上下文等路径按需拷贝到内存流。
+    /// </summary>
+    internal static GrepFileResult ScanSpan(ReadOnlySpan<byte> raw, GrepMatcher matcher, in GrepScanOptions options,
+        int startAfter, Func<bool> stop, CancellationToken ct, Scratch scratch, bool strict)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (stop()) return GrepFileResult.Empty;
+        if (raw.Length > options.FileLimit) return GrepFileResult.OfOversize(raw.Length);
+        if (raw.Length == 0)
+            return startAfter > 0 ? new GrepFileResult { CursorInvalid = true } : GrepFileResult.Empty;
+        if (GrepMatcher.IsBinaryContent(raw[..Math.Min(8192, raw.Length)]))
+            return GrepFileResult.OfBinary(raw.Length);
+
+        if (TextFileEncoding.HasWideBom(raw))
+        {
+            var copy = raw.ToArray();
+            using var ms = new MemoryStream(copy, 0, copy.Length, writable: false);
+            return ScanStreamCore(ms, copy.Length, matcher, options, startAfter, stop, ct, strict: true);
+        }
+
+        var bomOffset = raw.Length >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF ? 3 : 0;
+        var body = raw[bomOffset..];
+        if (body.Length == 0)
+            return startAfter > 0 ? new GrepFileResult { CursorInvalid = true } : GrepFileResult.Empty;
+
+        var isAscii = Ascii.IsValid(body);
+        var isValidUtf8 = isAscii || Utf8.IsValid(body);
+        if (!isValidUtf8)
+        {
+            if (strict) throw new DecoderFallbackException("Invalid UTF-8 byte sequence in logical batch span.");
+            var sampleLen = TextFileEncoding.TrimTrailingIncompleteDbcs(body.Length > 256 * 1024 ? body[..(256 * 1024)] : body);
+            var detected = TextFileEncoding.TryDecodeFallbackCodePage(body[..sampleLen])?.Encoding;
+            var laxEncoding = detected is null ? null : TextFileEncoding.ToLaxDecoder(detected);
+            var copy = raw.ToArray();
+            using var ms = new MemoryStream(copy, 0, copy.Length, writable: false);
+            var nonUtf8 = ScanStreamCore(ms, copy.Length, matcher, options, startAfter, stop, ct, strict: false, fallbackEncoding: laxEncoding);
+            nonUtf8.NonUtf8 = true;
+            return nonUtf8;
+        }
+
+        if (matcher.Multiline || matcher.Invert || startAfter > 0)
+        {
+            if (matcher.Multiline && !matcher.Invert && startAfter == 0 && TryQuickRejectUtf8(body, isAscii, matcher, scratch))
+                return GrepFileResult.Empty;
+            var copy = raw.ToArray();
+            using var ms = new MemoryStream(copy, 0, copy.Length, writable: false);
+            return ScanStreamDecodedText(ms, copy.Length, matcher, options, startAfter, stop, ct, GrepMatcher.StrictUtf8);
+        }
+
+        return ScanSingleUtf8Segment(body, isAscii, backingArray: null, backingLen: 0, matcher, options, stop, ct, scratch,
+            hasStandaloneCrCheck: true, rawFallback: raw);
     }
 
     /// <summary>

@@ -527,6 +527,12 @@ internal static class GrepPipeline
         private void ScanBatch(DirNode node, int startIdx, int endIdx, GrepFileScanner.Scratch scratch)
         {
             var files = node.Files;
+            var count = endIdx - startIdx;
+            if (_dispatcher.SupportsColdBatchRead && count >= 16)
+            {
+                ScanBatchWithColdReader(node, startIdx, endIdx, scratch);
+                return;
+            }
             for (var i = startIdx; i < endIdx; i++)
             {
                 if (_aborted || _page.Done || _stop.IsCancellationRequested) break;
@@ -537,6 +543,75 @@ internal static class GrepPipeline
                 var result = GrepFileScanner.Scan(f.Full, _matcher, options, 0,
                     () => _page.Done, _stop.Token, scratch, f.KnownSize, f.IsReparsePoint);
                 Volatile.Write(ref node.Results[i], result);
+                if (Volatile.Read(ref _consumerWaiting)) SignalWaiters();
+            }
+        }
+
+        private void ScanBatchWithColdReader(DirNode node, int startIdx, int endIdx, GrepFileScanner.Scratch scratch)
+        {
+            var files = node.Files;
+            var options = _page.ScanOptions();
+            var claimedIndices = new List<int>(endIdx - startIdx);
+            var batchPaths = new List<string>(endIdx - startIdx);
+            var batchFileIndices = new List<int>(endIdx - startIdx);
+            var fallbackIndices = new List<int>();
+
+            for (var i = startIdx; i < endIdx; i++)
+            {
+                if (_aborted || _page.Done || _stop.IsCancellationRequested) break;
+                if (Interlocked.CompareExchange(ref node.FileClaimed[i], 1, 0) != 0) continue;
+                claimedIndices.Add(i);
+                ref readonly var f = ref files[i];
+                // 仅把常规非重解析小文件纳入冷批读（链接、超大、0 字节或未知长度走原单文件扫描以保持语义一致）。
+                if (!f.IsReparsePoint && f.KnownSize is > 0 and <= 256 * 1024 && f.KnownSize <= options.FileLimit)
+                {
+                    batchPaths.Add(f.Full);
+                    batchFileIndices.Add(i);
+                }
+                else
+                {
+                    fallbackIndices.Add(i);
+                }
+            }
+
+            if (batchPaths.Count >= 16)
+            {
+                var delivered = new bool[batchPaths.Count];
+                try
+                {
+                    _dispatcher.ReadFilesBatch(batchPaths, (batchIdx, bytes) =>
+                    {
+                        var fileIdx = batchFileIndices[batchIdx];
+                        delivered[batchIdx] = true;
+                        if (_aborted || _page.Done || _stop.IsCancellationRequested) return;
+                        var res = GrepFileScanner.ScanSpan(bytes, _matcher, _page.ScanOptions(), 0,
+                            () => _page.Done, _stop.Token, scratch, strict: false);
+                        Volatile.Write(ref node.Results[fileIdx], res);
+                        if (Volatile.Read(ref _consumerWaiting)) SignalWaiters();
+                    }, _stop.Token);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+                {
+                    // 并发删改、权限拒访或突发链接时，未投递的项平滑回退单文件扫描（语义与原路径等价）。
+                }
+
+                for (var k = 0; k < delivered.Length; k++)
+                {
+                    if (!delivered[k]) fallbackIndices.Add(batchFileIndices[k]);
+                }
+            }
+            else
+            {
+                fallbackIndices.AddRange(batchFileIndices);
+            }
+
+            foreach (var idx in fallbackIndices)
+            {
+                if (_aborted || _page.Done || _stop.IsCancellationRequested) break;
+                ref readonly var f = ref files[idx];
+                var result = GrepFileScanner.Scan(f.Full, _matcher, _page.ScanOptions(), 0,
+                    () => _page.Done, _stop.Token, scratch, f.KnownSize, f.IsReparsePoint);
+                Volatile.Write(ref node.Results[idx], result);
                 if (Volatile.Read(ref _consumerWaiting)) SignalWaiters();
             }
         }
@@ -645,7 +720,7 @@ internal static class GrepPipeline
             }
         }
 
-        private static bool ClaimFromNodeLocked(DirNode node, out int startIdx, out int endIdx)
+        private bool ClaimFromNodeLocked(DirNode node, out int startIdx, out int endIdx)
         {
             var files = node.Files;
             var cur = node.BatchCursor;
@@ -655,9 +730,16 @@ internal static class GrepPipeline
                 return false;
             }
             startIdx = cur;
+            // 仅在启用冷批读且进入批量树扫阶段（非首页早停探针，或处于聚合统计模式）时按 64 项大窗派批，以饱和 Windows IOCP QD=64。
+            var bulkCold = _dispatcher.SupportsColdBatchRead &&
+                           files.Length - cur >= 16 &&
+                           (_page.ScanOptions().Mode != GrepOutputMode.Content ||
+                            Volatile.Read(ref _dirExpansionLimit) == int.MaxValue);
+            var maxCount = bulkCold ? 64 : 8;
+            var maxBytes = bulkCold ? 4L * 1024 * 1024 : 128L * 1024;
             long batchBytes = 0;
             var count = 0;
-            while (cur < files.Length && count < 8 && (count == 0 || batchBytes < 128 * 1024))
+            while (cur < files.Length && count < maxCount && (count == 0 || batchBytes < maxBytes))
             {
                 var sz = files[cur].KnownSize;
                 batchBytes += sz > 0 ? sz : 16 * 1024;

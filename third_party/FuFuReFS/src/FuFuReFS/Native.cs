@@ -10,7 +10,12 @@ namespace FuFuReFS;
 internal static unsafe class Native
 {
     private const uint BlockRefcounting = 0x08000000, DevVolume = 0x2000;
-    private const uint QueryVolumeState = 0x0009023c, DuplicateExtents = 0x00098344, SetSparseCode = 0x000900C4;
+    private const uint QueryVolumeState = 0x0009023c, DuplicateExtents = 0x00098344, DuplicateExtentsEx = 0x000983E8, SetSparseCode = 0x000900C4;
+    private const uint DuplicateExtentsSourceAtomic = 0x00000001;
+    private const uint GetIntegrityCode = 0x0009027C, SetIntegrityCode = 0x0009C280;
+    private const uint QueryAllocatedRangesCode = 0x000940CF, GetRetrievalPointersCode = 0x00090073;
+    private const uint ReadFileUsnDataCode = 0x000900EB, WriteUsnCloseRecordCode = 0x000900EF;
+    private const uint FlushFileDataOnly = 0x00000001;
     private const uint BackupSemantics = 0x02000000, OpenReparsePoint = 0x00200000, SequentialScan = 0x08000000;
     private const uint FileReadData = 0x00000001, FileWriteData = 0x00000002, FileReadAttributes = 0x00000080, FileWriteAttributes = 0x00000100;
     private const uint Synchronize = 0x00100000, DeleteAccess = 0x00010000;
@@ -30,31 +35,48 @@ internal static unsafe class Native
         try
         {
             var longPath = LongPath(path);
-            string root = GetVolumeMountRoot(longPath);
             char* fsBuf = stackalloc char[64];
-            Check(GetVolumeInformationW(root, 0, 0, out uint serial, out _, out uint flags, fsBuf, 64));
+            uint serial = 0, flags = 0;
+            string root;
+            if (!TryGetVolumeMountRoot(longPath, out root) ||
+                !GetVolumeInformationW(root, 0, 0, out serial, out _, out flags, fsBuf, 64))
+            {
+                // SUBST drive letters can fail GetVolumePathNameW/GetVolumeInformationW with \\?\ prefixes;
+                // resolve the real \\?\Volume{GUID}\ directly from an open handle on the path or its nearest ancestor.
+                int firstErr = Marshal.GetLastPInvokeError();
+                if (!TryResolveVolumeGuidByHandle(longPath, out root) ||
+                    !GetVolumeInformationW(root, 0, 0, out serial, out _, out flags, fsBuf, 64))
+                    throw new Win32Exception(firstErr != 0 ? firstErr : Marshal.GetLastPInvokeError());
+            }
             fs = new string(fsBuf);
-            if (!string.Equals(fs, "ReFS", StringComparison.OrdinalIgnoreCase))
-                return new(fs, null, 0, false, false, $"The volume uses {fs}, not ReFS.");
+            bool isRefs = string.Equals(fs, "ReFS", StringComparison.OrdinalIgnoreCase);
+            bool refcounting = (flags & BlockRefcounting) != 0;
+            if (!refcounting)
+                return new(fs, null, 0, false, isRefs ? null : false,
+                    isRefs ? "The volume does not report block refcounting." : $"The volume uses {fs}, which does not report block refcounting.");
 
-            char* volBuf = stackalloc char[128];
-            Check(GetVolumeNameForVolumeMountPointW(root, volBuf, 128));
-            id = new string(volBuf);
+            // Resolve a canonical volume identity across standard mount points, SUBST drives, and UNC/SMB3 shares.
+            id = root.StartsWith(@"\\?\Volume{", StringComparison.OrdinalIgnoreCase) ? root : ResolveVolumeId(longPath, root);
 
-            // Keyed by mounted volume GUID + serial + flags so remounts or reformats immediately miss.
+            // Keyed by canonical volume ID + serial + flags + fs so remounts or reformats immediately miss.
             var key = new VolumeCacheKey(id, serial, flags, fs);
             if (ProbeCache.TryGetValue(key, out var cached)) return cached;
 
             Check(GetDiskFreeSpaceW(root, out uint sectors, out uint bytes, out _, out _));
             uint cluster = checked(sectors * bytes);
-            bool supported = (flags & BlockRefcounting) != 0 && cluster > 0;
+            bool supported = refcounting && cluster > 0;
 
-            // Dev Drive is a separate property, not a prerequisite for ReFS on server editions.
-            using var h = CreateFileW(root, FileReadAttributes, FileShareAll, 0, OpenExisting, BackupSemantics, 0);
-            var query = new VolumeState { Mask = DevVolume, Version = 1 };
-            bool? dev = !h.IsInvalid && Query(h, QueryVolumeState, ref query, sizeof(VolumeState), out var state, sizeof(VolumeState), out _, 0)
-                ? (state.Flags & DevVolume) != 0 : null;
-            var result = new VolumeCapabilities(fs, id, cluster, supported, dev, supported ? null : "The volume does not report block refcounting.");
+            // Dev Drive is a ReFS-specific property, not a prerequisite for ReFS or other block-clone filesystems (e.g. WinBtrfs / SMB3).
+            bool? dev = null;
+            if (isRefs)
+            {
+                string volRoot = id.StartsWith(@"\\?\Volume{", StringComparison.OrdinalIgnoreCase) ? id : root;
+                using var h = CreateFileW(volRoot, FileReadAttributes, FileShareAll, 0, OpenExisting, BackupSemantics, 0);
+                var query = new VolumeState { Mask = DevVolume, Version = 1 };
+                dev = !h.IsInvalid && Query(h, QueryVolumeState, ref query, sizeof(VolumeState), out var state, sizeof(VolumeState), out _, 0)
+                    ? (state.Flags & DevVolume) != 0 : null;
+            }
+            var result = new VolumeCapabilities(fs, id, cluster, supported, dev, supported ? null : "The volume reports no usable cluster size.");
             ProbeCache[key] = result;
             return result;
         }
@@ -62,22 +84,76 @@ internal static unsafe class Native
         { return new(fs, id, 0, false, null, ex.Message); }
     }
 
-    private static string GetVolumeMountRoot(string longPath)
+    private static string ResolveVolumeId(string longPath, string root)
     {
+        char* volBuf = stackalloc char[128];
+        if (GetVolumeNameForVolumeMountPointW(root, volBuf, 128))
+            return new string(volBuf);
+
+        // SUBST drive letters fail GetVolumeNameForVolumeMountPointW; resolve the real \\?\Volume{GUID}\ via an open handle.
+        if (TryResolveVolumeGuidByHandle(longPath, out var guidId))
+            return guidId;
+
+        // UNC/SMB3 shares have no local Volume GUID; normalize the share mount root (e.g. \\server\share\).
+        string stripped = StripLongPrefix(root);
+        if (stripped.StartsWith(@"\\", StringComparison.Ordinal))
+            return stripped.EndsWith('\\') ? stripped : stripped + "\\";
+
+        throw new Win32Exception(Marshal.GetLastPInvokeError());
+    }
+
+    private static bool TryResolveVolumeGuidByHandle(string longPath, out string volumeId)
+    {
+        volumeId = "";
+        string? probe = longPath;
+        for (int depth = 0; depth < 32 && !string.IsNullOrEmpty(probe); depth++)
+        {
+            using var h = CreateFileW(probe, FileReadAttributes, FileShareAll, 0, OpenExisting, BackupSemantics, 0);
+            if (!h.IsInvalid)
+            {
+                char* stackBuf = stackalloc char[512];
+                uint len = GetFinalPathNameByHandleW(h, stackBuf, 512, 1 /* VOLUME_NAME_GUID */);
+                if (len is > 12 and < 512)
+                {
+                    var span = new ReadOnlySpan<char>(stackBuf, (int)len);
+                    if (span.StartsWith(@"\\?\Volume{", StringComparison.OrdinalIgnoreCase))
+                    {
+                        int slash = span[11..].IndexOf('\\');
+                        if (slash > 0)
+                        {
+                            volumeId = new string(span[..(11 + slash + 1)]);
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            }
+            string? parent = Path.GetDirectoryName(probe);
+            if (parent == probe) break;
+            probe = parent;
+        }
+        return false;
+    }
+
+    private static bool TryGetVolumeMountRoot(string longPath, out string root)
+    {
+        root = "";
         int cap = Math.Max(260, longPath.Length + 16);
         if (cap <= 512)
         {
             char* stackBuf = stackalloc char[512];
-            Check(GetVolumePathNameW(longPath, stackBuf, 512));
-            return new string(stackBuf);
+            if (!GetVolumePathNameW(longPath, stackBuf, 512)) return false;
+            root = new string(stackBuf);
+            return true;
         }
         char[] rented = ArrayPool<char>.Shared.Rent(cap);
         try
         {
             fixed (char* p = rented)
             {
-                Check(GetVolumePathNameW(longPath, p, rented.Length));
-                return new string(p);
+                if (!GetVolumePathNameW(longPath, p, rented.Length)) return false;
+                root = new string(p);
+                return true;
             }
         }
         finally { ArrayPool<char>.Shared.Return(rented); }
@@ -102,23 +178,43 @@ internal static unsafe class Native
     [DllImport("ntdll.dll", ExactSpelling = true)]
     private static extern int RtlNtStatusToDosError(int status);
 
-    internal static SafeFileHandle OpenStoreFile(string longPath, bool create = false) =>
-        OpenStoreFile(longPath, create, out _);
-
-    internal static SafeFileHandle OpenStoreFile(string longPath, bool create, out FileAttributes attributes)
+    internal static SafeFileHandle OpenStoreFile(string longPath, bool create = false)
     {
-        var native = TryStorePath(longPath, create, directory: false, out attributes);
+        var native = TryStorePath(longPath, create, directory: false);
         if (native != null) return native;
         ReFS.NoLinks(create ? Path.GetDirectoryName(longPath)! : longPath);
-        if (create) return CreateNewWrite(longPath);
-        var file = OpenRead(longPath);
-        try { attributes = File.GetAttributes(file); return file; }
+        return create ? CreateNewWrite(longPath) : OpenRead(longPath);
+    }
+
+    // Read the EOF and the seal on the same synchronous, writer-denying handle used for the payload.
+    internal static SafeFileHandle OpenStoreFile(string longPath, out FileAttributes attributes, out long length)
+    {
+        var file = OpenStoreFile(longPath);
+        try
+        {
+            const int fileNetworkOpenInformation = 34;
+            int status = NtQueryInformationFile(file, out var io, out var info, sizeof(NetworkOpenInfo), fileNetworkOpenInformation);
+            if (status == 0 && io.Information >= 52) // through FileAttributes, excluding trailing padding
+            {
+                attributes = info.Attributes;
+                length = info.EndOfFile;
+            }
+            else if (status == 0 || RtlNtStatusToDosError(status) is 1 or 50 or 87 or 120 or 124)
+            {
+                attributes = File.GetAttributes(file);
+                length = GetFileSize(file);
+            }
+            else throw IoError(RtlNtStatusToDosError(status), longPath);
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("Root paths must not pass through links: " + longPath);
+            return file;
+        }
         catch { file.Dispose(); throw; }
     }
 
     internal static SafeFileHandle OpenStoreDirectory(string path)
     {
-        var native = TryStorePath(LongPath(path), create: false, directory: true, out _);
+        var native = TryStorePath(LongPath(path), create: false, directory: true);
         if (native != null) return native;
         ReFS.NoLinks(path);
         return OpenDirectoryList(path);
@@ -126,14 +222,12 @@ internal static unsafe class Native
 
     internal static bool TryEnsureStoreDirectory(string path)
     {
-        using var handle = TryStorePath(LongPath(path), create: true, directory: true, out _);
+        using var handle = TryStorePath(LongPath(path), create: true, directory: true);
         return handle != null;
     }
 
-    private static SafeFileHandle? TryStorePath(string longPath, bool create, bool directory, out FileAttributes attributes,
-        bool delete = false)
+    private static SafeFileHandle? TryStorePath(string longPath, bool create, bool directory, bool delete = false)
     {
-        attributes = default;
         if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 17763) && longPath.Length is > 7 and < 32767 &&
             longPath.StartsWith(@"\\?\", StringComparison.Ordinal) && char.IsAsciiLetter(longPath[4]) &&
             longPath[5] == ':' && longPath[6] == '\\')
@@ -154,7 +248,7 @@ internal static unsafe class Native
                     Attributes = caseInsensitive | dontReparse };
                 nint* ioStatus = stackalloc nint[2];
                 uint access = delete ? DeleteAccess | FileReadAttributes :
-                    create ? (directory ? FileReadAttributes : FileWriteData | FileWriteAttributes)
+                    create ? (directory ? FileReadAttributes : FileReadData | FileReadAttributes | FileWriteData | FileWriteAttributes)
                     : FileReadData | FileReadAttributes; // FILE_LIST_DIRECTORY has the same value as FILE_READ_DATA.
                 uint share = directory ? FileShareAll : create ? 0 : FileShareRead;
                 uint disposition = !create ? open : directory ? openIf : createNew;
@@ -162,10 +256,12 @@ internal static unsafe class Native
                     FileAttributeNormal, share, disposition, synchronous | (directory ? directoryOnly : sequential | nonDirectory), 0, 0);
                 if (status == 0)
                 {
-                    if (create && !directory) return handle;
+                    // OBJ_DONT_REPARSE guards every component. Regular file readers that need
+                    // metadata obtain it together with EOF. Keep the directory and delete checks.
+                    if (!directory && !delete) return handle;
                     try
                     {
-                        attributes = File.GetAttributes(handle);
+                        var attributes = File.GetAttributes(handle);
                         if ((attributes & FileAttributes.ReparsePoint) == 0) return handle;
                         throw new IOException("Root paths must not pass through links: " + longPath);
                     }
@@ -191,8 +287,9 @@ internal static unsafe class Native
 
     internal static SafeFileHandle CreateNewWrite(string longPath, bool readBack = false)
     {
-        uint access = FileWriteData | FileWriteAttributes | Synchronize;
-        if (readBack) access |= FileReadData | FileReadAttributes;
+        // Include FileReadData|FileReadAttributes on exclusive CreateNew handles so lazy ReFS integrity stream
+        // synchronization (FSCTL_SET_INTEGRITY_INFORMATION) can succeed in place without reopening the path.
+        uint access = FileReadData | FileReadAttributes | FileWriteData | FileWriteAttributes | Synchronize;
         var h = CreateFileW(longPath, access, 0, 0, CreateNew, SequentialScan, 0);
         if (!h.IsInvalid) return h;
         int err = Marshal.GetLastPInvokeError();
@@ -235,6 +332,46 @@ internal static unsafe class Native
 
     internal static void SeekBegin(SafeFileHandle handle, long offset) => Check(SetFilePointerEx(handle, offset, out _, 0));
 
+    // NtCopyFileChunk is optional. A missing system call is process-wide; a volume rejecting
+    // a particular copy is not. Never cache device errors across unrelated volume pairs.
+    private static volatile bool chunkAvailable = OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22621);
+
+    [DllImport("ntdll", ExactSpelling = true)]
+    private static extern int NtCopyFileChunk(SafeFileHandle source, SafeFileHandle destination, nint completionEvent,
+        out IoStatusBlock io, uint count, ref long from, ref long to, nint sourceKey, nint destinationKey, uint flags);
+
+    [DllImport("kernel32", ExactSpelling = true, SetLastError = true)]
+    private static extern uint WaitForSingleObject(SafeFileHandle handle, uint milliseconds);
+
+    // Synchronous regular files only. A false return requires seeking before sequential I/O:
+    // even a rejected request need not leave either file pointer at its original position.
+    internal static bool TryCopyFileChunk(SafeFileHandle source, SafeFileHandle destination, long offset, int count, out int copied)
+    {
+        copied = 0;
+        if (!chunkAvailable) return false;
+        long from = offset, to = offset;
+        int status;
+        IoStatusBlock io;
+        try { status = NtCopyFileChunk(source, destination, 0, out io, (uint)count, ref from, ref to, 0, 0, 0); }
+        catch (EntryPointNotFoundException) { chunkAvailable = false; return false; }
+        if (status == 0x103) // STATUS_PENDING
+        {
+            Check(WaitForSingleObject(destination, uint.MaxValue) == 0);
+            status = (int)io.Status;
+        }
+        if (status != 0)
+        {
+            int error = RtlNtStatusToDosError(status);
+            if (error == 120) chunkAvailable = false; // ERROR_CALL_NOT_IMPLEMENTED
+            if (error is 1 or 17 or 50 or 87 or 120) return false;
+            if (error == 38) throw new EndOfStreamException("The source file changed while it was being copied.");
+            throw new Win32Exception(error);
+        }
+        if (io.Information == 0 || io.Information > (uint)count) throw new IOException("Invalid NtCopyFileChunk byte count.");
+        copied = (int)io.Information;
+        return true;
+    }
+
     internal static int ReadSequential(SafeFileHandle handle, byte[] buffer, int count)
     {
         fixed (byte* p = buffer)
@@ -258,16 +395,268 @@ internal static unsafe class Native
         }
     }
 
-    internal static void CloneRanges(SafeFileHandle source, SafeFileHandle destination, long aligned, CancellationToken ct,
-        long sourceOffset = 0, long destinationOffset = 0)
+    private static readonly ulong AllocationGranularity = GetAllocationGranularity();
+
+    private static ulong GetAllocationGranularity()
     {
+        if (!OperatingSystem.IsWindows()) return 65536;
+        GetSystemInfo(out var info);
+        return info.AllocationGranularity > 0 ? info.AllocationGranularity : 65536u;
+    }
+
+    // Flush dirty OS cache pages of a read-only source via a read-only view (reflink-copy / CopyOnWrite#12 mitigation).
+    internal static void FlushSourceView(SafeFileHandle source, long offset, long length)
+    {
+        if (length <= 0) return;
+        long fileLen;
+        if (!GetFileSizeEx(source, out fileLen) || fileLen <= 0) return;
+        long end = Math.Min(fileLen, checked(offset + length));
+        if (end <= offset) return;
+        nint map = CreateFileMappingW(source, 0, 0x02 /* PAGE_READONLY */, 0, 0, 0);
+        if (map == 0) return;
+        try
+        {
+            const long maxView = 64L * 1024 * 1024;
+            long gran = (long)AllocationGranularity;
+            long viewStart = offset - offset % gran;
+            while (viewStart < end)
+            {
+                nuint viewLen = (nuint)Math.Min(maxView, end - viewStart);
+                nint ptr = MapViewOfFile(map, 0x04 /* FILE_MAP_READ */, (uint)(viewStart >> 32), (uint)viewStart, viewLen);
+                if (ptr != 0)
+                {
+                    try { _ = FlushViewOfFile(ptr, viewLen); }
+                    finally { _ = UnmapViewOfFile(ptr); }
+                }
+                viewStart += (long)viewLen;
+            }
+        }
+        finally { _ = CloseHandle(map); }
+    }
+
+    // ReFS requires source and destination integrity stream settings to match, and FSCTL_SET_INTEGRITY_INFORMATION
+    // must be issued while the destination file is zero-sized on a handle with FILE_READ_DATA | FILE_WRITE_DATA.
+    internal static bool TrySyncIntegrityInformation(SafeFileHandle source, SafeFileHandle destination)
+    {
+        if (!GetIntegrityIo(source, GetIntegrityCode, 0, 0, out var srcInfo, sizeof(IntegrityGetInfo), out _, 0))
+            return false;
+        if (GetIntegrityIo(destination, GetIntegrityCode, 0, 0, out var dstInfo, sizeof(IntegrityGetInfo), out _, 0) &&
+            srcInfo.ChecksumAlgorithm == dstInfo.ChecksumAlgorithm && srcInfo.Flags == dstInfo.Flags)
+            return false;
+        SetEndOfFile(destination, 0);
+        var set = new IntegritySetInfo { ChecksumAlgorithm = srcInfo.ChecksumAlgorithm, Reserved = srcInfo.Reserved, Flags = srcInfo.Flags };
+        return SetIntegrityIo(destination, SetIntegrityCode, ref set, sizeof(IntegritySetInfo), 0, 0, out _, 0);
+    }
+
+    internal readonly record struct ExtentRun(long StartVcn, long NextVcn, long Lcn);
+
+    internal static bool TryGetRetrievalPointers(SafeFileHandle handle, out ExtentRun[] runs)
+    {
+        runs = [];
+        long startVcn = 0;
+        var list = new List<ExtentRun>(8);
+        byte[] rented = ArrayPool<byte>.Shared.Rent(16 * 1024);
+        try
+        {
+            fixed (byte* p = rented)
+            {
+                while (true)
+                {
+                    bool ok = GetRetrievalPointersIo(handle, GetRetrievalPointersCode, ref startVcn, sizeof(long),
+                        p, rented.Length, out uint bytesReturned, 0);
+                    int err = ok ? 0 : Marshal.GetLastPInvokeError();
+                    if (!ok && err != 234 /* ERROR_MORE_DATA */)
+                        return err == 38 /* ERROR_HANDLE_EOF */ && list.Count == 0;
+                    if (bytesReturned < 16) break;
+                    uint extentCount = *(uint*)p;
+                    long currentVcn = *(long*)(p + 8);
+                    int offset = 16;
+                    for (uint i = 0; i < extentCount && offset + 16 <= bytesReturned; i++)
+                    {
+                        long nextVcn = *(long*)(p + offset);
+                        long lcn = *(long*)(p + offset + 8);
+                        if (nextVcn <= currentVcn) return false;
+                        list.Add(new(currentVcn, nextVcn, lcn));
+                        currentVcn = nextVcn;
+                        offset += 16;
+                    }
+                    if (err == 234 && list.Count > 0)
+                    {
+                        long nextStart = list[^1].NextVcn;
+                        if (nextStart <= startVcn) return false;
+                        startVcn = nextStart;
+                    }
+                    else break;
+                }
+            }
+            runs = list.ToArray();
+            return true;
+        }
+        finally { ArrayPool<byte>.Shared.Return(rented); }
+    }
+
+    internal static bool TryCopySparseWindows(SafeFileHandle input, SafeFileHandle output, long size, byte[] buffer, CancellationToken ct)
+    {
+        TrySetSparse(output);
+        SetEndOfFile(output, size);
+        var ranges = new FileAllocatedRange[64];
+        long cursor = 0;
+        bool firstCall = true;
+        fixed (FileAllocatedRange* pOut = ranges)
+        {
+            while (cursor < size)
+            {
+                ct.ThrowIfCancellationRequested();
+                var query = new FileAllocatedRange { Offset = cursor, Length = size - cursor };
+                bool ok = QueryAllocatedRangesIo(input, QueryAllocatedRangesCode, ref query, sizeof(FileAllocatedRange),
+                    pOut, ranges.Length * sizeof(FileAllocatedRange), out uint returned, 0);
+                int err = ok ? 0 : Marshal.GetLastPInvokeError();
+                if (!ok && err != 234 /* ERROR_MORE_DATA */)
+                {
+                    if (firstCall)
+                    {
+                        SetEndOfFile(output, 0);
+                        return false;
+                    }
+                    throw new Win32Exception(err);
+                }
+                firstCall = false;
+                int count = (int)(returned / (uint)sizeof(FileAllocatedRange));
+                if (count == 0) break;
+                for (int i = 0; i < count; i++)
+                {
+                    long off = ranges[i].Offset;
+                    long len = ranges[i].Length;
+                    if (off < cursor || len < 0 || off > size) throw new InvalidDataException("Invalid allocated sparse range.");
+                    if (len == 0) continue;
+                    long end = Math.Min(size, checked(off + len));
+                    long remain = end - off;
+                    SeekBegin(input, off);
+                    SeekBegin(output, off);
+                    while (remain > 0)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        int want = (int)Math.Min(buffer.Length, remain);
+                        int read = ReadSequential(input, buffer, want);
+                        if (read == 0) throw new EndOfStreamException("The source file changed while it was being copied.");
+                        WriteSequential(output, buffer, read);
+                        remain -= read;
+                    }
+                    cursor = end;
+                }
+                if (ok) break;
+            }
+        }
+        return true;
+    }
+
+    internal static bool TryReadFileUsn(SafeFileHandle handle, out long usn)
+    {
+        usn = 0;
+        var opt = new ReadFileUsnDataInput { MinMajorVersion = 2, MaxMajorVersion = 3 };
+        byte* buf = stackalloc byte[1024];
+        if (!ReadFileUsnIo(handle, ReadFileUsnDataCode, ref opt, sizeof(ReadFileUsnDataInput), buf, 1024, out uint ret, 0))
+            return false;
+        if (ret < 60) return false;
+        ushort major = *(ushort*)(buf + 4);
+        if (major == 3 && ret >= 76) { usn = *(long*)(buf + 40); return usn > 0; }
+        if (major == 2 && ret >= 60) { usn = *(long*)(buf + 24); return usn > 0; }
+        return false;
+    }
+
+    // The original handle remains open and denies writes while the additional overlapped handle is used.
+    [DllImport("kernel32", ExactSpelling = true, SetLastError = true)]
+    private static extern SafeFileHandle ReOpenFile(SafeFileHandle file, uint access, uint sharing, uint flags);
+
+    internal static SafeFileHandle? TryParallelRead(SafeFileHandle file)
+    {
+        const uint overlapped = 0x40000000;
+        var reader = ReOpenFile(file, FileReadData | FileReadAttributes | Synchronize, FileShareRead, overlapped);
+        if (!reader.IsInvalid) return reader;
+        reader.Dispose();
+        return null;
+    }
+
+    internal static void FlushPayload(SafeFileHandle handle)
+    {
+        IoStatusBlock io = default;
+        int status = NtFlushBuffersFileEx(handle, FlushFileDataOnly, 0, 0, &io);
+        if (status != 0) RandomAccess.FlushToDisk(handle);
+    }
+
+    internal static bool TryEstablishFileUsn(SafeFileHandle handle, bool flushPageCache, out long usn)
+    {
+        usn = 0;
+        if (flushPageCache)
+        {
+            // Flush dirty cache pages back to the filesystem without forcing a hardware barrier (BuildXL pattern).
+            IoStatusBlock iosb = default;
+            _ = NtFlushBuffersFileEx(handle, FlushFileDataOnly, 0, 0, &iosb);
+        }
+        long writtenUsn = 0;
+        if (!WriteUsnCloseIo(handle, WriteUsnCloseRecordCode, 0, 0, &writtenUsn, sizeof(long), out uint ret, 0) ||
+            ret < sizeof(long) || writtenUsn <= 0)
+            return false;
+        usn = writtenUsn;
+        return true;
+    }
+
+    internal static SafeFileHandle OpenReadShareDelete(string longPath, bool tryWrite)
+    {
+        uint share = FileShareRead | 0x00000004u /* FILE_SHARE_DELETE */;
+        if (tryWrite)
+        {
+            var rw = CreateFileW(longPath, FileReadData | FileWriteData | FileReadAttributes | Synchronize, share, 0, OpenExisting, 0, 0);
+            if (!rw.IsInvalid) return rw;
+            rw.Dispose();
+        }
+        var ro = CreateFileW(longPath, FileReadData | FileReadAttributes | Synchronize, share, 0, OpenExisting, 0, 0);
+        if (!ro.IsInvalid) return ro;
+        int err = Marshal.GetLastPInvokeError();
+        ro.Dispose();
+        throw IoError(err, longPath);
+    }
+
+    internal static SafeFileHandle OpenExistingReadWriteExclusive(string longPath)
+    {
+        var h = CreateFileW(longPath, FileReadData | FileWriteData | FileReadAttributes | FileWriteAttributes | Synchronize,
+            0, 0, OpenExisting, SequentialScan, 0);
+        if (!h.IsInvalid) return h;
+        int err = Marshal.GetLastPInvokeError();
+        h.Dispose();
+        throw IoError(err, longPath);
+    }
+
+    internal static void CloneRanges(SafeFileHandle source, SafeFileHandle destination, long aligned, CancellationToken ct,
+        long sourceOffset = 0, long destinationOffset = 0, bool atomicSource = false, bool flushSource = false)
+    {
+        if (flushSource && aligned > 0) FlushSourceView(source, sourceOffset, aligned);
         nint srcHandle = source.DangerousGetHandle();
+        bool tryEx = atomicSource;
         for (long offset = 0; offset < aligned;)
         {
             ct.ThrowIfCancellationRequested();
             long count = Math.Min(1L << 30, aligned - offset);
-            var range = new Duplicate { Source = srcHandle, From = checked(sourceOffset + offset),
-                To = checked(destinationOffset + offset), Length = count };
+            long from = checked(sourceOffset + offset), to = checked(destinationOffset + offset);
+            if (tryEx)
+            {
+                var exRange = new DuplicateEx
+                {
+                    StructSize = (nuint)sizeof(DuplicateEx), Source = srcHandle,
+                    From = from, To = to, Length = count, Flags = DuplicateExtentsSourceAtomic
+                };
+                if (DuplicateRangesEx(destination, DuplicateExtentsEx, ref exRange, sizeof(DuplicateEx), 0, 0, out _, 0))
+                {
+                    offset += count;
+                    continue;
+                }
+                int err = Marshal.GetLastPInvokeError();
+                if (err is not (1 or 50 or 87)) throw new Win32Exception(err);
+                // Fall back to standard IOCTL once; if the failure was e.g. integrity mismatch (50/87),
+                // the legacy call fails identically and surfaces the exact error for recovery/fallback.
+                tryEx = false;
+            }
+            var range = new Duplicate { Source = srcHandle, From = from, To = to, Length = count };
             Check(DuplicateRanges(destination, DuplicateExtents, ref range, sizeof(Duplicate), 0, 0, out _, 0));
             offset += count;
         }
@@ -291,7 +680,7 @@ internal static unsafe class Native
     // retry by name if this filesystem cannot honor the guarded open or POSIX disposition.
     internal static void DeleteVerified(string path, Guid expected, bool directory)
     {
-        using var handle = TryStorePath(LongPath(path), false, directory, out _, delete: true);
+        using var handle = TryStorePath(LongPath(path), false, directory, delete: true);
         if (handle == null || expected == Guid.Empty || TryFileIdentity(handle) != expected)
             throw new IOException("Cannot confirm entry identity for repair: " + path);
         var disp = new FileDispositionInfoEx { Flags = DispositionDelete | DispositionPosix | DispositionIgnoreReadOnly };
@@ -438,9 +827,35 @@ internal static unsafe class Native
         : longPath.StartsWith(@"\\?\", StringComparison.Ordinal) ? longPath[4..] : longPath;
 
     private const ulong FicloneRequest = 0x40049409;
+    private const ulong FicloneRangeRequest = 0x4020940D;
+    private const ulong FidedupeRangeRequest = 0xC0189436;
     private const ulong XfsGeometryRequest = 0x8070587C;
     private const uint XfsGeometryReflinkFlag = 0x100000;
     private const uint CloneNoOwnerCopy = 0x0002;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LinuxFileCloneRange
+    {
+        public long SrcFd;
+        public ulong SrcOffset;
+        public ulong SrcLength;
+        public ulong DestOffset;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LinuxFileDedupeRangeHeader
+    {
+        public ulong SrcOffset;
+        public ulong SrcLength;
+        public ushort DestCount;
+        public ushort Reserved1;
+        public uint Reserved2;
+        public long DestFd;
+        public ulong DestOffset;
+        public ulong BytesDeduped;
+        public int Status;
+        public uint Reserved3;
+    }
 
     // FICLONE takes the source descriptor by value and clones the complete file into the destination.
     internal static bool TryCloneFileLinux(SafeFileHandle source, SafeFileHandle destination, out int errno)
@@ -453,6 +868,63 @@ internal static unsafe class Native
             if (result == 0) { errno = 0; return true; }
             errno = Marshal.GetLastPInvokeError();
             if (errno != 4) return false; // Retry EINTR.
+        }
+    }
+
+    // FICLONERANGE clones a block-aligned byte span on Linux CoW filesystems (btrfs, xfs reflink, bcachefs, ocfs2).
+    internal static bool TryCloneRangeLinux(SafeFileHandle source, SafeFileHandle destination,
+        long sourceOffset, long destinationOffset, long length, out int errno)
+    {
+        var args = new LinuxFileCloneRange
+        {
+            SrcFd = source.DangerousGetHandle().ToInt32(),
+            SrcOffset = checked((ulong)sourceOffset),
+            SrcLength = checked((ulong)length),
+            DestOffset = checked((ulong)destinationOffset)
+        };
+        int destinationFd = destination.DangerousGetHandle().ToInt32();
+        while (true)
+        {
+            int result = Ioctl(destinationFd, (nuint)FicloneRangeRequest, (nuint)(&args));
+            if (result == 0) { GC.KeepAlive(source); errno = 0; return true; }
+            errno = Marshal.GetLastPInvokeError();
+            if (errno != 4) { GC.KeepAlive(source); return false; } // Retry EINTR.
+        }
+    }
+
+    // FIDEDUPERANGE atomically verifies byte equality and deduplicates aligned extents inside the Linux kernel.
+    // Returns (ok, bytesDeduped, status, errno) where status: 0 = SAME, 1 = DIFFERS, <0 = -errno.
+    internal static bool TryDedupeRangeLinux(SafeFileHandle source, SafeFileHandle destination,
+        long offset, long length, out long bytesDeduped, out int status, out int errno)
+    {
+        var req = new LinuxFileDedupeRangeHeader
+        {
+            SrcOffset = checked((ulong)offset),
+            SrcLength = checked((ulong)length),
+            DestCount = 1,
+            DestFd = destination.DangerousGetHandle().ToInt32(),
+            DestOffset = checked((ulong)offset)
+        };
+        int sourceFd = source.DangerousGetHandle().ToInt32();
+        while (true)
+        {
+            int result = Ioctl(sourceFd, (nuint)FidedupeRangeRequest, (nuint)(&req));
+            if (result == 0)
+            {
+                GC.KeepAlive(destination);
+                bytesDeduped = checked((long)req.BytesDeduped);
+                status = req.Status;
+                errno = 0;
+                return true;
+            }
+            errno = Marshal.GetLastPInvokeError();
+            if (errno != 4)
+            {
+                GC.KeepAlive(destination);
+                bytesDeduped = 0;
+                status = 0;
+                return false;
+            }
         }
     }
 
@@ -565,11 +1037,23 @@ internal static unsafe class Native
 
     [StructLayout(LayoutKind.Sequential)] private struct VolumeState { public uint Flags, Mask, Version, Reserved; }
     [StructLayout(LayoutKind.Sequential)] private struct Duplicate { public nint Source; public long From, To, Length; }
+    [StructLayout(LayoutKind.Sequential)] private struct DuplicateEx { public nuint StructSize; public nint Source; public long From, To, Length; public uint Flags; }
+    [StructLayout(LayoutKind.Sequential)] private struct IntegrityGetInfo { public ushort ChecksumAlgorithm, Reserved; public uint Flags, ChecksumChunkSizeInBytes, ClusterSizeInBytes; }
+    [StructLayout(LayoutKind.Sequential)] private struct IntegritySetInfo { public ushort ChecksumAlgorithm, Reserved; public uint Flags; }
+    [StructLayout(LayoutKind.Sequential)] private struct SystemInfo { public uint OemId, PageSize; public nint MinApp, MaxApp, ActiveMask; public uint ProcessorCount, ProcessorType, AllocationGranularity; public ushort Level, Revision; }
     [StructLayout(LayoutKind.Sequential)] private struct FileBasicInfo { public long CreationTime, LastAccessTime, LastWriteTime, ChangeTime; public uint FileAttributes; }
+    [StructLayout(LayoutKind.Sequential)] private struct NetworkOpenInfo
+    {
+        public long CreationTime, LastAccessTime, LastWriteTime, ChangeTime, AllocationSize, EndOfFile;
+        public FileAttributes Attributes;
+    }
     [StructLayout(LayoutKind.Sequential)] private struct FileEndOfFileInfo { public long EndOfFile; }
     [StructLayout(LayoutKind.Sequential)] private struct FileAllocationInfo { public long AllocationSize; }
     [StructLayout(LayoutKind.Sequential)] private struct FileDispositionInfoEx { public uint Flags; }
     [StructLayout(LayoutKind.Sequential)] private struct FileSetSparseBuffer { public byte SetSparse; }
+    [StructLayout(LayoutKind.Sequential)] private struct FileAllocatedRange { public long Offset, Length; }
+    [StructLayout(LayoutKind.Sequential)] private struct ReadFileUsnDataInput { public ushort MinMajorVersion, MaxMajorVersion; }
+    [StructLayout(LayoutKind.Sequential)] private struct IoStatusBlock { public nint Status; public nuint Information; }
 
     [DllImport("kernel32", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)] private static extern bool GetVolumePathNameW(string path, char* root, int count);
     [DllImport("kernel32", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)] private static extern bool GetVolumeInformationW(string root, nint label, int labelSize, out uint serial, out uint max, out uint flags, char* fs, int size);
@@ -596,6 +1080,21 @@ internal static unsafe class Native
     [DllImport("libc", EntryPoint = "stat", SetLastError = true)] private static extern int StatPath([MarshalAs(UnmanagedType.LPUTF8Str)] string path, byte* buffer);
     [DllImport("kernel32", EntryPoint = "DeviceIoControl", ExactSpelling = true, SetLastError = true)] private static extern bool Query(SafeFileHandle h, uint code, ref VolumeState input, int size, out VolumeState output, int capacity, out uint written, nint overlapped);
     [DllImport("kernel32", EntryPoint = "DeviceIoControl", ExactSpelling = true, SetLastError = true)] private static extern bool DuplicateRanges(SafeFileHandle h, uint code, ref Duplicate input, int size, nint output, int capacity, out uint written, nint overlapped);
+    [DllImport("kernel32", EntryPoint = "DeviceIoControl", ExactSpelling = true, SetLastError = true)] private static extern bool DuplicateRangesEx(SafeFileHandle h, uint code, ref DuplicateEx input, int size, nint output, int capacity, out uint written, nint overlapped);
+    [DllImport("kernel32", EntryPoint = "DeviceIoControl", ExactSpelling = true, SetLastError = true)] private static extern bool GetIntegrityIo(SafeFileHandle h, uint code, nint input, int size, out IntegrityGetInfo output, int capacity, out uint written, nint overlapped);
+    [DllImport("kernel32", EntryPoint = "DeviceIoControl", ExactSpelling = true, SetLastError = true)] private static extern bool SetIntegrityIo(SafeFileHandle h, uint code, ref IntegritySetInfo input, int size, nint output, int capacity, out uint written, nint overlapped);
     [DllImport("kernel32", EntryPoint = "DeviceIoControl", ExactSpelling = true, SetLastError = true)] private static extern bool SetSparseIo(SafeFileHandle h, uint code, ref FileSetSparseBuffer input, int size, nint output, int capacity, out uint written, nint overlapped);
+    [DllImport("kernel32", EntryPoint = "DeviceIoControl", ExactSpelling = true, SetLastError = true)] private static extern bool GetRetrievalPointersIo(SafeFileHandle h, uint code, ref long startVcn, int size, byte* output, int capacity, out uint written, nint overlapped);
+    [DllImport("kernel32", EntryPoint = "DeviceIoControl", ExactSpelling = true, SetLastError = true)] private static extern bool QueryAllocatedRangesIo(SafeFileHandle h, uint code, ref FileAllocatedRange input, int size, FileAllocatedRange* output, int capacity, out uint written, nint overlapped);
+    [DllImport("kernel32", EntryPoint = "DeviceIoControl", ExactSpelling = true, SetLastError = true)] private static extern bool ReadFileUsnIo(SafeFileHandle h, uint code, ref ReadFileUsnDataInput input, int size, byte* output, int capacity, out uint written, nint overlapped);
+    [DllImport("kernel32", EntryPoint = "DeviceIoControl", ExactSpelling = true, SetLastError = true)] private static extern bool WriteUsnCloseIo(SafeFileHandle h, uint code, nint input, int size, long* output, int capacity, out uint written, nint overlapped);
     [DllImport("kernel32", EntryPoint = "DeviceIoControl", ExactSpelling = true, SetLastError = true)] private static extern bool Reparse(SafeFileHandle h, uint code, byte* input, int size, byte* output, int capacity, out uint written, nint overlapped);
+    [DllImport("ntdll", ExactSpelling = true)] private static extern int NtQueryInformationFile(SafeFileHandle file, out IoStatusBlock io, out NetworkOpenInfo info, int length, int infoClass);
+    [DllImport("ntdll", ExactSpelling = true)] private static extern int NtFlushBuffersFileEx(SafeFileHandle h, uint flags, nint parameters, uint parametersSize, IoStatusBlock* ioStatusBlock);
+    [DllImport("kernel32", ExactSpelling = true)] private static extern void GetSystemInfo(out SystemInfo info);
+    [DllImport("kernel32", ExactSpelling = true, SetLastError = true)] private static extern nint CreateFileMappingW(SafeFileHandle h, nint sa, uint protect, uint maxHi, uint maxLo, nint name);
+    [DllImport("kernel32", ExactSpelling = true, SetLastError = true)] private static extern nint MapViewOfFile(nint map, uint access, uint offHi, uint offLo, nuint bytes);
+    [DllImport("kernel32", ExactSpelling = true, SetLastError = true)] private static extern bool FlushViewOfFile(nint addr, nuint bytes);
+    [DllImport("kernel32", ExactSpelling = true, SetLastError = true)] private static extern bool UnmapViewOfFile(nint addr);
+    [DllImport("kernel32", ExactSpelling = true, SetLastError = true)] private static extern bool CloseHandle(nint h);
 }

@@ -51,6 +51,7 @@ public sealed record CloneOptions
     /// <summary>Excluded subtrees are never opened. Exclusion takes precedence over inclusion.</summary>
     public IReadOnlyList<string> Exclude { get; init; } = [];
     internal bool Filtered => Include.Count != 0 || Exclude.Count != 0;
+    internal HashSet<string>? HardLinkMembers { get; init; }
     /// <summary>
     /// Per-entry policy for CloneDirectory. Called with the source-relative path (platform separators); null tracks
     /// everything. Exclude prunes the entry and its subtree; SnapshotOnly materializes the entry like Track but marks
@@ -77,6 +78,16 @@ public sealed record CloneOptions
     public bool PreserveTimestamps { get; init; } = true;
     /// <summary>Upper bound for per-worker physical copy buffer size in bytes (default 1 MiB).</summary>
     public int CopyBufferBytes { get; init; } = DefaultCopyBufferBytes;
+    /// <summary>
+    /// Use <c>FSCTL_DUPLICATE_EXTENTS_TO_FILE_EX</c> with <c>DUPLICATE_EXTENTS_DATA_EX_SOURCE_ATOMIC</c> on Windows
+    /// (falling back to the standard IOCTL if unsupported). Default false to avoid extra range-lock overhead on small files.
+    /// </summary>
+    public bool AtomicSourceClone { get; init; }
+    /// <summary>
+    /// Flush cached source pages through a read-only view before Windows block cloning to mitigate legacy ReFS
+    /// silent-zero hazards when concurrently cloning freshly written dirty sources (CopyOnWrite#12). Default false.
+    /// </summary>
+    public bool FlushSourceBeforeClone { get; init; }
 }
 
 public readonly record struct CloneReport(long Files, long Directories, long Links, long ClonedBytes,

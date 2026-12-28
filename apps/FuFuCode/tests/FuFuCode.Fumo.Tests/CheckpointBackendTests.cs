@@ -1,4 +1,6 @@
 using global::Fumo;
+using System.Security.Cryptography;
+using FuFuReFS.Store;
 namespace FuFuCode.Fumo.Tests;
 
 internal static class CheckpointBackendTests
@@ -70,7 +72,7 @@ internal static class CheckpointBackendTests
 
             // Store 已是硬依赖，仍要实际走一次运行期无法创建存储目录的降级路径（新会话回退影子 Git）。
             var blocked = Directory.CreateDirectory(Path.Combine(temp, "blocked")).FullName;
-            File.WriteAllText(Path.Combine(blocked, "workspace-history-refs"), "occupied");
+            File.WriteAllText(Path.Combine(blocked, "workspace-history-refs-v3"), "occupied");
             var fallback = Open(mode: "refs", storage: blocked);
             check.Check(fallback is { Backend: "shadow-git", History: ShadowGitHistory, Notice.Length: > 0 } &&
                 (await fallback.History.CheckpointAsync(default)).Length is 40 or 64,
@@ -147,6 +149,122 @@ internal static class CheckpointBackendTests
                         acl.RemoveAccessRule(denyRule);
                         dirInfo.SetAccessControl(acl);
                     }
+                }
+
+                // Store v3 语义与旧 v2 目录隔离验证：
+                // 1) 已有旧 v2 目录（workspace-history-refs/<sha>）绝不被原地覆写，新会话在独立 workspace-history-refs-v3 初始化；
+                // 2) 直接打开 v2 存储目录抛出 InvalidDataException 且不改写任何字节；
+                // 3) >= 1 MiB 文件使用 Merkle 根摘要（与 SnapshotStore.ContentDigest 一致、不同于平坦 SHA-256），
+                //    < 1 MiB 文件保留平坦 SHA-256，且 dual CompareShadowAsync（VisitFilesBatch QD=64）零差异通过；
+                // 4) RefsDaemonAdapter 无管道/不可达管道透明降级，RefsColdBatch 与 RefsSecurityAudit 正常工作。
+                var v3Root = Directory.CreateDirectory(Path.Combine(temp, "v3-project")).FullName;
+                var v3Data = Directory.CreateDirectory(Path.Combine(temp, "v3-data")).FullName;
+                var smallBytes = "small-v3-payload\n"u8.ToArray();
+                var largeBytes = new byte[(1 << 20) + 128 * 1024];
+                new Random(42).NextBytes(largeBytes);
+                File.WriteAllBytes(Path.Combine(v3Root, "small.txt"), smallBytes);
+                File.WriteAllBytes(Path.Combine(v3Root, "large.bin"), largeBytes);
+
+                var v3StorePath = RefsCheckpointHistory.StorePathFor(v3Root, v3Data);
+                var legacyKey = Path.GetFileName(v3StorePath);
+                var legacyV2Dir = Directory.CreateDirectory(Path.Combine(v3Data, "workspace-history-refs", legacyKey)).FullName;
+                var legacyFormatPath = Path.Combine(legacyV2Dir, "format");
+                var legacySentinelPath = Path.Combine(legacyV2Dir, "sentinel.txt");
+                File.WriteAllText(legacyFormatPath, "\"FuFuReFS.Store/2/Windows\"");
+                File.WriteAllText(legacySentinelPath, "legacy-v2-untouched");
+
+                check.Throws<InvalidDataException>(() => SnapshotStore.Open(legacyV2Dir),
+                    "Store v3 拒绝直接打开旧 v2 目录");
+                check.Equal("\"FuFuReFS.Store/2/Windows\"", File.ReadAllText(legacyFormatPath),
+                    "拒绝打开旧 v2 目录时绝不修改其 format 文件");
+                check.Equal("legacy-v2-untouched", File.ReadAllText(legacySentinelPath),
+                    "拒绝打开旧 v2 目录时绝不删改已有文件");
+
+                var v3Setup = CheckpointBackends.Create(v3Root, v3Root, v3Data, "on", null, null, backendOverride: "refs");
+                check.Check(v3Setup is { Backend: "refs", History: RefsCheckpointHistory }, "存在旧 v2 目录时新建独立 v3 目录初始化成功");
+                var v3History = (RefsCheckpointHistory)v3Setup.History!;
+                var v3Cp = await v3History.CheckpointAsync(default);
+                check.Check(File.ReadAllText(Path.Combine(v3History.StorePath, "format")).Contains("FuFuReFS.Store/3/", StringComparison.Ordinal),
+                    "新初始化的历史库写入 Store v3 格式标记");
+                check.Equal("legacy-v2-untouched", File.ReadAllText(legacySentinelPath),
+                    "初始化独立 v3 目录后旧 v2 目录完好无损");
+
+                var openedV3 = SnapshotStore.Open(v3History.StorePath);
+                var manifestV3 = openedV3.Manifest(new GenerationId(v3Cp));
+                var smallEntry = manifestV3.GetEntry("small.txt")!;
+                var largeEntry = manifestV3.GetEntry("large.bin")!;
+                var smallFlat = Convert.ToHexString(SHA256.HashData(smallBytes));
+                var largeFlat = Convert.ToHexString(SHA256.HashData(largeBytes));
+                check.Equal(smallFlat, smallEntry.Sha256, "< 1 MiB 文件 TreeEntry.Sha256 保持平坦 SHA-256");
+                check.Equal(SnapshotStore.ContentDigest(smallBytes), smallEntry.Sha256, "< 1 MiB 文件与 ContentDigest 一致");
+                check.Equal(SnapshotStore.ContentDigest(largeBytes), largeEntry.Sha256, ">= 1 MiB 文件 TreeEntry.Sha256 为长度绑定 Merkle 根");
+                check.Check(!string.Equals(largeFlat, largeEntry.Sha256, StringComparison.OrdinalIgnoreCase),
+                    ">= 1 MiB 文件 Merkle 根与平坦 SHA-256 明确区分");
+
+                // Dual 对照路径走 CompareShadowAsync -> VisitFilesBatch(QD=64)，同时覆盖 < 1 MiB 与 >= 1 MiB 文件
+                var dualReports = new List<string>();
+                var dualV3 = CheckpointBackends.Create(v3Root, v3Root, v3Data, "on", null, null,
+                    report: dualReports.Add, backendOverride: "dual");
+                check.Check(dualV3 is { Backend: "dual", History: DualCheckpointHistory }, "Store v3 下 dual 模式创建成功");
+                _ = await dualV3.History!.CheckpointAsync(default);
+                check.Check(dualReports.Any(m => m.Contains("不一致路径数=0", StringComparison.Ordinal)),
+                    "Dual CompareShadowAsync 经 VisitFilesBatch(QD=64) 校验大小文件零差异：" + string.Join(" | ", dualReports));
+
+                // RefsColdBatch 批量冷读（快照 + 物理文件）
+                var batchVisited = 0;
+                RefsColdBatch.VisitSnapshotFiles(v3History.StorePath, v3Cp, (_, span) => { if (span.Length > 0) batchVisited++; });
+                check.Equal(2, batchVisited, "RefsColdBatch.VisitSnapshotFiles 校验并访问全部快照文件");
+
+                var coldDir = Directory.CreateDirectory(Path.Combine(temp, "cold-batch")).FullName;
+                var coldPaths = new string[32];
+                for (var i = 0; i < coldPaths.Length; i++)
+                {
+                    coldPaths[i] = Path.Combine(coldDir, $"f{i:00}.txt");
+                    File.WriteAllText(coldPaths[i], $"payload-{i}");
+                }
+                var coldMatched = 0;
+                RefsColdBatch.ReadFiles(coldPaths, (idx, bytes) =>
+                {
+                    if (System.Text.Encoding.UTF8.GetString(bytes) == $"payload-{idx}") coldMatched++;
+                });
+                check.Equal(coldPaths.Length, coldMatched, "RefsColdBatch.ReadFiles(QD=64) 精确投递全部索引与内容");
+
+                // RefsDaemonAdapter 无管道纯库直连 + 不可达管道透明 fallbackStore 回退
+                using (var direct = v3History.OpenDaemonAdapter(pipeName: null))
+                {
+                    check.Check(!direct.IsDaemonConfigured && direct.Status().LocalFallback, "未配置管道时直连纯库模式");
+                    check.Check(direct.ReadFile("small.txt").SequenceEqual(smallBytes), "纯库直连 ReadFile 内容一致");
+                    var multi = direct.ReadFiles(["small.txt", "large.bin"]);
+                    check.Check(multi.Length == 2 && multi[0].SequenceEqual(smallBytes) && multi[1].SequenceEqual(largeBytes),
+                        "纯库直连 ReadFiles 批量内容一致");
+                    check.Check(direct.Stat("large.bin")?.Length == largeBytes.Length && direct.List().Count >= 2,
+                        "纯库直连 Stat / List 正常");
+                }
+                using (var fallbackAdapter = v3History.OpenDaemonAdapter(pipeName: "fufucode-missing-" + Guid.NewGuid().ToString("N")[..12], connectTimeoutMs: 50))
+                {
+                    check.Check(fallbackAdapter.IsDaemonConfigured, "配置了不可达管道名时识别已配置");
+                    check.Check(fallbackAdapter.Status().LocalFallback, "Daemon 未启动时透明通过 fallbackStore 降级本地会话");
+                    check.Check(fallbackAdapter.ReadFile("small.txt").SequenceEqual(smallBytes), "fallbackStore ReadFile 校验通过");
+                    var lease = fallbackAdapter.Fork();
+                    File.WriteAllText(Path.Combine(lease.Root, "daemon-fallback.txt"), "ok");
+                    var cp = fallbackAdapter.Checkpoint(lease.Id);
+                    check.Check(Guid.TryParseExact(cp.Id, "N", out _), "fallbackStore Fork + Checkpoint 成功");
+                    _ = fallbackAdapter.Return(lease.Id);
+                }
+
+                // 显式按需离线安全审计 RefsSecurityAudit（清洁目录 + ADS 检出）
+                if (OperatingSystem.IsWindows())
+                {
+                    var auditDir = Directory.CreateDirectory(Path.Combine(temp, "audit-tree")).FullName;
+                    var cleanFile = Path.Combine(auditDir, "clean.txt");
+                    File.WriteAllText(cleanFile, "hello");
+                    var cleanReport = RefsSecurityAudit.Audit(auditDir);
+                    check.Check(cleanReport.Complete && cleanReport.Clean && cleanReport.Files == 1 && cleanReport.NamedStreams == 0,
+                        "RefsSecurityAudit 清洁目录报告 complete=true clean=true");
+                    File.WriteAllText(cleanFile + ":Zone.Identifier", "[ZoneTransfer]\r\nZoneId=3\r\n");
+                    var adsReport = RefsSecurityAudit.Audit(auditDir);
+                    check.Check(adsReport.Complete && !adsReport.Clean && adsReport.NamedStreams == 1 && adsReport.EntriesWithNamedStreams == 1,
+                        "RefsSecurityAudit 精确检出命名数据流 ADS 并标记 clean=false");
                 }
             }
         }

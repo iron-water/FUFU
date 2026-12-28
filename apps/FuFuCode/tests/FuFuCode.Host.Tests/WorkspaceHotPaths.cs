@@ -14,7 +14,7 @@ internal static class WorkspaceHotPaths
     {
         if (!DevDriveSupport.Probe(drive).Supported || files is < 1 or > 300_000 || runs is < 1 or > 20 || shape is not ("deep" or "wide"))
             throw new ArgumentException("Expected: --workspace-hotpaths <Dev Drive> <1..300000 files> <1..20 samples> [deep|wide]");
-        var root = Directory.CreateDirectory(Path.Combine(Path.GetFullPath(drive), "fumo-bench-" + Guid.NewGuid().ToString("N")));
+        var root = Directory.CreateDirectory(Path.Combine(Path.GetFullPath(drive), "ff-dev-bench-" + Guid.NewGuid().ToString("N")));
         try
         {
             var repo = root.CreateSubdirectory("source").FullName;
@@ -61,7 +61,7 @@ internal static class WorkspaceHotPaths
             void Emit(string kind, int sample, double ms, double? cloneMs = null) =>
                 Console.WriteLine(JsonSerializer.Serialize(new { kind, shape, files, sample, ms, cloneMs }));
         }
-        finally { WorkspaceScenarios.Clean(root); }
+        finally { WorkspaceScenarios.CleanAndVerifyRemoved(root); }
     }
 
     private static async Task WaitEmpty(string dir)

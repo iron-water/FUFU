@@ -25,8 +25,9 @@ public static class CheckpointBackends
 
     public const string EnvironmentVariable = "FUFUCODE_CHECKPOINT_BACKEND";
     public const string ProjectKey = "history";
+    internal const string RefsHistoryDirectoryName = "workspace-history-refs-v3";
     internal static string StorePathFor(string root, string dataRoot) => Path.Combine(
-        Path.GetFullPath(dataRoot), "workspace-history-refs", WorkspaceFiles.Hash(WorkspaceFiles.Key(root)));
+        Path.GetFullPath(dataRoot), RefsHistoryDirectoryName, WorkspaceFiles.Hash(WorkspaceFiles.Key(root)));
 
     /// <summary>FuFuReFS 检查点后端当前仅支持 Windows；Linux 3.0 暂时仅标记支持影子 Git。</summary>
     public static bool IsRefsSupported => OperatingSystem.IsWindows();

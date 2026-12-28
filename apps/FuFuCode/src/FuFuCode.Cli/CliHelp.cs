@@ -512,25 +512,37 @@ internal static class CliHelp
             Name: "diag",
             CategoryId: "host",
             Aliases: [],
-            ZhShort: "导出诊断日志包（JSONL）",
-            EnShort: "Export diagnostic logs as JSONL",
-            ZhSummary: "把本机 FuFuCode 诊断日志汇总导出到新文件中，方便排障。",
-            EnSummary: "Export diagnostic records into a new JSONL file for troubleshooting.",
+            ZhShort: "导出诊断日志包（JSONL）或执行离线安全审计（ACL/ADS）",
+            EnShort: "Export diagnostic logs or run offline security audit (ACL/ADS)",
+            ZhSummary: "汇总导出本机 FuFuCode 诊断日志，或按需对目标路径执行 Windows 只读离线安全审计（Owner/Group/DACL 与命名数据流 ADS）。",
+            EnSummary: "Export diagnostic records to JSONL or run an explicit, read-only Windows ACL/ADS security audit.",
             Subcommands:
             [
                 new("diag export [路径]", "导出诊断日志（不填路径则写到默认 exports 目录）", "Export logs to a new path or default exports folder"),
+                new("diag audit-security [路径]", "按需离线审计目录/文件的 Windows ACL 与命名数据流（仅 Windows，绝不进入热路径）", "Explicit read-only Windows ACL/ADS audit (never runs on clone/checkpoint hot paths)"),
             ],
             Options:
             [
-                new("--app-data <目录>", "指定数据根", "Alternate data root"),
-                new("--json", "输出导出结果 JSON", "Output JSON"),
+                new("--app-data <目录>", "指定数据根（diag export）", "Alternate data root (diag export)"),
+                new("--max-entries <N>", "安全审计条目上限（默认 1000000）", "Max entries for audit-security (default 1000000)"),
+                new("--max-depth <N>", "安全审计最大深度（默认 128）", "Max directory depth for audit-security (default 128)"),
+                new("--max-sd-bytes <N>", "单个安全描述符最大字节数（默认 65536）", "Max security descriptor bytes (default 65536)"),
+                new("--max-stream-bytes <N>", "命名数据流枚举缓冲上限（默认 65536）", "Max named stream buffer bytes (default 65536)"),
+                new("--json", "输出结构化 JSON", "Output JSON"),
             ],
             Examples:
             [
                 new("fufucode diag export", "导出诊断日志到默认目录", "Export diagnostics to default folder"),
+                new("fufucode diag audit-security . --json", "离线审计当前项目 ACL 与 ADS（JSON）", "Audit current project ACLs and ADS as JSON"),
             ],
-            ZhNotes: ["对外分享诊断包前请先复核是否包含敏感信息。目标文件若已存在会拒绝覆盖。"],
-            EnNotes: ["Review exported logs for sensitive data before sharing. Existing files are never overwritten."]),
+            ZhNotes: [
+                "对外分享诊断包前请先复核是否包含敏感信息。目标文件若已存在会拒绝覆盖。",
+                "audit-security 只读元数据且绝不跟随重解析点；任何截断、拒绝访问或重解析点都会令 complete/clean 为 false。",
+            ],
+            EnNotes: [
+                "Review exported logs for sensitive data before sharing. Existing files are never overwritten.",
+                "audit-security reads metadata only without following reparse points; any truncation, denial, or link keeps complete/clean false.",
+            ]),
 
         new(
             Name: "models",

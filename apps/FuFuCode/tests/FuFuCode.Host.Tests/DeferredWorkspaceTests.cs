@@ -28,7 +28,7 @@ internal static class DeferredWorkspaceTests
             ownedPool = service.Pool.Root;
             for (var i = 0; i < 256; i++) File.WriteAllText(Path.Combine(source, $"file{i:000}"), "original");
             var baseline = await setup.History.CheckpointAsync(default);
-            var store = Directory.GetDirectories(Path.Combine(data, "workspace-history-refs")).Single();
+            var store = Directory.GetDirectories(Path.Combine(data, "workspace-history-refs-v3")).Single();
             checks.Check(!Directory.EnumerateFiles(Path.Combine(store, "pins")).Any(), "ordinary checkpoints do not accumulate pins");
             Environment.SetEnvironmentVariable(flag, "1");
             await using var view = await forks.ForkAsync(new(source, source), baseline, default);

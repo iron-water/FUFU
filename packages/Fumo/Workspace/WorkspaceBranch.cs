@@ -33,6 +33,7 @@ public abstract partial class WorkspaceBranch
         public abstract string Current { get; }
         public virtual bool IsLogical => false;
         internal virtual FuFuReFS.Store.LogicalWorkspace? Logical => null;
+        internal virtual FuFuReFS.Store.SnapshotStore? BackingStore => null;
         public abstract string Checkpoint(CancellationToken ct = default);
         public abstract Merge RefreshFrom(string newer, CancellationToken ct = default);
         public abstract void Destroy();
@@ -122,6 +123,8 @@ public abstract partial class WorkspaceBranch
     public virtual bool SupportsLogicalFork => false;
     public virtual Lease ForkLogical(string memberId, CancellationToken ct = default) =>
         throw new NotSupportedException("当前工作区后端不支持逻辑租约。");
+    public virtual RefsDaemonAdapter OpenDaemonAdapter(string? pipeName = null, int connectTimeoutMs = 2000) =>
+        throw new NotSupportedException("当前工作区后端不支持 FuFuReFS.Daemon 适配器。");
     internal abstract Lease Create(string root, string generation, bool deferred, CancellationToken ct);
     public abstract Lease Resume(string memberId);
     public Publication Publish(Lease member, string expected, CancellationToken ct = default)

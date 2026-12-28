@@ -25,6 +25,23 @@ public sealed partial class ProductionToolDispatcher : CodingToolSet, IPureToolD
     public ProductionToolDispatcher(string? workspaceRoot = null)
         : base(workspaceRoot ?? Environment.CurrentDirectory) { }
 
+    // 并发冷批读信号量：限制同时在飞的重叠 IOCP 批次，既可饱和 NVMe/ReFS 队列深度又避免多核争用或句柄飙升。
+    private static readonly SemaphoreSlim ColdBatchGate = new(2, 2);
+    internal override bool SupportsColdBatchRead => OperatingSystem.IsWindows();
+    internal override void ReadFilesBatch(IReadOnlyList<string> paths, Action<int, ReadOnlySpan<byte>> onFile, CancellationToken ct)
+    {
+        ColdBatchGate.Wait(ct);
+        try
+        {
+            FuFuReFS.ReFS.ReadFilesBatch(paths, onFile, new FuFuReFS.BatchReadOptions
+            {
+                QueueDepth = RefsColdBatch.DefaultQueueDepth,
+                MaxBufferBytes = 1 << 20
+            }, ct);
+        }
+        finally { ColdBatchGate.Release(); }
+    }
+
     /// <summary>Only a managed host can supply the short lease for an unmaterialized team member.</summary>
     public Func<WorkspaceBranch.Lease>? LogicalLeaseFactory { get; init; }
     private readonly SemaphoreSlim _logicalGate = new(1, 1);

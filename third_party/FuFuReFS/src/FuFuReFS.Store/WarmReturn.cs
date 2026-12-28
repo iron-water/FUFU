@@ -85,11 +85,19 @@ public sealed partial class WarmPool
                 workspace.DestroyPermanently(ct);
                 return false;
             }
-            var path = Path.Combine(poolRoot!, "entry-" + Guid.NewGuid().ToString("N"));
+            string path = "";
             bool moved = false;
             try
             {
                 CheckPoolRoot();
+                if (restartManaged)
+                {
+                    if (!initial.Owned || proof == null || initial.Identity != proof.RootId)
+                        throw new IOException("Invalid managed workspace.");
+                    CheckManagedDestination(workspace.Root);
+                    path = ManagedEntryPath(proof.RootId);
+                }
+                else path = Path.Combine(poolRoot!, "entry-" + Guid.NewGuid().ToString("N"));
                 workspace.MoveToPool(path, ct);
                 moved = true;
                 using var linked = LinkCancellation(ct, out var token);
@@ -129,6 +137,7 @@ public sealed partial class WarmPool
                 {
                     EnsureRealDirectory(path);
                     if (SnapshotStore.Identity(path) != initial.Identity) throw new IOException("Returned workspace was replaced.");
+                    if (restartManaged) CheckEntry(restartOwner!, path, initial.Identity!.Value);
                     ReFS.DeleteDirectory(path);
                     Interlocked.Increment(ref evicted);
                 }
@@ -159,7 +168,7 @@ public sealed partial class WarmPool
         // The frozen cursor starts where this tree was verified. Later records must belong to another directory, or be
         // content and attribute changes of an indexed file: a new, removed, renamed or linked entry is unexplained.
         var replace = new DirectoryIndex();
-        using var journal = new ChangeJournal(path);
+        using var journal = store.Options.OpenJournal(path);
         journal.Read(cursor, (change, _) =>
         {
             const uint close = 0x80000000, rename = 0x3000, basic = 0x8000, content = 7;
@@ -207,7 +216,7 @@ public sealed partial class WarmPool
             ReFS.NoLinks(file);
             using var input = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read, 1);
             if (Native.TryFileIdentity(input.SafeFileHandle) is not Guid id || id == Guid.Empty || id == root) return null;
-            if (ReFS.HashFile(input, ct, out _) != item.Entry.Sha256) throw new InvalidDataException("Restored content mismatch.");
+            if (PayloadHash.Digest(input, ct, out _) != item.Entry.Sha256) throw new InvalidDataException("Restored content mismatch.");
             tracking.Recycled(item.Path, id);
         }
         // With no files, Recycled was never called. The returned directory still needs strict adoption,

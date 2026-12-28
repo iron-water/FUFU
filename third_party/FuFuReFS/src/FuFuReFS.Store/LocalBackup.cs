@@ -59,19 +59,20 @@ public sealed partial class SnapshotStore
     public LocalBackupReport BackupTo(string backupRoot, LocalBackupOptions options, CancellationToken ct = default) =>
         LocalBackup.Backup(this, backupRoot, options, ct);
 
-    // Same selection as PlanBackup, for callers that already hold the exclusive store lease.
-    // Payload digests are verified while the bytes pass through ChunkStore.Put.
-    internal BackupPlan LockedBackupPlan(CancellationToken ct)
+    // Keep the Store digest separate from the public BackupFile and ChunkReceipt whole-file hashes.
+    internal sealed record BackupPayload(string Digest, long Bytes, string Source, string[] RestorePaths);
+
+    internal (IReadOnlyList<string> Metadata, BackupPayload[] Files) LockedBackupPlan(CancellationToken ct)
     {
         var live = Trace(null, ct);
-        var data = live.Files.GroupBy(f => f.Value.Entry.Sha256!).Select(g =>
+        var data = live.Files.GroupBy(f => (Digest: f.Value.Entry.Sha256!, f.Value.Entry.Length)).Select(g =>
         {
             ct.ThrowIfCancellationRequested();
             var source = g.First();
-            return new BackupFile(g.Key, source.Value.Entry.Length, source.Key,
+            return new BackupPayload(g.Key.Digest, g.Key.Length, source.Key,
                 g.Select(x => Path.GetRelativePath(Root, x.Key)).ToArray());
         }).ToArray();
-        return new(live.Metadata, data);
+        return (live.Metadata, data);
     }
 }
 
@@ -228,16 +229,16 @@ public static partial class LocalBackup
         {
             string path = Path.Combine("pins", generation.Key + ".json");
             if (!paths.Add(path)) continue;
-            using var pin = new MemoryStream(JsonSerializer.SerializeToUtf8Bytes(generation));
+            using var pin = new MemoryStream(JsonSerializer.SerializeToUtf8Bytes(generation, StoreJsonContext.Default.GenerationId));
             var receipt = chunks.Put(pin, ct);
             newBytes = checked(newBytes + receipt.NewBytes);
             metadata.Add(new(path, CanonicalReceipt(receipt), DateTime.UtcNow.Ticks, 0));
         }
         var files = new List<LocalBackupEntry>();
-        foreach (var file in plan.Files.OrderBy(f => f.Sha256, StringComparer.Ordinal))
+        foreach (var file in plan.Files.OrderBy(f => f.Digest, StringComparer.Ordinal))
         {
             ct.ThrowIfCancellationRequested();
-            if (!ReFS.IsDigest(file.Sha256) || file.Bytes < 0) throw new InvalidDataException("Invalid local backup plan.");
+            if (!ReFS.IsDigest(file.Digest) || file.Bytes < 0) throw new InvalidDataException("Invalid local backup plan.");
             if (!ReFS.Within(file.Source, store.Root)) throw new InvalidDataException("Backup payload is outside the store: " + file.Source);
             var canonical = InspectSource(file.Source);
             if (canonical.Length != file.Bytes) throw new InvalidDataException("Damaged backup source: " + file.Source);
@@ -254,11 +255,11 @@ public static partial class LocalBackup
             }
             ChunkReceipt receipt = null!;
             bool reused = false;
-            // Reuse only when this run has not already stored the digest as metadata content, so the
-            // canonical receipt of every digest inside the new snapshot stays unique.
-            if (reuse != null && !storedReceipts.ContainsKey(file.Sha256))
+            // Only small payloads have a known whole-file hash before reading. CanonicalReceipt
+            // coalesces any identical metadata and payload objects under the receipt's actual hash.
+            if (reuse != null && (file.Bytes >= PayloadHash.Block || !storedReceipts.ContainsKey(file.Digest)))
             {
-                if (reuse.TrySelect(restorePaths, restoreInfo, file.Sha256, file.Bytes, chunks, ct, out var stored, out bool rejected))
+                if (reuse.TrySelect(restorePaths, restoreInfo, file.Digest, file.Bytes, chunks, ct, out var stored, out bool rejected))
                 {
                     receipt = stored;
                     reused = true;
@@ -269,10 +270,11 @@ public static partial class LocalBackup
             }
             if (!reused)
             {
-                using (var input = new FileStream(file.Source, FileMode.Open, FileAccess.Read, FileShare.Read))
-                    receipt = chunks.Put(input, ct);
+                using var input = File.OpenRead(file.Source);
+                using var blocks = file.Bytes >= PayloadHash.Block ? new PayloadDigestStream(file.Bytes, ct, input) : null;
+                receipt = chunks.Put((Stream?)blocks ?? input, ct);
                 CheckReceipt(receipt);
-                if (!string.Equals(receipt.Sha256, file.Sha256, StringComparison.Ordinal) || receipt.Length != file.Bytes)
+                if (receipt.Length != file.Bytes || (blocks?.Finish() ?? receipt.Sha256) != file.Digest)
                     throw new InvalidDataException("Damaged backup source: " + file.Source);
                 newBytes = checked(newBytes + receipt.NewBytes);
                 readObjects++;
@@ -291,7 +293,7 @@ public static partial class LocalBackup
         var manifest = unsigned with { Digest = ContentDigest(unsigned) };
         AtomicFiles.Write(SnapshotPath(root, id), stream =>
         {
-            JsonSerializer.Serialize(stream, manifest);
+            JsonSerializer.Serialize(stream, manifest, StoreJsonContext.Default.LocalBackupSnapshot);
             if (stream.Position > MaxManifestBytes) throw new NotSupportedException("Local backup manifest too large.");
             ct.ThrowIfCancellationRequested();
         }, overwrite: false);
@@ -474,7 +476,7 @@ public static partial class LocalBackup
         {
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
             if (stream.Length is <= 0 or > MaxManifestBytes) throw new InvalidDataException("Invalid local backup manifest size.");
-            manifest = JsonSerializer.Deserialize<LocalBackupSnapshot>(stream);
+            manifest = JsonSerializer.Deserialize(stream, StoreJsonContext.Default.LocalBackupSnapshot);
         }
         catch (JsonException e)
         {

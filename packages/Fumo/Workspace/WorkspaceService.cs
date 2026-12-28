@@ -92,6 +92,12 @@ public sealed partial class WorkspaceService
     public WorkspacePool Pool { get; }
     private readonly KernelServices? services;
     public WorkspaceService(string dataRoot, KernelServices? services = null) { Pool = WorkspacePool.For(dataRoot); this.services = services; }
+    /// <summary>
+    /// 打开指定 Store v3 目录的可选本地 <c>FuFuReFS.Daemon</c> 会话适配器；未配置管道或服务不可达时透明回退纯库直连。
+    /// </summary>
+    public RefsDaemonAdapter OpenRefsDaemon(string storePath, string branch = "main",
+        string? pipeName = null, int? connectTimeoutMs = null, string? projectRoot = null) =>
+        RefsDaemonAdapter.Open(storePath, branch, pipeName, connectTimeoutMs, projectRoot);
     public static bool IsBuiltinProviderName(string? name) => name is "git" or "refs";
     private KernelServices DriverRegistry(string name) => IsBuiltinProviderName(name) ? Builtins : services ??
         throw new SessionExecutionException("providerUnavailable", "Workspace materializer is not registered.");

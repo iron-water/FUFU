@@ -171,6 +171,7 @@ public abstract partial class WorkspaceBranch
         public override string Current => session is { } logical ? logical.Head.Value : physical!.Current;
         public override bool IsLogical => !disposed && session is not null;
         internal override LogicalWorkspace? Logical => disposed ? null : session;
+        internal override SnapshotStore? BackingStore => disposed ? null : store;
 
         private void CheckOpen() => ObjectDisposedException.ThrowIf(disposed || !lease.CanRead, this);
 

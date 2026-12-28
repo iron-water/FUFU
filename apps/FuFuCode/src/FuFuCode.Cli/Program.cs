@@ -277,7 +277,7 @@ public static class Program
                 await using (var session = await OpenSessionAsync(options, cancellationToken, allowNew: true))
                     return await ModelCommandAsync(session, options, cancellationToken);
             case "diag":
-                return await CliMaintenanceCommands.RunDiagnosticsAsync(layout, args, options.Json, Console.Out, cancellationToken);
+                return await CliMaintenanceCommands.RunDiagnosticsAsync(layout, args, options.Json, Console.Out, options.ProjectPath, cancellationToken);
             case "runtime":
                 return await CliRuntimeCommands.RunAsync(options, Console.Out, cancellationToken);
             case "extensions" or "ext":

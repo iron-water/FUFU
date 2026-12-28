@@ -26,6 +26,10 @@ internal static class LogicalWorkspaceToolTests
             File.WriteAllText(Path.Combine(sub, ".gitignore"), "local.txt\n");
             File.WriteAllText(Path.Combine(sub, "local.txt"), "first\n");
             File.WriteAllText(Path.Combine(sub, "b.txt"), "first\nsecond\n");
+            // 放入 24 个冷批读测试文件，确保逻辑 grep 触发 SnapshotStore.VisitFilesBatch(QD=64) 路径并验证顺序与计数等价。
+            var bulkDir = Directory.CreateDirectory(Path.Combine(source, "bulk")).FullName;
+            for (var i = 0; i < 24; i++)
+                File.WriteAllText(Path.Combine(bulkDir, $"item_{i:00}.txt"), i % 4 == 0 ? $"bulk_needle_{i}\n" : $"filler_{i}\n");
             var branch = WorkspaceBranch.Open(storage, source, "logical");
             if (branch.Backend != CheckpointBackends.Refs) { Console.WriteLine("SKIP logical-workspace needs Store"); return; }
             var basis = branch.Head;
@@ -69,6 +73,12 @@ internal static class LogicalWorkspaceToolTests
             checks.Check(logicalBasenameGlob.Content.Contains("nested/b.txt"), "logical glob_files slash-less basename finds nested file");
             var logicalAnchoredGrep = await Call(a, "grep_search", new { path = "nested/b.txt", pattern = "second", glob = "nested/*.txt" });
             checks.Check(logicalAnchoredGrep.Content.Contains("second"), "logical single-file grep_search matches workspace-anchored glob");
+            var logicalBulkCount = await Call(a, "grep_search", new { path = "bulk", pattern = "bulk_needle_", literal = true, output_mode = "count" });
+            checks.Check(logicalBulkCount.Content.Contains("bulk/item_00.txt") && logicalBulkCount.Content.Contains("bulk/item_20.txt") &&
+                !logicalBulkCount.Content.Contains("bulk/item_01.txt"), "logical bulk grep via VisitFilesBatch matches exact files: " + logicalBulkCount.Content);
+            var logicalBulkFiles = await Call(a, "grep_search", new { path = "bulk", pattern = "bulk_needle_", literal = true, output_mode = "files_with_matches" });
+            checks.Check(logicalBulkFiles.Content.IndexOf("bulk/item_00.txt", StringComparison.Ordinal) <
+                logicalBulkFiles.Content.IndexOf("bulk/item_20.txt", StringComparison.Ordinal), "logical bulk grep preserves deterministic DFS order");
             a.Mode = PermissionMode.Plan;
             await Call(a, "write_file", new { path = "seed.txt", content = "not allowed" }, false);
             a.Mode = PermissionMode.Default;

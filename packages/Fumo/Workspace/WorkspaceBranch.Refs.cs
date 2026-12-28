@@ -93,6 +93,8 @@ public abstract partial class WorkspaceBranch
         internal WarmPool CreatePool() => new(store, Branch);
         public override string Backend => CheckpointBackends.Refs;
         public override string Head => store.Head(Branch).Value;
+        public override RefsDaemonAdapter OpenDaemonAdapter(string? pipeName = null, int connectTimeoutMs = 2000) =>
+            RefsDaemonAdapter.Open(Location, Branch, pipeName, connectTimeoutMs);
         internal override WorkspaceBranch OpenBranch(string name, string? checkpoint)
         {
             if (checkpoint != null) AddReference(name, checkpoint);

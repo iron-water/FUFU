@@ -7,16 +7,17 @@ namespace FuFuReFS.Store;
 
 public sealed partial class SnapshotStore
 {
-    // Literal slices refer to private queue buffers. Source slices are always disjoint and ordered,
-    // so even a batch of splices needs just one sequential pass over the original immutable bytes.
-    private readonly record struct Piece(long Offset, long Length, byte[]? Literal, ChangeSet.FrozenInput? Input = null);
+    // Literal slices refer to private queue buffers. Source slices stay disjoint and ordered
+    // across splices, even when a copy and its edited sibling stage on different workers.
+    private readonly record struct Piece(long Offset, long Length, byte[]? Literal, ChangeSet.FrozenInput? Input = null,
+        byte[]? LiteralLeaves = null);
     private sealed class FileRecipe(Item? source, List<Piece> pieces)
     {
         internal Item? Source => source;
         internal IReadOnlyList<Piece> Pieces => pieces;
         internal string? LiteralDigest { get; private init; }
-        internal static FileRecipe Create(Piece content, string? digest) =>
-            new(null, [content]) { LiteralDigest = digest };
+        internal static FileRecipe Create(Piece content, string? digest, Item? original) =>
+            new(original, [content]) { LiteralDigest = digest };
         internal static FileRecipe FromOwner(Item item) => new(item, [new(0, item.Entry.Length, null)]);
 
         internal FileRecipe Splice(long start, long remove, Piece insert, CancellationToken ct)
@@ -126,10 +127,10 @@ public sealed partial class SnapshotStore
     {
         if (OperatingSystem.IsWindows())
         {
-            var handle = Native.OpenStoreFile(Native.LongPath(Source(item)), create: false, out var flags);
+            var handle = Native.OpenStoreFile(Native.LongPath(Source(item)), out var flags, out long length);
             try
             {
-                if (!flags.HasFlag(FileAttributes.ReadOnly) || Native.GetFileSize(handle) != item.Entry.Length)
+                if (!flags.HasFlag(FileAttributes.ReadOnly) || length != item.Entry.Length)
                     throw new InvalidDataException("Mutable or truncated stored payload: " + item.Path);
                 return new(handle, FileAccess.Read, 1);
             }
@@ -150,9 +151,15 @@ public sealed partial class SnapshotStore
         using var input = OpenOwner(item);
         long start = meter == null ? 0 : Stopwatch.GetTimestamp();
         long n = item.Entry.Length;
+        if (n >= PayloadHash.Block)
+        {
+            _ = AuthenticatedLeaves(item, input, ct, out long read);
+            meter?.Hashed(start, read);
+            return;
+        }
         string sha = OperatingSystem.IsWindows() && n < SmallHashLimit
             ? ReFS.HashSmallPayload(input.SafeFileHandle, (int)n, ct)
-            : ReFS.HashFile(input, ct, out n, HashBufferSize(item.Entry.Length));
+            : PayloadHash.Digest(input, ct, out n);
         meter?.Hashed(start, n);
         if (sha != item.Entry.Sha256 || n != item.Entry.Length)
             throw new InvalidDataException("Damaged copy source: " + item.Path);
@@ -163,14 +170,43 @@ public sealed partial class SnapshotStore
         long writeStart = meter == null ? 0 : Stopwatch.GetTimestamp();
         long priorHash = meter?.HashTicks ?? 0;
         string dest = Path.Combine(stage, "files", ReFS.CheckedRelative(item.Path));
+        // Windows small pure-literal fast path matching Revisions.CopyAndHash: direct CreateNewWrite handle,
+        // full readback SHA-256 verification on the exclusive handle, and single FileBasicInfo seal.
+        // Publication durability relies on WriteManifest Flush(true), atomic Directory.Move, and head Flush(true).
+        if (OperatingSystem.IsWindows() && recipe.Source == null && recipe.Pieces.Count == 1 &&
+            recipe.Pieces[0] is { Literal: { } fastLiteral, Offset: 0 } fastPiece &&
+            fastPiece.Length == item.Entry.Length && item.Entry.Length < SmallHashLimit)
+        {
+            int len = (int)fastPiece.Length;
+            string expectedFast = recipe.LiteralDigest ?? Convert.ToHexString(SHA256.HashData(fastLiteral.AsSpan(0, len)));
+            using var handle = Native.CreateNewWrite(Native.LongPath(dest), readBack: true);
+            if (len > 0) Native.WriteSequential(handle, fastLiteral, len);
+            meter?.Copied(writeStart, new(1, 0, 0, 0, len, 0));
+            long hashStart = meter == null ? 0 : Stopwatch.GetTimestamp();
+            if (len > 0) Native.SeekBegin(handle, 0);
+            string actualFast = ReFS.HashSmallPayload(handle, len, ct);
+            meter?.Hashed(hashStart, len);
+            if (actualFast != expectedFast) throw new InvalidDataException("Staged payload mismatch: " + item.Path);
+            var fastTime = new DateTime(item.Entry.LastWriteUtcTicks, DateTimeKind.Utc);
+            Native.SetLastWriteTime(handle, fastTime.ToFileTimeUtc(), FileAttributes.Archive | FileAttributes.ReadOnly);
+            return item with { Entry = item.Entry with { Sha256 = actualFast } };
+        }
         using var output = new FileStream(dest, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1);
-        using var resultHash = recipe.LiteralDigest == null ? IncrementalHash.CreateHash(HashAlgorithmName.SHA256) : null;
+        if (item.Entry.Length >= PayloadHash.Block || recipe.Source?.Entry.Length >= PayloadHash.Block)
+            return WriteMerkleRecipe(stage, output, item, recipe, writeStart, meter, ct);
+        string? literalDigest = recipe.LiteralDigest;
+        if (literalDigest == null && recipe.Source == null && recipe.Pieces.Count == 1 &&
+            recipe.Pieces[0] is { Literal: { } wholeLiteral } wholePiece)
+            literalDigest = Convert.ToHexString(SHA256.HashData(wholeLiteral.AsSpan((int)wholePiece.Offset, (int)wholePiece.Length)));
+        using var resultHash = literalDigest == null ? IncrementalHash.CreateHash(HashAlgorithmName.SHA256) : null;
         using var original = recipe.Source == null ? null : OpenOwner(recipe.Source);
         using var originalHash = original == null ? null : IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        uint cluster = original == null || !OperatingSystem.IsWindows() ? 0 : ReFS.ClusterForTree(Root, stage, Options.CloneOptions.Mode);
+        bool canRangeClone = OperatingSystem.IsWindows() || OperatingSystem.IsLinux();
+        uint cluster = original == null || !canRangeClone ? 0 : ReFS.ClusterForTree(Root, stage, Options.CloneOptions.Mode);
         if (cluster != 0 && item.Entry.Length >= cluster)
         {
-            if (recipe.Source!.Attributes.HasFlag(FileAttributes.SparseFile)) Native.TrySetSparse(output.SafeFileHandle);
+            if (OperatingSystem.IsWindows() && recipe.Source!.Attributes.HasFlag(FileAttributes.SparseFile))
+                Native.TrySetSparse(output.SafeFileHandle);
             output.SetLength(item.Entry.Length);
         }
         long cloned = 0;
@@ -220,15 +256,13 @@ public sealed partial class SnapshotStore
                     long aligned = remainingBytes - remainingBytes % cluster;
                     if (aligned > 0)
                     {
-                        try
-                        {
-                            Native.CloneRanges(original.SafeFileHandle, output.SafeFileHandle, aligned, ct,
-                                original.Position, output.Position);
-                        }
-                        catch (Win32Exception e) when (Options.CloneOptions.Mode == CloneMode.Auto && e.NativeErrorCode is 1 or 17 or 50 or 347)
+                        output.Flush();
+                        if (!TryCloneSpliceRange(original.SafeFileHandle, output.SafeFileHandle,
+                                original.Position, output.Position, aligned, item.Entry.Length,
+                                allowIntegritySync: cloned == 0 && output.Position == 0,
+                                recipe.Source!.Path, dest, ref fallbacks, ct))
                         {
                             // Overwrite the whole attempted span, including any successfully mapped prefix.
-                            if (e.NativeErrorCode == 347) fallbacks++;
                             aligned = 0;
                         }
                         Consume(aligned, keep: true, copy: false);
@@ -249,9 +283,9 @@ public sealed partial class SnapshotStore
         }
         finally { if (buffer != null) ArrayPool<byte>.Shared.Return(buffer); }
 
-        string expected = recipe.LiteralDigest ?? Convert.ToHexString(resultHash!.GetHashAndReset());
+        string expected = literalDigest ?? Convert.ToHexString(resultHash!.GetHashAndReset());
         if (output.Position != item.Entry.Length) throw new InvalidDataException("Invalid splice length.");
-        output.Flush(true);
+        output.Flush(false);
         // The input hash is interleaved with staging. Charge this interval only once.
         meter?.Copied(writeStart + (meter.HashTicks - priorHash), new(1, 0, 0, cloned, item.Entry.Length - cloned, fallbacks));
         long start = meter == null ? 0 : Stopwatch.GetTimestamp();
@@ -269,14 +303,7 @@ public sealed partial class SnapshotStore
         }
         meter?.Hashed(start, bytes);
         if (actual != expected || bytes != item.Entry.Length) throw new InvalidDataException("Staged payload mismatch: " + item.Path);
-        var time = new DateTime(item.Entry.LastWriteUtcTicks, DateTimeKind.Utc);
-        var flags = (File.GetAttributes(output.SafeFileHandle) & ~FileAttributes.Normal) | FileAttributes.ReadOnly;
-        if (OperatingSystem.IsWindows()) Native.SetLastWriteTime(output.SafeFileHandle, time.ToFileTimeUtc(), flags);
-        else
-        {
-            File.SetLastWriteTimeUtc(output.SafeFileHandle, time);
-            File.SetAttributes(output.SafeFileHandle, flags);
-        }
+        SealRecipe(output, item);
         return item with { Entry = item.Entry with { Sha256 = actual } };
 
         void Consume(long count, bool keep, bool copy)
@@ -295,5 +322,65 @@ public sealed partial class SnapshotStore
                 count -= block.Length;
             }
         }
+    }
+
+    private static void SealRecipe(FileStream output, Item item)
+    {
+        var time = new DateTime(item.Entry.LastWriteUtcTicks, DateTimeKind.Utc);
+        var flags = (File.GetAttributes(output.SafeFileHandle) & ~FileAttributes.Normal) | FileAttributes.ReadOnly;
+        if (OperatingSystem.IsWindows()) Native.SetLastWriteTime(output.SafeFileHandle, time.ToFileTimeUtc(), flags);
+        else
+        {
+            File.SetLastWriteTimeUtc(output.SafeFileHandle, time);
+            File.SetAttributes(output.SafeFileHandle, flags);
+        }
+    }
+
+    private bool TryCloneSpliceRange(Microsoft.Win32.SafeHandles.SafeFileHandle source,
+        Microsoft.Win32.SafeHandles.SafeFileHandle destination, long sourceOffset, long destinationOffset,
+        long aligned, long totalOutputLength, bool allowIntegritySync, string sourceName, string destName,
+        ref int fallbacks, CancellationToken ct)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            try
+            {
+                Native.CloneRanges(source, destination, aligned, ct, sourceOffset, destinationOffset,
+                    atomicSource: Options.CloneOptions.AtomicSourceClone,
+                    flushSource: Options.CloneOptions.FlushSourceBeforeClone);
+                return true;
+            }
+            catch (Win32Exception e) when (allowIntegritySync && e.NativeErrorCode is 50 or 87 &&
+                                           Native.TrySyncIntegrityInformation(source, destination))
+            {
+                Native.SetEndOfFile(destination, totalOutputLength);
+                try
+                {
+                    Native.CloneRanges(source, destination, aligned, ct, sourceOffset, destinationOffset,
+                        atomicSource: Options.CloneOptions.AtomicSourceClone,
+                        flushSource: Options.CloneOptions.FlushSourceBeforeClone);
+                    return true;
+                }
+                catch (Win32Exception retry) when (Options.CloneOptions.Mode == CloneMode.Auto && retry.NativeErrorCode is 1 or 17 or 50 or 87 or 347)
+                {
+                    if (retry.NativeErrorCode == 347) fallbacks++;
+                    return false;
+                }
+            }
+            catch (Win32Exception e) when (Options.CloneOptions.Mode == CloneMode.Auto && e.NativeErrorCode is 1 or 17 or 50 or 87 or 347)
+            {
+                if (e.NativeErrorCode == 347) fallbacks++;
+                return false;
+            }
+        }
+        if (OperatingSystem.IsLinux())
+        {
+            if (Native.TryCloneRangeLinux(source, destination, sourceOffset, destinationOffset, aligned, out int errno))
+                return true;
+            if (Options.CloneOptions.Mode == CloneMode.Auto && ReFS.IsLinuxCloneFallback(errno))
+                return false;
+            throw ReFS.CloneFailure(errno, sourceName, destName, linux: true);
+        }
+        return false;
     }
 }

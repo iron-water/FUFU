@@ -25,7 +25,7 @@ public sealed class RefsCheckpointHistory : IWorkspaceHistory, ICheckpointForkHi
     private static string SharedStore(string dataRoot, string key)
     {
         if (key.Length != 64 || !key.All(char.IsAsciiHexDigit)) throw new InvalidDataException("无效的历史库标识。");
-        var path = Path.Combine(Path.GetFullPath(dataRoot), "workspace-history-refs", key);
+        var path = Path.Combine(Path.GetFullPath(dataRoot), CheckpointBackends.RefsHistoryDirectoryName, key);
         if (!File.Exists(Path.Combine(path, "format"))) throw new DirectoryNotFoundException(path);
         return path;
     }
@@ -313,6 +313,9 @@ public sealed class RefsCheckpointHistory : IWorkspaceHistory, ICheckpointForkHi
         }
         return lines.ToString();
     }
+    public RefsDaemonAdapter OpenDaemonAdapter(string? pipeName = null, int connectTimeoutMs = 2000) =>
+        RefsDaemonAdapter.Open(StorePath, Branch, pipeName, connectTimeoutMs, Root);
+
     internal async Task<int> CompareShadowAsync(ShadowGitHistory shadow, string gitId, string refsId, CancellationToken ct)
     {
         var expected = new Dictionary<string, (string Mode, string Oid)>(WorkspaceFiles.Comparer);
@@ -323,26 +326,26 @@ public sealed class RefsCheckpointHistory : IWorkspaceHistory, ICheckpointForkHi
             var parts = record[..tab].Split(' ');
             expected.Add(record[(tab + 1)..], (parts[0], WorkspaceGit.Oid(parts[2])));
         }
-        // Git blob IDs cover a small framing header and the raw bytes. Compare with one tree listing per checkpoint.
+        // Git blob IDs cover a small framing header and the raw bytes. VisitFilesBatch uses Windows IOCP QD=64
+        // cold batch reads and authenticates Store v3 payloads (flat SHA-256 < 1 MiB, Merkle root >= 1 MiB).
         int differences = 0;
-        var buffer = new byte[64 * 1024];
         using var hash = IncrementalHash.CreateHash(gitId.Length == 64 ? HashAlgorithmName.SHA256 : HashAlgorithmName.SHA1);
-        void Compare(TreeEntry entry, Stream input)
+        void CompareBytes(TreeEntry entry, ReadOnlySpan<byte> content)
         {
+            ct.ThrowIfCancellationRequested();
             var path = entry.RelativePath.Replace(Path.DirectorySeparatorChar, '/');
             if (!expected.Remove(path, out var git) || (entry.Kind != EntryKind.File) != (git.Mode == "120000"))
             { differences++; return; }
-            hash.AppendData(Encoding.ASCII.GetBytes(FormattableString.Invariant($"blob {input.Length}\0")));
-            int count;
-            while ((count = input.Read(buffer)) != 0) { ct.ThrowIfCancellationRequested(); hash.AppendData(buffer.AsSpan(0, count)); }
+            hash.AppendData(Encoding.ASCII.GetBytes(FormattableString.Invariant($"blob {content.Length}\0")));
+            hash.AppendData(content);
             if (!git.Oid.Equals(Convert.ToHexString(hash.GetHashAndReset()), StringComparison.OrdinalIgnoreCase)) differences++;
         }
-        store.VisitFiles(new(refsId), Compare, entry => !entry.SnapshotOnly, ct);
+        store.VisitFilesBatch(new(refsId), CompareBytes, entry => !entry.SnapshotOnly,
+            new BatchReadOptions { QueueDepth = 64 }, verifyContents: true, ct);
         foreach (var link in store.Manifest(new(refsId)).Entries.Where(e => e.LinkTarget != null && !e.SnapshotOnly))
         {
             string target = link.InternalAbsolute ? Path.GetFullPath(link.LinkTarget!, Root) : link.LinkTarget!;
-            using var encoded = new MemoryStream(Encoding.UTF8.GetBytes(target));
-            Compare(link, encoded);
+            CompareBytes(link, Encoding.UTF8.GetBytes(target));
         }
         return differences + expected.Count;
     }

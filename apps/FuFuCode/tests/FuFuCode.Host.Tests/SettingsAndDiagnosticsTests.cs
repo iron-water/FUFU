@@ -205,6 +205,40 @@ internal static class SettingsAndDiagnosticsTests
                     "production credential removal leaves no owned entry and falls back to absent environment");
             }
             finally { vault.Delete(credentialName); }
+
+            // 显式按需离线安全审计 CLI 命令（diag audit-security）：清洁目录、ADS 检出与 --max-entries 截断。
+            var auditRoot = Directory.CreateDirectory(Path.Combine(layout.Root, "audit-cli")).FullName;
+            var cleanFile = Path.Combine(auditRoot, "ok.txt");
+            File.WriteAllText(cleanFile, "clean");
+            var cleanWriter = new StringWriter();
+            var rcClean = await FuFuCode.Cli.CliMaintenanceCommands.RunDiagnosticsAsync(
+                layout, ["audit-security", auditRoot], json: true, cleanWriter, auditRoot);
+            Check(rcClean == 0, "diag audit-security exits 0 on clean tree");
+            using (var doc = JsonDocument.Parse(cleanWriter.ToString()))
+            {
+                Check(doc.RootElement.GetProperty("complete").GetBoolean() &&
+                    doc.RootElement.GetProperty("clean").GetBoolean() &&
+                    doc.RootElement.GetProperty("files").GetInt64() == 1 &&
+                    doc.RootElement.GetProperty("namedStreams").GetInt64() == 0,
+                    "diag audit-security --json reports complete=true clean=true on clean tree");
+            }
+            File.WriteAllText(cleanFile + ":Zone.Identifier", "[ZoneTransfer]\r\nZoneId=3\r\n");
+            var adsWriter = new StringWriter();
+            var rcAds = await FuFuCode.Cli.CliMaintenanceCommands.RunDiagnosticsAsync(
+                layout, ["audit-security", auditRoot], json: false, adsWriter, auditRoot);
+            var adsText = adsWriter.ToString();
+            Check(rcAds == 0 && adsText.Contains("clean=False", StringComparison.Ordinal) &&
+                adsText.Contains("Zone.Identifier", StringComparison.Ordinal),
+                "diag audit-security text output highlights ADS and clean=False");
+            var truncWriter = new StringWriter();
+            var rcTrunc = await FuFuCode.Cli.CliMaintenanceCommands.RunDiagnosticsAsync(
+                layout, ["audit-security", auditRoot, "--max-entries=1"], json: true, truncWriter, auditRoot);
+            using (var doc = JsonDocument.Parse(truncWriter.ToString()))
+            {
+                Check(rcTrunc == 0 && doc.RootElement.GetProperty("truncated").GetBoolean() &&
+                    !doc.RootElement.GetProperty("complete").GetBoolean(),
+                    "diag audit-security --max-entries=1 fails closed with truncated=true complete=false");
+            }
         }
     }
 }

@@ -43,6 +43,11 @@ public abstract partial class CodingToolSet
     // Host boundary for implicit paths (repository discovery, ignore files and atomic writes).
     internal virtual Func<string, bool>? WorkspaceGuard => null;
 
+    /// <summary>可选冷树批量读钩子（仅用于多文件冷批量扫描；单文件热读不走此路径）。</summary>
+    internal virtual bool SupportsColdBatchRead => false;
+    internal virtual void ReadFilesBatch(IReadOnlyList<string> paths, Action<int, ReadOnlySpan<byte>> onFile, CancellationToken ct) =>
+        throw new NotSupportedException();
+
     internal string Relative(string fullPath) =>
         Path.GetRelativePath(_workspaceRoot, fullPath).Replace('\\', '/');
 

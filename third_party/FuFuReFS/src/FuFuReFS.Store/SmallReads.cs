@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Security.Cryptography;
 
 namespace FuFuReFS.Store;
 
@@ -40,9 +39,9 @@ public sealed partial class SnapshotStore
             {
                 ct.ThrowIfCancellationRequested();
                 long start = meter == null ? 0 : Stopwatch.GetTimestamp();
-                using var input = Native.OpenStoreFile(Native.LongPath(Source(item)), false, out var flags);
+                using var input = Native.OpenStoreFile(Native.LongPath(Source(item)), out var flags, out long length);
                 if (!flags.HasFlag(FileAttributes.ReadOnly) || Native.TryFileIdentity(input) is not Guid id || id == Guid.Empty ||
-                    Native.GetFileSize(input) != item.Entry.Length) throw new InvalidDataException("Invalid shared source: " + item.SourcePath);
+                    length != item.Entry.Length) throw new InvalidDataException("Invalid shared source: " + item.SourcePath);
                 var bytes = new byte[(int)item.Entry.Length];
                 for (int at = 0; at < bytes.Length;)
                 {
@@ -51,7 +50,7 @@ public sealed partial class SnapshotStore
                     if (count == 0) throw new EndOfStreamException(item.SourcePath);
                     at += count;
                 }
-                if (Convert.ToHexString(SHA256.HashData(bytes)) != item.Entry.Sha256)
+                if (PayloadHash.Digest(bytes) != item.Entry.Sha256)
                     throw new InvalidDataException("Corrupt shared source: " + item.SourcePath);
                 if (meter != null) lock (meter) meter.Hashed(start, bytes.Length);
                 return bytes;

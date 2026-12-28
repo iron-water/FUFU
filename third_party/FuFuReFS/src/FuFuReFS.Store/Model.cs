@@ -29,22 +29,27 @@ public sealed record StoreOptions
     public string PolicyVersion { get; init; } = "1";
     public int CompactEvery { get; init; } = 32;
     public int RotateAfter { get; init; } = 8000;
-    public bool UseJournalNames { get; init; }
+    /// <summary>Prefer a named USN volume read with the current token. Access denied falls back to
+    /// unprivileged reads without prompting. Set false to always use the unprivileged reader.</summary>
+    public bool UseJournalNames { get; init; } = true;
+    // Store scans use an identity whitelist. Never materialize volume-wide names for these visitors.
+    internal ChangeJournal OpenJournal(string path) => new(ReFS.Probe(path), UseJournalNames, decodeNames: false);
     /// <summary>Maximum volume records per streaming workspace scan or recycle window. This does not
     /// increase the public materialized USN batch limit or change the volume's journal configuration.</summary>
     public int JournalScanLimit { get; init; } = 8_000_000;
     /// <summary>Collect per-instance phase totals for SnapshotStore.TakeTimings. Off by default.</summary>
     public bool CollectTimings { get; init; }
+    /// <summary>Let a resident host explicitly drain admitted reclaims during an idle window.</summary>
+    public bool ManualReclaimDrain { get; init; }
     /// <summary>Maximum entries in the validated snapshot retained for reads, manifests and full-root forks. Zero disables reuse.</summary>
     public int ReadIndexCacheEntries { get; init; } = 131_072;
+    internal int CachedLeafPages { get; init; }
     /// <summary>Opt in to deduplicating new payloads smaller than 4096 bytes. Bounds SHA-256 owner
     /// hints per store instance and per capture. Zero (default) uses the ordinary import pipeline.</summary>
     public int SharedSmallFileEntries { get; init; }
     /// <summary>Extend the bounded owner catalog to all file sizes, including ChangeSet outputs.
     /// When no explicit entry budget is set, use 65,536 entries. May require additional verified reads.</summary>
     public bool ShareWholeFiles { get; init; }
-    /// <summary>Consult explicitly built, verified page indexes for Stat and OpenRead.</summary>
-    public bool UsePageIndex { get; init; }
     internal int OwnerCapacity => ShareWholeFiles && SharedSmallFileEntries == 0 ? 65_536 : SharedSmallFileEntries;
     /// <summary>Persist a bounded, disposable catalog for the next store instance. Requires a positive
     /// SharedSmallFileEntries. Every selected payload is reopened and verified before sharing.</summary>
@@ -79,10 +84,10 @@ public sealed record PublishResult(bool Published, GenerationId Head, MergePlan?
 public sealed record RefreshReport(GenerationId Previous, GenerationId Current, int Updated, IReadOnlyList<string> Conflicts);
 internal sealed record Item(TreeEntry Entry, GenerationId? Owner, FileAttributes Attributes, EntryPolicy Policy)
 {
-    // Independent of a physical file ID, path or payload owner. Absent on older v2 manifests.
+    // Independent of a physical file ID, path or payload owner.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public Guid LogicalId { get; init; }
-    internal Guid Identity => LogicalId != Guid.Empty ? LogicalId : new Guid(SHA256.HashData(Encoding.UTF8.GetBytes("legacy-v2\0" + Path)).AsSpan(0, 16));
+    internal Guid Identity => LogicalId;
     internal string Path => Entry.RelativePath;
     // A namespace move can reuse the immutable bytes under their original owner-relative name.
     public string? OwnerPath { get; init; }
@@ -96,11 +101,10 @@ internal sealed record Revision(GenerationId Id, GenerationId? StorageParent, in
     string PolicyVersion, Item[] Updates, string[] Removed, GenerationId[] LogicalParents, DateTime CreatedUtc,
     bool HistoryTruncated = false)
 {
-    // Old v2 readers cannot replay an identity overlay. Leave their RootId and Cursor null until compaction.
+    // A fork can rebind every inherited physical identity at its first checkpoint.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ForkTracking? Fork { get; init; }
-    // Optional audit metadata. Older v2 readers ignore a member they do not know and manifests written
-    // without it read back as null, so adding it does not change the format or the bytes of older manifests.
+    // Optional audit metadata in the generation root.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CommitMetadata? Commit { get; init; }
 }
@@ -114,7 +118,7 @@ internal sealed record Binding(string Root, bool Owned, GenerationId Base, Gener
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ForkSeed { get; init; }
-    // Keep the v2 binary seed intact. Old bindings rebaseline once; old readers ignore this member.
+    // Journal capacity observed when the fork seed was captured.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public ulong ForkJournalBytes { get; init; }
 }
@@ -134,19 +138,19 @@ public sealed partial class SnapshotStore
     }
     internal string WorkspaceFile(string root, string suffix) => PathIn("workspaces", Key(OperatingSystem.IsWindows() ? root.ToUpperInvariant() : root) + suffix);
     internal static void Write<T>(string path, T value, bool overwrite = true) =>
-        AtomicFiles.Write(path, s => JsonSerializer.Serialize(s, value), overwrite);
+        AtomicFiles.Write(path, s => JsonSerializer.Serialize(s, value, StoreJsonContext.TypeInfo<T>()), overwrite);
     internal static T Read<T>(string path)
     {
         ReFS.NoLinks(path);
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-        return JsonSerializer.Deserialize<T>(stream) ?? throw new InvalidDataException(path);
+        return JsonSerializer.Deserialize(stream, StoreJsonContext.TypeInfo<T>()) ?? throw new InvalidDataException(path);
     }
-    // The v2 marker is a fixed ASCII JSON string. Keep the exact same on-disk bytes and the full
-    // JSON parser for legacy, migrating or differently formatted markers. No user text is interpolated.
+    // Reject incompatible markers before opening any generation or starting recovery.
     private static readonly string Platform = OperatingSystem.IsWindows() ? "Windows" : "Unix";
-    private static readonly string CurrentFormat = "FuFuReFS.Store/2/" + Platform;
+    private static readonly string CurrentFormat = "FuFuReFS.Store/3/" + Platform;
     private static readonly byte[] FormatBytes = Encoding.UTF8.GetBytes("\"" + CurrentFormat + "\"");
 
+    internal static bool HasCurrentFormat(ReadOnlySpan<byte> marker) => marker.SequenceEqual(FormatBytes);
     private static string ReadFormat(string path)
     {
         ReFS.NoLinks(path);
@@ -158,7 +162,7 @@ public sealed partial class SnapshotStore
             if (bytes.SequenceEqual(FormatBytes)) return CurrentFormat;
             stream.Position = 0;
         }
-        return JsonSerializer.Deserialize<string>(stream) ?? throw new InvalidDataException(path);
+        return JsonSerializer.Deserialize(stream, StoreJsonContext.Default.String) ?? throw new InvalidDataException(path);
     }
 
     private SnapshotStore(string root, StoreOptions options)
@@ -185,26 +189,31 @@ public sealed partial class SnapshotStore
         timings = options.CollectTimings ? [] : null;
         Root = ReFS.PrivateDirectory(Canonical(root));
         string marker = Path.Combine(Root, "format");
-        using var init = AtomicFiles.Lock(Path.Combine(Root, ".open.lock"), default);
-        string format = CurrentFormat;
+        string openLock = Path.Combine(Root, ".open.lock");
+        // Refuse foreign roots before creating even the bootstrap lock in a restored directory.
+        if (File.Exists(marker)) RequireCurrentFormat();
+        using var init = AtomicFiles.Lock(openLock, default);
         if (!File.Exists(marker))
         {
             if (Directory.EnumerateFileSystemEntries(Root).Any(p => Path.GetFileName(p) != ".open.lock"))
                 throw new IOException("SnapshotStore requires a private empty directory.");
             AtomicFiles.Write(marker, static file => file.Write(FormatBytes), false);
         }
-        string found = ReadFormat(marker);
-        if (found != format && found != "FuFuReFS.Store/1/" + Platform && found != format + "/migrating")
-            throw new InvalidDataException("Incompatible snapshot store format.");
+        RequireCurrentFormat();
+        void RequireCurrentFormat()
+        {
+            string found = ReadFormat(marker);
+            if (found != CurrentFormat)
+                throw new InvalidDataException($"Incompatible snapshot store format '{found}'. Expected {CurrentFormat}. Initialize a new store in an empty directory.");
+        }
         foreach (string area in new[] {"generations", "heads", "workspaces", "pins", "locks"})
             ReFS.PrivateDirectory(Path.Combine(Root, area));
         if (!File.Exists(PathIn("locks", "gc"))) AtomicFiles.Write(PathIn("locks", "gc"), static file => file.Write("1"u8), false);
-        if (found != format) Upgrade(marker, format);
         ResumeReclaims();
     }
     public static SnapshotStore Open(string root, StoreOptions? options = null) => new(root, options ?? new());
 
-    // Checkpoints can overlap. Collection, backup planning and format upgrades require exclusive access.
+    // Checkpoints can overlap. Collection and backup planning require exclusive access.
     internal FileStream Enter(CancellationToken ct = default, bool exclusive = false)
     {
         string gate = PathIn("locks", "gc");

@@ -52,7 +52,7 @@ public sealed partial class ProductionToolDispatcher
             "read_file" => TryLogicalReadFile(logical, call, ct),
             "list_dir" => TryLogicalListDir(logical, call, ct),
             "glob_files" => TryLogicalGlobFiles(logical, call, ct),
-            "grep_search" => TryLogicalGrepSearch(logical, call, ct),
+            "grep_search" => TryLogicalGrepSearch(lease, logical, call, ct),
             "write_file" => await TryLogicalWriteFileAsync(logical, call, ct).ConfigureAwait(false),
             _ => await TryLogicalEditFileAsync(logical, call, ct).ConfigureAwait(false),
         };
@@ -744,7 +744,7 @@ public sealed partial class ProductionToolDispatcher
 
     // ---------------------------------------------------------------- grep_search
 
-    private PureToolResult? TryLogicalGrepSearch(LogicalWorkspace logical, PureToolCall call, CancellationToken ct)
+    private PureToolResult? TryLogicalGrepSearch(WorkspaceBranch.Lease lease, LogicalWorkspace logical, PureToolCall call, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         if (ParseGrepRequest(call, physical: false, out var request) is { } error) return error;
@@ -786,7 +786,7 @@ public sealed partial class ProductionToolDispatcher
 
         try
         {
-            RunLogicalGrep(logical, candidates, page, matcher, ct);
+            RunLogicalGrep(lease.BackingStore, logical, candidates, page, matcher, ct);
         }
         catch (DecoderFallbackException)
         {
@@ -823,7 +823,7 @@ public sealed partial class ProductionToolDispatcher
     /// 不再逐文件 OpenRead 重验索引。快照按路径序回调，消费仍严格按候选原序；只有需要重扫/回放的少数候选
     /// 才单独再开一次校验。
     /// </summary>
-    private static void RunLogicalGrep(LogicalWorkspace logical, IReadOnlyList<LogicalCandidate> candidates,
+    private static void RunLogicalGrep(SnapshotStore? backingStore, LogicalWorkspace logical, IReadOnlyList<LogicalCandidate> candidates,
         GrepSearchPage page, GrepMatcher matcher, CancellationToken ct)
     {
         if (candidates.Count == 0) return;
@@ -852,6 +852,7 @@ public sealed partial class ProductionToolDispatcher
         var pending = new Dictionary<int, LogicalGrepPending>();
         long pendingChars = 0;
         var window = LogicalGrepWindow;
+        using var batchScratch = new GrepFileScanner.Scratch();
         while (next < candidates.Count && !page.Done)
         {
             ct.ThrowIfCancellationRequested();
@@ -871,50 +872,100 @@ public sealed partial class ProductionToolDispatcher
             }
             if (page.Done || next >= candidates.Count) return;
 
-            // 2) 一次 VisitFiles 校验预取一窗候选：回调里只消费正好轮到的候选，其余按候选序号暂存。
+            // 2) 批量窗口预取：大窗冷扫描（>=16 且聚合模式或已越过首窗早停）走 SnapshotStore.VisitFilesBatch (QD=64)；
+            //    单文件、小窗及首窗早停继续走同步 logical.VisitFiles。
             var windowEnd = (int)Math.Min(candidates.Count, (long)next + window);
+            var windowCount = windowEnd - next;
+            var useColdBatch = backingStore is not null &&
+                               OperatingSystem.IsWindows() &&
+                               windowCount >= LogicalGrepWindow &&
+                               (page.ScanOptions().Mode != GrepOutputMode.Content || window > LogicalGrepWindow);
+            if (useColdBatch)
+            {
+                var batchCap = page.ScanOptions().Mode == GrepOutputMode.Content ? 256 : 512;
+                windowEnd = (int)Math.Min(windowEnd, (long)next + batchCap);
+            }
+
             var stop = false;
             var paused = false;
             try
             {
-                logical.VisitFiles((entry, stream) =>
+                if (useColdBatch)
                 {
-                    if (!indexByPath.TryGetValue(entry.RelativePath, out var idx)) return;
-                    var startAfter = idx == cursorIndex ? cursorStartAfter : 0;
-                    var options = page.ScanOptions();
-                    GrepFileResult result;
-                    try
+                    backingStore!.VisitFilesBatch(logical.Head, (entry, bytes) =>
                     {
-                        result = GrepFileScanner.ScanStream(stream, matcher, options, startAfter, () => page.Done, ct);
-                    }
-                    catch (Exception ex) when (idx != next &&
-                        (ex is DecoderFallbackException or RegexMatchTimeoutException))
+                        if (!indexByPath.TryGetValue(entry.RelativePath, out var idx)) return;
+                        var startAfter = idx == cursorIndex ? cursorStartAfter : 0;
+                        var options = page.ScanOptions();
+                        GrepFileResult result;
+                        try
+                        {
+                            result = GrepFileScanner.ScanSpan(bytes, matcher, options, startAfter, () => page.Done, ct, batchScratch, strict: true);
+                        }
+                        catch (Exception ex) when (idx != next &&
+                            (ex is DecoderFallbackException or RegexMatchTimeoutException))
+                        {
+                            pending[idx] = new(options, null);
+                            return;
+                        }
+                        if (idx != next)
+                        {
+                            pending[idx] = new(options, result);
+                            pendingChars += LogicalGrepResultChars(result);
+                            return;
+                        }
+                        next++;
+                        if (ConsumeBufferedLogicalGrep(logical, candidates[idx], result, page, matcher, ct)) return;
+                        stop = true;
+                        throw new LogicalVisitStop();
+                    }, entry =>
                     {
-                        // 预取的乱序候选触发了需要回落物理实现/报超时的条件：留到按原序轮到它时再判定，
-                        // 避免页面在原序更早处已写满却因贪心预取而改变结果。
-                        pending[idx] = new(options, null);
-                        return;
-                    }
-                    if (idx != next)
-                    {
-                        pending[idx] = new(options, result);
-                        pendingChars += LogicalGrepResultChars(result);
-                        return;
-                    }
-                    next++;
-                    if (ConsumeLogicalGrep(stream, candidates[idx], result, page, matcher, ct)) return;
-                    stop = true;
-                    throw new LogicalVisitStop();
-                }, entry =>
+                        if (!indexByPath.TryGetValue(entry.RelativePath, out var idx)) return false;
+                        if (idx < next || idx >= windowEnd) return false;
+                        return !pending.ContainsKey(idx);
+                    }, new BatchReadOptions { QueueDepth = RefsColdBatch.DefaultQueueDepth }, verifyContents: true, ct);
+                }
+                else
                 {
-                    if (!indexByPath.TryGetValue(entry.RelativePath, out var idx)) return false;
-                    if (idx < next || idx >= windowEnd) return false;
-                    if (pending.ContainsKey(idx)) return false;
-                    if (idx == next || pendingChars < LogicalGrepPendingChars) return true;
-                    // 暂存预算已满：中止本轮，丢弃暂存并缩小窗口重来，避免乱序暂存继续膨胀或空转。
-                    paused = true;
-                    throw new LogicalVisitStop();
-                }, ct);
+                    logical.VisitFiles((entry, stream) =>
+                    {
+                        if (!indexByPath.TryGetValue(entry.RelativePath, out var idx)) return;
+                        var startAfter = idx == cursorIndex ? cursorStartAfter : 0;
+                        var options = page.ScanOptions();
+                        GrepFileResult result;
+                        try
+                        {
+                            result = GrepFileScanner.ScanStream(stream, matcher, options, startAfter, () => page.Done, ct);
+                        }
+                        catch (Exception ex) when (idx != next &&
+                            (ex is DecoderFallbackException or RegexMatchTimeoutException))
+                        {
+                            // 预取的乱序候选触发了需要回落物理实现/报超时的条件：留到按原序轮到它时再判定，
+                            // 避免页面在原序更早处已写满却因贪心预取而改变结果。
+                            pending[idx] = new(options, null);
+                            return;
+                        }
+                        if (idx != next)
+                        {
+                            pending[idx] = new(options, result);
+                            pendingChars += LogicalGrepResultChars(result);
+                            return;
+                        }
+                        next++;
+                        if (ConsumeLogicalGrep(stream, candidates[idx], result, page, matcher, ct)) return;
+                        stop = true;
+                        throw new LogicalVisitStop();
+                    }, entry =>
+                    {
+                        if (!indexByPath.TryGetValue(entry.RelativePath, out var idx)) return false;
+                        if (idx < next || idx >= windowEnd) return false;
+                        if (pending.ContainsKey(idx)) return false;
+                        if (idx == next || pendingChars < LogicalGrepPendingChars) return true;
+                        // 暂存预算已满：中止本轮，丢弃暂存并缩小窗口重来，避免乱序暂存继续膨胀或空转。
+                        paused = true;
+                        throw new LogicalVisitStop();
+                    }, ct);
+                }
             }
             catch (LogicalVisitStop) { }
             if (stop) return;

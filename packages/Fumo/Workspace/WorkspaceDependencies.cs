@@ -12,7 +12,9 @@ public sealed record WorkspaceConfiguration(
     WorkspaceDependency[]? Dependencies = null,
     string? Checkpoints = null,
     int? CheckpointMaxFiles = null,
-    long? CheckpointMaxTotalBytes = null)
+    long? CheckpointMaxTotalBytes = null,
+    string? RefsDaemonPipe = null,
+    int? RefsDaemonTimeoutMs = null)
 {
     public static WorkspaceConfiguration Load(string project)
     {
@@ -30,6 +32,8 @@ public sealed record WorkspaceConfiguration(
             throw new InvalidDataException("checkpointMaxFiles 必须大于 0。");
         if (cfg.CheckpointMaxTotalBytes is <= 0)
             throw new InvalidDataException("checkpointMaxTotalBytes 必须大于 0。");
+        if (cfg.RefsDaemonTimeoutMs is < 0)
+            throw new InvalidDataException("refsDaemonTimeoutMs 不能为负数。");
         var roots = new List<string>();
         foreach (var d in cfg.Dependencies ?? [])
         {

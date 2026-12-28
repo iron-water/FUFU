@@ -204,7 +204,7 @@ try {
     $hostOwned = @('Fumo.dll', 'Fumo.Kernel.dll', 'Fumo.Extensions.dll', 'Fumo.Acp.dll', 'Fumo.Protocols.dll',
         'FuFuCode.BrowserRelay.dll', 'FuFuCode.Updates.dll', 'FuFuCode.Imports.dll', 'FuFuCode.Rendering.dll',
         'FuFuCode.Extensions.Sdk.dll', 'FuFuCode.Core.dll', 'FuFuCode.App.Abstractions.dll', 'FuFuCode.App.ExtensionUi.dll',
-        'FuFuCode.Imaging.dll', 'FuFuReFS.dll', 'FuFuReFS.Store.dll')
+        'FuFuCode.Imaging.dll', 'FuFuReFS.dll', 'FuFuReFS.Store.dll', 'FuFuReFS.Client.dll')
     $privateKept = @('FuFuCode.Extensions.Sample.dll', 'Contoso.Private.dll', 'Chrix.Sdk.dll',
         'runtimes/win-x64/native/private.dll', 'nested/private.dat')
     $alwaysDropped = @('FuFuCode.Extensions.Sample.pdb', 'FuFuCode.Extensions.Sample.deps.json',

@@ -54,5 +54,7 @@
   <Folder Name="/third_party/">
     <Project Path="third_party/FuFuReFS/src/FuFuReFS/FuFuReFS.csproj" />
     <Project Path="third_party/FuFuReFS/src/FuFuReFS.Store/FuFuReFS.Store.csproj" />
+    <Project Path="third_party/FuFuReFS/src/FuFuReFS.Client/FuFuReFS.Client.csproj" />
+    <Project Path="third_party/FuFuReFS/src/FuFuReFS.Daemon/FuFuReFS.Daemon.csproj" />
   </Folder>
 </Solution>

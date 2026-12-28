@@ -25,15 +25,22 @@
     <ProjectReference Include="../Fumo.Scripting/Fumo.Scripting.csproj" />
     <ProjectReference Include="$(FuFuReFSCheckout)/src/FuFuReFS/FuFuReFS.csproj" />
     <ProjectReference Include="$(FuFuReFSCheckout)/src/FuFuReFS.Store/FuFuReFS.Store.csproj" />
+    <ProjectReference Include="$(FuFuReFSCheckout)/src/FuFuReFS.Client/FuFuReFS.Client.csproj" />
     <None Include="$(FuFuReFSCheckout)/LICENSE" Link="licenses/FuFuReFS-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <!-- 缺 Store / 逻辑合并 / 延迟分叉源文件时立即报错，不静默降级到旧分支。 -->
   <Target Name="ValidateFuFuReFSCheckout" BeforeTargets="Restore;PrepareForBuild;ResolveProjectReferences">
     <ItemGroup>
       <_FuFuReFSRequiredFile Include="$(FuFuReFSCheckout)/src/FuFuReFS/FuFuReFS.csproj" Kind="FuFuReFS 库项目" />
+      <_FuFuReFSRequiredFile Include="$(FuFuReFSCheckout)/src/FuFuReFS/BatchRead.cs" Kind="批量冷读（BatchRead）" />
+      <_FuFuReFSRequiredFile Include="$(FuFuReFSCheckout)/src/FuFuReFS/SecurityAudit.cs" Kind="离线安全审计（SecurityAudit）" />
       <_FuFuReFSRequiredFile Include="$(FuFuReFSCheckout)/src/FuFuReFS.Store/FuFuReFS.Store.csproj" Kind="FuFuReFS.Store 项目" />
       <_FuFuReFSRequiredFile Include="$(FuFuReFSCheckout)/src/FuFuReFS.Store/BranchMerge.cs" Kind="逻辑合并（BranchMerge）" />
       <_FuFuReFSRequiredFile Include="$(FuFuReFSCheckout)/src/FuFuReFS.Store/DeferredFork.cs" Kind="延迟分叉（DeferredFork）" />
+      <_FuFuReFSRequiredFile Include="$(FuFuReFSCheckout)/src/FuFuReFS.Store/BatchReads.cs" Kind="快照批量冷读（BatchReads）" />
+      <_FuFuReFSRequiredFile Include="$(FuFuReFSCheckout)/src/FuFuReFS.Client/FuFuReFS.Client.csproj" Kind="FuFuReFS.Client 项目" />
+      <_FuFuReFSRequiredFile Include="$(FuFuReFSCheckout)/src/FuFuReFS.Client/DaemonClient.cs" Kind="常驻客户端（DaemonClient）" />
+      <_FuFuReFSRequiredFile Include="$(FuFuReFSCheckout)/src/FuFuReFS.Daemon/FuFuReFS.Daemon.csproj" Kind="FuFuReFS.Daemon 项目" />
       <_FuFuReFSRequiredFile Include="$(FuFuReFSCheckout)/LICENSE" Kind="FuFuReFS 许可证" />
     </ItemGroup>
     <Error Condition="!Exists('%(_FuFuReFSRequiredFile.Identity)')"

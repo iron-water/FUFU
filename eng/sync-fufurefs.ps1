@@ -19,20 +19,27 @@ if ([string]::IsNullOrWhiteSpace($Checkout)) {
 $checkout = (Resolve-Path -LiteralPath $Checkout).Path
 $required = @(
     'src/FuFuReFS/FuFuReFS.csproj',
+    'src/FuFuReFS/BatchRead.cs',
+    'src/FuFuReFS/SecurityAudit.cs',
     'src/FuFuReFS.Store/FuFuReFS.Store.csproj',
     'src/FuFuReFS.Store/BranchMerge.cs',
     'src/FuFuReFS.Store/DeferredFork.cs',
+    'src/FuFuReFS.Store/BatchReads.cs',
+    'src/FuFuReFS.Client/FuFuReFS.Client.csproj',
+    'src/FuFuReFS.Client/DaemonClient.cs',
+    'src/FuFuReFS.Daemon/FuFuReFS.Daemon.csproj',
+    'src/FuFuReFS.Daemon/Program.cs',
     'LICENSE'
 )
 if ($pin.commit -cnotmatch '^[0-9a-f]{40}$') { throw 'Pin a full commit in third_party/FuFuReFS.lock.json.' }
 $origin = git -C $checkout remote get-url origin
 if ($LASTEXITCODE -or (($origin -replace '^git@github.com:', 'https://github.com/') -replace '(\.git)?/$|\.git$','') -ne ($pin.repository -replace '\.git$','')) { throw 'Wrong upstream checkout.' }
 $base = Join-Path $root 'third_party/FuFuReFS'
-$entries = @(git -C $checkout ls-tree -r $pin.commit -- .gitattributes LICENSE src/FuFuReFS src/FuFuReFS.Store)
+$entries = @(git -C $checkout ls-tree -r $pin.commit -- .gitattributes LICENSE src/FuFuReFS src/FuFuReFS.Store src/FuFuReFS.Client src/FuFuReFS.Daemon)
 if ($LASTEXITCODE -or !$entries.Count) { throw 'Pinned source revision unavailable.' }
 $files = @{}
 foreach ($e in $entries) {
-    if ($e -cnotmatch '^100644 blob ([0-9a-f]{40})\t(\.gitattributes|LICENSE|src/FuFuReFS/[A-Za-z0-9.]+\.(cs|csproj)|src/FuFuReFS\.Store/[A-Za-z0-9.]+\.(cs|csproj))$') { throw "Unexpected upstream entry: $e" }
+    if ($e -cnotmatch '^100644 blob ([0-9a-f]{40})\t(\.gitattributes|LICENSE|src/FuFuReFS(\.Store|\.Client|\.Daemon)?/[A-Za-z0-9.]+\.(cs|csproj))$') { throw "Unexpected upstream entry: $e" }
     $files[$Matches[2]] = $Matches[1]
 }
 # Store、逻辑合并与延迟分叉是所有受支持版本的硬依赖；缺任何必备文件立即失败，不再可选。
@@ -49,7 +56,7 @@ if (!$VerifyOnly) {
     $tmp = [IO.Directory]::CreateDirectory((Join-Path $root 'tmp')).FullName
     $zip = Join-Path $tmp ('fufurefs-import-' + [guid]::NewGuid().ToString('N') + '.zip')
     try {
-        $archivePaths = @('.gitattributes', 'LICENSE', 'src/FuFuReFS', 'src/FuFuReFS.Store')
+        $archivePaths = @('.gitattributes', 'LICENSE', 'src/FuFuReFS', 'src/FuFuReFS.Store', 'src/FuFuReFS.Client', 'src/FuFuReFS.Daemon')
         git -C $checkout archive --format=zip "--output=$zip" $pin.commit -- $archivePaths
         if ($LASTEXITCODE) { throw 'Could not archive pinned sources.' }
         $archive = [IO.Compression.ZipFile]::OpenRead($zip)
