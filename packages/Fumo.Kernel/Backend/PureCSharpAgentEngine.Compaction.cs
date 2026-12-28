@@ -404,7 +404,7 @@ public sealed partial class PureCSharpAgentEngine
 
         var summary = $"[上下文摘要：早先 {omitted} 条消息已压缩]\n{modelSummary}";
         var ids = snapshot.Skip(start).Take(omitted).Select(m => m.EntryId).ToHashSet(StringComparer.Ordinal);
-        var coveredEvents = Events.Read().Where(e => e.Message is { } m && ids.Contains(m.EntryId)).ToArray();
+        var coveredEvents = Events.ReadWindow().Where(e => e.Message is { } m && ids.Contains(m.EntryId)).ToArray();
         if (coveredEvents.Length != 0)
             summary += $"\n[原文：recall from={coveredEvents[0].Sequence} to={coveredEvents[^1].Sequence}]";
         var note = new PureAgentMessage(PureAgentRole.Assistant, summary);
@@ -618,7 +618,7 @@ public sealed partial class PureCSharpAgentEngine
     {
         var results = new Dictionary<(string, string), long>();
         var messages = new Dictionary<string, long>(StringComparer.Ordinal);
-        foreach (var ev in Events.Read())
+        foreach (var ev in Events.ReadWindow())
         {
             if (ev.Kind == "message" && ev.Message is { Role: PureAgentRole.Tool } toolMsg)
             {
@@ -1019,7 +1019,7 @@ public sealed partial class PureCSharpAgentEngine
 
         // 优先从不可变事件日志重放自最近一次 reset 之后的全部真实人类指令（若前代旧压缩曾丢失纠偏指令，可在此自动自愈）；
         // 再补入仅存在于内存历史中尚未落盘的指令。
-        var allEvents = Events.Read();
+        var allEvents = Events.ReadWindow();
         var scanFrom = 0;
         for (var i = allEvents.Count - 1; i >= 0; i--)
         {

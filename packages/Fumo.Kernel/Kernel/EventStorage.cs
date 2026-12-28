@@ -34,8 +34,8 @@ public sealed partial class KernelEventLog
     public long CurrentGeneration { get { lock (_gate) return _events.LastOrDefault()?.Generation ?? 1; } }
     public string? CurrentCheckpoint { get { lock (_gate) return _events.LastOrDefault()?.Checkpoint; } }
     public GenerationFrame? Frame { get { lock (_gate) return _events.FindLast(e => e.Kind is "frame" or "generation")?.Frame; } }
-    public SessionSelection? LastSelection { get { lock (_gate) return _events.FindLast(e => e.Selection is not null)?.Selection; } }
-    public int Count { get { lock (_gate) return _events.Count; } }
+    public SessionSelection? LastSelection { get { lock (_gate) return _events.FindLast(e => e.Selection is not null)?.Selection ?? _carriedSelection; } }
+    public int Count { get { lock (_gate) return checked((int)(_base + _events.Count)); } }
     private string ToolVersion(KernelEvent entry) => entry.Frame is { } f
         ? Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(f.Tools, Json)))[..16]
         : _events.LastOrDefault()?.ToolsVersion ?? "1";
@@ -66,8 +66,8 @@ public sealed partial class KernelEventLog
                 stream.Position = length - 1;
                 if (stream.ReadByte() == '\n')
                 {
-                    stream.Position = _length;
-                    additions = Parse(stream, _events.Count);
+                    additions = TryParseWindow(stream, length);
+                    if (additions is null) { stream.Position = _length; additions = Parse(stream, Count); }
                 }
             }
             additions ??= RecoverTailLocked(_file, ref length);
@@ -76,6 +76,8 @@ public sealed partial class KernelEventLog
                 AddToMemoryLocked(entry);
                 foreach (var listener in _listeners) listener.TryWrite(entry);
             }
+            if (CurrentGenerationOnly && additions.Exists(e => e.Carry is not null))
+                using (var stream = new FileStream(_file, FileMode.Open, FileAccess.Read, FileShare.Read)) _windowOffset = FindLastGeneration(stream, length);
             _length = length;
             return true;
         }
@@ -119,21 +121,25 @@ public sealed partial class KernelEventLog
 
         // Validate every earlier event even on incremental Refresh. A closed JSON
         // object must also pass the full event schema, sequence and asset checks.
-        stream.Position = 0;
+        // 只留当前代的日志从最近一次换代起校验，备份也只存残缺的末行。
+        var window = TryParseWindow(stream, complete ? length : start);
+        stream.Position = _base > 0 ? _windowOffset : 0;
         using var prefix = new LogPrefixStream(stream, complete ? length : start);
-        var parsed = ParseLines(prefix, 0, path);
-        if (!complete && sequence is { } written && written != parsed.Count + 1L)
+        var parsed = window ?? ParseLines(prefix, _base, path);
+        var last = parsed.LastOrDefault()?.Sequence ?? 0;
+        if (!complete && sequence is { } written && written != last + 1L)
             throw new InvalidDataException("日志末行序号不连续，原件未改动。");
-        if (parsed.Count < _events.Count) throw new InvalidDataException("日志前缀与已加载事件不符。");
+        if (last < Count) throw new InvalidDataException("日志前缀与已加载事件不符。");
+        var partial = window is not null || _base > 0;
         var backup = path + $".{Guid.NewGuid():N}.bak";
         var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
         if (!OperatingSystem.IsWindows()) options.UnixCreateMode = PlatformFs.PrivateFileMode;
         using (var original = new FileStream(backup, options))
         {
-            stream.Position = 0;
+            stream.Position = partial ? start : 0;
             stream.CopyTo(original);
             original.Flush(flushToDisk: true);
-            if (original.Length != length) throw new IOException("日志备份不完整，原件未改动。");
+            if (original.Length != (partial ? length - start : length)) throw new IOException("日志备份不完整，原件未改动。");
         }
         if (complete)
         {
@@ -144,8 +150,8 @@ public sealed partial class KernelEventLog
         stream.Flush(flushToDisk: true);
         length = stream.Length;
         var action = complete ? "已保留完整末条事件并补写换行" : "已移除未写完的末条事件";
-        _recoveryNotice = $"会话日志已恢复。{action}，原件备份为 {Path.GetFileName(backup)}。";
-        parsed.RemoveRange(0, _events.Count);
+        _recoveryNotice = $"会话日志已恢复。{action}，{(partial ? "末行" : "原件")}备份为 {Path.GetFileName(backup)}。";
+        parsed.RemoveAll(e => e.Sequence <= Count);
         return parsed;
     }
 
@@ -176,6 +182,12 @@ public sealed partial class KernelEventLog
         {
             if (entry.Kind == "generation") _latestGenerationIndex = _events.Count;
             _events.Add(entry);
+            return;
+        }
+
+        if (CurrentGenerationOnly && entry is { Kind: "generation", Carry: { } carry })
+        {
+            OpenWindowLocked(entry, carry);
             return;
         }
 
@@ -241,13 +253,14 @@ public sealed partial class KernelEventLog
 
     public static List<KernelEvent> Parse(Stream stream, long after = 0) => ParseLines(stream, after, (stream as FileStream)?.Name);
 
-    private static List<KernelEvent> ParseLines(Stream stream, long after, string? logPath)
+    private static List<KernelEvent> ParseLines(Stream stream, long after, string? logPath, long until = long.MaxValue)
     {
         using var reader = new StreamReader(stream, new System.Text.UTF8Encoding(false, true), leaveOpen: true);
         List<KernelEvent> result = [];
-        while (reader.ReadLine() is { } line)
+        while (after < until && reader.ReadLine() is { } line)
         {
             var e = JsonSerializer.Deserialize(line, KernelEventJsonContext.Default.KernelEvent);
+            if (after < 0 && e is not null) after = e.Sequence - 1; // 从中间开始读：以首行序号为准，之后仍须连续
             if (e is null || string.IsNullOrEmpty(e.Kind) || e.Sequence != ++after || e.Generation < 1)
                 throw new InvalidDataException("事件日志格式或序号无效；原文件未改动。");
             result.Add(logPath is not null ? MapImages(e, image =>
@@ -701,7 +714,8 @@ public sealed partial class KernelEventLog
             Inbound = e.Inbound is { Images.Count: > 0 } input
                 ? input with { Images = Array.AsReadOnly(input.Images.Select(map).ToArray()) } : e.Inbound,
             View = e.View?.Select(Message).ToArray(),
-            Result = e.Result is { } result ? Result(result) : null
+            Result = e.Result is { } result ? Result(result) : null,
+            Carry = e.Carry is { Open: { } open } carry ? carry with { Open = open.Select(x => MapImages(x, map)).ToArray() } : e.Carry
         };
     }
 }

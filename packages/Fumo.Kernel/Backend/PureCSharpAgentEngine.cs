@@ -72,6 +72,8 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
     private GenerationFrame? _requestedFrame;
     private IPureModelClient? _pendingClient;
     public Func<PureAgentMessage?>? GenerationPrefix { get; set; }
+    /// <summary>宿主要随新一代落盘的状态，写进 generation 行的 Payload；重启时从 Events 首行取回。</summary>
+    public Func<System.Text.Json.JsonElement?>? GenerationState { get; set; }
     /// <summary>换代交接的写法；null 用内置的工程摘要。</summary>
     public Func<string>? HandoverInstruction { get; set; }
     /// <summary>借用当前代的前缀旁路想一次：命中同一份 KV 缓存，结果只写成 kind 事件，不进入对话。</summary>
@@ -110,7 +112,7 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
         {
             if (_isRunning) throw new InvalidOperationException("运行中不能刷新历史。");
             _history.Clear();
-            _history.AddRange(_renderer.Render(Events.Read()));
+            _history.AddRange(_renderer.Render(Events.ReadWindow()));
         }
     }
     private KernelEvent NewGeneration(string reason, IReadOnlyList<PureAgentMessage> view, GenerationFrame? frame = null, string? summary = null)
@@ -120,7 +122,7 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
         var generation = Events.CurrentGeneration;
         if (generation != 1 || Events.HasGeneration || Events.Frame is not null) generation++;
         var entry = Events.Append(new("generation", Detail: reason)
-            { Generation = generation, View = chosen.ToArray(), Frame = frame, Agent = Host?.EffectiveAgent });
+            { Generation = generation, View = chosen.ToArray(), Frame = frame, Agent = Host?.EffectiveAgent, Payload = GenerationState?.Invoke() });
         if (!ReferenceEquals(chosen, view)) { _history.Clear(); _history.AddRange(chosen); }
         return entry;
     }
@@ -344,7 +346,8 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
             throw new InvalidDataException("工具调用批次历史失序，拒绝继续写入。");
         if (answered == assistant.ToolCalls.Count) return;
         // 文件日志内存里的 result 已瘦身；只有确实缺配对时才读一次磁盘原文。
-        var journal = Events.ReadFull();
+        var journal = Events.ReadFull(Events.WindowStart);
+        if (Events.WindowStart > 0 && !journal.Any(e => e.Message?.EntryId == assistant.EntryId)) journal = Events.ReadFull();
         foreach (var call in assistant.ToolCalls.Skip(answered))
         {
             var message = MissingToolMessage(journal, assistant.EntryId, call, this);
@@ -367,7 +370,7 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
                 NewGeneration("rollback", restored, Events.Frame); _history.Clear(); _history.AddRange(restored);
                 return "已恢复默认渲染，事件与工作区未改动。";
             }
-            var all = Events.ReadFull();
+            var all = Events.ReadFull(Events.PriorWindowStart);
             var index = Array.FindLastIndex(all.ToArray(), e => e.Kind == "generation");
             if (index < 0 || all[index].Generation == 1) return "当前为种子代，没有可退回的上一代。";
             var previous = all.Take(index).ToArray();
@@ -594,7 +597,7 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
             }, cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
             if (result.Status == PureAgentTurnStatus.Completed && Rendering.ObserveTurn(Events, _loop.CompletedModelCalls - callsBefore,
-                Events.Read(preceding).Where(e => e.Kind == "message" && e.Usage is not null).Select(e => e.Usage!).ToArray()) is { } fallback)
+                Events.ReadWindow(preceding).Where(e => e.Kind == "message" && e.Usage is not null).Select(e => e.Usage!).ToArray()) is { } fallback)
             {
                 lock (_gate)
                 {

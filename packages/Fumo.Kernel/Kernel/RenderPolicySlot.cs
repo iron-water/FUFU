@@ -87,7 +87,7 @@ public sealed class RenderPolicySlot
         if (candidate is null || _rejected.Contains(candidate)) { _active = null; return normal; }
         try
         {
-            var input = JsonSerializer.Deserialize<KernelEvent[]>(JsonSerializer.SerializeToUtf8Bytes(log.Read()))!;
+            var input = JsonSerializer.Deserialize<KernelEvent[]>(JsonSerializer.SerializeToUtf8Bytes(log.ReadWindow()))!;
             var current = Array.AsReadOnly(normal.ToArray());
             var render = Task.Run(() => candidate.Render(new(reason, current.FirstOrDefault(m => m.Role == PureAgentRole.System), current, input, summary)).ToArray());
             var view = render.WaitAsync(TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();

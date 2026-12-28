@@ -17,6 +17,8 @@ public sealed record KernelEvent(string Kind, PureAgentMessage? Message = null, 
     public IReadOnlyList<long>? Refs { get; init; }
     /// <summary>宿主自定义内容；内核只保存，不解释。</summary>
     public System.Text.Json.JsonElement? Payload { get; init; }
+    /// <summary>仅 generation 行：换代时的未了事项。</summary>
+    public GenerationCarry? Carry { get; init; }
     public ToolEffect? Effects { get; init; }
     public string RulesVersion { get; init; } = "1";
     public string ToolsVersion { get; init; } = "1";
@@ -75,22 +77,25 @@ public sealed partial class KernelEventLog : IKernelEventLog
     {
         lock (_gate)
         {
-            entry = entry with { Sequence = _events.Count + 1L, Generation = entry.Generation != 0 ? entry.Generation : CurrentGeneration,
+            entry = entry with { Sequence = Count + 1L, Generation = entry.Generation != 0 ? entry.Generation : CurrentGeneration,
                 Checkpoint = entry.Checkpoint ?? CurrentCheckpoint, RulesVersion = RulesStamp?.Invoke() ?? entry.RulesVersion,
                 ToolsVersion = ToolVersion(entry), Usage = entry.Usage ?? entry.Message?.Usage,
                 Cost = entry.Cost ?? entry.Usage?.Cost ?? entry.Message?.Usage?.Cost,
                 Refs = entry.Refs is null ? null : Array.AsReadOnly(entry.Refs.ToArray()),
                 Payload = entry.Payload is { ValueKind: not System.Text.Json.JsonValueKind.Undefined } payload ? payload.Clone() : null,
                 Timestamp = entry.Timestamp ?? DateTimeOffset.UtcNow };
+            if (CurrentGenerationOnly && _file is not null && entry.Kind == "generation") entry = entry with { Carry = CaptureCarryLocked(entry) };
+            var offset = _length;
             Persist(entry);
             AddToMemoryLocked(entry);
+            if (_base == entry.Sequence - 1 && entry.Carry is not null) _windowOffset = offset;
             foreach (var listener in _listeners) listener.TryWrite(entry);
             Notifications.Publish(entry);
             return entry;
         }
     }
     public IReadOnlyList<KernelEvent> Read(long after = 0)
-    { lock (_gate) return _events.Skip((int)Math.Clamp(after, 0, _events.Count)).ToArray(); }
+    { lock (_gate) return after < _base ? ReadDisk(after) : _events.Skip((int)Math.Clamp(after - _base, 0, _events.Count)).ToArray(); }
     /// <summary>无分配逆序统计 <paramref name="afterSequence"/> 之后尚未结算的可计费 token 用量，与 TeamRuntime.ChargeUsage 口径严格一致。</summary>
     public (long Tokens, int UnknownMessages) CountBillableUsageAfter(long afterSequence)
     {
@@ -98,9 +103,10 @@ public sealed partial class KernelEventLog : IKernelEventLog
         {
             long tokens = 0;
             var unknown = 0;
-            for (var i = _events.Count - 1; i >= 0; i--)
+            var source = afterSequence < _base ? Read(afterSequence) : _events;
+            for (var i = source.Count - 1; i >= 0; i--)
             {
-                var entry = _events[i];
+                var entry = source[i];
                 if (entry.Sequence <= afterSequence) break;
                 if (!(entry.Kind == "message" && entry.Message?.Role == PureAgentRole.Assistant) &&
                     !(entry.Kind == "request-failed" && entry.Usage != null)) continue;
@@ -115,10 +121,8 @@ public sealed partial class KernelEventLog : IKernelEventLog
         lock (_gate)
         {
             if (!_hasPrunedEntries || _file is null || !File.Exists(_file))
-                return _events.Skip((int)Math.Clamp(after, 0, _events.Count)).ToArray();
-            using var stream = new FileStream(_file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            var parsed = Parse(stream);
-            return parsed.Skip((int)Math.Clamp(after, 0, parsed.Count)).ToArray();
+                return _events.Skip((int)Math.Clamp(after - _base, 0, _events.Count)).ToArray();
+            return ReadDisk(after);
         }
     }
     public async IAsyncEnumerable<KernelEvent> Subscribe(long after = 0, [EnumeratorCancellation] CancellationToken token = default)

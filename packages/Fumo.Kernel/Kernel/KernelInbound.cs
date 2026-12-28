@@ -46,6 +46,8 @@ internal sealed class SuspensionIndex
         group.Add(entry);
     }
 
+    internal void Clear() => _byId.Clear();
+
     internal KernelEvent? Find(string id, string? batch)
     {
         if (!_byId.TryGetValue(id, out var group)) return null;
@@ -155,7 +157,7 @@ public sealed partial class KernelEventLog
         lock (_gate)
         {
             // 原文、失败/取消/退出码和入站答复同一行落盘，只有投递给模型的正文做裁剪。
-            var output = NativeAgentLoop.PruneToolResult(result.Content, parameters, _events.Count + 1L, maxChars);
+            var output = NativeAgentLoop.PruneToolResult(result.Content, parameters, Count + 1L, maxChars);
             var state = result.Cancelled ? "已取消" : result.Success ? "完成" : "失败";
             DeliverInbound(new($"background:{batch}:{call.Id}", "kernel", $"[后台 {call.Name} {state}]\n{output}",
                 InboundAuthority.Host, InboundDelivery.Reply, call.Id, BatchId: batch, External: true)
@@ -171,6 +173,7 @@ public sealed partial class KernelEventLog
         lock (_gate)
         {
             if (_received.TryGetValue(input.Id, out var prior)) { added = false; return prior; }
+            if (_remembered.TryGetValue(input.Id, out var known)) { added = false; return new("inbound") { Inbound = input, Sequence = known }; }
             added = true;
             input = input with
             {

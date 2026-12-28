@@ -100,7 +100,7 @@
             Name = 'fumo-kernel'
             Globs = @('packages/Fumo.Kernel/**')
             Suites = @(
-                @{ Project = 'FuFuCode.Fumo.Tests'; FastCases = @('kernel', 'microkernel', 'kernel-events', 'kernel-inbound', 'inbound-wake', 'scheduler', 'services'); ImpactTags = @('fast') }
+                @{ Project = 'FuFuCode.Fumo.Tests'; FastCases = @('kernel', 'microkernel', 'kernel-events', 'event-window', 'kernel-inbound', 'inbound-wake', 'scheduler', 'services'); ImpactTags = @('fast') }
                 @{ Project = 'Amadeus.Mind.Tests'; Tier = 'impact' }
                 @{ Project = 'Jiii.Core.Tests'; Tier = 'impact' }
             )
