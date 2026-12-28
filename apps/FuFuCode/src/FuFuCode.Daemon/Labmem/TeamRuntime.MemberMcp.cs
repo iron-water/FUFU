@@ -74,9 +74,10 @@ internal sealed partial class TeamRuntime
         var token = Convert.ToHexStringLower(tokenBytes);
         var pipeName = $"fufucode-labmem-{Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16))}";
         var binding = new MemberMcpBinding(teamId, memberId, tokenBytes, pipeName);
+        var initialServer = CreateMemberPipeServer(pipeName);
         _memberMcpBindings[token] = binding;
         _memberIdToToken[memberId] = token;
-        _ = Task.Run(() => ServeMemberPipeLoopAsync(binding));
+        _ = Task.Run(() => ServeMemberPipeLoopAsync(binding, initialServer));
 
         var args = new List<string>();
         if (prefixArgs is { Count: > 0 }) args.AddRange(prefixArgs);
@@ -119,38 +120,55 @@ internal sealed partial class TeamRuntime
         binding.Dispose();
     }
 
-    private async Task ServeMemberPipeLoopAsync(MemberMcpBinding binding)
+    private static NamedPipeServerStream CreateMemberPipeServer(string pipeName) =>
+        new(
+            pipeName,
+            PipeDirection.InOut,
+            maxNumberOfServerInstances: 8,
+            PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+
+    private async Task ServeMemberPipeLoopAsync(MemberMcpBinding binding, NamedPipeServerStream? initialServer)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(binding.Lifetime.Token, _shutdown.Token);
         var ct = linked.Token;
-        while (!ct.IsCancellationRequested)
+        NamedPipeServerStream? server = initialServer;
+        try
         {
-            NamedPipeServerStream? server = null;
-            try
+            while (!ct.IsCancellationRequested)
             {
-                server = new NamedPipeServerStream(
-                    binding.PipeName,
-                    PipeDirection.InOut,
-                    maxNumberOfServerInstances: 8,
-                    PipeTransmissionMode.Byte,
-                    PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-                await server.WaitForConnectionAsync(ct).ConfigureAwait(false);
-                var connected = server;
-                server = null;
-                _ = Task.Run(() => HandleMemberPipeConnectionAsync(binding, connected, ct), CancellationToken.None);
+                try
+                {
+                    server ??= CreateMemberPipeServer(binding.PipeName);
+                    await server.WaitForConnectionAsync(ct).ConfigureAwait(false);
+                    var connected = server;
+                    server = null;
+                    // 在移交已连接实例前先预建下一个监听实例：Linux 上 NamedPipeServerStream 共享底层
+                    // Unix 域套接字引用计数，避免快响应连接 Dispose 时把套接字 unlink 造成后继连接空窗。
+                    if (!ct.IsCancellationRequested)
+                    {
+                        try { server = CreateMemberPipeServer(binding.PipeName); }
+                        catch { server = null; }
+                    }
+                    _ = Task.Run(() => HandleMemberPipeConnectionAsync(binding, connected, ct), CancellationToken.None);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    server?.Dispose();
+                    server = null;
+                    if (!ct.IsCancellationRequested)
+                        _services.Log.Write($"Labmem member pipe {binding.MemberId}: {ex.Message}");
+                    await Task.Delay(50, CancellationToken.None).ConfigureAwait(false);
+                }
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                server?.Dispose();
-                break;
-            }
-            catch (Exception ex)
-            {
-                server?.Dispose();
-                if (!ct.IsCancellationRequested)
-                    _services.Log.Write($"Labmem member pipe {binding.MemberId}: {ex.Message}");
-                await Task.Delay(50, CancellationToken.None).ConfigureAwait(false);
-            }
+        }
+        finally
+        {
+            server?.Dispose();
         }
     }
 

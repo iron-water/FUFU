@@ -247,8 +247,9 @@ internal static class ExternalAgentFoundationTests
             var askTask = Task.Run(() =>
                 LabmemMemberPipe.InvokeAsync(issued.PipeName, issued.Token, "msg", new("ask", teamId, rootId, Body: "need review", Blocking: true, TimeoutSeconds: 10)));
             string? receiptId = null;
-            for (var i = 0; i < 60 && receiptId is null; i++)
+            for (var i = 0; i < 320 && receiptId is null; i++)
             {
+                if (askTask.IsFaulted) await askTask;
                 await Task.Delay(25);
                 var snap = teams2.List().Single(t => t.Id == teamId);
                 receiptId = snap.Inbox.FirstOrDefault(n => n.Delivery == "ask" && n.From == childId)?.ReceiptId;
