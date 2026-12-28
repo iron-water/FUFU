@@ -35,7 +35,8 @@
         'FuFuCode.Fui.Tests'        = @{ Path = 'apps/FuFuCode/tests/FuFuCode.Fui.Tests/FuFuCode.Fui.Tests.csproj'; Runner = 'console'; ForceColor = $true; Priority = 4 }
         'FuFuCode.Extensions.Tests' = @{ Path = 'apps/FuFuCode/tests/FuFuCode.Extensions.Tests/FuFuCode.Extensions.Tests.csproj'; Runner = 'console'; Priority = 6 }
         'Jiii.Core.Tests'       = @{ Path = 'apps/Jiii/tests/Jiii.Core.Tests/Jiii.Core.Tests.csproj'; Runner = 'xunit'; Priority = 4 }
-        'Amadeus.Mind.Tests'    = @{ Path = 'apps/Amadeus/tests/Amadeus.Mind.Tests/Amadeus.Mind.Tests.csproj'; Runner = 'xunit'; Priority = 4 }
+        'Amadeus.Mind.Tests'     = @{ Path = 'apps/Amadeus/tests/Amadeus.Mind.Tests/Amadeus.Mind.Tests.csproj'; Runner = 'xunit'; Priority = 4 }
+        'Amadeus.Telegram.Tests' = @{ Path = 'apps/Amadeus/tests/Amadeus.Telegram.Tests/Amadeus.Telegram.Tests.csproj'; Runner = 'xunit'; Priority = 4 }
     }
 
     # Single source of truth for non-.NET script/frontend/packaging suites (consumed by test.ps1 and test-offline.ps1).
@@ -141,6 +142,13 @@
             Globs = @('packages/Fumo/**')
             Suites = @(
                 @{ Project = 'FuFuCode.Fumo.Tests'; FastTags = @('fast'); ImpactCases = @('grep', 'output', '19', 'shell', 'context', 'sandbox', 'gitsnapshot', 'checkpoint-backend', 'security', 'session-directories') }
+            )
+        }
+        @{
+            Name = 'amadeus-telegram'
+            Globs = @('apps/Amadeus/src/Amadeus.Telegram/**', 'apps/Amadeus/tests/Amadeus.Telegram.Tests/**')
+            Suites = @(
+                @{ Project = 'Amadeus.Telegram.Tests' }
             )
         }
         @{

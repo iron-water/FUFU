@@ -31,7 +31,9 @@
   </Folder>
   <Folder Name="/apps/Amadeus/">
     <Project Path="apps/Amadeus/src/Amadeus.Mind/Amadeus.Mind.csproj" />
+    <Project Path="apps/Amadeus/src/Amadeus.Telegram/Amadeus.Telegram.csproj" />
     <Project Path="apps/Amadeus/tests/Amadeus.Mind.Tests/Amadeus.Mind.Tests.csproj" />
+    <Project Path="apps/Amadeus/tests/Amadeus.Telegram.Tests/Amadeus.Telegram.Tests.csproj" />
   </Folder>
   <Folder Name="/apps/Jiii/">
     <Project Path="apps/Jiii/tests/Jiii.Core.Tests/Jiii.Core.Tests.csproj" />
