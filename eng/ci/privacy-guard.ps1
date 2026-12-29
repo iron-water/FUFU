@@ -1,4 +1,4 @@
-﻿<#
+<#
 Deterministic public-repository privacy & hygiene guard (zero AI / zero external API calls).
 
 Single repository-level version, run from the FUFU monorepo root. Every path it judges is
@@ -7,15 +7,12 @@ their app prefix instead of assuming "this repo IS the product".
 
 Checks
   1. Local-only private paths must never be tracked or pushed:
-       · at the repo root and directly under each app root (apps/FuFuCode, apps/Jiii, apps/FuFuBot):
+       · at the repo root and directly under each app root (apps/FuFuCode, apps/Jiii, apps/Amadeus):
            dirs  docs/ fufucode/ labs/ android/ runtime/ reference/ references/ out/ tmp/ logs/ artifacts/
            files AGENTS.md CLAUDE.md GEMINI.md TODO.md local.dev.props adbkey adbkey.pub .maka-workspace.json
            dots  .claude/ .fufucode/ .devin/ .workbuddy/ .playwright-mcp/ .zcodeignore/ .tools/ .reference/ .fumo/
-         The rule is anchored at the scope root and is NOT recursive, so public docs stay legal:
-           apps/FuFuBot/docs/**            -> public documentation (docs is exempt for FuFuBot)
-
-
-         while the local-only per-product docs (apps/FuFuCode/docs/, apps/Jiii/docs/) are violations.
+         The rule is anchored at the scope root and is NOT recursive; local-only per-product docs
+         (apps/FuFuCode/docs/, apps/Jiii/docs/, apps/Amadeus/docs/) are all violations if tracked.
          fufucode/ is checked under apps/FuFuCode only: at the repo root the name (case-insensitive)
          would collide with the pre-monorepo top-level FuFuCode/ prefix in pushed history.
        · anywhere in the tree: `*.local*` segments (x.local, x.local/…, x.local.cs, x.local.md).
@@ -74,7 +71,6 @@ $privateDotDirs = @('.claude', '.fufucode', '.devin', '.workbuddy', '.playwright
 
 # 作用域 = 仓根相对前缀 + 该作用域里不算违规的例外名。
 # 例外：
-#   · apps/FuFuBot: docs 是公开文档（apps/FuFuBot/docs/**），不能一刀切禁 docs/
 #   · <repo-root>: fufucode 是旧单仓时代的本地-only 目录，重组后它在 apps/FuFuCode/fufucode/
 #     （已由 apps/FuFuCode 作用域覆盖）；仓根保留该名字会让大小写不敏感的规则撞上迁移前
 #     历史路径的顶层前缀 FuFuCode/…（1942 条假阳性），故仓根不再列它。
@@ -84,7 +80,6 @@ $privateScopes = @(
     @{ Root = 'apps/Amadeus'; Allow = @() }
     @{ Root = 'apps/Jiii'; Allow = @() }
     @{ Root = 'apps/FuFuJiii'; Allow = @() }
-    @{ Root = 'apps/FuFuBot'; Allow = @('docs') }
 )
 
 $protectedPathRules = [System.Collections.Generic.List[pscustomobject]]::new()

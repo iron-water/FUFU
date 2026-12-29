@@ -37,7 +37,7 @@
     打印每条 warn 与放行原因。
 
 .PARAMETER All
-    另外检查保留原位的 FuFuBot 文档相对链接。
+    另外检查保留原位的 Amadeus 文档相对链接。
 
 .EXAMPLE
     pwsh eng/check-docs.ps1
@@ -305,9 +305,9 @@ foreach ($pattern in $extraLinkDocs) {
 # 冻结产品只复核现有文档的链接，不扩大其编译或测试范围。
 $linkOnly = @()
 if ($All -and $Scope -eq 'Repository') {
-    $botDocs = Join-Path $repoRoot 'apps/FuFuBot/docs'
-    if (Test-Path -LiteralPath $botDocs -PathType Container) {
-        $linkOnly = @(Get-ChildItem -LiteralPath $botDocs -Recurse -File -Filter *.md |
+    $amadeusDocs = Join-Path $repoRoot 'apps/Amadeus/docs'
+    if (Test-Path -LiteralPath $amadeusDocs -PathType Container) {
+        $linkOnly = @(Get-ChildItem -LiteralPath $amadeusDocs -Recurse -File -Filter *.md |
             Where-Object { (Get-CheckRel $_.FullName) -notmatch $skipDirs })
     }
 }

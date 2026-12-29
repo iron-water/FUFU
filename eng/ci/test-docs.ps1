@@ -88,7 +88,7 @@ exit $LASTEXITCODE
     Write-DocFixture 'apps/Jiii/tests/Jiii.Core.Tests/AppTests.cs' "// $docsRel/missing-code.md`n"
     Write-DocFixture 'apps/Jiii/app/lib/Old.cs' "// $docsRel/missing-flutter.md`n"
     Write-DocFixture 'apps/Jiii/app/docs/README.md' '[bad](missing-flutter-doc.md)'
-    Write-DocFixture 'apps/FuFuBot/docs/README.md' '[bad](missing-frozen-link.md)'
+    Write-DocFixture 'apps/Amadeus/docs/README.md' '[bad](missing-frozen-link.md)'
 
     $findings = @('missing-root.md', 'orphan.md', 'missing-desktop.md', 'missing-active.md', 'missing-mobile.md', 'missing-code.md')
     Assert-DocResult $check @('-All') ($findings + 'missing-frozen-link.md') @('missing-flutter', 'missing-flutter-doc')

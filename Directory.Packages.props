@@ -32,7 +32,7 @@
     <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="5.12.0" />
     <PackageVersion Include="Microsoft.Data.Sqlite" Version="11.0.0" />
 
-    <!-- 总仓共享（来自 Jiii / FuFuBot / 归档工程并入） -->
+    <!-- 总仓共享（来自 Jiii / Amadeus / 归档工程并入） -->
     <PackageVersion Include="BouncyCastle.Cryptography" Version="2.6.2" />
     <PackageVersion Include="QRCoder" Version="1.8.1" />
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
