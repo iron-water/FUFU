@@ -139,7 +139,7 @@ public sealed class ResidentLoopTests
         // 之后他问起来，读过的东西就在眼前；换代以后也搜得到
         await mind.ConverseAsync(new IncomingMessage("c2", "human", "什么文章"));
         Assert.Contains(model.Requests.Last().Messages, m => m.Content.Contains("反复总结会让记忆失真"));
-        Assert.NotEmpty(mind.SearchIndex.Search(new MemorySearchQuery(Text: "记忆衰减", Kind: AmadeusMind.MaterialEventKind)));
+        Assert.NotEmpty(mind.Memory.SearchEntries(new MemorySearchQuery(Text: "记忆衰减", Kind: AmadeusMind.MaterialEventKind)));
     }
 
     [Fact]
@@ -153,7 +153,7 @@ public sealed class ResidentLoopTests
             maxConcurrent = Math.Max(maxConcurrent, Interlocked.Increment(ref concurrent));
             await Task.Delay(5);
             Interlocked.Decrement(ref concurrent);
-            return PureModelResponse.FromText(IsHandover(req) ? "交接记录" : "<say>嗯。</say>");
+            return PureModelResponse.FromText(IsMemoryWrite(req) ? """{"what":"这一代记下的事","from":1,"to":2,"due":null,"replaces":null,"refs":[],"pin":false}""" : "<say>嗯。</say>");
         });
         var plugin = new RecordingPlugin();
         using var mind = new AmadeusMind(new MindOptions
@@ -164,7 +164,7 @@ public sealed class ResidentLoopTests
             AlarmBounds = new AlarmBounds(TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(60), TimeSpan.FromMinutes(10)),
             Plugins = [plugin, new FaultyPlugin()],
         });
-        mind.Notes.Add(mind.Events, "问面试结果", when: clock.Now.AddMinutes(5).ToString("O"), now: clock.Now);
+        mind.Memory.WriteThing(mind.Events, new ThingDraft("问面试结果", Weight.Normal, 1, 1, ChatPlaceRules.DefaultOwnerPlace, Due: clock.Now.AddMinutes(5), Timestamp: clock.Now));
         await using (var loop = new ResidentLoop(mind))
         {
             // 1. 来信立即处理（含插件开口前提示、开口后回调、故障插件隔离）
@@ -198,7 +198,9 @@ public sealed class ResidentLoopTests
         var clock = new VirtualMindClock(Evening);
         var read = 0;
         var model = new ScriptedModelClient((req, _, _) => Task.FromResult(PureModelResponse.FromText(
-            IsHandover(req) ? "睡前聊了几句。" : req.Messages.Last().Content.Contains("没有人说话") ? "海马体在重放白天的事，有意思。" : "<say>嗯。</say>")));
+            IsMemoryWrite(req)
+                ? """{"what":"睡前聊了几句。","from":1,"to":5,"due":null,"replaces":null,"refs":[],"pin":false}"""
+                : req.Messages.Last().Content.Contains("没有人说话") ? "海马体在重放白天的事，有意思。" : "<say>嗯。</say>")));
         using var mind = new AmadeusMind(new MindOptions
         {
             Persona = PersonaBundle.FromText(PersonaBundle.DefaultPersonaDraft),
@@ -237,9 +239,9 @@ public sealed class ResidentLoopTests
     {
         var clock = new VirtualMindClock(Evening);
         var offline = false;
-        var model = new ScriptedModelClient((req, _, _) => offline && IsHandover(req)
+        var model = new ScriptedModelClient((req, _, _) => offline && IsMemoryWrite(req)
             ? throw new HttpRequestException("网络断了")
-            : Task.FromResult(PureModelResponse.FromText(IsHandover(req) ? "交接" : "<say>嗯。</say>")));
+            : Task.FromResult(PureModelResponse.FromText(IsMemoryWrite(req) ? """{"none":true}""" : "<say>嗯。</say>")));
         using var mind = new AmadeusMind(new MindOptions { Persona = PersonaBundle.FromText(PersonaBundle.DefaultPersonaDraft), ModelClient = model, Clock = clock });
         await using var loop = new ResidentLoop(mind);
         mind.EnqueueMessage(new IncomingMessage("u1", "human", "我的钥匙放在抽屉里"));
@@ -281,10 +283,10 @@ public sealed class ResidentLoopTests
             var model = new ScriptedModelClient(async (req, _, ct) =>
             {
                 if (req.Messages[0].Content.Contains("执行代理")) { await release.Task.WaitAsync(ct); return PureModelResponse.FromText("做完了"); }
-                if (IsHandover(req)) return PureModelResponse.FromText("他钥匙老找不到。");
+                if (IsMemoryWrite(req)) return PureModelResponse.FromText("""{"what":"他钥匙老找不到。","from":1,"to":5,"due":null,"replaces":null,"refs":[],"pin":false}""");
                 return req.Messages.Last().Content switch
                 {
-                    "记一下我不吃香菜" => PureModelResponse.FromToolCalls([new("n", "note", """{"action":"add","what":"他不吃香菜"}"""), new("a", "set_alarm", """{"minutes":45}""")]),
+                    "记一下我不吃香菜" => PureModelResponse.FromToolCalls([new("n", "mark", """{"op":"pin","what":"他不吃香菜"}"""), new("a", "set_alarm", """{"minutes":45}""")]),
                     "去查航班" => PureModelResponse.FromToolCalls([new("d", "dispatch_hand", """{"task":"查航班"}""")]),
                     _ => PureModelResponse.FromText("<say>嗯。</say>"),
                 };
@@ -305,7 +307,7 @@ public sealed class ResidentLoopTests
 
             using var again = new AmadeusMind(Options());
             Assert.Equal(before, again.Engine.GetState().History!.Skip(1).Select(m => m.Content).ToArray());
-            Assert.Equal("他不吃香菜", Assert.Single(again.Notes.AlwaysRemember).What);
+            Assert.Equal("他不吃香菜", Assert.Single(again.Memory.GetPinnedThings()).What);
             Assert.Equal(TimeSpan.FromMinutes(45), again.Alarm.CurrentInterval);
             Assert.Contains("他钥匙老找不到。", again.Engine.GetState().History![0].Content);
             Assert.Equal(1, again.TurnsInCurrentGeneration);
@@ -351,7 +353,7 @@ public sealed class ResidentLoopTests
 
     private static readonly DateTimeOffset Evening = new(2026, 12, 28, 22, 0, 0, TimeSpan.FromHours(8));
 
-    private static bool IsHandover(PureModelRequest request) => request.Messages.Last().Content.Contains("写一份简短交接", StringComparison.Ordinal);
+    private static bool IsMemoryWrite(PureModelRequest request) => request.Messages.Last().Content.Contains("这一代要结束了", StringComparison.Ordinal);
 
     private sealed class Articles(Func<string?> next) : IIdleMaterialProvider
     {

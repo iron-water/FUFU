@@ -182,7 +182,7 @@ public sealed class PlaceAndHandGatingTests
     public async Task EyeLine_EmittedOnlyOnPlaceChange_AndReemittedAfterGenerationSwitch()
     {
         var model = new ScriptedModelClient((req, _, _) => Task.FromResult(PureModelResponse.FromText(
-            req.Messages.Last().Content.Contains("写一份简短交接", StringComparison.Ordinal) ? "交接" : "<say>嗯。</say>")));
+            req.Messages.Last().Content.Contains("这一代要结束了", StringComparison.Ordinal) ? """{"none":true}""" : "<say>嗯。</say>")));
 
         using var mind = new AmadeusMind(new MindOptions
         {

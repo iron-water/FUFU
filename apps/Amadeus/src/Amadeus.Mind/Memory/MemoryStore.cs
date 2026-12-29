@@ -6,6 +6,29 @@ using Microsoft.Data.Sqlite;
 
 namespace Amadeus.Mind;
 
+public sealed record MemorySearchQuery(
+    string? Text = null,
+    DateTimeOffset? FromTime = null,
+    DateTimeOffset? ToTime = null,
+    string? Speaker = null,
+    string? Kind = null,
+    long? MaxSequence = null,
+    int Limit = 5,
+    double MinScore = 0.0,
+    double MinTopTokenRarity = 0.0);
+
+public sealed record MemorySearchHit(
+    long Sequence,
+    long Generation,
+    string Kind,
+    string Role,
+    string Speaker,
+    DateTimeOffset Timestamp,
+    string Content,
+    string Spoken,
+    double Score,
+    IReadOnlyList<string> MatchedTokens);
+
 /// <summary>
 /// Amadeus 记忆投影存储（memory.db）：
 /// - 日志（events.jsonl）是唯一事实，本数据库只是可随时删掉重建的投影；

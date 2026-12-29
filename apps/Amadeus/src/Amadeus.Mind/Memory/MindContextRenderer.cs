@@ -105,12 +105,11 @@ public sealed class MindContextRenderer : IContextRenderer
 
         // CarryRecentTurns：从末尾倒数保留最近 keepTurns 轮（按用户发言起算，不拆散工具调用组）
         var recent = TakeRecentTurns(body, keepTurns);
-        // 被内核压缩时，前缀早于交接生成，刚写好的交接要在这里补进视图，否则这一代的事会从眼前消失。
+        // 被内核压缩时，前缀早于写事生成，保留原文供 AdoptCompaction 落盘成“事”
         if (context.Reason == "compact" && !string.IsNullOrWhiteSpace(context.Summary))
         {
             var summary = context.Summary.Trim();
             lock (_gate) _compactionSummary = summary;
-            recent.Insert(0, new PureAgentMessage(PureAgentRole.User, "前面这段的交接：\n" + summary) { Origin = PureAgentMessage.OriginKernelNote });
         }
         return prefix is null ? recent : [prefix, .. recent];
     }

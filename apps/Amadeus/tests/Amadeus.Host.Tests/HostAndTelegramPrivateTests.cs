@@ -340,6 +340,53 @@ public sealed class HostAndTelegramPrivateTests
     }
 
     [Fact]
+    public async Task OwnerMemoryCommands_PinsRecentPinUnpinForget_WorkAndNotifyHer()
+    {
+        var dir = HostTestPaths.CreateTempDir("owner-mem-cmds");
+        try
+        {
+            var layout = new HostLayout(dir);
+            layout.EnsureRuntimeDirectories();
+            var config = CreateConfig(ownerId: 42);
+            var clock = new VirtualHostClock(new DateTimeOffset(2026, 12, 29, 10, 0, 0, TimeSpan.FromHours(8)));
+            var model = new ScriptedModelClient((_, _, _) =>
+                Task.FromResult(new PureModelResponse("<say>好。</say>", [], "stop")));
+
+            using var inbox = new HostInboxStore(layout.ArchiveDbPath);
+            await using var channel = new FakeChatChannel();
+            await using var host = new AmadeusHostRuntime(layout, config, model, channel, inbox, new HostObserver(_ => { }), clock);
+            var place = config.BuildOwnerPlace();
+
+            // /pin 新建一条主人钉住的事
+            Assert.True(await host.TryHandleOwnerCommandAsync(new ChatLine("tg:42:1", place, "42", "他", true, true, "/pin 他对花生过敏", clock.Now, null)));
+            var pinned = Assert.Single(host.Mind.Memory.GetPinnedThings());
+            Assert.True(pinned.ByOwner);
+            Assert.Equal("他对花生过敏", pinned.What);
+
+            // /pins 和 /recent 返回可读清单
+            Assert.True(await host.TryHandleOwnerCommandAsync(new ChatLine("tg:42:2", place, "42", "他", true, true, "/pins", clock.Now, null)));
+            Assert.Contains("他对花生过敏", channel.Sent[^1].Text);
+            Assert.True(await host.TryHandleOwnerCommandAsync(new ChatLine("tg:42:3", place, "42", "他", true, true, "/recent", clock.Now, null)));
+            Assert.Contains($"#{pinned.Id}", channel.Sent[^1].Text);
+
+            // /unpin + /forget（放下但不删除）
+            Assert.True(await host.TryHandleOwnerCommandAsync(new ChatLine("tg:42:4", place, "42", "他", true, true, $"/unpin {pinned.Id}", clock.Now, null)));
+            Assert.Empty(host.Mind.Memory.GetPinnedThings());
+            Assert.True(await host.TryHandleOwnerCommandAsync(new ChatLine("tg:42:5", place, "42", "他", true, true, $"/forget {pinned.Id}", clock.Now, null)));
+            var afterForget = host.Mind.Memory.GetThing(pinned.Id);
+            Assert.NotNull(afterForget);
+            Assert.Equal(Weight.LetGo, afterForget!.Weight);
+
+            // 下一轮开头要告诉她刚才钉住和放下了什么
+            await host.ExecuteOwnerPrivateBatchAsync([new ChatLine("tg:42:6", place, "42", "他", true, true, "继续聊", clock.Now.AddMinutes(1), null)], null, CancellationToken.None);
+            var notes = model.Requests[0].Messages.Where(PromptSectionEngine.IsKernelNote).Select(m => m.Content).ToArray();
+            Assert.Contains(notes, n => n.Contains("主人刚刚钉住了一件事", StringComparison.Ordinal));
+            Assert.Contains(notes, n => n.Contains("主人刚刚让你放下了一件事", StringComparison.Ordinal));
+        }
+        finally { HostTestPaths.DeleteDir(dir); }
+    }
+
+    [Fact]
     public async Task IncompleteImBatch_IsRecoveredOnRestart_AndSingleInstanceLockBlocksSecondProcess()
     {
         var dir = HostTestPaths.CreateTempDir("batch-recovery");

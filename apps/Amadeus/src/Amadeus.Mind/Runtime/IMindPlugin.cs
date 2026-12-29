@@ -7,7 +7,7 @@ public sealed record GenerationSwitchContext(
     long PreviousGeneration,
     long CurrentGeneration,
     string Reason,
-    HandoverRecord? Handover,
+    IReadOnlyList<Thing> WrittenThings,
     KernelEventLog Events,
     DateTimeOffset Timestamp);
 
@@ -17,7 +17,7 @@ public sealed record BeforeSpeakContext(
     long Generation,
     IncomingMessage? Incoming,
     ExternalMaterial? Material,
-    MemorySearchHit? SurfacedMemory,
+    ScoredThing? SurfacedMemory,
     DateTimeOffset Timestamp);
 
 /// <summary>开口后的插件上下文（旁观检测等插件挂载点）。</summary>

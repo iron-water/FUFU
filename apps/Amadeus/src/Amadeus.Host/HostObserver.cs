@@ -34,7 +34,7 @@ public sealed class HostObserver
             $"--- 回合 {result.TurnId[..Math.Min(8, result.TurnId.Length)]} · 第 {result.Generation} 代 ---",
         };
         if (result.SurfacedMemory is { } surfaced)
-            lines.Add($"[浮现] {surfaced.FormatAsSurfacing()}");
+            lines.Add($"[浮现] {surfaced.FormatAsSurfacing(DateTimeOffset.Now)}");
         if (!string.IsNullOrWhiteSpace(result.InnerThought))
             lines.Add($"[内心] {result.InnerThought}");
         foreach (var seg in result.SpokenSegments)

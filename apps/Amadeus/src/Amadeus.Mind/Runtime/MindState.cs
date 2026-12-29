@@ -10,17 +10,15 @@ public sealed record OpenHand(string Id, string Task, bool Authorized = true);
 /// 它只是投影的快照，事实仍是日志里的原始事件。
 /// </summary>
 public sealed record MindState(
-    IReadOnlyList<MindNote> Notes,
-    IReadOnlyDictionary<string, long> TriggeredNotes,
-    int NextNoteId,
-    IReadOnlyList<HandoverRecord> Handovers,
     double AlarmMinutes,
     DateTimeOffset GenerationStartedAt,
     DateTimeOffset? LastTalkAt,
     int Turns,
     bool Talked,
     IReadOnlyList<OpenHand> Hands,
-    string? LastPlaceId = null)
+    string? LastPlaceId = null,
+    IReadOnlyList<long>? SurfacedIds = null,
+    string? LastPersonaText = null)
 {
     private const string Marker = "amadeus-mind";
 

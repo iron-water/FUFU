@@ -385,6 +385,11 @@ public sealed class AmadeusHostRuntime : IAsyncDisposable
         {
             "/status" => FormatStatusReply(),
             "/switch" => await HandleSwitchCommandAsync(ct).ConfigureAwait(false),
+            "/pins" => FormatPinsReply(),
+            "/recent" => FormatRecentReply(),
+            "/pin" => HandleOwnerPinCommand(args),
+            "/unpin" => HandleOwnerUnpinCommand(args),
+            "/forget" => HandleOwnerForgetCommand(args),
             _ => ExtraCommandHandler is not null
                 ? await ExtraCommandHandler(cmd, args, ct).ConfigureAwait(false)
                 : null,
@@ -482,16 +487,93 @@ public sealed class AmadeusHostRuntime : IAsyncDisposable
     private async Task<string> HandleSwitchCommandAsync(CancellationToken ct)
     {
         var beforeGen = Mind.Events.CurrentGeneration;
-        var handover = await Mind.SwitchGenerationAsync("manual", keepRecentTurns: false, ct).ConfigureAwait(false);
+        var written = await Mind.SwitchGenerationAsync("manual", keepRecentTurns: false, ct).ConfigureAwait(false);
         var afterGen = Mind.Events.CurrentGeneration;
-        if (afterGen > beforeGen)
+        if (written is not null && afterGen > beforeGen)
         {
             _observer.LogGenerationSwitch(beforeGen, afterGen, "manual");
-            return handover is null
-                ? $"已换代到第 {afterGen} 代。"
+            return written.Count > 0
+                ? $"已手动换代到第 {afterGen} 代（写下 {written.Count} 件事）。"
                 : $"已手动换代到第 {afterGen} 代。";
         }
         return "换代未完成（可能暂无新内容或模型调用失败）。";
+    }
+
+    private string FormatPinsReply()
+    {
+        Mind.Memory.SyncFromLog(Mind.Events);
+        var pins = Mind.Memory.GetPinnedThings();
+        if (pins.Count == 0) return "当前没有钉住的事。";
+        return "已钉住的事：\n" + string.Join("\n", pins.Select(t =>
+            $"- #{t.Id}{(t.ByOwner ? "（主人钉住）" : string.Empty)} {t.What}"));
+    }
+
+    private string FormatRecentReply()
+    {
+        Mind.Memory.SyncFromLog(Mind.Events);
+        var recent = Mind.Memory.GetRecentThings(20);
+        if (recent.Count == 0) return "还没有写下的事。";
+        return "最近写下的事：\n" + string.Join("\n", recent.Select(t =>
+        {
+            var tag = t.Weight switch { Weight.Pinned => "钉住", Weight.LetGo => "放下", _ => "普通" };
+            var rep = t.ReplacedBy is { } r ? $"，已被 #{r} 取代" : string.Empty;
+            return $"- #{t.Id} [{t.At.ToLocalTime():M月d日 HH:mm} · {tag}{rep}] {t.What}";
+        }));
+    }
+
+    private string HandleOwnerPinCommand(string args)
+    {
+        if (string.IsNullOrWhiteSpace(args))
+            return "用法：/pin 内容或编号";
+
+        var trimmed = args.Trim();
+        var idText = trimmed.StartsWith('#') ? trimmed[1..] : trimmed;
+        if (long.TryParse(idText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var existingId) && existingId > 0 &&
+            Mind.Memory.GetThing(existingId) is not null)
+        {
+            var res = Mind.Memory.MarkThing(Mind.Events, existingId, "pin", by: "owner", timestamp: _clock.Now);
+            if (!res.Success) return res.Message;
+            Mind.AddPendingNotice($"主人刚刚钉住了一件事（#{res.Thing!.Id}）：{res.Thing.What}");
+            return $"已钉住 #{res.Thing.Id}：{res.Thing.What}";
+        }
+
+        var seq = Math.Max(1, Mind.Events.Count);
+        var created = Mind.Memory.WriteThing(Mind.Events, new ThingDraft(
+            What: trimmed,
+            Weight: Weight.Pinned,
+            From: seq,
+            To: seq,
+            Place: _ownerPlace,
+            By: "owner",
+            Timestamp: _clock.Now));
+        if (!created.Success) return created.Message;
+        Mind.AddPendingNotice($"主人刚刚钉住了一件事（#{created.Thing!.Id}）：{created.Thing.What}");
+        return $"已记下并钉住 #{created.Thing.Id}：{created.Thing.What}";
+    }
+
+    private string HandleOwnerUnpinCommand(string args)
+    {
+        var id = ParseThingIdArg(args);
+        if (id is null) return "用法：/unpin 编号";
+        var res = Mind.Memory.MarkThing(Mind.Events, id.Value, "normal", by: "owner", timestamp: _clock.Now);
+        return res.Success ? $"已取消钉住 #{id.Value}：{res.Thing!.What}" : res.Message;
+    }
+
+    private string HandleOwnerForgetCommand(string args)
+    {
+        var id = ParseThingIdArg(args);
+        if (id is null) return "用法：/forget 编号";
+        var res = Mind.Memory.MarkThing(Mind.Events, id.Value, "let_go", by: "owner", timestamp: _clock.Now);
+        if (!res.Success) return res.Message;
+        Mind.AddPendingNotice($"主人刚刚让你放下了一件事（#{res.Thing!.Id}）：{res.Thing.What}");
+        return $"已放下 #{id.Value}（降低权重，未删除）：{res.Thing.What}";
+    }
+
+    private static long? ParseThingIdArg(string args)
+    {
+        var trimmed = (args ?? string.Empty).Trim();
+        if (trimmed.StartsWith('#')) trimmed = trimmed[1..];
+        return long.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out var id) && id > 0 ? id : null;
     }
 
     private string BuildDefaultPlaceDescription() =>

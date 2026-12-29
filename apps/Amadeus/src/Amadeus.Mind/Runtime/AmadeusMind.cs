@@ -36,7 +36,7 @@ public sealed record MindTurnResult(
     string InnerThought,
     IReadOnlyList<Utterance> SpokenSegments,
     bool WasInterrupted,
-    MemorySearchHit? SurfacedMemory,
+    ScoredThing? SurfacedMemory,
     PureUsage? Usage = null,
     // 没人说话、自己醒来时眼前放的东西
     ExternalMaterial? Material = null,
@@ -67,6 +67,9 @@ public sealed record MindOptions
     public string? ModelId { get; init; }
     public string? HandModelId { get; init; }
     public string? EventLogPath { get; init; }
+    /// <summary>记忆投影数据库路径（默认与日志同目录下的 memory.db，可随时删掉重建）。</summary>
+    public string? MemoryDbPath { get; init; }
+    /// <summary>兼容别名：若未填 MemoryDbPath 则使用 SearchIndexPath。</summary>
     public string? SearchIndexPath { get; init; }
     public string PrimaryHumanName { get; init; } = "他";
     public string SelfName { get; init; } = "Amadeus";
@@ -84,7 +87,8 @@ public sealed record MindOptions
     public GenerationTriggerPolicy? GenerationPolicy { get; init; }
     /// <summary>返回 true 时暂停自己醒来（例如超过每日 token 上限）；主人私聊仍照常处理。</summary>
     public Func<bool>? SuppressAutonomousWake { get; init; }
-    public string? HandoverInstruction { get; init; }
+    /// <summary>换代写事指令覆写（默认取 MindTuning.MemoryWriteInstruction）。</summary>
+    public string? MemoryWriteInstruction { get; init; }
     public Func<KernelInbound, string?>? CustomInboundLabeler { get; init; }
     public IIdleMaterialProvider? IdleMaterialProvider { get; init; }
     public IReadOnlyList<IMindPlugin>? Plugins { get; init; }
@@ -93,8 +97,6 @@ public sealed record MindOptions
     public int HandDefaultMaxIterations { get; init; } = 16;
     public bool AutoInterruptOnHumanMessage { get; init; } = true;
     public bool EnableSurfacing { get; init; } = true;
-    public double SurfacingMinScore { get; init; } = 1.0;
-    public double SurfacingMinRarity { get; init; } = 0.85;
     public TimeSpan TimestampGapThreshold { get; init; } = MindTuning.Default.TimeMentionGap;
     /// <summary>断网等失败之后，隔多久再自己醒来或换代。来信不受影响，照常处理。</summary>
     public TimeSpan ErrorBackoff { get; init; } = MindTuning.Default.ErrorBackoff;
@@ -102,9 +104,9 @@ public sealed record MindOptions
 
 /// <summary>
 /// Amadeus 人格与记忆内核主入口：
-/// - 只有一种运行状态：来信、手的回报、到期的惦记、闹钟只是叫醒她的原因不同，都进同一个上下文，说不说话由她决定；
+/// - 只有一种运行状态：来信、手的回报、到期的事、闹钟只是叫醒她的原因不同，都进同一个上下文，说不说话由她决定；
 /// - 人格内核：锁死 Ring 0 人设与台词样例、&lt;say&gt; 内心/说话流式分流、按时机换代；
-/// - 记忆内核：不可变日志真源（内存只留当前代）、可重建搜索索引、心里的事（note）、不可变交接（handover）、浮现与回想；
+/// - 记忆内核：不可变日志真源（内存只留当前代）、可重建 SQLite 投影（MemoryStore）、ACT-R 浮现、逐层 remember 与 mark、换代写成“事”；
 /// - 环境：所在的地方进前缀，此刻与时间只在变了的时候补一句。
 /// </summary>
 public sealed class AmadeusMind : IDisposable
@@ -124,13 +126,17 @@ public sealed class AmadeusMind : IDisposable
     private readonly HashSet<string> _shownMaterials = new(StringComparer.Ordinal);
 
     private readonly Lock _stateGate = new();
-    private readonly Dictionary<string, bool> _cutIns = new(StringComparer.Ordinal); // 本轮插进来的话 -> 是否已进日志
+    private readonly Dictionary<string, bool> _cutIns = new(StringComparer.Ordinal);
     private readonly List<string> _pendingDeliveryNotices = [];
-    private List<HandoverRecord> _handovers = [];
+    private readonly HashSet<long> _surfacedThisGen = [];
+    private readonly HashSet<long> _prefixThingIds = [];
+    private readonly List<long> _turnRememberedIds = [];
+    private readonly List<(long Seq, ChatPlace Place)> _genPlaceHistory = [];
     private DateTimeOffset _generationStartedAt;
     private DateTimeOffset? _lastTalkAt;
     private DateTimeOffset? _lastTimeShown;
     private string? _lastPlaceId;
+    private string? _lastPersonaText;
     private ChatPlace? _activePlace;
     private bool _canDispatchHand;
     private int _turns;
@@ -138,13 +144,15 @@ public sealed class AmadeusMind : IDisposable
     private bool _awake;
     private bool _disposed;
 
+    /// <summary>仅用于测试：在换代写事的关键阶段注入故障验证崩溃恢复。</summary>
+    internal Action<MemoryWriteStage, int>? OnMemoryWriteStageForTest { get; set; }
+
     public PersonaBundle Persona { get; }
     public KernelEventLog Events { get; }
     public PureCSharpAgentEngine Engine { get; }
     public MindContextRenderer Renderer { get; }
-    public NoteStore Notes { get; }
+    public MemoryStore Memory { get; }
     public AlarmController Alarm { get; }
-    public MemorySearchIndex SearchIndex { get; }
     public HandRunner Hands { get; }
 
     public event Action<MindTurnResult>? TurnCompleted;
@@ -175,12 +183,12 @@ public sealed class AmadeusMind : IDisposable
         _generationPolicy = options.GenerationPolicy ?? _tuning.ToGenerationPolicy();
         _plugins = options.Plugins is { Count: > 0 } p ? p.ToArray() : [];
         _generationStartedAt = _clock.Now;
+        _lastPersonaText = Persona.PersonaText;
 
         Events = new KernelEventLog { CurrentGenerationOnly = true };
         if (!string.IsNullOrWhiteSpace(options.EventLogPath))
             Events.Bind(options.EventLogPath);
 
-        Notes = new NoteStore();
         Alarm = new AlarmController(options.AlarmBounds ?? _tuning.ToAlarmBounds(), _clock.Now);
         Hands = new HandRunner(
             () => options.HandModelClient ?? options.ModelClient,
@@ -190,11 +198,13 @@ public sealed class AmadeusMind : IDisposable
             options.MaxConcurrentHands,
             options.HandDefaultMaxIterations);
 
-        var indexPath = options.SearchIndexPath;
-        if (string.IsNullOrWhiteSpace(indexPath) && !string.IsNullOrWhiteSpace(options.EventLogPath) &&
+        var dbPath = !string.IsNullOrWhiteSpace(options.MemoryDbPath)
+            ? options.MemoryDbPath
+            : options.SearchIndexPath;
+        if (string.IsNullOrWhiteSpace(dbPath) && !string.IsNullOrWhiteSpace(options.EventLogPath) &&
             Path.GetDirectoryName(Path.GetFullPath(options.EventLogPath)) is { Length: > 0 } dir)
-            indexPath = Path.Combine(dir, "memory-index.db");
-        SearchIndex = new MemorySearchIndex(indexPath, options.PrimaryHumanName, options.SelfName);
+            dbPath = Path.Combine(dir, "memory.db");
+        Memory = new MemoryStore(dbPath, options.PrimaryHumanName, options.SelfName, _tuning);
 
         Renderer = new MindContextRenderer(
             _generationPolicy.ForcedKeepRecentTurns,
@@ -202,12 +212,43 @@ public sealed class AmadeusMind : IDisposable
             BuildPrefix);
 
         var resumed = Events.Count > 0;
+        var resumedPendingDraft = false;
         if (resumed)
         {
             RestoreState();
-            SearchIndex.SyncFromLog(Events);
+            Memory.SyncFromLog(Events);
+
+            // 检查人设是否被主人改动过：变了就写一条“原来……现在……”的记忆，并标记改人设序号
+            if (MemoryWriter.BuildPersonaChangeSummary(_lastPersonaText, Persona.PersonaText, _tuning.MaxThingLength) is { } diffSummary)
+            {
+                Events.Append(new KernelEvent(MemoryStore.PersonaChangedEventKind, Detail: diffSummary) { Timestamp = _clock.Now });
+                var seq = Math.Max(1, Events.Count);
+                Memory.WriteThing(Events, new ThingDraft(
+                    What: diffSummary,
+                    Weight: Weight.Normal,
+                    From: seq,
+                    To: seq,
+                    Place: _options.OwnerPlace,
+                    By: "owner",
+                    Timestamp: _clock.Now));
+                Memory.SyncFromLog(Events);
+            }
+            _lastPersonaText = Persona.PersonaText;
+
+            // 检查崩溃前是否留下了未完成换代的 memory-draft：直接续写未落盘的事并完成换代，不重新问模型
+            var (foundDraft, draftOutcome) = MemoryWriter.TryResumePendingDraft(
+                Events, Memory, _options.OwnerPlace, ResolvePlaceForRange, _clock.Now, _tuning);
+            if (foundDraft && draftOutcome.Succeeded)
+            {
+                resumedPendingDraft = true;
+                lock (_stateGate) _pendingDeliveryNotices.AddRange(draftOutcome.Notices);
+                BeginGeneration();
+            }
         }
-        else _lastTimeShown = _generationStartedAt;
+        else
+        {
+            _lastTimeShown = _generationStartedAt;
+        }
 
         var host = new KernelHost("amadeus-mind", Environment.CurrentDirectory, ToolEffect.All);
         var bus = new CapabilityBus(BuildCapabilities, host);
@@ -218,15 +259,17 @@ public sealed class AmadeusMind : IDisposable
             Bus = bus,
             GenerationPrefix = BuildPrefix,
             GenerationState = CaptureState,
-            HandoverInstruction = () => string.IsNullOrWhiteSpace(options.HandoverInstruction)
-                ? HandoverStore.DefaultHandoverInstruction
-                : options.HandoverInstruction!,
+            HandoverInstruction = BuildCompactionWritePrompt,
         };
 
-        // 第一次开口前就挂上渲染器并关闭观察期。重启算一次换代，但带着当前代全部原文；新生时只写入 Ring 0 前缀。
+        // 第一次开口前就挂上渲染器并关闭观察期。
         Engine.Rendering.Stage(Renderer, observe: false);
         if (resumed) Engine.RefreshView();
-        Renderer.PrepareNextSwitch(resumed ? GenerationSwitchMode.RestoreCurrentGeneration : GenerationSwitchMode.Clean);
+        Renderer.PrepareNextSwitch(resumedPendingDraft
+            ? GenerationSwitchMode.Clean
+            : resumed
+                ? GenerationSwitchMode.RestoreCurrentGeneration
+                : GenerationSwitchMode.Clean);
         Engine.ReloadGeneration();
 
         foreach (var abandoned in Hands.AbandonOpen(Events)) OnHandReturned(abandoned);
@@ -286,12 +329,16 @@ public sealed class AmadeusMind : IDisposable
                 ? await TurnUnderLockAsync(null, picked, ct).ConfigureAwait(false)
                 : null, cancellationToken);
 
-    /// <summary>换代：她写下交接 → 重建前缀 → 切换视图。交接没写成就不换，返回 null，当前代原样保留。</summary>
-    public Task<HandoverRecord?> SwitchGenerationAsync(
+    /// <summary>换代：她写下本代的“事” → 重建前缀 → 切换视图。回空或失败就不换，返回 null，当前代原样保留。</summary>
+    public Task<IReadOnlyList<Thing>?> SwitchGenerationAsync(
         string reason = "manual",
         bool keepRecentTurns = false,
         CancellationToken cancellationToken = default) =>
-        ExclusiveAsync(async ct => (await SwitchUnderLockAsync(reason, keepRecentTurns, ct).ConfigureAwait(false)).Handover, cancellationToken);
+        ExclusiveAsync(async ct =>
+        {
+            var (switched, written) = await SwitchUnderLockAsync(reason, keepRecentTurns, ct).ConfigureAwait(false);
+            return switched ? written : null;
+        }, cancellationToken);
 
     private async Task<T> ExclusiveAsync<T>(Func<CancellationToken, Task<T>> body, CancellationToken cancellationToken)
     {
@@ -302,7 +349,7 @@ public sealed class AmadeusMind : IDisposable
     }
 
     /// <summary>
-    /// 常驻循环：来信、安静够久该换代、到期的惦记、闹钟，谁先到算谁，任何时刻只处理一件。
+    /// 常驻循环：来信、安静够久该换代、到期的事、闹钟，谁先到算谁，任何时刻只处理一件。
     /// 单次失败只记一笔、隔一会儿再试，不会让她停下。
     /// </summary>
     public async Task RunResidentLoopAsync(CancellationToken cancellationToken)
@@ -336,29 +383,32 @@ public sealed class AmadeusMind : IDisposable
                 {
                     if (QuietSwitchAt is { } quietAt && now >= quietAt)
                     {
-                        // 趁安静把交接写好，他回来时不用等
                         if (!await ExclusiveAsync(async ct => (await SwitchUnderLockAsync("quiet", false, ct).ConfigureAwait(false)).Switched, token).ConfigureAwait(false))
                             holdUntil = _clock.Now + _options.ErrorBackoff;
                         continue;
                     }
 
-                    var due = Notes.GetDueReminders(now).FirstOrDefault();
+                    Memory.SyncFromLog(Events);
+                    var due = Memory.GetUnfiredDueThings(now).FirstOrDefault();
                     var suppressWake = _options.SuppressAutonomousWake?.Invoke() == true;
                     if (!suppressWake && (due is not null || now >= nextAlarm))
                     {
-                        var turn = await WakeAsync(due is null ? null : ReminderMaterial(due, now), token).ConfigureAwait(false);
-                        if (turn?.Error is not null) holdUntil = _clock.Now + _options.ErrorBackoff;
-                        else if (due is not null) Notes.MarkReminderTriggered(Events, due); // 她真的看到了才算提醒过
-                        if (turn?.Error is null) nextAlarm = _clock.Now + Alarm.CurrentInterval;
+                        var turn = await WakeAsync(due is null ? null : DueThingMaterial(due, now), token).ConfigureAwait(false);
+                        if (turn?.Error is not null)
+                            holdUntil = _clock.Now + _options.ErrorBackoff;
+                        else if (due is not null)
+                            Memory.MarkThing(Events, due.Id, "fired", by: "self", timestamp: _clock.Now);
+                        if (turn?.Error is null)
+                            nextAlarm = _clock.Now + Alarm.CurrentInterval;
                         continue;
                     }
                     if (suppressWake && now >= nextAlarm)
-                    {
                         nextAlarm = now + Alarm.CurrentInterval;
-                    }
                 }
 
-                var wakeAt = new[] { nextAlarm, Notes.GetNextScheduledDueTime() ?? nextAlarm, QuietSwitchAt ?? nextAlarm }.Min();
+                Memory.SyncFromLog(Events);
+                var nextDue = Memory.GetNextUnfiredDueTime();
+                var wakeAt = new[] { nextAlarm, nextDue ?? nextAlarm, QuietSwitchAt ?? nextAlarm }.Min();
                 if (wakeAt < holdUntil) wakeAt = holdUntil;
                 using var waiting = CancellationTokenSource.CreateLinkedTokenSource(token);
                 try
@@ -379,7 +429,6 @@ public sealed class AmadeusMind : IDisposable
         }
     }
 
-    /// <summary>这一代聊过天、之后安静够久，就该换代。没聊过天不因为安静而换。</summary>
     private DateTimeOffset? QuietSwitchAt
     {
         get { lock (_stateGate) return _talked && _turns > 0 && _lastTalkAt is { } at ? at + _generationPolicy.QuietDuration : null; }
@@ -393,19 +442,27 @@ public sealed class AmadeusMind : IDisposable
         var isOwnerPrivate = message is not null && message.IsOwnerPrivate(_options.OwnerPlace);
         var canDispatch = isOwnerPrivate || (message is { Authority: InboundAuthority.Agent, FromAuthorizedHand: true });
 
-        // 常驻循环通常已经趁安静换过代；宿主直接调用或恰好赶在前面时在这里补上。
         if (someone && QuietSwitchAt is { } quietAt && now >= quietAt)
             await SwitchUnderLockAsync("quiet", false, cancellationToken).ConfigureAwait(false);
 
-        SearchIndex.SyncFromLog(Events);
+        Memory.SyncFromLog(Events);
         var history = Engine.GetState().History ?? [];
+
+        HashSet<long> excludeIds;
+        lock (_stateGate)
+        {
+            excludeIds = [.. _prefixThingIds, .. _surfacedThisGen];
+            _turnRememberedIds.Clear();
+        }
+
         var surfaced = _options.EnableSurfacing && someone && !string.IsNullOrWhiteSpace(message!.Text)
-            ? SearchIndex.SurfaceBest(
-                message.Text,
-                skip: hit => history.Any(m => m.Content.Contains(hit.Content, StringComparison.Ordinal)),
-                minScore: _options.SurfacingMinScore,
-                minRarity: _options.SurfacingMinRarity)
+            ? MemorySelector.SurfaceBest(Memory, message.Text, turnPlace, now, excludeIds, _tuning)
             : null;
+
+        if (surfaced is not null)
+        {
+            lock (_stateGate) _surfacedThisGen.Add(surfaced.Thing.Id);
+        }
 
         var turnId = Guid.NewGuid().ToString("N");
         var turnMessages = new List<PureAgentMessage>();
@@ -415,13 +472,14 @@ public sealed class AmadeusMind : IDisposable
         if (isOwnerPrivate)
             turnMessages.Add(new PureAgentMessage(PureAgentRole.User, message!.Text, Images: message.Images));
         else if (message is not null)
-            Events.DeliverInbound(ToInbound(message, InboundDelivery.Wake)); // 来源由内核核验并经 LabelInbound 标注
+            Events.DeliverInbound(ToInbound(message, InboundDelivery.Wake));
 
         if (material is not null)
             Events.Append(material.Ref is { } origin
                 ? new(MaterialEventKind, Detail: $"{material.Source}：{material.Title}") { Refs = [origin] }
                 : new(MaterialEventKind, Detail: $"{material.Source}：{material.Title}\n{material.Content.Trim()}"));
 
+        var seqBeforeTurn = Events.Count;
         lock (_stateGate)
         {
             if (someone) { _talked = true; _lastTalkAt = now; }
@@ -429,6 +487,7 @@ public sealed class AmadeusMind : IDisposable
             _activePlace = turnPlace;
             _canDispatchHand = canDispatch;
             _awake = true;
+            _genPlaceHistory.Add((seqBeforeTurn + 1, turnPlace));
         }
 
         var knownPlaces = AllPlaces();
@@ -473,7 +532,6 @@ public sealed class AmadeusMind : IDisposable
                     new PureModelRequest(turnMessages, names, _options.ModelId, defs), callbacks, cancellationToken).ConfigureAwait(false);
                 turnMessages = [];
             }
-            // 话音刚落时插进来的话，这一轮没赶上看，接着再跑一轮，不能没人理。
             while (engineResult.Status == PureAgentTurnStatus.Completed && await HasUnreadCutInAsync().ConfigureAwait(false));
         }
         finally
@@ -486,7 +544,6 @@ public sealed class AmadeusMind : IDisposable
             }
         }
 
-        // 如果是非流式客户端，补一次完整解析通知
         var raw = engineResult.Response.Text ?? string.Empty;
         var parsed = parser.Complete();
         if (string.IsNullOrEmpty(parsed.Raw) && !string.IsNullOrEmpty(raw))
@@ -510,8 +567,23 @@ public sealed class AmadeusMind : IDisposable
 
         var error = engineResult.Status == PureAgentTurnStatus.Completed ? null : engineResult.Error ?? engineResult.Status.ToString();
         if (Events.CurrentGeneration != generation) AdoptCompaction();
-        lock (_stateGate) _turns++;
-        SearchIndex.SyncFromLog(Events);
+
+        // 自动判定本轮浮现或被 remember 搜到的事是否“用上了”（输出含其罕见词 m >= 4 且不在对方刚说的话里）
+        List<long> usedCandidates;
+        lock (_stateGate)
+        {
+            _turns++;
+            usedCandidates = [.. _turnRememberedIds];
+            _turnRememberedIds.Clear();
+        }
+        if (surfaced is not null) usedCandidates.Add(surfaced.Thing.Id);
+        if (error is null && usedCandidates.Count > 0 && !string.IsNullOrWhiteSpace(raw))
+        {
+            MemorySelector.DetectAndRecordUsedThings(
+                Memory, Events, usedCandidates, message?.Text, raw, _clock.Now, _tuning);
+        }
+
+        Memory.SyncFromLog(Events);
 
         var result = new MindTurnResult(turnId, Events.CurrentGeneration, raw, parsed.InnerThought, parsed.SpokenSegments,
             wasInterrupted, surfaced, engineResult.Usage, material, error);
@@ -521,7 +593,6 @@ public sealed class AmadeusMind : IDisposable
         var afterCtx = new AfterSpeakContext(result, Events, _clock.Now);
         await EachPluginAsync("OnAfterSpeak", plugin => plugin.OnAfterSpeakAsync(afterCtx, cancellationToken)).ConfigureAwait(false);
 
-        // 连续太多轮：还在聊就带上最近几轮，没在聊就干净地换。
         if (error is null && _turns >= _generationPolicy.MaxTurnsPerGeneration && !cancellationToken.IsCancellationRequested)
         {
             var midChat = QuietSwitchAt is { } quietAfter && _clock.Now < quietAfter;
@@ -531,9 +602,8 @@ public sealed class AmadeusMind : IDisposable
         return result;
     }
 
-    /// <summary>放在这一轮最前面的一条注记：环境变化、场合变化、未发出去提示、时间、想起的往事、插件提示，以及没人说话时眼前的东西。</summary>
     private async Task<PureAgentMessage?> BuildNoteAsync(
-        string turnId, IncomingMessage? message, ChatPlace turnPlace, ExternalMaterial? material, MemorySearchHit? surfaced,
+        string turnId, IncomingMessage? message, ChatPlace turnPlace, ExternalMaterial? material, ScoredThing? surfaced,
         IReadOnlyList<PureAgentMessage> history, DateTimeOffset now, CancellationToken cancellationToken)
     {
         var scene = MindEnvironment.SceneDelta(history, Sense(_options.Scene, "scene"));
@@ -558,7 +628,7 @@ public sealed class AmadeusMind : IDisposable
             lines.Add(time);
             _lastTimeShown = now;
         }
-        if (surfaced is not null) lines.Add(surfaced.FormatAsSurfacing());
+        if (surfaced is not null) lines.Add(surfaced.FormatAsSurfacing(now));
 
         var before = new BeforeSpeakContext(turnId, Events.CurrentGeneration, message, material, surfaced, now);
         await EachPluginAsync("OnBeforeSpeak", async plugin =>
@@ -585,7 +655,6 @@ public sealed class AmadeusMind : IDisposable
             {
                 if (_cutIns.Values.All(delivered => delivered))
                 {
-                    // 收到了、还没进上下文的才算没看。中途换过代时，没看的会跟着换代行带过来。
                     var unread = new HashSet<string>(StringComparer.Ordinal);
                     foreach (var e in _cutIns.Count == 0 ? [] : Events.ReadWindow())
                     {
@@ -599,73 +668,150 @@ public sealed class AmadeusMind : IDisposable
                     return false;
                 }
             }
-            await Task.Delay(1).ConfigureAwait(false); // 正在写进日志，稍等
+            await Task.Delay(1).ConfigureAwait(false);
         }
     }
 
-    private async Task<(bool Switched, HandoverRecord? Handover)> SwitchUnderLockAsync(string reason, bool keepRecentTurns, CancellationToken cancellationToken)
+    private async Task<(bool Switched, IReadOnlyList<Thing> Written)> SwitchUnderLockAsync(
+        string reason,
+        bool keepRecentTurns,
+        CancellationToken cancellationToken)
     {
         var previous = Events.CurrentGeneration;
-        var beforeCtx = new GenerationSwitchContext(previous, previous, reason, null, Events, _clock.Now);
+        var beforeCtx = new GenerationSwitchContext(previous, previous, reason, [], Events, _clock.Now);
         await EachPluginAsync("OnBeforeGenerationSwitch", plugin => plugin.OnBeforeGenerationSwitchAsync(beforeCtx, cancellationToken)).ConfigureAwait(false);
 
-        HandoverRecord? handover = null;
+        IReadOnlyList<Thing> written = [];
         if (Events.Frame is not null && _turns > 0)
         {
+            Memory.SyncFromLog(Events);
+            var window = Events.ReadWindow();
+            var genFrom = window.Count > 0 ? window[0].Sequence : 1;
+            var genTo = Events.Count;
+            long[] surfacedCopy;
+            lock (_stateGate) surfacedCopy = [.. _surfacedThisGen];
+
             try
             {
-                handover = await HandoverStore.WriteViaForkAsync(Engine, _options.HandoverInstruction, cancellationToken).ConfigureAwait(false);
-                if (handover is null) throw new InvalidOperationException("交接是空的。");
+                var outcome = await MemoryWriter.WriteViaForkAsync(
+                    Engine,
+                    Memory,
+                    surfacedCopy,
+                    genFrom,
+                    genTo,
+                    _options.OwnerPlace,
+                    ResolvePlaceForRange,
+                    _clock.Now,
+                    _tuning,
+                    _options.MemoryWriteInstruction,
+                    OnMemoryWriteStageForTest,
+                    cancellationToken).ConfigureAwait(false);
+
+                if (!outcome.Succeeded)
+                    throw new InvalidOperationException("换代写事返回为空。");
+
+                written = outcome.WrittenThings;
+                if (outcome.Notices.Count > 0)
+                {
+                    lock (_stateGate) _pendingDeliveryNotices.AddRange(outcome.Notices);
+                }
             }
             catch (Exception error) when (!cancellationToken.IsCancellationRequested)
             {
-                LogError("handover", error);
-                return (false, null); // 没写成交接就换代，这一代的事会从她眼前消失
+                // 若是测试主动注入的崩溃异常（非一般业务/网络失败），向上抛出以便模拟进程崩溃
+                if (OnMemoryWriteStageForTest is not null && error is SimulatedCrashException)
+                    throw;
+
+                LogError("memory-write", error);
+                return (false, []);
             }
-            Keep(handover = handover with { Talked = _talked });
         }
 
-        SearchIndex.SyncFromLog(Events);
+        OnMemoryWriteStageForTest?.Invoke(MemoryWriteStage.BeforeGenerationSwitch, written.Count);
+
+        Memory.SyncFromLog(Events);
         BeginGeneration();
         Renderer.PrepareNextSwitch(
             keepRecentTurns ? GenerationSwitchMode.CarryRecentTurns : GenerationSwitchMode.Clean,
             _generationPolicy.ForcedKeepRecentTurns);
         Engine.ReloadGeneration();
 
-        var afterCtx = new GenerationSwitchContext(previous, Events.CurrentGeneration, reason, handover, Events, _clock.Now);
+        var afterCtx = new GenerationSwitchContext(previous, Events.CurrentGeneration, reason, written, Events, _clock.Now);
         await EachPluginAsync("OnAfterGenerationSwitch", plugin => plugin.OnAfterGenerationSwitchAsync(afterCtx, cancellationToken)).ConfigureAwait(false);
-        return (true, handover);
+        return (true, written);
     }
 
-    // 内核因为上下文写满自己压缩过：把她当时写下的交接收进来，和平常换代留下的一样。
+    // 内核因为上下文写满自己压缩过：用同一套规则解析并落盘成“事”
     private void AdoptCompaction()
     {
         if (Renderer.TakeCompactionSummary() is not { } summary) return;
-        Keep(HandoverStore.Parse(Events.Append(new(HandoverStore.EventKind, Detail: summary))) with { Talked = _talked });
+        Memory.SyncFromLog(Events);
+        var genFrom = Math.Max(1, Events.WindowStart + 1);
+        var genTo = Math.Max(genFrom, Events.Count);
+        var outcome = MemoryWriter.CommitDraft(
+            Events,
+            Memory,
+            summary,
+            genFrom,
+            genTo,
+            _options.OwnerPlace,
+            ResolvePlaceForRange,
+            _clock.Now,
+            _tuning);
+        if (outcome.Notices.Count > 0)
+        {
+            lock (_stateGate) _pendingDeliveryNotices.AddRange(outcome.Notices);
+        }
         BeginGeneration();
     }
 
-    private void Keep(HandoverRecord handover) =>
-        _handovers = [.. HandoverStore.Select([.. _handovers, handover], _generationPolicy.MaxPrefixHandovers)];
+    private string BuildCompactionWritePrompt()
+    {
+        Memory.SyncFromLog(Events);
+        long[] surfacedCopy;
+        lock (_stateGate) surfacedCopy = [.. _surfacedThisGen];
+        return MemoryWriter.BuildPrompt(Events, Memory, surfacedCopy, _clock.Now, _tuning, _options.MemoryWriteInstruction);
+    }
 
     private void BeginGeneration()
     {
         lock (_stateGate)
         {
             _generationStartedAt = _clock.Now;
-            _lastTimeShown = _generationStartedAt; // 新前缀里写着这一代几点开始
-            _lastPlaceId = null; // 换代后重新写一次“眼前：……”
+            _lastTimeShown = _generationStartedAt;
+            _lastPlaceId = null;
             _turns = 0;
             _talked = false;
+            _surfacedThisGen.Clear();
+            _genPlaceHistory.Clear();
         }
         _shownMaterials.Clear();
     }
 
-    /// <summary>按插件、宿主、惦记的事、随便一件往事的顺序找一样这一代没看过的东西。</summary>
+    private ChatPlace ResolvePlaceForRange(long fromSeq, long toSeq)
+    {
+        lock (_stateGate)
+        {
+            if (_genPlaceHistory.Count == 0) return _options.OwnerPlace;
+            // 若该区间内出现过私聊，保守标记为私聊（保护隐私不被带进群里浮现）；否则取区间内最后出现的场合
+            ChatPlace? matched = null;
+            foreach (var (seq, place) in _genPlaceHistory)
+            {
+                if (seq < fromSeq || seq > toSeq) continue;
+                if (place.Kind == PlaceKind.Private) return place;
+                matched = place;
+            }
+            return matched ?? _genPlaceHistory[^1].Place;
+        }
+    }
+
     private async Task<ExternalMaterial?> PickMaterialAsync(CancellationToken cancellationToken)
     {
         var now = _clock.Now;
-        var context = new IdleContext(now, Notes.AlwaysRemember, Notes.PendingReminders, Events);
+        Memory.SyncFromLog(Events);
+        var pinned = Memory.GetPinnedThings();
+        var dueSoon = Memory.GetDueThingsWithin(now, _tuning.DueSoonHorizon);
+        var context = new IdleContext(now, pinned, dueSoon, Events);
         ExternalMaterial? picked = null;
         bool Fresh(ExternalMaterial? material) => material is not null && _shownMaterials.Add(material.Key);
 
@@ -680,18 +826,25 @@ public sealed class AmadeusMind : IDisposable
             await provider.PickMaterialAsync(context, cancellationToken).ConfigureAwait(false) is { } provided && Fresh(provided))
             return provided;
 
-        foreach (var note in context.PendingReminders)
-            if (ReminderMaterial(note, now) is var reminder && Fresh(reminder)) return reminder;
+        foreach (var thing in dueSoon.Where(t => !t.Fired))
+            if (DueThingMaterial(thing, now) is var reminder && Fresh(reminder)) return reminder;
 
-        if (SearchIndex.RandomPast(Events.WindowStart) is { } past &&
-            new ExternalMaterial("往事", $"{past.Timestamp.ToLocalTime():M月d日 HH:mm} {past.Who}", past.Content, now, $"memory:{past.Sequence}") { Ref = past.Sequence } is var memory && Fresh(memory))
+        if (Memory.RandomPastEntry(Events.WindowStart) is { } past &&
+            new ExternalMaterial("往事", $"{past.Timestamp.ToLocalTime():M月d日 HH:mm} {past.Speaker}", past.Content, now, $"memory:{past.Sequence}") { Ref = past.Sequence } is var memory && Fresh(memory))
             return memory;
 
         return null;
     }
 
-    private static ExternalMaterial ReminderMaterial(MindNote note, DateTimeOffset now) =>
-        new("惦记", $"[{note.Id}] {note.What}", $"当时定的时候：{note.When}", now, $"note:{note.Id}:{note.EventSequence}");
+    private static ExternalMaterial DueThingMaterial(Thing thing, DateTimeOffset now) =>
+        new("到期的事",
+            $"[#{thing.Id}] {thing.What}",
+            thing.Due is { } due ? $"约定时间：{due.ToLocalTime():yyyy年M月d日 HH:mm}" : thing.What,
+            now,
+            $"due:{thing.Id}")
+        {
+            Ref = thing.Id,
+        };
 
     private void OnHandReturned(HandTaskResult result)
     {
@@ -719,23 +872,41 @@ public sealed class AmadeusMind : IDisposable
 
     private PureAgentMessage BuildPrefix()
     {
-        Notes.SyncFromLog(Events);
+        Memory.SyncFromLog(Events);
+        var pinned = Memory.GetPinnedThings();
+        var dueSoon = Memory.GetDueThingsWithin(_generationStartedAt, _tuning.DueSoonHorizon);
+        var recent = Memory.GetThingsFromRecentGenerations(_tuning.PrefixRecentGenerations);
+
+        lock (_stateGate)
+        {
+            _prefixThingIds.Clear();
+            foreach (var t in pinned) _prefixThingIds.Add(t.Id);
+            foreach (var t in dueSoon) _prefixThingIds.Add(t.Id);
+            foreach (var t in recent) _prefixThingIds.Add(t.Id);
+        }
+
         return PersonaPromptBuilder.BuildPrefix(
             Persona,
             Sense(_options.Place, "place") ?? MindEnvironment.DescribeMachine(),
             Sense(_options.Scene, "scene"),
             Alarm,
             _generationStartedAt,
-            Notes.AlwaysRemember,
-            Notes.PendingReminders,
-            _handovers,
+            pinned,
+            dueSoon,
+            recent,
             AllPlaces());
     }
 
     private IEnumerable<Capability> BuildCapabilities() =>
     [
-        Notes.CreateCapability(Events, _clock),
-        SearchIndex.CreateRememberCapability(Events),
+        MemoryTools.CreateRememberCapability(Memory, Events, _clock, _tuning, ids =>
+        {
+            lock (_stateGate) _turnRememberedIds.AddRange(ids);
+        }),
+        MemoryTools.CreateMarkCapability(Memory, Events, _clock, () =>
+        {
+            lock (_stateGate) return _activePlace ?? _options.OwnerPlace;
+        }),
         Hands.CreateCapability(Events, OnHandReturned, () => { lock (_stateGate) return _canDispatchHand; }),
         Alarm.CreateCapability(Events),
     ];
@@ -751,28 +922,40 @@ public sealed class AmadeusMind : IDisposable
 
     private JsonElement? CaptureState()
     {
-        Notes.SyncFromLog(Events);
-        var (notes, triggered, nextId) = Notes.Snapshot();
         lock (_stateGate)
-            return new MindState(notes, triggered, nextId, _handovers, Alarm.CurrentInterval.TotalMinutes,
-                _generationStartedAt, _lastTalkAt, _turns, _talked, Hands.Open, _lastPlaceId).ToPayload();
+        {
+            return new MindState(
+                Alarm.CurrentInterval.TotalMinutes,
+                _generationStartedAt,
+                _lastTalkAt,
+                _turns,
+                _talked,
+                Hands.Open,
+                _lastPlaceId,
+                _surfacedThisGen.Order().ToArray(),
+                _lastPersonaText).ToPayload();
+        }
     }
 
-    /// <summary>从最近一次换代的快照恢复，再重放这一代的事件。没有快照的日志就整份重放。</summary>
     private void RestoreState()
     {
         IEnumerable<KernelEvent> events = Events.ReadWindow();
-        if (events.First() is var head && MindState.FromPayload(head.Payload) is { } state)
+        var head = events.First();
+        if (MindState.FromPayload(head.Payload) is { } state)
         {
-            Notes.Restore(state.Notes, state.TriggeredNotes, state.NextNoteId, head.Sequence);
             Alarm.Restore(state.AlarmMinutes);
             Hands.Restore(state.Hands);
-            _handovers = [.. state.Handovers];
-            (_generationStartedAt, _lastTalkAt, _turns, _talked, _lastPlaceId) =
-                (state.GenerationStartedAt, state.LastTalkAt, state.Turns, state.Talked, state.LastPlaceId);
+            (_generationStartedAt, _lastTalkAt, _turns, _talked, _lastPlaceId, _lastPersonaText) =
+                (state.GenerationStartedAt, state.LastTalkAt, state.Turns, state.Talked, state.LastPlaceId, state.LastPersonaText ?? _lastPersonaText);
+            _surfacedThisGen.Clear();
+            if (state.SurfacedIds is not null)
+                _surfacedThisGen.UnionWith(state.SurfacedIds);
             events = events.Skip(1);
         }
-        else events = Events.Read();
+        else
+        {
+            events = Events.Read();
+        }
 
         var senders = new Dictionary<string, KernelInbound>(StringComparer.Ordinal);
         foreach (var open in events.Take(1).Prepend(head).SelectMany(e => e.Carry?.Open ?? []))
@@ -787,9 +970,7 @@ public sealed class AmadeusMind : IDisposable
                 case "turn-started": _turns++; break;
                 case "generation":
                     (_turns, _talked, _generationStartedAt) = (0, false, e.Timestamp ?? _generationStartedAt);
-                    break;
-                case HandoverStore.EventKind when !string.IsNullOrWhiteSpace(e.Detail):
-                    Keep(HandoverStore.Parse(e) with { Talked = _talked });
+                    _surfacedThisGen.Clear();
                     break;
                 case "message" when e.Message is { Role: PureAgentRole.User } said && !PromptSectionEngine.IsKernelNote(said) &&
                                     !(e.ConsumedInboundId is { } id && senders.GetValueOrDefault(id)?.Authority is InboundAuthority.Agent or InboundAuthority.Host):
@@ -797,7 +978,6 @@ public sealed class AmadeusMind : IDisposable
                     break;
             }
         }
-        Notes.SyncFromLog(Events);
     }
 
     private async Task EachPluginAsync(string hook, Func<IMindPlugin, ValueTask> call)
@@ -818,7 +998,7 @@ public sealed class AmadeusMind : IDisposable
     private void LogError(string where, Exception error)
     {
         try { Events.Append(new(ErrorEventKind, Detail: $"{where}：{error.GetType().Name}: {error.Message}")); }
-        catch (Exception) { /* 日志本身写不进去（例如磁盘满）时也不能让循环停下 */ }
+        catch (Exception) { }
     }
 
     public void Dispose()
@@ -832,6 +1012,9 @@ public sealed class AmadeusMind : IDisposable
         _priorityIncoming.Writer.TryComplete();
         _incoming.Writer.TryComplete();
         Hands.Dispose();
-        SearchIndex.Dispose();
+        Memory.Dispose();
     }
 }
+
+/// <summary>仅供测试注入换代写事中途崩溃，用于验证重启续写不重不漏。</summary>
+internal sealed class SimulatedCrashException(string message) : Exception(message);
