@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Amadeus.Audition</RootNamespace>
+    <AssemblyName>Amadeus.Audition</AssemblyName>
+    <FumoSourceDir Condition="'$(FumoSourceDir)' == ''">$(MSBuildThisFileDirectory)../../../../packages</FumoSourceDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Amadeus.Mind/Amadeus.Mind.csproj" />
+    <ProjectReference Include="$(FumoSourceDir)/Fumo.Protocols/Fumo.Protocols.csproj" />
+    <InternalsVisibleTo Include="Amadeus.Audition.Tests" />
+  </ItemGroup>
+</Project>

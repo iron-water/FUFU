@@ -37,6 +37,7 @@
         'Jiii.Core.Tests'       = @{ Path = 'apps/Jiii/tests/Jiii.Core.Tests/Jiii.Core.Tests.csproj'; Runner = 'xunit'; Priority = 4 }
         'Amadeus.Mind.Tests'     = @{ Path = 'apps/Amadeus/tests/Amadeus.Mind.Tests/Amadeus.Mind.Tests.csproj'; Runner = 'xunit'; Priority = 4 }
         'Amadeus.Host.Tests'     = @{ Path = 'apps/Amadeus/tests/Amadeus.Host.Tests/Amadeus.Host.Tests.csproj'; Runner = 'xunit'; Priority = 4 }
+        'Amadeus.Audition.Tests' = @{ Path = 'apps/Amadeus/tests/Amadeus.Audition.Tests/Amadeus.Audition.Tests.csproj'; Runner = 'xunit'; Priority = 4 }
         'Amadeus.Telegram.Tests' = @{ Path = 'apps/Amadeus/tests/Amadeus.Telegram.Tests/Amadeus.Telegram.Tests.csproj'; Runner = 'xunit'; Priority = 4 }
     }
 
@@ -161,11 +162,19 @@
             )
         }
         @{
+            Name = 'amadeus-audition'
+            Globs = @('apps/Amadeus/tools/Amadeus.Audition/**', 'apps/Amadeus/tests/Amadeus.Audition.Tests/**')
+            Suites = @(
+                @{ Project = 'Amadeus.Audition.Tests' }
+            )
+        }
+        @{
             Name = 'amadeus'
-            Globs = @('apps/Amadeus/src/**', 'apps/Amadeus/tests/**')
+            Globs = @('apps/Amadeus/src/**', 'apps/Amadeus/tests/**', 'apps/Amadeus/tools/**')
             Suites = @(
                 @{ Project = 'Amadeus.Mind.Tests' }
                 @{ Project = 'Amadeus.Host.Tests' }
+                @{ Project = 'Amadeus.Audition.Tests' }
             )
         }
         @{

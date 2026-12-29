@@ -13,6 +13,7 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" />
     <InternalsVisibleTo Include="Amadeus.Mind.Tests" />
+    <InternalsVisibleTo Include="Amadeus.Audition" />
   </ItemGroup>
   <Target Name="CheckFumoProjects" BeforeTargets="PrepareForBuild">
     <Error Condition="!Exists('%(ProjectReference.FullPath)')" Text="Missing %(ProjectReference.FullPath). Set FumoSourceDir to the repository packages directory." />

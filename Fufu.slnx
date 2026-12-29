@@ -33,6 +33,8 @@
     <Project Path="apps/Amadeus/src/Amadeus.Host/Amadeus.Host.csproj" />
     <Project Path="apps/Amadeus/src/Amadeus.Mind/Amadeus.Mind.csproj" />
     <Project Path="apps/Amadeus/src/Amadeus.Telegram/Amadeus.Telegram.csproj" />
+    <Project Path="apps/Amadeus/tools/Amadeus.Audition/Amadeus.Audition.csproj" />
+    <Project Path="apps/Amadeus/tests/Amadeus.Audition.Tests/Amadeus.Audition.Tests.csproj" />
     <Project Path="apps/Amadeus/tests/Amadeus.Host.Tests/Amadeus.Host.Tests.csproj" />
     <Project Path="apps/Amadeus/tests/Amadeus.Mind.Tests/Amadeus.Mind.Tests.csproj" />
     <Project Path="apps/Amadeus/tests/Amadeus.Telegram.Tests/Amadeus.Telegram.Tests.csproj" />
