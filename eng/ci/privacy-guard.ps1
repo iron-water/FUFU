@@ -1,4 +1,4 @@
-<#
+﻿<#
 Deterministic public-repository privacy & hygiene guard (zero AI / zero external API calls).
 
 Single repository-level version, run from the FUFU monorepo root. Every path it judges is
@@ -51,182 +51,363 @@ function Resolve-RepoRoot {
 
 $RepoRoot = Resolve-RepoRoot -Requested $RepoRoot
 
-$findings = [System.Collections.Generic.List[string]]::new()
-$rxOptions = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::Compiled
+# ------------------------------------------------------- compiled parallel engine
+$engineCode = @'
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 
-function Join-RegexAlternation {
-    param([string[]]$Names)
-    if (-not $Names -or $Names.Count -eq 0) { return '' }
-    return (($Names | ForEach-Object { [regex]::Escape($_) }) -join '|')
+public sealed class FuFuPrivacyGuardResult
+{
+    public int FileCount { get; set; }
+    public string[] Findings { get; set; } = Array.Empty<string>();
 }
 
-# --------------------------------------------------------------- 1. path rules
-# 本地-only 名称表：只在「仓根」和「各产品根」这一层生效（锚定 + 不递归）。
-$privateDirNames = @('docs', 'fufucode', 'labs', 'android', 'runtime', 'reference', 'references',
-    'out', 'tmp', 'logs', 'artifacts')
-$privateFileNames = @('AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'TODO.md', 'local.dev.props',
-    'adbkey', 'adbkey.pub', '.maka-workspace.json')
-$privateDotDirs = @('.claude', '.fufucode', '.devin', '.workbuddy', '.playwright-mcp', '.zcodeignore',
-    '.tools', '.reference', '.fumo')
-
-# 作用域 = 仓根相对前缀 + 该作用域里不算违规的例外名。
-# 例外：
-#   · <repo-root>: fufucode 是旧单仓时代的本地-only 目录，重组后它在 apps/FuFuCode/fufucode/
-#     （已由 apps/FuFuCode 作用域覆盖）；仓根保留该名字会让大小写不敏感的规则撞上迁移前
-#     历史路径的顶层前缀 FuFuCode/…（1942 条假阳性），故仓根不再列它。
-$privateScopes = @(
-    @{ Root = ''; Allow = @('fufucode') }
-    @{ Root = 'apps/FuFuCode'; Allow = @() }
-    @{ Root = 'apps/Amadeus'; Allow = @() }
-    @{ Root = 'apps/Jiii'; Allow = @() }
-    @{ Root = 'apps/FuFuJiii'; Allow = @() }
-)
-
-$protectedPathRules = [System.Collections.Generic.List[pscustomobject]]::new()
-
-foreach ($scope in $privateScopes) {
-    $root = [string]$scope.Root
-    $allow = [string[]]@($scope.Allow)
-    $label = if ($root) { "$root/" } else { '<repo-root>/' }
-    $anchor = if ($root) { '^' + [regex]::Escape("$root/") } else { '^' }
-
-    $dirs = @($privateDirNames | Where-Object { $allow -notcontains $_ })
-    $dots = @($privateDotDirs | Where-Object { $allow -notcontains $_ })
-
-    if ($dirs.Count -gt 0) {
-        $protectedPathRules.Add([pscustomobject]@{
-                Name  = "${label}local-only directory"
-                Regex = [regex]::new(('{0}(?:{1})(?:/|$)' -f $anchor, (Join-RegexAlternation $dirs)), $rxOptions)
-            })
+public static class FuFuPrivacyGuardEngineV1
+{
+    private sealed class PathRule
+    {
+        public string Name;
+        public Regex Regex;
+        public PathRule(string name, Regex regex) { Name = name; Regex = regex; }
     }
-    if ($dots.Count -gt 0) {
-        $protectedPathRules.Add([pscustomobject]@{
-                Name  = "${label}local-only dot directory"
-                Regex = [regex]::new(('{0}(?:{1})(?:/|$)' -f $anchor, (Join-RegexAlternation $dots)), $rxOptions)
-            })
+
+    private sealed class ScanEntry
+    {
+        public string Path;
+        public string Full;
+        public ScanEntry(string path, string full) { Path = path; Full = full; }
     }
-}
 
-# 本地-only 文件名：按整段名匹配，任意深度都算（AGENTS.md / CLAUDE.md / TODO.md / adbkey / local.dev.props …）
-$protectedPathRules.Add([pscustomobject]@{
-        Name  = 'local-only file name'
-        Regex = [regex]::new(('(?:^|/)(?:{0})$' -f (Join-RegexAlternation $privateFileNames)), $rxOptions)
-    })
+    private static readonly RegexOptions RxIgnoreCase = RegexOptions.IgnoreCase | RegexOptions.Compiled;
 
-# 任意深度：*.local* 段（x.local / x.local.cs / x.local/...）
-$protectedPathRules.Add([pscustomobject]@{
-        Name  = 'anywhere:*.local*'
-        Regex = [regex]::new('\.local(?:\.|/|$)', $rxOptions)
-    })
+    private static readonly string[] PrivateDirNames = new[] {
+        "docs", "fufucode", "labs", "android", "runtime", "reference", "references",
+        "out", "tmp", "logs", "artifacts"
+    };
+    private static readonly string[] PrivateFileNames = new[] {
+        "AGENTS.md", "CLAUDE.md", "GEMINI.md", "TODO.md", "local.dev.props",
+        "adbkey", "adbkey.pub", ".maka-workspace.json"
+    };
+    private static readonly string[] PrivateDotDirs = new[] {
+        ".claude", ".fufucode", ".devin", ".workbuddy", ".playwright-mcp", ".zcodeignore",
+        ".tools", ".reference", ".fumo"
+    };
 
-$sensitiveFileRegex = '(?i:(?:^|/)\.env(?:\.(?!example$|sample$|template$)[^/]+)?$|\.(?:pem|p12|pfx|key|snk|jks|keystore)$)'
+    private static readonly PathRule[] ProtectedPathRules = BuildPathRules();
 
-function Test-ForbiddenPath {
-    param([string]$RelativePath, [string]$Source)
-    $norm = $RelativePath.Replace('\', '/') -replace '^\./', ''
-    if ([string]::IsNullOrWhiteSpace($norm)) { return }
-    foreach ($rule in $protectedPathRules) {
-        if ($rule.Regex.IsMatch($norm)) {
-            $findings.Add("[$Source] Protected local-only path must not enter the public repo: $norm (rule: $($rule.Name))")
-            return
+    private static readonly Regex SensitiveFileRegex = new Regex(
+        @"(?:^|/)\.env(?:\.(?!example$|sample$|template$)[^/]+)?$|\.(?:pem|p12|pfx|key|snk|jks|keystore)$",
+        RxIgnoreCase);
+
+    private static readonly Regex SelfPathRegex = new Regex(
+        @"(?:^|/)ci/privacy-guard\.ps1$",
+        RxIgnoreCase);
+
+    private static readonly HashSet<string> BinaryExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+        ".png",".jpg",".jpeg",".gif",".webp",".ico",".bmp",".svg",".woff",".woff2",".ttf",".otf",".eot",
+        ".exe",".dll",".pdb",".so",".dylib",".a",".o",".obj",".lib",".bin",".zip",".gz",".tgz",".tar",".7z",
+        ".pdf",".mp3",".wav",".ogg",".mp4",".webm",".sqlite",".db"
+    };
+
+    private static readonly HashSet<string> AllowedUsers = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+        "test","user","users","alice","bob","charlie","dev","developer","demo","example","sample",
+        "runner","runneradmin","ubuntu","admin","administrator","default","public","guest","username","yourname",
+        "your-user","your_user","me","name","foo","bar","local","app","ci","bot","build","nobody","root",
+        "myuser","someone","akaMrNagar"
+    };
+
+    private static readonly Regex HomePathRegex = new Regex(
+        @"(?:(?<![A-Za-z0-9_])(?i:[A-Z]:\\+Users\\+)([A-Za-z0-9._-]+)|(?<![A-Za-z0-9_])/(?:Users|home)/([A-Za-z0-9._-]+)/)",
+        RegexOptions.Compiled);
+
+    private static readonly Regex LicenseKeyRegex = new Regex(
+        @"<AvaloniaUILicenseKey\b[^>]*>([^<$]+)</AvaloniaUILicenseKey>",
+        RxIgnoreCase);
+
+    private static string JoinAlt(IEnumerable<string> names)
+    {
+        return string.Join("|", names.Select(Regex.Escape));
+    }
+
+    private static PathRule[] BuildPathRules()
+    {
+        var rules = new List<PathRule>();
+        var scopes = new Tuple<string, string[]>[] {
+            Tuple.Create("", new[] { "fufucode" }),
+            Tuple.Create("apps/FuFuCode", Array.Empty<string>()),
+            Tuple.Create("apps/Amadeus", Array.Empty<string>()),
+            Tuple.Create("apps/Jiii", Array.Empty<string>()),
+            Tuple.Create("apps/FuFuJiii", Array.Empty<string>())
+        };
+
+        foreach (var scope in scopes)
+        {
+            var root = scope.Item1;
+            var allow = new HashSet<string>(scope.Item2, StringComparer.OrdinalIgnoreCase);
+            var label = string.IsNullOrEmpty(root) ? "<repo-root>/" : root + "/";
+            var anchor = string.IsNullOrEmpty(root) ? "^" : "^" + Regex.Escape(root + "/");
+
+            var dirs = PrivateDirNames.Where(d => !allow.Contains(d)).ToArray();
+            var dots = PrivateDotDirs.Where(d => !allow.Contains(d)).ToArray();
+
+            if (dirs.Length > 0)
+            {
+                rules.Add(new PathRule(
+                    label + "local-only directory",
+                    new Regex(anchor + "(?:" + JoinAlt(dirs) + ")(?:/|$)", RxIgnoreCase)));
+            }
+            if (dots.Length > 0)
+            {
+                rules.Add(new PathRule(
+                    label + "local-only dot directory",
+                    new Regex(anchor + "(?:" + JoinAlt(dots) + ")(?:/|$)", RxIgnoreCase)));
+            }
         }
+
+        rules.Add(new PathRule(
+            "local-only file name",
+            new Regex("(?:^|/)(?:" + JoinAlt(PrivateFileNames) + ")$", RxIgnoreCase)));
+
+        rules.Add(new PathRule(
+            "anywhere:*.local*",
+            new Regex(@"\.local(?:\.|/|$)", RxIgnoreCase)));
+
+        return rules.ToArray();
     }
-    if ($norm -cmatch $sensitiveFileRegex) {
-        $findings.Add("[$Source] Sensitive env/key/certificate file must not enter the public repo: $norm")
+
+    private static string CheckForbiddenPath(string relativePath, string source)
+    {
+        if (string.IsNullOrWhiteSpace(relativePath)) return null;
+        var norm = relativePath.Replace('\\', '/');
+        if (norm.StartsWith("./", StringComparison.Ordinal)) norm = norm.Substring(2);
+        if (string.IsNullOrWhiteSpace(norm)) return null;
+
+        for (int i = 0; i < ProtectedPathRules.Length; i++)
+        {
+            var rule = ProtectedPathRules[i];
+            if (rule.Regex.IsMatch(norm))
+            {
+                return "[" + source + "] Protected local-only path must not enter the public repo: " + norm + " (rule: " + rule.Name + ")";
+            }
+        }
+        if (SensitiveFileRegex.IsMatch(norm))
+        {
+            return "[" + source + "] Sensitive env/key/certificate file must not enter the public repo: " + norm;
+        }
+        return null;
+    }
+
+    public static FuFuPrivacyGuardResult ScanGitTree(string repoRoot, string[] treePaths, string commitRange, string[] historyPaths)
+    {
+        var entries = new List<ScanEntry>(treePaths != null ? treePaths.Length : 0);
+        var pathFindings = new List<string>();
+
+        if (treePaths != null)
+        {
+            for (int i = 0; i < treePaths.Length; i++)
+            {
+                var p = treePaths[i];
+                if (string.IsNullOrWhiteSpace(p)) continue;
+                var norm = p.Trim();
+                entries.Add(new ScanEntry(norm, Path.Combine(repoRoot, norm)));
+                var f = CheckForbiddenPath(norm, "tree");
+                if (f != null) pathFindings.Add(f);
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(commitRange) && historyPaths != null && historyPaths.Length > 0)
+        {
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var src = "history:" + commitRange;
+            for (int i = 0; i < historyPaths.Length; i++)
+            {
+                var trimmed = historyPaths[i] != null ? historyPaths[i].Trim() : string.Empty;
+                if (string.IsNullOrWhiteSpace(trimmed) || !seen.Add(trimmed)) continue;
+                var f = CheckForbiddenPath(trimmed, src);
+                if (f != null) pathFindings.Add(f);
+            }
+        }
+
+        return FinishScan(entries, pathFindings);
+    }
+
+    public static FuFuPrivacyGuardResult ScanDirectory(string scanRoot, string scanPrefix)
+    {
+        var entries = new List<ScanEntry>();
+        var pathFindings = new List<string>();
+        var stack = new Stack<string>();
+        stack.Push(scanRoot);
+
+        while (stack.Count > 0)
+        {
+            var dir = stack.Pop();
+            foreach (var sub in Directory.EnumerateDirectories(dir))
+            {
+                var name = Path.GetFileName(sub);
+                if (string.Equals(name, ".git", StringComparison.OrdinalIgnoreCase)) continue;
+                stack.Push(sub);
+            }
+            foreach (var file in Directory.EnumerateFiles(dir))
+            {
+                var rel = Path.GetRelativePath(scanRoot, file).Replace('\\', '/');
+                if (rel.StartsWith(".git/", StringComparison.OrdinalIgnoreCase)) continue;
+                var rulePath = scanPrefix + rel;
+                entries.Add(new ScanEntry(rulePath, file));
+                var f = CheckForbiddenPath(rulePath, "dir");
+                if (f != null) pathFindings.Add(f);
+            }
+        }
+
+        return FinishScan(entries, pathFindings);
+    }
+
+    private static FuFuPrivacyGuardResult FinishScan(List<ScanEntry> entries, List<string> pathFindings)
+    {
+        var contentFindings = new ConcurrentBag<Tuple<int, int, int, string>>();
+        const long MaxSize = 2L * 1024L * 1024L;
+
+        Parallel.For(0, entries.Count, idx =>
+        {
+            var entry = entries[idx];
+            var norm = entry.Path;
+            if (SelfPathRegex.IsMatch(norm)) return;
+            var ext = Path.GetExtension(norm);
+            if (BinaryExts.Contains(ext)) return;
+
+            var info = new FileInfo(entry.Full);
+            if (!info.Exists || info.Length > MaxSize) return;
+
+            string text;
+            try
+            {
+                text = File.ReadAllText(entry.Full);
+            }
+            catch
+            {
+                return;
+            }
+
+            bool maybeHome = text.IndexOf("users", StringComparison.OrdinalIgnoreCase) >= 0
+                          || text.IndexOf("/home/", StringComparison.Ordinal) >= 0;
+            bool maybeLicense = text.IndexOf("AvaloniaUILicenseKey", StringComparison.OrdinalIgnoreCase) >= 0;
+            if (!maybeHome && !maybeLicense) return;
+
+            using (var reader = new StringReader(text))
+            {
+                string line;
+                int lineNo = 0;
+                while ((line = reader.ReadLine()) != null)
+                {
+                    lineNo++;
+                    int subOrder = 0;
+                    if (maybeHome)
+                    {
+                        var matches = HomePathRegex.Matches(line);
+                        for (int mIdx = 0; mIdx < matches.Count; mIdx++)
+                        {
+                            var m = matches[mIdx];
+                            var user = m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value;
+                            if (string.IsNullOrWhiteSpace(user) || user.StartsWith(".", StringComparison.Ordinal) || AllowedUsers.Contains(user))
+                                continue;
+                            contentFindings.Add(Tuple.Create(
+                                idx, lineNo, subOrder++,
+                                "[home-path] " + norm + ":" + lineNo + " contains hardcoded user home path ('" + m.Value + "')"));
+                        }
+                    }
+                    if (maybeLicense)
+                    {
+                        var matches = LicenseKeyRegex.Matches(line);
+                        for (int mIdx = 0; mIdx < matches.Count; mIdx++)
+                        {
+                            var val = matches[mIdx].Groups[1].Value.Trim();
+                            if (!string.IsNullOrWhiteSpace(val))
+                            {
+                                contentFindings.Add(Tuple.Create(
+                                    idx, lineNo, subOrder++,
+                                    "[license-key] " + norm + ":" + lineNo + " embeds a literal AvaloniaUILicenseKey value"));
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        var allFindings = new List<string>(pathFindings.Count + contentFindings.Count);
+        allFindings.AddRange(pathFindings);
+        foreach (var item in contentFindings.OrderBy(t => t.Item1).ThenBy(t => t.Item2).ThenBy(t => t.Item3))
+        {
+            allFindings.Add(item.Item4);
+        }
+
+        return new FuFuPrivacyGuardResult
+        {
+            FileCount = entries.Count,
+            Findings = allFindings.ToArray()
+        };
+    }
+}
+'@
+
+if (-not ('FuFuPrivacyGuardEngineV1' -as [type])) {
+    $loaded = $false
+    try {
+        $sha = [System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes($engineCode + '|' + [Environment]::Version.ToString()))
+        $key = [Convert]::ToHexString($sha).Substring(0, 16).ToLowerInvariant()
+        $cacheDir = Join-Path ([IO.Path]::GetTempPath()) 'fufu-ps-cache'
+        $dllPath = Join-Path $cacheDir "privacy-guard-$key.dll"
+        if (-not (Test-Path -LiteralPath $dllPath -PathType Leaf)) {
+            [void][IO.Directory]::CreateDirectory($cacheDir)
+            $tmpDll = Join-Path $cacheDir ("privacy-guard-$key." + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.dll')
+            Add-Type -TypeDefinition $engineCode -OutputAssembly $tmpDll -ErrorAction Stop
+            try {
+                [IO.File]::Move($tmpDll, $dllPath)
+            } catch {
+                Remove-Item -LiteralPath $tmpDll -Force -ErrorAction SilentlyContinue
+            }
+        }
+        if (Test-Path -LiteralPath $dllPath -PathType Leaf) {
+            [void][Reflection.Assembly]::LoadFrom($dllPath)
+            if ('FuFuPrivacyGuardEngineV1' -as [type]) { $loaded = $true }
+        }
+    } catch {
+        $loaded = $false
+    }
+    if (-not $loaded) {
+        Add-Type -TypeDefinition $engineCode -ErrorAction Stop
     }
 }
 
-# --------------------------------------------------------------- file collection
-$entries = [System.Collections.Generic.List[pscustomobject]]::new()
-
+# --------------------------------------------------------------- scan execution
 if ([string]::IsNullOrWhiteSpace($ScanDirectory)) {
-    $treeOut = & git -c core.quotepath=false -C $RepoRoot ls-tree -r --name-only HEAD
+    $treeOut = @(& git -c core.quotepath=false -C $RepoRoot ls-tree -r --name-only HEAD)
     if ($LASTEXITCODE -ne 0) { throw "git ls-tree failed (exit $LASTEXITCODE)." }
-    foreach ($p in $treeOut) {
-        if ([string]::IsNullOrWhiteSpace($p)) { continue }
-        $norm = $p.Trim()
-        $entries.Add([pscustomobject]@{ Path = $norm; Full = (Join-Path $RepoRoot $norm) })
-        Test-ForbiddenPath -RelativePath $norm -Source 'tree'
+
+    $histOut = [string[]]@()
+    if (-not [string]::IsNullOrWhiteSpace($CommitRange)) {
+        $histOut = @(& git -c core.quotepath=false -C $RepoRoot log --full-history --diff-merges=separate --no-renames --format= --name-only $CommitRange)
+        if ($LASTEXITCODE -ne 0) { throw "git log failed for range '$CommitRange' (exit $LASTEXITCODE)." }
     }
 
-    if (-not [string]::IsNullOrWhiteSpace($CommitRange)) {
-        $histOut = & git -c core.quotepath=false -C $RepoRoot log --full-history --diff-merges=separate --no-renames --format= --name-only $CommitRange
-        if ($LASTEXITCODE -ne 0) { throw "git log failed for range '$CommitRange' (exit $LASTEXITCODE)." }
-        $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-        foreach ($p in $histOut) {
-            $trimmed = $p.Trim()
-            if ([string]::IsNullOrWhiteSpace($trimmed) -or -not $seen.Add($trimmed)) { continue }
-            Test-ForbiddenPath -RelativePath $trimmed -Source "history:$CommitRange"
-        }
-    }
+    $result = [FuFuPrivacyGuardEngineV1]::ScanGitTree($RepoRoot, [string[]]$treeOut, $CommitRange, [string[]]$histOut)
 } else {
     $scanRoot = (Resolve-Path -LiteralPath $ScanDirectory).Path
     # 目录模式下把路径还原成仓根相对，规则才和 git 模式一致
     $scanPrefix = ''
     $relToRepo = [IO.Path]::GetRelativePath($RepoRoot, $scanRoot).Replace('\', '/')
     if ($relToRepo -ne '.' -and -not $relToRepo.StartsWith('..')) { $scanPrefix = $relToRepo.TrimEnd('/') + '/' }
-
-    foreach ($file in Get-ChildItem -LiteralPath $scanRoot -Recurse -File -Force) {
-        $rel = [IO.Path]::GetRelativePath($scanRoot, $file.FullName).Replace('\', '/')
-        if ($rel -like '.git/*') { continue }
-        $rulePath = $scanPrefix + $rel
-        $entries.Add([pscustomobject]@{ Path = $rulePath; Full = $file.FullName })
-        Test-ForbiddenPath -RelativePath $rulePath -Source 'dir'
-    }
+    $result = [FuFuPrivacyGuardEngineV1]::ScanDirectory($scanRoot, $scanPrefix)
 }
 
-# ------------------------------------------------------------ 2. content checks
-$binaryExts = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-foreach ($ext in @('.png','.jpg','.jpeg','.gif','.webp','.ico','.bmp','.svg','.woff','.woff2','.ttf','.otf','.eot',
-    '.exe','.dll','.pdb','.so','.dylib','.a','.o','.obj','.lib','.bin','.zip','.gz','.tgz','.tar','.7z','.pdf','.mp3','.wav','.ogg','.mp4','.webm','.sqlite','.db')) {
-    [void]$binaryExts.Add($ext)
-}
-
-$allowedUsers = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-foreach ($u in @('test','user','users','alice','bob','charlie','dev','developer','demo','example','sample',
-    'runner','runneradmin','ubuntu','admin','administrator','default','public','guest','username','yourname',
-    'your-user','your_user','me','name','foo','bar','local','app','ci','bot','build','nobody','root','myuser','someone','akaMrNagar')) {
-    [void]$allowedUsers.Add($u)
-}
-
-$homePathRegex = [regex]::new('(?:(?<![A-Za-z0-9_])(?i:[A-Z]:\\+Users\\+)([A-Za-z0-9._-]+)|(?<![A-Za-z0-9_])/(?:Users|home)/([A-Za-z0-9._-]+)/)', [System.Text.RegularExpressions.RegexOptions]::Compiled)
-$licenseKeyRegex = [regex]::new('<AvaloniaUILicenseKey\b[^>]*>([^<$]+)</AvaloniaUILicenseKey>', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::Compiled)
-
-# 守卫脚本自身含规则字面量（路径/正则/示例），不参与内容检查。
-# 两个入口：eng/ci/privacy-guard.ps1 与 apps/Jiii/scripts/ci/privacy-guard.ps1（转调本文件）。
-$selfPathRegex = '(?i)(?:^|/)ci/privacy-guard\.ps1$'
-
-foreach ($entry in $entries) {
-    $norm = $entry.Path
-    if ($norm -cmatch $selfPathRegex) { continue }
-    $ext = [IO.Path]::GetExtension($norm)
-    if ($binaryExts.Contains($ext)) { continue }
-
-    $info = [IO.FileInfo]::new($entry.Full)
-    if (-not $info.Exists -or $info.Length -gt 2MB) { continue }
-
-    $lines = [IO.File]::ReadAllLines($entry.Full)
-    for ($i = 0; $i -lt $lines.Length; $i++) {
-        $line = $lines[$i]
-        foreach ($m in $homePathRegex.Matches($line)) {
-            $user = if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value }
-            if ([string]::IsNullOrWhiteSpace($user) -or $user.StartsWith('.') -or $allowedUsers.Contains($user)) { continue }
-            $findings.Add("[home-path] ${norm}:$($i + 1) contains hardcoded user home path ('$($m.Value)')")
-        }
-        foreach ($m in $licenseKeyRegex.Matches($line)) {
-            $val = $m.Groups[1].Value.Trim()
-            if (-not [string]::IsNullOrWhiteSpace($val)) {
-                $findings.Add("[license-key] ${norm}:$($i + 1) embeds a literal AvaloniaUILicenseKey value")
-            }
-        }
-    }
-}
-
-if ($findings.Count -gt 0) {
-    Write-Host "Privacy guard FAILED with $($findings.Count) finding(s):" -ForegroundColor Red
-    foreach ($f in $findings) { Write-Host "  - $f" -ForegroundColor Red }
+if ($result.Findings.Length -gt 0) {
+    Write-Host "Privacy guard FAILED with $($result.Findings.Length) finding(s):" -ForegroundColor Red
+    foreach ($f in $result.Findings) { Write-Host "  - $f" -ForegroundColor Red }
     exit 1
 }
 
-Write-Host "Privacy guard PASSED ($($entries.Count) tracked files checked, 0 findings)."
+Write-Host "Privacy guard PASSED ($($result.FileCount) tracked files checked, 0 findings)."
 exit 0

@@ -12,6 +12,9 @@
 #ifndef PayloadRoot
 #define PayloadRoot "build-native"
 #endif
+#ifndef LzmaThreads
+#define LzmaThreads "4"
+#endif
 [Setup]
 AppId={{7C4D2E31-5B60-4F27-9F0E-2A6C1D8B3E54}
 AppName={#AppName}
@@ -26,6 +29,7 @@ OutputDir=..\..\out
 OutputBaseFilename={#OutName}
 Compression=lzma2
 SolidCompression=yes
+LZMANumBlockThreads={#LzmaThreads}
 SetupLogging=yes
 ChangesEnvironment=yes
 UninstallDisplayIcon={app}\FuFuCode.exe

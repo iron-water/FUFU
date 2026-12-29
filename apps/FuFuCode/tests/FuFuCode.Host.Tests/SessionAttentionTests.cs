@@ -1,6 +1,7 @@
 using Fumo.Kernel;
 using FuFuCode.Core;
 using FuFuCode.Core.Backend;
+using FuFuCode.Host.Tests;
 
 /// <summary>
 /// 会话注意力模型：可恢复会话串的共享谓词、目录摘要与启动期 ghost 清理。
@@ -13,8 +14,8 @@ internal static class SessionAttentionTests
         Console.WriteLine("PASS " + name);
     }
 
-    private static AppDataLayout Scratch(string root, string tag) =>
-        new(Path.Combine(root, "tmp", "attention-" + tag + "-" + Guid.NewGuid().ToString("N")));
+    private static AppDataLayout Scratch(string runDir, string tag) =>
+        new(Path.Combine(runDir, "attention-" + tag));
 
     private static string WriteSessionLog(AppDataLayout layout, string projectId, string sessionId,
         params (PureAgentRole Role, string Content)[] messages)
@@ -31,6 +32,20 @@ internal static class SessionAttentionTests
     }
 
     public static void Run(string root)
+    {
+        _ = root;
+        var runDir = HostTestScratch.NewDir("attention");
+        try
+        {
+            RunCore(runDir);
+        }
+        finally
+        {
+            HostTestScratch.TryDelete(runDir);
+        }
+    }
+
+    private static void RunCore(string root)
     {
         // ── 1) 注意力谓词 / 目录：只有聊过的人类会话串可恢复 ──
         var layout = Scratch(root, "catalog");

@@ -28,11 +28,25 @@ internal static class CommandShellTests
         {
             CatalogAndDefaults(checks);
             SettingsRoundTrip(checks, workspace);
-            await PerShellBehaviour(checks, workspace);
-            await DispatcherSettings(checks, workspace);
             PromptGuidance(checks);
-            await OutputSpillBehaviorAsync(checks, workspace);
-            await ShellFailureDiagnosticsAsync(checks, workspace);
+
+            var outputLock = new Lock();
+            Checks MakeSubChecks() => new(line => { lock (outputLock) Console.WriteLine(line); });
+            var perShellChecks = MakeSubChecks();
+            var dispatcherChecks = MakeSubChecks();
+            var spillChecks = MakeSubChecks();
+            var diagChecks = MakeSubChecks();
+
+            await Task.WhenAll(
+                PerShellBehaviour(perShellChecks, workspace),
+                DispatcherSettings(dispatcherChecks, workspace),
+                OutputSpillBehaviorAsync(spillChecks, workspace),
+                ShellFailureDiagnosticsAsync(diagChecks, workspace));
+
+            checks.Merge(perShellChecks);
+            checks.Merge(dispatcherChecks);
+            checks.Merge(spillChecks);
+            checks.Merge(diagChecks);
         }
         finally
         {
@@ -85,6 +99,9 @@ internal static class CommandShellTests
 
     private static async Task PerShellBehaviour(Checks checks, string workspace)
     {
+        // Only the long-script temp .ps1 file-count check touches the shared temp dir across PowerShell shells.
+        using var longScriptGate = new SemaphoreSlim(1, 1);
+
         async Task RunShellAsync(CommandShellKind kind, Checks target)
         {
             if (CommandShells.FindExecutable(kind.Id) is null)
@@ -93,9 +110,12 @@ internal static class CommandShellTests
                 return;
             }
             var shellDir = Directory.CreateDirectory(Path.Combine(workspace, kind.Id)).FullName;
-            var dispatcher = new ProductionToolDispatcher(shellDir) { FumoSettingsProvider = () => new FumoSettings(Shell: kind.Id) };
-            Task<PureToolResult> Run(string command, int timeout = 60) => dispatcher.DispatchAsync(new PureToolCall(
-                "s-" + kind.Id, "run_command", JsonSerializer.Serialize(new { command, timeout_seconds = timeout })));
+            Task<PureToolResult> Run(string tag, string command, int timeout = 60)
+            {
+                var dispatcher = new ProductionToolDispatcher(shellDir) { FumoSettingsProvider = () => new FumoSettings(Shell: kind.Id) };
+                return dispatcher.DispatchAsync(new PureToolCall(
+                    $"s-{kind.Id}-{tag}", "run_command", JsonSerializer.Serialize(new { command, timeout_seconds = timeout })));
+            }
 
             var (echo, failNative, failExplicit, quoted) = kind.Family switch
             {
@@ -106,69 +126,106 @@ internal static class CommandShellTests
                 _ => ("echo '中文输出✓'", "sh -c 'exit 7'", "exit 5", "echo \"a  b\" 'c\"d'"),
             };
 
-            var ok = await Run(echo);
-            target.Check(ok.Success && ok.ExitCode == 0 && ok.Content.StartsWith("ExitCode: 0", StringComparison.Ordinal) && ok.Content.Contains("中文输出✓"),
-                $"{kind.Id}：UTF-8 中文输出不乱码且退出码 0");
-            var native = await Run(failNative);
-            target.Check(native.Success && native.ExitCode == 7 && native.Content.StartsWith("ExitCode: 7", StringComparison.Ordinal),
-                $"{kind.Id}：外部程序非零退出时透传退出码且不误报工具失败");
-            var explicitExit = await Run(failExplicit);
-            target.Check(explicitExit.Success && explicitExit.ExitCode == 5 && explicitExit.Content.StartsWith("ExitCode: 5", StringComparison.Ordinal),
-                $"{kind.Id}：显式 exit 生效且保留退出码");
-            var quotes = await Run(quoted);
-            target.Check(quotes.Success && quotes.Content.Contains("a  b") && quotes.Content.Contains("c\"d"),
-                $"{kind.Id}：命令中的引号与连续空格原样传递");
+            var okTask = Run("echo", echo);
+            var nativeTask = Run("native", failNative);
+            var explicitExitTask = Run("exit", failExplicit);
+            var quotesTask = Run("quotes", quoted);
 
             if (kind.Family == CommandShellFamily.PowerShell)
             {
-                var cmdlet = await Run("Get-Item -LiteralPath './definitely-missing-file'");
-                target.Check(cmdlet.Success && cmdlet.ExitCode == 1 && cmdlet.Content.StartsWith("ExitCode: 1", StringComparison.Ordinal) &&
-                             cmdlet.Content.Contains("definitely-missing-file"),
-                    $"{kind.Id}：cmdlet 出错时退出码 1、错误进入输出且不标为工具失败");
+                var cmdletTask = Run("cmdlet", "Get-Item -LiteralPath './definitely-missing-file'");
                 var recoveredCmd = OperatingSystem.IsWindows()
                     ? "cmd.exe /c exit 3; Write-Output after"
                     : "/bin/sh -c 'exit 3'; Write-Output after";
-                var recovered = await Run(recoveredCmd);
-                target.Check(recovered.Success && recovered.Content.Contains("after"),
-                    $"{kind.Id}：退出码取最后一条语句");
-                var profile = await Run("Write-Output ([Environment]::CommandLine)");
-                target.Check(profile.Content.Contains("-NoProfile", StringComparison.OrdinalIgnoreCase),
-                    $"{kind.Id}：默认不加载用户配置文件");
+                var recoveredTask = Run("recovered", recoveredCmd);
+                var profileTask = Run("profile", "Write-Output ([Environment]::CommandLine)");
+                var chainTask = kind.Id == CommandShells.Pwsh
+                    ? Run("chain", "Write-Output one && Write-Output two")
+                    : null;
+
                 var longScript = "$x = 0\n" + string.Concat(Enumerable.Repeat("$x++\n", 3000)) + "Write-Output \"count=$x 长脚本\"";
                 target.Check(longScript.Length > 10_000, "长脚本超过 EncodedCommand 阈值");
                 var userTag = string.Concat((Environment.UserName ?? "user").Where(char.IsAsciiLetterOrDigit));
                 if (userTag.Length == 0) userTag = "user";
                 var tempDir = Path.Combine(Path.GetTempPath(), OperatingSystem.IsWindows() ? "fufucode-shell" : "fufucode-shell-" + userTag);
-                var before = Directory.Exists(tempDir) ? Directory.GetFiles(tempDir).Length : 0;
-                var longRun = await Run(longScript);
+                var longTask = Task.Run(async () =>
+                {
+                    await longScriptGate.WaitAsync();
+                    try
+                    {
+                        var before = Directory.Exists(tempDir) ? Directory.GetFiles(tempDir).Length : 0;
+                        var longRun = await Run("long", longScript);
+                        var after = Directory.Exists(tempDir) ? Directory.GetFiles(tempDir).Length : 0;
+                        return (longRun, before, after);
+                    }
+                    finally
+                    {
+                        longScriptGate.Release();
+                    }
+                });
+
+                await Task.WhenAll(
+                    okTask, nativeTask, explicitExitTask, quotesTask,
+                    cmdletTask, recoveredTask, profileTask, longTask,
+                    chainTask ?? Task.CompletedTask);
+
+                var ok = await okTask;
+                target.Check(ok.Success && ok.ExitCode == 0 && ok.Content.StartsWith("ExitCode: 0", StringComparison.Ordinal) && ok.Content.Contains("中文输出✓"),
+                    $"{kind.Id}：UTF-8 中文输出不乱码且退出码 0");
+                var native = await nativeTask;
+                target.Check(native.Success && native.ExitCode == 7 && native.Content.StartsWith("ExitCode: 7", StringComparison.Ordinal),
+                    $"{kind.Id}：外部程序非零退出时透传退出码且不误报工具失败");
+                var explicitExit = await explicitExitTask;
+                target.Check(explicitExit.Success && explicitExit.ExitCode == 5 && explicitExit.Content.StartsWith("ExitCode: 5", StringComparison.Ordinal),
+                    $"{kind.Id}：显式 exit 生效且保留退出码");
+                var quotes = await quotesTask;
+                target.Check(quotes.Success && quotes.Content.Contains("a  b") && quotes.Content.Contains("c\"d"),
+                    $"{kind.Id}：命令中的引号与连续空格原样传递");
+                var cmdlet = await cmdletTask;
+                target.Check(cmdlet.Success && cmdlet.ExitCode == 1 && cmdlet.Content.StartsWith("ExitCode: 1", StringComparison.Ordinal) &&
+                             cmdlet.Content.Contains("definitely-missing-file"),
+                    $"{kind.Id}：cmdlet 出错时退出码 1、错误进入输出且不标为工具失败");
+                var recovered = await recoveredTask;
+                target.Check(recovered.Success && recovered.Content.Contains("after"),
+                    $"{kind.Id}：退出码取最后一条语句");
+                var profile = await profileTask;
+                target.Check(profile.Content.Contains("-NoProfile", StringComparison.OrdinalIgnoreCase),
+                    $"{kind.Id}：默认不加载用户配置文件");
+                var (longRun, before, after) = await longTask;
                 target.Check(longRun.Success && longRun.Content.Contains("count=3000 长脚本"),
                     $"{kind.Id}：超长脚本经临时 .ps1 执行，中文不乱码");
-                var after = Directory.Exists(tempDir) ? Directory.GetFiles(tempDir).Length : 0;
                 target.Check(after <= before, $"{kind.Id}：临时脚本执行后被删除");
-                if (kind.Id == CommandShells.Pwsh)
+                if (chainTask is not null)
                 {
-                    var chain = await Run("Write-Output one && Write-Output two");
+                    var chain = await chainTask;
                     target.Check(chain.Success && chain.Content.Contains("one") && chain.Content.Contains("two"),
                         "pwsh：支持 && 串联");
                 }
             }
+            else
+            {
+                await Task.WhenAll(okTask, nativeTask, explicitExitTask, quotesTask);
+                var ok = await okTask;
+                target.Check(ok.Success && ok.ExitCode == 0 && ok.Content.StartsWith("ExitCode: 0", StringComparison.Ordinal) && ok.Content.Contains("中文输出✓"),
+                    $"{kind.Id}：UTF-8 中文输出不乱码且退出码 0");
+                var native = await nativeTask;
+                target.Check(native.Success && native.ExitCode == 7 && native.Content.StartsWith("ExitCode: 7", StringComparison.Ordinal),
+                    $"{kind.Id}：外部程序非零退出时透传退出码且不误报工具失败");
+                var explicitExit = await explicitExitTask;
+                target.Check(explicitExit.Success && explicitExit.ExitCode == 5 && explicitExit.Content.StartsWith("ExitCode: 5", StringComparison.Ordinal),
+                    $"{kind.Id}：显式 exit 生效且保留退出码");
+                var quotes = await quotesTask;
+                target.Check(quotes.Success && quotes.Content.Contains("a  b") && quotes.Content.Contains("c\"d"),
+                    $"{kind.Id}：命令中的引号与连续空格原样传递");
+            }
         }
 
-        // Run PowerShell shells sequentially to avoid overlapping temp .ps1 file counts,
-        // while running non-PowerShell shells concurrently alongside them.
-        var psShells = CommandShells.All.Where(k => k.Family == CommandShellFamily.PowerShell).ToArray();
-        var otherShells = CommandShells.All.Where(k => k.Family != CommandShellFamily.PowerShell).ToArray();
+        var allShells = CommandShells.All.ToArray();
         var outputLock = new Lock();
-        var psChecks = new Checks(line => { lock (outputLock) Console.WriteLine(line); });
-        var psTask = Task.Run(async () =>
-        {
-            foreach (var kind in psShells) await RunShellAsync(kind, psChecks);
-        });
-        var otherChecks = otherShells.Select(_ => new Checks(line => { lock (outputLock) Console.WriteLine(line); })).ToArray();
-        var otherTasks = otherShells.Select((kind, idx) => RunShellAsync(kind, otherChecks[idx])).ToArray();
-        await Task.WhenAll([psTask, .. otherTasks]);
-        checks.Merge(psChecks);
-        foreach (var c in otherChecks) checks.Merge(c);
+        var perShellChecks = allShells.Select(_ => new Checks(line => { lock (outputLock) Console.WriteLine(line); })).ToArray();
+        var tasks = allShells.Select((kind, idx) => RunShellAsync(kind, perShellChecks[idx])).ToArray();
+        await Task.WhenAll(tasks);
+        foreach (var c in perShellChecks) checks.Merge(c);
     }
 
     private static async Task DispatcherSettings(Checks checks, string workspace)
@@ -285,7 +342,10 @@ internal static class CommandShellTests
         }
 
         var ws = Directory.CreateDirectory(Path.Combine(workspace, "spill-ws")).FullName;
-        var e2eSpillDir = Directory.CreateDirectory(Path.Combine(workspace, "e2e-spills")).FullName;
+        var smallSpillDir = Directory.CreateDirectory(Path.Combine(workspace, "e2e-spills-small")).FullName;
+        var medSpillDir = Directory.CreateDirectory(Path.Combine(workspace, "e2e-spills-med")).FullName;
+        var bigSpillDir = Directory.CreateDirectory(Path.Combine(workspace, "e2e-spills-big")).FullName;
+        var capSpillDir = Directory.CreateDirectory(Path.Combine(workspace, "cap-spills")).FullName;
         var secData = Directory.CreateDirectory(Path.Combine(workspace, "sec-data")).FullName;
         var secStore = new SecurityPolicyStore(secData);
         secStore.Update(_ => new SecuritySettings
@@ -295,11 +355,29 @@ internal static class CommandShellTests
         });
         var evaluator = new SecurityPolicyEvaluator(secStore, ws) { ManagedWorkspaceRoot = ws };
 
-        var dispatcher = new ProductionToolDispatcher(ws)
+        var smallDispatcher = new ProductionToolDispatcher(ws)
         {
             FumoSettingsProvider = () => new FumoSettings(Shell: e2eShell.Kind.Id),
-            CommandOutputSpillDirectory = e2eSpillDir,
+            CommandOutputSpillDirectory = smallSpillDir,
             SecurityEvaluator = evaluator,
+        };
+        var medDispatcher = new ProductionToolDispatcher(ws)
+        {
+            FumoSettingsProvider = () => new FumoSettings(Shell: e2eShell.Kind.Id),
+            CommandOutputSpillDirectory = medSpillDir,
+            SecurityEvaluator = evaluator,
+        };
+        var bigDispatcher = new ProductionToolDispatcher(ws)
+        {
+            FumoSettingsProvider = () => new FumoSettings(Shell: e2eShell.Kind.Id),
+            CommandOutputSpillDirectory = bigSpillDir,
+            SecurityEvaluator = evaluator,
+        };
+        var cappedDispatcher = new ProductionToolDispatcher(ws)
+        {
+            FumoSettingsProvider = () => new FumoSettings(Shell: e2eShell.Kind.Id),
+            CommandOutputSpillDirectory = capSpillDir,
+            CommandOutputMaxSpillBytes = 4096,
         };
 
         string BuildEmitCommand(int prefixLines, string needle, int suffixLines, bool withAnsi)
@@ -323,15 +401,24 @@ internal static class CommandShellTests
                    $"i=1; while [ $i -le {suffixLines} ]; do echo \"SUF-$i-0123456789abcdefghijklmnopqrstuvwxyz0123456789\"; i=$((i+1)); done";
         }
 
-        // 3a. 小输出：不创建任何暂存文件
+        // Launch all 4 independent e2e shell commands concurrently.
         var smallCmd = e2eShell.Kind.Family == CommandShellFamily.PowerShell ? "Write-Output 'tiny-ok'" : "echo tiny-ok";
-        var smallRes = await dispatcher.DispatchAsync(new PureToolCall("sp-small", "run_command", JsonSerializer.Serialize(new { command = smallCmd })));
-        checks.Check(smallRes.Success && smallRes.Content.Contains("tiny-ok") && Directory.GetFiles(e2eSpillDir).Length == 0,
+        var smallTask = smallDispatcher.DispatchAsync(new PureToolCall("sp-small", "run_command", JsonSerializer.Serialize(new { command = smallCmd })));
+        var medTask = medDispatcher.DispatchAsync(new PureToolCall("sp-med", "run_command",
+            JsonSerializer.Serialize(new { command = BuildEmitCommand(320, "MID_52KB_SECRET_NEEDLE", 620, withAnsi: false) })));
+        var bigTask = bigDispatcher.DispatchAsync(new PureToolCall("sp-big", "run_command",
+            JsonSerializer.Serialize(new { command = BuildEmitCommand(820, "DEEP_90KB_ANSI_ERROR_42", 820, withAnsi: true) })));
+        var capTask = cappedDispatcher.DispatchAsync(new PureToolCall("sp-cap", "run_command",
+            JsonSerializer.Serialize(new { command = BuildEmitCommand(800, "中文日志边界测试", 800, withAnsi: false) })));
+        await Task.WhenAll(smallTask, medTask, bigTask, capTask);
+
+        // 3a. 小输出：不创建任何暂存文件
+        var smallRes = await smallTask;
+        checks.Check(smallRes.Success && smallRes.Content.Contains("tiny-ok") && Directory.GetFiles(smallSpillDir).Length == 0,
             "小输出 run_command 零磁盘写入、不产生暂存文件");
 
         // 3b. 中等超限（~52KB，40KB < size <= 64KB；头保留 1/3 约 13.6KB、尾保留 2/3 约 27.3KB，故将针放在约 18KB 处确保落入折叠区）
-        var medRes = await dispatcher.DispatchAsync(new PureToolCall("sp-med", "run_command",
-            JsonSerializer.Serialize(new { command = BuildEmitCommand(320, "MID_52KB_SECRET_NEEDLE", 620, withAnsi: false) })));
+        var medRes = await medTask;
         var medPathMatch = Regex.Match(medRes.Content, @"完整输出已暂存至\s+(?<path>[^\s，\]]+\.log)");
         checks.Check(medRes.Success && medPathMatch.Success && !medRes.Content.Contains("MID_52KB_SECRET_NEEDLE", StringComparison.Ordinal),
             "52KB 中等超限输出触发二阶折叠落盘并在折叠行附暂存路径");
@@ -345,29 +432,28 @@ internal static class CommandShellTests
                 "暂存日志绝不放行写入权限");
 
             // 同目录下非本会话登记的无关文件仍被严格拒绝
-            var foreign = Path.Combine(e2eSpillDir, "foreign-other-session.log");
+            var foreign = Path.Combine(medSpillDir, "foreign-other-session.log");
             await File.WriteAllTextAsync(foreign, "secret");
             checks.Equal(SecurityAction.Deny, evaluator.FileAction(foreign, "read"),
                 "非本会话登记的同目录无关文件仍受受管工作树拦截");
 
-            var grepRes = await dispatcher.DispatchAsync(new PureToolCall("sp-grep-med", "grep_search",
+            var grepRes = await medDispatcher.DispatchAsync(new PureToolCall("sp-grep-med", "grep_search",
                 JsonSerializer.Serialize(new { path = medPath, pattern = "MID_52KB_SECRET_NEEDLE" })));
             checks.Check(grepRes.Success && grepRes.Content.Contains("MID_52KB_SECRET_NEEDLE", StringComparison.Ordinal),
                 "grep_search 可直接检索暂存日志找回被折叠的中间报错：" + grepRes.Content);
 
-            var readRes = await dispatcher.DispatchAsync(new PureToolCall("sp-read-med", "read_file",
+            var readRes = await medDispatcher.DispatchAsync(new PureToolCall("sp-read-med", "read_file",
                 JsonSerializer.Serialize(new { path = medPath, offset = 315, limit = 15 })));
             checks.Check(readRes.Success && readRes.Content.Contains("MID_52KB_SECRET_NEEDLE", StringComparison.Ordinal),
                 "read_file 可直接按行分页读取暂存日志：" + readRes.Content);
 
-            var writeDenied = await dispatcher.DispatchAsync(new PureToolCall("sp-write-med", "write_file",
+            var writeDenied = await medDispatcher.DispatchAsync(new PureToolCall("sp-write-med", "write_file",
                 JsonSerializer.Serialize(new { path = medPath, content = "tamper" })));
             checks.Check(!writeDenied.Success, "write_file 篡改暂存日志被安全策略拒绝");
         }
 
         // 3c. 超大流式溢出（>90KB + ANSI）：流式落盘剥离 ANSI + grep_search 命中
-        var bigRes = await dispatcher.DispatchAsync(new PureToolCall("sp-big", "run_command",
-            JsonSerializer.Serialize(new { command = BuildEmitCommand(820, "DEEP_90KB_ANSI_ERROR_42", 820, withAnsi: true) })));
+        var bigRes = await bigTask;
         var bigPathMatch = Regex.Match(bigRes.Content, @"完整输出已暂存至\s+(?<path>[^\s，\]]+\.log)");
         checks.Check(bigRes.Success && bigPathMatch.Success &&
                      !bigRes.Content.Contains("DEEP_90KB_ANSI_ERROR_42", StringComparison.Ordinal) &&
@@ -376,22 +462,14 @@ internal static class CommandShellTests
         if (bigPathMatch.Success)
         {
             var bigPath = bigPathMatch.Groups["path"].Value;
-            var grepBig = await dispatcher.DispatchAsync(new PureToolCall("sp-grep-big", "grep_search",
+            var grepBig = await bigDispatcher.DispatchAsync(new PureToolCall("sp-grep-big", "grep_search",
                 JsonSerializer.Serialize(new { path = bigPath, pattern = "DEEP_90KB_ANSI_ERROR_42" })));
             checks.Check(grepBig.Success && grepBig.Content.Contains("DEEP_90KB_ANSI_ERROR_42", StringComparison.Ordinal),
                 "grep_search 直接命中流式暂存日志中原本带 ANSI 颜色的中间行");
         }
 
         // 3d. 单流磁盘上限硬截断：UTF-8 边界不撕裂 + 提示已达上限
-        var capSpillDir = Directory.CreateDirectory(Path.Combine(workspace, "cap-spills")).FullName;
-        var cappedDispatcher = new ProductionToolDispatcher(ws)
-        {
-            FumoSettingsProvider = () => new FumoSettings(Shell: e2eShell.Kind.Id),
-            CommandOutputSpillDirectory = capSpillDir,
-            CommandOutputMaxSpillBytes = 4096,
-        };
-        var capRes = await cappedDispatcher.DispatchAsync(new PureToolCall("sp-cap", "run_command",
-            JsonSerializer.Serialize(new { command = BuildEmitCommand(800, "中文日志边界测试", 800, withAnsi: false) })));
+        var capRes = await capTask;
         var capPathMatch = Regex.Match(capRes.Content, @"已暂存至\s+(?<path>[^\s（，\]]+\.log)");
         checks.Check(capRes.Success && capPathMatch.Success && capRes.Content.Contains("超出磁盘上限部分已丢弃", StringComparison.Ordinal),
             "超出单流暂存上限时明确提示截断且不拖垮命令：" + capRes.Content);
@@ -489,38 +567,61 @@ internal static class CommandShellTests
         checks.Check(posixEnv is not null && posixEnv.Contains("$NAME"),
             "POSIX 识别 PowerShell $env: 语法错配");
 
-        // 4. 真实端到端 run_command 验证（pwsh / cmd）
+        // 4. 真实端到端 run_command 验证（pwsh / cmd）并行触发
         var ws = Directory.CreateDirectory(Path.Combine(workspace, "diag-ws")).FullName;
-        if (CommandShells.FindExecutable(CommandShells.Pwsh) is not null)
+        var hasPwsh = CommandShells.FindExecutable(CommandShells.Pwsh) is not null;
+        var hasWinCmd = OperatingSystem.IsWindows() && CommandShells.FindExecutable(CommandShells.Cmd) is not null;
+
+        ProductionToolDispatcher MakeDiagDispatcher(string shellId) =>
+            new(ws) { FumoSettingsProvider = () => new FumoSettings(Shell: shellId) };
+
+        var badEnvTask = hasPwsh
+            ? MakeDiagDispatcher(CommandShells.Pwsh).DispatchAsync(new PureToolCall("diag-ps-env", "run_command",
+                JsonSerializer.Serialize(new { command = "FUMO_TEST_ENV=1 echo hi" })))
+            : null;
+        var badRmTask = hasPwsh && OperatingSystem.IsWindows()
+            ? MakeDiagDispatcher(CommandShells.Pwsh).DispatchAsync(new PureToolCall("diag-ps-rm", "run_command",
+                JsonSerializer.Serialize(new { command = "rm -rf definitely_not_here_xyz" })))
+            : null;
+        var cleanOkTask = hasPwsh
+            ? MakeDiagDispatcher(CommandShells.Pwsh).DispatchAsync(new PureToolCall("diag-ps-ok", "run_command",
+                JsonSerializer.Serialize(new { command = "Write-Output 'grep head ok'" })))
+            : null;
+        var badCmdEnvTask = hasWinCmd
+            ? MakeDiagDispatcher(CommandShells.Cmd).DispatchAsync(new PureToolCall("diag-cmd-env", "run_command",
+                JsonSerializer.Serialize(new { command = "FUMO_TEST_ENV=1 echo hi" })))
+            : null;
+
+        await Task.WhenAll(
+            badEnvTask ?? Task.CompletedTask,
+            badRmTask ?? Task.CompletedTask,
+            cleanOkTask ?? Task.CompletedTask,
+            badCmdEnvTask ?? Task.CompletedTask);
+
+        if (badEnvTask is not null)
         {
-            var pwshDispatcher = new ProductionToolDispatcher(ws) { FumoSettingsProvider = () => new FumoSettings(Shell: CommandShells.Pwsh) };
-            var badEnv = await pwshDispatcher.DispatchAsync(new PureToolCall("diag-ps-env", "run_command",
-                JsonSerializer.Serialize(new { command = "FUMO_TEST_ENV=1 echo hi" })));
+            var badEnv = await badEnvTask;
             checks.Check(badEnv.Success && badEnv.ExitCode != 0 && badEnv.Content.Contains("[Shell 提示]") &&
                          badEnv.Content.Contains("$env:NAME='VALUE'"),
                 "端到端 pwsh 跑 NAME=VALUE 失败时自动附带 1 行 [Shell 提示]：" + badEnv.Content);
-
-            if (OperatingSystem.IsWindows())
-            {
-                // 仅 Windows pwsh 将 rm 设为 Remove-Item 别名；Linux/macOS pwsh 会直接调用 /bin/rm 并返回 0。
-                var badRm = await pwshDispatcher.DispatchAsync(new PureToolCall("diag-ps-rm", "run_command",
-                    JsonSerializer.Serialize(new { command = "rm -rf definitely_not_here_xyz" })));
-                checks.Check(badRm.Success && badRm.ExitCode != 0 && badRm.Content.Contains("[Shell 提示]") &&
-                             badRm.Content.Contains("Remove-Item -Recurse -Force"),
-                    "端到端 pwsh 跑 rm -rf 失败时自动附带 Remove-Item 提示：" + badRm.Content);
-            }
-
-            var cleanOk = await pwshDispatcher.DispatchAsync(new PureToolCall("diag-ps-ok", "run_command",
-                JsonSerializer.Serialize(new { command = "Write-Output 'grep head ok'" })));
+        }
+        if (badRmTask is not null)
+        {
+            // 仅 Windows pwsh 将 rm 设为 Remove-Item 别名；Linux/macOS pwsh 会直接调用 /bin/rm 并返回 0。
+            var badRm = await badRmTask;
+            checks.Check(badRm.Success && badRm.ExitCode != 0 && badRm.Content.Contains("[Shell 提示]") &&
+                         badRm.Content.Contains("Remove-Item -Recurse -Force"),
+                "端到端 pwsh 跑 rm -rf 失败时自动附带 Remove-Item 提示：" + badRm.Content);
+        }
+        if (cleanOkTask is not null)
+        {
+            var cleanOk = await cleanOkTask;
             checks.Check(cleanOk.Success && cleanOk.ExitCode == 0 && !cleanOk.Content.Contains("[Shell 提示]"),
                 "端到端 pwsh 成功执行不附带任何 [Shell 提示]");
         }
-
-        if (OperatingSystem.IsWindows() && CommandShells.FindExecutable(CommandShells.Cmd) is not null)
+        if (badCmdEnvTask is not null)
         {
-            var cmdDispatcher = new ProductionToolDispatcher(ws) { FumoSettingsProvider = () => new FumoSettings(Shell: CommandShells.Cmd) };
-            var badCmdEnv = await cmdDispatcher.DispatchAsync(new PureToolCall("diag-cmd-env", "run_command",
-                JsonSerializer.Serialize(new { command = "FUMO_TEST_ENV=1 echo hi" })));
+            var badCmdEnv = await badCmdEnvTask;
             checks.Check(badCmdEnv.Success && badCmdEnv.ExitCode != 0 && badCmdEnv.Content.Contains("[Shell 提示]") &&
                          badCmdEnv.Content.Contains("set \"NAME=VALUE\""),
                 "端到端 cmd 跑 NAME=VALUE 失败时自动附带 [Shell 提示]：" + badCmdEnv.Content);

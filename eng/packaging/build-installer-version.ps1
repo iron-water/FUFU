@@ -23,7 +23,12 @@ if (-not $NoManifest) {
     if ($LASTEXITCODE -ne 0) { throw 'integrity manifest generation failed' }
 }
 
-$defines = @("/DAppVersion=$AppVersion", "/DOutName=$OutName")
+$lzmaThreads = if ($env:FUFUCODE_LZMA_THREADS -match '^\d+$') {
+    [Math]::Clamp([int]$env:FUFUCODE_LZMA_THREADS, 1, 16)
+} else {
+    [Math]::Clamp([Environment]::ProcessorCount, 2, 8)
+}
+$defines = @("/DAppVersion=$AppVersion", "/DOutName=$OutName", "/DLzmaThreads=$lzmaThreads")
 if (-not [string]::IsNullOrWhiteSpace($PayloadRoot)) { $defines += "/DPayloadRoot=$PayloadRoot" }
 & $iscc $iss @defines
 if ($LASTEXITCODE -ne 0) { throw "installer compilation failed for $AppVersion" }

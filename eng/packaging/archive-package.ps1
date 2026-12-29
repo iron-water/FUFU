@@ -2,7 +2,6 @@ param([Parameter(Mandatory)][string]$PackageRoot, [Parameter(Mandatory)][string]
   [string]$ManifestName = 'integrity-native.sha256.json')
 $ErrorActionPreference = 'Stop'
 if ([string]::IsNullOrWhiteSpace($ManifestName) -or $ManifestName -match '[\\/:*?"<>|]') { throw "Unsupported manifest name: $ManifestName" }
-Add-Type -AssemblyName System.IO.Compression
 $root = (Resolve-Path -LiteralPath $PackageRoot).Path
 $destinationPath = [IO.Path]::GetFullPath($Destination)
 if ($destinationPath.StartsWith($root + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
@@ -10,56 +9,107 @@ if ($destinationPath.StartsWith($root + [IO.Path]::DirectorySeparatorChar, [Stri
 }
 $manifestPath = Join-Path $root $ManifestName
 $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
-$manifestHash = (Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($manifest.format -ne 1) { throw 'Unsupported integrity manifest.' }
-$expected = @{}
+$expected = [System.Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
 foreach ($item in $manifest.files) {
     $relative = [string]$item.path
     if ($relative -match '(^/|^[A-Za-z]:|(^|/)\.\.(/|$)|\\|:)' -or [string]::IsNullOrWhiteSpace($relative) -or $expected.ContainsKey($relative)) {
         throw "Unsafe or duplicate manifest entry: $relative"
     }
-    $expected[$relative] = $item.sha256
+    $expected[$relative] = [string]$item.sha256
 }
-$temporary = $destinationPath + '.' + [Guid]::NewGuid().ToString('N') + '.partial'
-$output = $null; $archive = $null
-$copied = 0
-try {
-    $output = [IO.File]::Open($temporary, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
-    $archive = New-Object IO.Compression.ZipArchive($output, [IO.Compression.ZipArchiveMode]::Create, $true)
-    foreach ($file in Get-ChildItem -LiteralPath $root -File -Recurse -Force) {
-        if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Package link rejected: $($file.FullName)" }
-        $relative = $file.FullName.Substring($root.TrimEnd('\', '/').Length + 1).Replace('\', '/')
-        if ($relative -ne $ManifestName -and -not $expected.ContainsKey($relative)) { throw "Unmanifested file: $relative" }
-        $input = $null; $entryStream = $null; $hasher = $null
-        try {
-            # Readers such as symbol indexing need not prevent a verified archive.
-            $input = [IO.File]::Open($file.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
-            $entryStream = $archive.CreateEntry($relative, [IO.Compression.CompressionLevel]::Optimal).Open()
-            $hasher = [Security.Cryptography.IncrementalHash]::CreateHash([Security.Cryptography.HashAlgorithmName]::SHA256)
-            $buffer = New-Object byte[] 65536
-            while (($read = $input.Read($buffer, 0, $buffer.Length)) -gt 0) {
-                $entryStream.Write($buffer, 0, $read)
-                $hasher.AppendData($buffer, 0, $read)
+
+if (!('FuFuCodeFastArchiveBuilder' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Security.Cryptography;
+
+public static class FuFuCodeFastArchiveBuilder
+{
+    public static int CreateVerifiedZip(
+        string packageRoot,
+        string destinationPath,
+        string manifestName,
+        Dictionary<string, string> expected)
+    {
+        var rootFull = Path.GetFullPath(packageRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var manifestPath = Path.Combine(rootFull, manifestName);
+        var manifestHash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(manifestPath))).ToLowerInvariant();
+        var temporary = destinationPath + "." + Guid.NewGuid().ToString("N") + ".partial";
+        var copied = 0;
+        var buffer = new byte[256 * 1024];
+
+        try
+        {
+            using (var output = File.Open(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (var archive = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: false))
+            {
+                var pendingDirs = new Stack<string>();
+                pendingDirs.Push(rootFull);
+                while (pendingDirs.Count > 0)
+                {
+                    var currentDir = pendingDirs.Pop();
+                    foreach (var subDir in Directory.EnumerateDirectories(currentDir))
+                    {
+                        if ((File.GetAttributes(subDir) & FileAttributes.ReparsePoint) != 0)
+                            throw new IOException("Package link rejected: " + subDir);
+                        pendingDirs.Push(subDir);
+                    }
+                    foreach (var fullPath in Directory.EnumerateFiles(currentDir))
+                    {
+                        if ((File.GetAttributes(fullPath) & FileAttributes.ReparsePoint) != 0)
+                            throw new IOException("Package link rejected: " + fullPath);
+
+                        var relative = fullPath.Substring(rootFull.Length + 1).Replace('\\', '/');
+                        var isManifest = string.Equals(relative, manifestName, StringComparison.Ordinal);
+                        if (!isManifest && !expected.ContainsKey(relative))
+                            throw new InvalidDataException("Unmanifested file: " + relative);
+
+                        using var input = File.Open(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                        using var entryStream = archive.CreateEntry(relative, CompressionLevel.Optimal).Open();
+                        using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                        int read;
+                        while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
+                        {
+                            entryStream.Write(buffer, 0, read);
+                            hasher.AppendData(buffer, 0, read);
+                        }
+                        var hash = Convert.ToHexString(hasher.GetHashAndReset()).ToLowerInvariant();
+                        if (isManifest)
+                        {
+                            if (!string.Equals(hash, manifestHash, StringComparison.OrdinalIgnoreCase))
+                                throw new InvalidDataException("Integrity manifest changed during archiving.");
+                        }
+                        else
+                        {
+                            if (!string.Equals(hash, expected[relative], StringComparison.OrdinalIgnoreCase))
+                                throw new InvalidDataException("Source changed or hash mismatch: " + relative);
+                            copied++;
+                        }
+                    }
+                }
             }
-            $hash = [BitConverter]::ToString($hasher.GetHashAndReset()).Replace('-', '').ToLowerInvariant()
-            if ($relative -eq $ManifestName -and $hash -ne $manifestHash) { throw 'Integrity manifest changed during archiving.' }
-            if ($relative -ne $ManifestName) {
-                if ($hash -ne $expected[$relative]) { throw "Source changed or hash mismatch: $relative" }
-                $copied++
+
+            if (copied != expected.Count)
+                throw new InvalidDataException("Missing manifested files.");
+
+            File.Move(temporary, destinationPath, overwrite: true);
+            return copied;
+        }
+        finally
+        {
+            if (File.Exists(temporary))
+            {
+                try { File.Delete(temporary); } catch { }
             }
-        } finally {
-            if ($hasher) { $hasher.Dispose() }
-            if ($entryStream) { $entryStream.Dispose() }
-            if ($input) { $input.Dispose() }
         }
     }
-    if ($copied -ne $expected.Count) { throw 'Missing manifested files.' }
-    $archive.Dispose(); $archive = $null
-    $output.Dispose(); $output = $null
-    Move-Item -LiteralPath $temporary -Destination $destinationPath -Force
-    Write-Output "PASS archive: $copied file hashes verified; $destinationPath"
-} finally {
-    if ($archive) { $archive.Dispose() }
-    if ($output) { $output.Dispose() }
-    if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force }
 }
+'@
+}
+
+$copied = [FuFuCodeFastArchiveBuilder]::CreateVerifiedZip($root, $destinationPath, $ManifestName, $expected)
+Write-Output "PASS archive: $copied file hashes verified; $destinationPath"

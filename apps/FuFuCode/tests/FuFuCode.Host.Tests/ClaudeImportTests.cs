@@ -1,6 +1,7 @@
 ﻿using Fumo.Kernel;
 using FuFuCode.Core;
 using FuFuCode.Core.Backend;
+using FuFuCode.Host.Tests;
 using FuFuCode.Imports;
 
 /// <summary>
@@ -16,8 +17,8 @@ internal static class ClaudeImportTests
         Console.WriteLine("PASS " + name);
     }
 
-    private static string Scratch(string root, string tag) =>
-        Path.Combine(root, "tmp", "ccimport-" + tag + "-" + Guid.NewGuid().ToString("N"));
+    private static string Scratch(string runDir, string tag) =>
+        Path.Combine(runDir, "ccimport-" + tag);
 
     private static ClaudeTranscript Parse(params string[] lines)
     {
@@ -44,6 +45,20 @@ internal static class ClaudeImportTests
     private static string Quote(string value) => System.Text.Json.JsonSerializer.Serialize(value);
 
     public static void Run(string root)
+    {
+        _ = root;
+        var runDir = HostTestScratch.NewDir("ccimport");
+        try
+        {
+            RunCore(runDir);
+        }
+        finally
+        {
+            HostTestScratch.TryDelete(runDir);
+        }
+    }
+
+    private static void RunCore(string root)
     {
         // ── 1) 正文抽取：工具调用压成一行；工具结果、思考块、注入提醒、快照行全部不进历史 ──
         var parsed = Parse(

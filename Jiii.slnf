@@ -1,0 +1,12 @@
+{
+  "solution": {
+    "path": "Fufu.slnx",
+    "projects": [
+      "packages/Fumo.Kernel/Fumo.Kernel.csproj",
+      "packages/Fumo.Protocols/Fumo.Protocols.csproj",
+      "packages/Fumo.Coding/Fumo.Coding.csproj",
+      "apps/Jiii/src/Jiii.Core/Jiii.Core.csproj",
+      "apps/Jiii/tests/Jiii.Core.Tests/Jiii.Core.Tests.csproj"
+    ]
+  }
+}

@@ -72,23 +72,121 @@ Invoke-UnifiedBuild -RepoRoot $root -ArtifactsPath $ArtifactsPath -RuntimeIdenti
     -Configuration Release -Projects @($buildProjects) -AppVersion $AppVersion `
     -PluginOutputMapFile $pluginMap -DisableSourceLink:$false
 
-Write-Host "Publishing FuFuCode.Cli $RuntimeIdentifier (shared-runtime, --no-build, framework-dependent=$FrameworkDependent)..."
-dotnet publish (Join-Path $root 'apps/FuFuCode/src/FuFuCode.Cli/FuFuCode.Cli.csproj') -c Release -r $RuntimeIdentifier --artifacts-path $ArtifactsPath --no-restore --no-build --self-contained false "-p:Version=$AppVersion" -o $cliDir
-if ($LASTEXITCODE -ne 0) { throw "FuFuCode.Cli publish failed." }
+# Windows 专属入口：单次会话批量预热全部 5 个原生 hostfxr 宿主与启动器缓存（cli/app/fui/host/launcher），
+# 避免后续并行发布 FUI/FumoHost 时再冷起两次 vcvars64。
+if ($isWindowsTarget) {
+    & (Join-Path $PSScriptRoot 'warm-native-hosts.ps1') -AppVersion $AppVersion -Roles @('cli', 'app', 'fui', 'host', 'launcher') -RepoRoot $root
+    if ($LASTEXITCODE -ne 0) { throw 'Native host/launcher batch pre-warm failed.' }
+}
 
+$fuiRoot = Join-Path $packageRoot 'fui'
+$fuiPayload = if ($isWindowsTarget) { Join-Path $fuiRoot "versions/$AppVersion" } else { $fuiRoot }
+$hostRoot = Join-Path $packageRoot 'host'
+$hostPayload = if ($isWindowsTarget) { Join-Path $hostRoot "versions/$AppVersion" } else { $hostRoot }
+
+if (!('FuFuNativePublishCapture' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System.Diagnostics;
+using System.Text;
+
+public sealed class FuFuNativePublishCapture
+{
+    private readonly StringBuilder _buf = new StringBuilder();
+
+    public void Attach(Process p)
+    {
+        p.OutputDataReceived += (_, e) => { if (e.Data != null) { lock (_buf) _buf.AppendLine(e.Data); } };
+        p.ErrorDataReceived += (_, e) => { if (e.Data != null) { lock (_buf) _buf.AppendLine(e.Data); } };
+        p.BeginOutputReadLine();
+        p.BeginErrorReadLine();
+    }
+
+    public string Drain()
+    {
+        lock (_buf) return _buf.ToString();
+    }
+}
+'@
+}
+
+function Start-PackageStageWorker {
+    param([string]$Name, [string]$Exe, [string[]]$Arguments, [string]$WorkDir)
+    $psi = [Diagnostics.ProcessStartInfo]::new($Exe)
+    $psi.WorkingDirectory = $WorkDir
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    foreach ($a in $Arguments) { $psi.ArgumentList.Add($a) }
+    $cap = [FuFuNativePublishCapture]::new()
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $proc = [Diagnostics.Process]::Start($psi)
+    $cap.Attach($proc)
+    return [pscustomobject]@{ Name = $Name; Process = $proc; Capture = $cap; Timer = $sw }
+}
+
+$dotnetExe = (Get-Command dotnet -ErrorAction Stop).Source
+$pwshExe = (Get-Command pwsh -ErrorAction Stop).Source
+$stageWorkers = [Collections.Generic.List[object]]::new()
+
+Write-Host "Publishing CLI / $(if ($isWindowsTarget) { 'App / ' } else { '' })FUI / FumoHost in parallel ($RuntimeIdentifier, --no-build, framework-dependent=$FrameworkDependent)..."
+$stageWorkers.Add((Start-PackageStageWorker -Name 'FuFuCode.Cli' -Exe $dotnetExe -WorkDir $root -Arguments @(
+    'publish', (Join-Path $root 'apps/FuFuCode/src/FuFuCode.Cli/FuFuCode.Cli.csproj'),
+    '-c', 'Release', '-r', $RuntimeIdentifier, '--artifacts-path', $ArtifactsPath,
+    '--no-restore', '--no-build', '--self-contained', 'false', "-p:Version=$AppVersion", '-o', $cliDir
+)))
+if ($isWindowsTarget) {
+    $stageWorkers.Add((Start-PackageStageWorker -Name 'FuFuCode.App' -Exe $dotnetExe -WorkDir $root -Arguments @(
+        'publish', (Join-Path $root 'apps/FuFuCode/src/FuFuCode.App/FuFuCode.App.csproj'),
+        '-c', 'Release', '-r', $RuntimeIdentifier, '--artifacts-path', $ArtifactsPath,
+        '--no-restore', '--no-build', '--self-contained', 'false', "-p:Version=$AppVersion", '-o', $appPayload
+    )))
+} else {
+    Write-Host "Skipping FuFuCode.App for $RuntimeIdentifier (desktop GUI temporarily unsupported on Linux 3.0; shipping CLI + FUI + FumoHost)."
+}
 if (-not $FrameworkDependent) {
-    & (Join-Path $PSScriptRoot 'copy-shared-runtime.ps1') -Destination (Join-Path $cliDir 'dotnet') -RuntimeIdentifier $RuntimeIdentifier | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw 'Failed to assemble shared .NET runtime under cli/dotnet.' }
+    $stageWorkers.Add((Start-PackageStageWorker -Name 'SharedRuntime' -Exe $pwshExe -WorkDir $root -Arguments @(
+        '-NoProfile', '-File', (Join-Path $PSScriptRoot 'copy-shared-runtime.ps1'),
+        '-Destination', (Join-Path $cliDir 'dotnet'), '-RuntimeIdentifier', $RuntimeIdentifier
+    )))
+}
+$stageWorkers.Add((Start-PackageStageWorker -Name 'FUI' -Exe $pwshExe -WorkDir $root -Arguments @(
+    '-NoProfile', '-File', (Join-Path $PSScriptRoot 'publish-fui.ps1'),
+    '-RuntimeIdentifier', $RuntimeIdentifier, '-Configuration', 'Release',
+    '-OutputDirectory', $fuiPayload, '-ArtifactsPath', $ArtifactsPath, '-AppVersion', $AppVersion,
+    '-SharedRuntime', '-NoRestore', '-NoBuild'
+)))
+$stageWorkers.Add((Start-PackageStageWorker -Name 'FumoHost' -Exe $pwshExe -WorkDir $root -Arguments @(
+    '-NoProfile', '-File', (Join-Path $PSScriptRoot 'publish-daemon.ps1'),
+    '-RuntimeIdentifier', $RuntimeIdentifier, '-Configuration', 'Release',
+    '-OutputDirectory', $hostPayload, '-ArtifactsPath', $ArtifactsPath, '-AppVersion', $AppVersion,
+    '-SharedRuntime', '-NoRestore', '-NoBuild'
+)))
+
+$stageFailures = [Collections.Generic.List[string]]::new()
+$stageTimings = [Collections.Generic.List[string]]::new()
+foreach ($w in $stageWorkers) {
+    try {
+        $w.Process.WaitForExit()
+        try { $w.Process.CancelOutputRead() } catch {}
+        try { $w.Process.CancelErrorRead() } catch {}
+        $ec = $w.Process.ExitCode
+        $sec = [math]::Round($w.Timer.Elapsed.TotalSeconds, 2)
+        $out = $w.Capture.Drain()
+        $stageTimings.Add("$($w.Name)=${sec}s")
+        if ($ec -ne 0) { $stageFailures.Add("$($w.Name) (exit $ec):`n$out") }
+    } finally {
+        $w.Process.Dispose()
+    }
+}
+Write-Host ("Parallel publish complete: {0}" -f ($stageTimings -join ', '))
+if ($stageFailures.Count -gt 0) {
+    throw ("Parallel package publish failed:`n" + ($stageFailures -join "`n---`n"))
 }
 
 if ($isWindowsTarget) {
-    Write-Host "Publishing FuFuCode.App $RuntimeIdentifier (shared-runtime, --no-build, decoupled from CLI)..."
-    dotnet publish (Join-Path $root 'apps/FuFuCode/src/FuFuCode.App/FuFuCode.App.csproj') -c Release -r $RuntimeIdentifier --artifacts-path $ArtifactsPath --no-restore --no-build --self-contained false "-p:Version=$AppVersion" -o $appPayload
-    if ($LASTEXITCODE -ne 0) { throw 'FuFuCode.App publish failed.' }
     $publishedAppHost = Join-Path $appPayload 'FuFuCode.App.exe'
     if (Test-Path -LiteralPath $publishedAppHost) { Remove-Item -LiteralPath $publishedAppHost -Force }
-} else {
-    Write-Host "Skipping FuFuCode.App for $RuntimeIdentifier (desktop GUI temporarily unsupported on Linux 3.0; shipping CLI + FUI + FumoHost)."
 }
 
 # 复用上面并行构建产出的插件输出映射；步骤 7 再次复用同一映射打独立分发包。
@@ -107,11 +205,8 @@ if ($RuntimeIdentifier -like 'win-*') {
     }
 }
 
-# Windows 专属入口：单次会话批量预热原生 hostfxr 宿主与启动器缓存，再快速复制落盘。
+# Windows 专属入口：已提前预热全部缓存，这里毫秒级落盘。
 if ($RuntimeIdentifier -like 'win-*') {
-    & (Join-Path $PSScriptRoot 'warm-native-hosts.ps1') -AppVersion $AppVersion -Roles @('cli', 'app', 'launcher') -RepoRoot $root
-    if ($LASTEXITCODE -ne 0) { throw 'Native host/launcher batch pre-warm failed.' }
-
     & (Join-Path $PSScriptRoot 'build-native-host.ps1') -Role cli -Destination (Join-Path $cliDir 'FuFuCode.Cli.exe') `
         -AppVersion $AppVersion -ProductName 'FuFuCode CLI' -InternalName 'FuFuCode.Cli.exe'
     if ($LASTEXITCODE -ne 0) { throw 'CLI native host build failed.' }
@@ -173,24 +268,10 @@ try {
     if (Test-Path -LiteralPath $cliProbeData) { Remove-Item -LiteralPath $cliProbeData -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
-# 两个平台都带 FUI；Windows 的入口只读 current.txt，独立版本目录内没有第二份运行时。
-$fuiRoot = Join-Path $packageRoot 'fui'
-$fuiPayload = if ($isWindowsTarget) { Join-Path $fuiRoot "versions/$AppVersion" } else { $fuiRoot }
-& (Join-Path $PSScriptRoot 'publish-fui.ps1') -RuntimeIdentifier $RuntimeIdentifier -Configuration Release `
-    -OutputDirectory $fuiPayload -ArtifactsPath $ArtifactsPath -AppVersion $AppVersion -SharedRuntime -NoRestore -NoBuild
-if ($LASTEXITCODE -ne 0) { throw 'FUI publish failed.' }
+# Windows 下的 FUI 与 FumoHost 入口只读 current.txt，独立版本目录内没有第二份运行时。
 if ($isWindowsTarget) {
     Move-Item -LiteralPath (Join-Path $fuiPayload 'fui.exe') -Destination (Join-Path $fuiRoot 'fui.exe')
     Set-Content -LiteralPath (Join-Path $fuiRoot 'current.txt') -Value "versions/$AppVersion/fui.dll" -Encoding Ascii
-}
-
-# FumoHost 后台会话宿主：与 FUI 同构（共享 cli/dotnet；Windows 通过 host/FumoHost.exe + current.txt 原子热切换版本）。
-$hostRoot = Join-Path $packageRoot 'host'
-$hostPayload = if ($isWindowsTarget) { Join-Path $hostRoot "versions/$AppVersion" } else { $hostRoot }
-& (Join-Path $PSScriptRoot 'publish-daemon.ps1') -RuntimeIdentifier $RuntimeIdentifier -Configuration Release `
-    -OutputDirectory $hostPayload -ArtifactsPath $ArtifactsPath -AppVersion $AppVersion -SharedRuntime -NoRestore -NoBuild
-if ($LASTEXITCODE -ne 0) { throw 'FumoHost publish failed.' }
-if ($isWindowsTarget) {
     Move-Item -LiteralPath (Join-Path $hostPayload 'FumoHost.exe') -Destination (Join-Path $hostRoot 'FumoHost.exe')
     Set-Content -LiteralPath (Join-Path $hostRoot 'current.txt') -Value "versions/$AppVersion/FumoHost.dll" -Encoding Ascii
 }
@@ -261,7 +342,8 @@ foreach ($pdb in $pdbFiles) {
     New-Item -ItemType Directory -Force (Split-Path $dest) | Out-Null
     Move-Item -LiteralPath $pdb.FullName -Destination $dest -Force
 }
-Compress-Archive -Path (Join-Path $symbolsDir '*') -DestinationPath $symbolsZip -Force
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[IO.Compression.ZipFile]::CreateFromDirectory($symbolsDir, $symbolsZip, [IO.Compression.CompressionLevel]::Fastest, $false)
 Write-Host "Symbols archive created: $symbolsZip ($([Math]::Round((Get-Item $symbolsZip).Length / 1MB, 2)) MB)"
 
 # PDB 已独立归档；XAML 设计器也无需进入运行期。
@@ -459,7 +541,11 @@ if ($isWindowsTarget) {
     & (Join-Path $PSScriptRoot 'integrity.ps1') -Mode Verify -PackageRoot $packageRoot -ManifestName 'integrity-native.sha256.json' | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Package tree does not match its integrity manifest.' }
     $zipPath = Join-Path $root ("out/FuFuCode-$AppVersion-$RuntimeIdentifier" + $(if ($FrameworkDependent) { '-slim' } else { '' }) + '.tar.gz')
-    & tar -czf $zipPath -C (Split-Path $packageRoot) $packageName
+    if (Get-Command pigz -ErrorAction SilentlyContinue) {
+        & tar -I pigz -cf $zipPath -C (Split-Path $packageRoot) $packageName
+    } else {
+        & tar -czf $zipPath -C (Split-Path $packageRoot) $packageName
+    }
     if ($LASTEXITCODE -ne 0) { throw 'tar failed.' }
 }
 Write-Host "Package: $zipPath"

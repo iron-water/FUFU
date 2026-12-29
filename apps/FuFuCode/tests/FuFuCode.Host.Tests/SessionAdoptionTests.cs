@@ -1,6 +1,7 @@
 using Fumo.Kernel;
 using FuFuCode.Core;
 using FuFuCode.Core.Backend;
+using FuFuCode.Host.Tests;
 
 /// <summary>
 /// 会话目录收养：项目 id 是随机 GUID，索引丢行会让完好的历史永久打不开。
@@ -14,8 +15,8 @@ internal static class SessionAdoptionTests
         Console.WriteLine("PASS " + name);
     }
 
-    private static string Scratch(string root, string tag) =>
-        Path.Combine(root, "tmp", "adopt-" + tag + "-" + Guid.NewGuid().ToString("N"));
+    private static string Scratch(string runDir, string tag) =>
+        Path.Combine(runDir, "adopt-" + tag);
 
     private static void WriteSession(AppDataLayout layout, string projectId, string sessionId,
         params (int Role, string Content)[] messages)
@@ -28,6 +29,20 @@ internal static class SessionAdoptionTests
     }
 
     public static void Run(string root)
+    {
+        _ = root;
+        var runDir = HostTestScratch.NewDir("adopt");
+        try
+        {
+            RunCore(runDir);
+        }
+        finally
+        {
+            HostTestScratch.TryDelete(runDir);
+        }
+    }
+
+    private static void RunCore(string root)
     {
         // ── 1) 目录有标记、索引没有行：项目与会话都该被收养回来 ──
         var one = Scratch(root, "basic");

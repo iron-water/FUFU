@@ -1,6 +1,6 @@
 name: Privacy guard
 
-# 零 AI / 零额度的确定性公开仓库防漏守卫（通常 ~15 秒完成）：
+# 零 AI / 零额度的确定性公开仓库防漏守卫（通常 ~10 秒完成）：
 #   1. 检查跟踪文件与本次推送历史不含私有目录（docs/、fufucode/、*.local*、AGENTS/CLAUDE/GEMINI.md、.env/密钥文件）
 #      以及硬编码本机用户路径、许可密钥字面量；
 #   2. 运行开源 Gitleaks CLI（读取 .gitleaks.toml）扫描明文 API Key / Token / 私钥。
@@ -46,22 +46,33 @@ jobs:
             pwsh -NoProfile -File eng/ci/privacy-guard.ps1
           }
 
+      - name: Cache Gitleaks CLI
+        id: gitleaks-cache
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/gitleaks
+          key: gitleaks-linux-x64-${{ env.GITLEAKS_VERSION }}
+
       - name: Install Gitleaks CLI (verified SHA-256)
         shell: bash
         run: |
           set -euo pipefail
-          ver="$GITLEAKS_VERSION"
-          tarball="gitleaks_${ver}_linux_x64.tar.gz"
-          checksums="gitleaks_${ver}_checksums.txt"
-          base="https://github.com/gitleaks/gitleaks/releases/download/v${ver}"
-          workdir="$RUNNER_TEMP/gitleaks"
-          mkdir -p "$workdir"
-          curl -fsSL "$base/$tarball" -o "$workdir/$tarball"
-          curl -fsSL "$base/$checksums" -o "$workdir/$checksums"
-          (cd "$workdir" && grep "  $tarball\$" "$checksums" | sha256sum -c -)
-          tar -xzf "$workdir/$tarball" -C "$workdir" gitleaks
-          chmod +x "$workdir/gitleaks"
-          echo "$workdir" >> "$GITHUB_PATH"
+          cachedir="$HOME/.cache/gitleaks"
+          mkdir -p "$cachedir"
+          if [ ! -x "$cachedir/gitleaks" ]; then
+            ver="$GITLEAKS_VERSION"
+            tarball="gitleaks_${ver}_linux_x64.tar.gz"
+            checksums="gitleaks_${ver}_checksums.txt"
+            base="https://github.com/gitleaks/gitleaks/releases/download/v${ver}"
+            workdir="$RUNNER_TEMP/gitleaks"
+            mkdir -p "$workdir"
+            curl -fsSL "$base/$tarball" -o "$workdir/$tarball"
+            curl -fsSL "$base/$checksums" -o "$workdir/$checksums"
+            (cd "$workdir" && grep "  $tarball\$" "$checksums" | sha256sum -c -)
+            tar -xzf "$workdir/$tarball" -C "$cachedir" gitleaks
+            chmod +x "$cachedir/gitleaks"
+          fi
+          echo "$cachedir" >> "$GITHUB_PATH"
 
       - name: Scan working tree for secrets (Gitleaks)
         shell: bash

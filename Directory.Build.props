@@ -13,6 +13,15 @@
     <_FufuProjectPathSlash>$([System.String]::Copy('$(MSBuildProjectFullPath)').Replace('\', '/'))</_FufuProjectPathSlash>
     <_FuFuCodeReferencePrefix>$(_FufuRootSlash)reference/</_FuFuCodeReferencePrefix>
     <_FufuIsFuFuCodeProduct Condition="$(_FufuProjectPathSlash.StartsWith('$(_FufuRootSlash)apps/FuFuCode/')) or $(_FufuProjectPathSlash.StartsWith('$(_FufuRootSlash)packages/')) or $(_FufuProjectPathSlash.StartsWith('$(_FufuRootSlash)extensions/fufucode/')) or $(_FufuProjectPathSlash.StartsWith('$(_FufuRootSlash)extensions/future/')) or $(_FufuProjectPathSlash.StartsWith('$(_FufuRootSlash)build/'))">true</_FufuIsFuFuCodeProduct>
+    <!-- 增量构建与零拷贝硬链接优化：签名不变时跳过下游重编，输出与发布优先走 NTFS/ReFS 硬链接。 -->
+    <ProduceReferenceAssembly Condition="'$(ProduceReferenceAssembly)' == '' and '$(OutputType)' != 'Exe' and '$(OutputType)' != 'WinExe'">true</ProduceReferenceAssembly>
+    <CreateHardLinksForCopyFilesToOutputDirectoryIfPossible Condition="'$(CreateHardLinksForCopyFilesToOutputDirectoryIfPossible)' == ''">true</CreateHardLinksForCopyFilesToOutputDirectoryIfPossible>
+    <CreateHardLinksForCopyAdditionalFilesIfPossible Condition="'$(CreateHardLinksForCopyAdditionalFilesIfPossible)' == ''">true</CreateHardLinksForCopyAdditionalFilesIfPossible>
+    <CreateHardLinksForPublishFilesIfPossible Condition="'$(CreateHardLinksForPublishFilesIfPossible)' == ''">true</CreateHardLinksForPublishFilesIfPossible>
+    <AccelerateBuildsInVisualStudio Condition="'$(AccelerateBuildsInVisualStudio)' == ''">true</AccelerateBuildsInVisualStudio>
+    <!-- 可选 Dev Drive 集中产物目录（通过环境变量 FUFU_ARTIFACTS_PATH 启用，不改变默认无参构建布局）。 -->
+    <ArtifactsPath Condition="'$(ArtifactsPath)' == '' and '$(FUFU_ARTIFACTS_PATH)' != ''">$(FUFU_ARTIFACTS_PATH)</ArtifactsPath>
+    <UseArtifactsOutput Condition="'$(UseArtifactsOutput)' == '' and '$(ArtifactsPath)' != ''">true</UseArtifactsOutput>
   </PropertyGroup>
   <Import Project="$(FufuRoot)build/FuFuCode.props" Condition="'$(_FufuIsFuFuCodeProduct)' == 'true'" />
 </Project>

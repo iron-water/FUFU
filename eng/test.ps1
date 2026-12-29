@@ -38,6 +38,41 @@ $appSrcRoot = Join-Path $appRoot 'src'
 $map = Import-PowerShellDataFile -Path (Join-Path $PSScriptRoot 'test-map.psd1')
 $wallClock = [Diagnostics.Stopwatch]::StartNew()
 $isCi = [string]::Equals($env:CI, 'true', [StringComparison]::OrdinalIgnoreCase)
+if ([string]::IsNullOrWhiteSpace($ArtifactsPath) -and ![string]::IsNullOrWhiteSpace($env:FUFU_ARTIFACTS_PATH)) {
+    $ArtifactsPath = $env:FUFU_ARTIFACTS_PATH
+}
+
+function Resolve-DotnetRoot {
+    param([string]$RepoRoot, [string]$FallbackCsproj)
+    $candidates = [System.Collections.Generic.List[string]]::new()
+    $portable = Join-Path $RepoRoot '.dotnet'
+    if (Test-Path -LiteralPath $portable -PathType Container) { $candidates.Add($portable) }
+    if (![string]::IsNullOrWhiteSpace($env:DOTNET_ROOT)) { $candidates.Add($env:DOTNET_ROOT) }
+    $cmd = Get-Command dotnet -ErrorAction SilentlyContinue
+    if ($cmd -and $cmd.Source) {
+        $resolvedSource = $cmd.Source
+        try {
+            $item = Get-Item -LiteralPath $resolvedSource -ErrorAction SilentlyContinue
+            if ($item -and $item.LinkTarget) {
+                $target = $item.ResolveLinkTarget($true)
+                if ($target) { $resolvedSource = $target.FullName }
+            }
+        } catch {}
+        $cmdDir = Split-Path -Parent $resolvedSource
+        if ($cmdDir) { $candidates.Add($cmdDir) }
+    }
+    foreach ($cand in $candidates) {
+        $trimmed = $cand.TrimEnd('\', '/')
+        if ($trimmed -and (Test-Path -Path (Join-Path $trimmed 'shared/Microsoft.NETCore.App/11.*') -PathType Container)) {
+            return $trimmed
+        }
+    }
+    $msRoot = & dotnet msbuild $FallbackCsproj -nologo -getProperty:NetCoreRoot
+    if ($LASTEXITCODE -ne 0 -or !$msRoot -or !(Test-Path -LiteralPath $msRoot.Trim() -PathType Container)) {
+        throw 'Cannot locate the selected .NET SDK.'
+    }
+    return $msRoot.Trim()
+}
 
 function ConvertTo-GlobRegex([string]$glob) {
     $norm = $glob.Replace('\', '/')
@@ -223,9 +258,7 @@ if ($List) {
         }
         Write-Host "=== $s ($($spec.Runner)) ==="
         if ($spec.Runner -eq 'xunit') {
-            $listArgs = @('test', $spec.ProjectPath, '-c', $Configuration, '--no-build', '--no-restore', '--list-tests', '--nologo')
-            if ($ArtifactsPath) { $listArgs += @('--artifacts-path', ([IO.Path]::GetFullPath($ArtifactsPath))) }
-            & dotnet @listArgs
+            & dotnet vstest $exe --nologo --ListTests
         } else {
             & $exe --list
         }
@@ -371,8 +404,7 @@ foreach ($k in $planSuites.Keys) {
 foreach ($sc in ($planScripts | Sort-Object)) { Write-Host "  - script:$sc" }
 if ($DryRun) { exit 0 }
 
-$dotnetRoot = & dotnet msbuild (Join-Path $appSrcRoot 'FuFuCode.Cli/FuFuCode.Cli.csproj') -nologo -getProperty:NetCoreRoot
-if ($LASTEXITCODE -ne 0 -or !$dotnetRoot) { throw 'Cannot locate the selected .NET SDK.' }
+$dotnetRoot = Resolve-DotnetRoot -RepoRoot $root -FallbackCsproj (Join-Path $appSrcRoot 'FuFuCode.Cli/FuFuCode.Cli.csproj')
 $dotnetExe = (Get-Command dotnet -ErrorAction Stop).Source
 $arch = [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString().ToUpperInvariant()
 
@@ -405,7 +437,7 @@ try {
     # Parallel incremental build across targeted suites in a single MSBuild invocation.
     if (!$NoBuild -and $planSuites.Count -gt 0) {
         $buildSw = [Diagnostics.Stopwatch]::StartNew()
-        $buildPar = [Math]::Clamp($cpu, 1, 4)
+        $buildPar = if ($isCi) { [Math]::Clamp($cpu, 1, 4) } else { [Math]::Clamp([int][Math]::Floor($cpu * 0.75), 1, 16) }
         $targetSpecs = @($planSuites.Keys | ForEach-Object { Get-SuiteSpec $_ })
         if ($targetSpecs.Count -eq 1) {
             $spec = $targetSpecs[0]
@@ -459,17 +491,12 @@ $projItems
         }
         if ($spec.Runner -eq 'xunit') {
             $xArgs = [System.Collections.Generic.List[string]]::new()
-            $xArgs.Add('test')
-            $xArgs.Add($spec.ProjectPath)
-            $xArgs.Add('-c'); $xArgs.Add($Configuration)
-            $xArgs.Add('--no-build')
-            $xArgs.Add('--no-restore')
+            $xArgs.Add('vstest')
+            $xArgs.Add($artifact)
             $xArgs.Add('--nologo')
-            $xArgs.Add('--verbosity'); $xArgs.Add('minimal')
-            if ($fullArtifactsPath) { $xArgs.Add('--artifacts-path'); $xArgs.Add($fullArtifactsPath) }
             if ($entry.Cases.Count -gt 0) {
                 $filter = (@($entry.Cases | Sort-Object | ForEach-Object { "FullyQualifiedName~$_" })) -join '|'
-                $xArgs.Add('--filter'); $xArgs.Add($filter)
+                $xArgs.Add("--TestCaseFilter:$filter")
             }
             $jobs.Add([pscustomobject]@{
                 Label = $projName; Slug = $projName; Exe = $dotnetExe; Args = @($xArgs.ToArray())

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using FuFuCode.Core;
+using FuFuCode.Host.Tests;
 
 /// <summary>
 /// A13 contract package: read-only session project metadata and read-only diff hunks.
@@ -14,13 +15,22 @@ internal static class A13ContractTests
         Console.WriteLine("PASS " + name);
     }
 
-    private static string Scratch(string root, string tag) =>
-        Path.Combine(root, "tmp", "a13-" + tag + "-" + Guid.NewGuid().ToString("N"));
+    private static string Scratch(string runDir, string tag) =>
+        Path.Combine(runDir, "a13-" + tag);
 
     public static async Task RunAsync(string root)
     {
-        SessionProjectMetadata(root);
-        await DiffAsync(root);
+        _ = root;
+        var runDir = HostTestScratch.NewDir("a13");
+        try
+        {
+            SessionProjectMetadata(runDir);
+            await DiffAsync(runDir);
+        }
+        finally
+        {
+            HostTestScratch.TryDelete(runDir);
+        }
     }
 
     // -------------------------------------------------- ③ sessions project metadata
@@ -84,7 +94,7 @@ internal static class A13ContractTests
         Check(report.Available && changed.AddedLines == 2 && changed.RemovedLines == 1,
             "A13 diff: per-file added and removed line counts come from git numstat");
 
-        var plain = Path.Combine(Path.GetTempPath(), "fufucode-a13-nogit-" + Guid.NewGuid().ToString("N"));
+        var plain = Path.Combine(root, "nogit");
         await RunGit(work, ["add", "a.txt"]);
         await File.WriteAllTextAsync(file, "final\n");
         var staged = await DiffQuery.FileAsync(work, "a.txt");

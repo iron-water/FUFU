@@ -35,7 +35,7 @@ if ($SharedRuntime) {
 } else {
     $publishArgs += @('--self-contained', 'true', '-p:PublishSingleFile=true', '-p:IncludeNativeLibrariesForSelfExtract=true')
 }
-if (![string]::IsNullOrWhiteSpace($AppVersion)) {
+if (![string]::IsNullOrWhiteSpace($AppVersion) -and !$IncrementalLibraries) {
     $publishArgs += "-p:Version=$AppVersion"
 }
 if ($ArtifactsPath) { $publishArgs += @('--artifacts-path', $ArtifactsPath) }

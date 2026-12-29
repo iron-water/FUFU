@@ -104,7 +104,8 @@ function Invoke-UnifiedRestore {
 
     if (!$needRestore) { return $false }
 
-    $restoreProj = Join-Path $tmpDir 'UnifiedRestore.csproj'
+    $ridSlug = ($RuntimeIdentifier -replace '[^A-Za-z0-9._-]', '_')
+    $restoreProj = Join-Path $tmpDir "UnifiedRestore-$ridSlug.csproj"
     $refs = ($normProjects | ForEach-Object { "    <ProjectReference Include=`"$_`" />" }) -join "`r`n"
     $restoreXml = @"
 <Project Sdk="Microsoft.NET.Sdk">
@@ -160,7 +161,8 @@ function Invoke-UnifiedBuild {
 
     $tmpDir = Join-Path $RepoRoot 'tmp'
     New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
-    $buildAllProj = Join-Path $tmpDir 'UnifiedBuildAll.proj'
+    $ridSlug = ($RuntimeIdentifier -replace '[^A-Za-z0-9._-]', '_')
+    $buildAllProj = Join-Path $tmpDir "UnifiedBuildAll-$ridSlug.proj"
 
     $ridProjItems = ($normProjects | Where-Object { $_ -notmatch 'Plugins\.Build\.csproj$' } | ForEach-Object { "    <RidProj Include=`"$_`" />" }) -join "`r`n"
     $pluginsProj = $normProjects | Where-Object { $_ -match 'Plugins\.Build\.csproj$' } | Select-Object -First 1

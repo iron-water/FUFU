@@ -23,6 +23,41 @@ $ErrorActionPreference = 'Stop'
 $Suite = @($Suite | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $isCi = [string]::Equals($env:CI, 'true', [StringComparison]::OrdinalIgnoreCase)
+if ([string]::IsNullOrWhiteSpace($ArtifactsPath) -and ![string]::IsNullOrWhiteSpace($env:FUFU_ARTIFACTS_PATH)) {
+    $ArtifactsPath = $env:FUFU_ARTIFACTS_PATH
+}
+
+function Resolve-DotnetRoot {
+    param([string]$RepoRoot, [string]$FallbackCsproj)
+    $candidates = [System.Collections.Generic.List[string]]::new()
+    $portable = Join-Path $RepoRoot '.dotnet'
+    if (Test-Path -LiteralPath $portable -PathType Container) { $candidates.Add($portable) }
+    if (![string]::IsNullOrWhiteSpace($env:DOTNET_ROOT)) { $candidates.Add($env:DOTNET_ROOT) }
+    $cmd = Get-Command dotnet -ErrorAction SilentlyContinue
+    if ($cmd -and $cmd.Source) {
+        $resolvedSource = $cmd.Source
+        try {
+            $item = Get-Item -LiteralPath $resolvedSource -ErrorAction SilentlyContinue
+            if ($item -and $item.LinkTarget) {
+                $target = $item.ResolveLinkTarget($true)
+                if ($target) { $resolvedSource = $target.FullName }
+            }
+        } catch {}
+        $cmdDir = Split-Path -Parent $resolvedSource
+        if ($cmdDir) { $candidates.Add($cmdDir) }
+    }
+    foreach ($cand in $candidates) {
+        $trimmed = $cand.TrimEnd('\', '/')
+        if ($trimmed -and (Test-Path -Path (Join-Path $trimmed 'shared/Microsoft.NETCore.App/11.*') -PathType Container)) {
+            return $trimmed
+        }
+    }
+    $msRoot = & dotnet msbuild $FallbackCsproj -nologo -getProperty:NetCoreRoot
+    if ($LASTEXITCODE -ne 0 -or !$msRoot -or !(Test-Path -LiteralPath $msRoot.Trim() -PathType Container)) {
+        throw 'Cannot locate the selected .NET SDK.'
+    }
+    return $msRoot.Trim()
+}
 function Get-SafeFixtureBaseDir {
     $sysTemp = [IO.Path]::GetTempPath()
     $winDir = $env:SystemRoot
@@ -87,7 +122,7 @@ try {
         $InnerParallel = [Math]::Clamp([int][Math]::Ceiling($cpu / [double]$MaxParallel), 1, 6)
     }
     if ($BuildParallel -le 0) {
-        $BuildParallel = [Math]::Clamp($cpu, 1, 4)
+        $BuildParallel = if ($isCi) { [Math]::Clamp($cpu, 1, 4) } else { [Math]::Clamp([int][Math]::Floor($cpu * 0.75), 1, 16) }
     }
     Write-Host "Offline regression plan: config=$Configuration, cpu=$cpu, build-m=$BuildParallel, outer=$MaxParallel, inner=$InnerParallel"
 
@@ -125,8 +160,7 @@ try {
     }
 
     # A global.json SDK path is not used by a standalone apphost or by fixtures built outside the repo.
-    $dotnetRoot = & dotnet msbuild (Join-Path $root 'apps/FuFuCode/src/FuFuCode.Cli/FuFuCode.Cli.csproj') -nologo -getProperty:NetCoreRoot
-    if ($LASTEXITCODE -ne 0 -or !$dotnetRoot -or !(Test-Path -LiteralPath $dotnetRoot -PathType Container)) { throw 'Cannot locate the selected .NET SDK.' }
+    $dotnetRoot = Resolve-DotnetRoot -RepoRoot $root -FallbackCsproj (Join-Path $root 'apps/FuFuCode/src/FuFuCode.Cli/FuFuCode.Cli.csproj')
     $dotnetExe = (Get-Command dotnet -ErrorAction Stop).Source
     $arch = [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString().ToUpperInvariant()
     $hostExeName = "FumoHost$(if ($IsWindows) { '.exe' })"
@@ -155,8 +189,7 @@ try {
             } else {
                 Join-Path (Split-Path $project -Parent) "bin/$Configuration/$tfm/$assembly.dll"
             }
-            $xArgs = @('test', $project, '-c', $Configuration, '--no-build', '--no-restore', '--nologo', '--verbosity', 'minimal')
-            if ($fullArtifactsPath) { $xArgs += @('--artifacts-path', $fullArtifactsPath) }
+            $xArgs = @('vstest', $binary, '--nologo')
             $jobs.Add([pscustomobject]@{
                 Suite = $name; Slug = $name; Exe = $dotnetExe; ProbeBinary = $binary; Args = $xArgs
                 WorkDir = $root; IsDotNet = $true; ForceColor = $false; NeedsHostExe = $false
@@ -234,13 +267,13 @@ public sealed class FuFuCodeOfflinePipeCapture
 '@
     }
     $priority = @{
+        'FuFuCode.Host.Tests' = 1
         'FuFuCode.Fumo.Tests' = 1
         'FuFuCode.Host.Tests (--workspace)' = 2
         'FuFuCode.App.Tests' = 3
-        'FuFuCode.Fui.Tests' = 4
+        'FuFuCode.Fui.Tests' = 3
         'Jiii.Core.Tests' = 4
-        'FuFuCode.Host.Tests' = 5
-        'FuFuCode.Extensions.Tests' = 6
+        'FuFuCode.Extensions.Tests' = 5
     }
     # Match the short fixture paths in test.ps1. Logs and reports retain the full suite name.
     for ($i = 0; $i -lt $jobs.Count; $i++) {

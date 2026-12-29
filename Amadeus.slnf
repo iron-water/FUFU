@@ -1,0 +1,18 @@
+{
+  "solution": {
+    "path": "Fufu.slnx",
+    "projects": [
+      "packages/Fumo.Kernel/Fumo.Kernel.csproj",
+      "packages/Fumo.Protocols/Fumo.Protocols.csproj",
+      "packages/Fumo.Coding/Fumo.Coding.csproj",
+      "apps/Amadeus/src/Amadeus.Host/Amadeus.Host.csproj",
+      "apps/Amadeus/src/Amadeus.Mind/Amadeus.Mind.csproj",
+      "apps/Amadeus/src/Amadeus.Telegram/Amadeus.Telegram.csproj",
+      "apps/Amadeus/tools/Amadeus.Audition/Amadeus.Audition.csproj",
+      "apps/Amadeus/tests/Amadeus.Audition.Tests/Amadeus.Audition.Tests.csproj",
+      "apps/Amadeus/tests/Amadeus.Host.Tests/Amadeus.Host.Tests.csproj",
+      "apps/Amadeus/tests/Amadeus.Mind.Tests/Amadeus.Mind.Tests.csproj",
+      "apps/Amadeus/tests/Amadeus.Telegram.Tests/Amadeus.Telegram.Tests.csproj"
+    ]
+  }
+}

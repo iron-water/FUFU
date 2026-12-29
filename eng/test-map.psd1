@@ -14,6 +14,7 @@
     # Repo-wide build/dependency changes: T0 runs a fast smoke set, T1 (-Impact) escalates to T2 (-Full).
     GlobalEscalationGlobs = @(
         'Fufu.slnx',
+        '*.slnf',
         'Directory.Build.props',
         'Directory.Build.targets',
         'Directory.Packages.props',

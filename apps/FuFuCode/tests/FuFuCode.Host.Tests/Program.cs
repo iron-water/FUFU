@@ -34,7 +34,12 @@ internal static class Program
         if (args.Contains("--attention-only")) { SessionAttentionTests.Run(root); return 0; }
         if (args.Contains("--import-only")) { ClaudeImportTests.Run(root); return 0; }
         if (args.Contains("--review-fixes-only")) { ReviewRegressionTests.Run(root); return 0; }
-        if (args.Contains("--settings-only")) { await SettingsAndDiagnosticsTests.RunSettingsAsync(root); return 0; }
+        if (args.Contains("--settings-only"))
+        {
+            var settingsLayout = await SettingsAndDiagnosticsTests.RunSettingsAsync(root);
+            HostTestScratch.TryDelete(settingsLayout.Root);
+            return 0;
+        }
         if (args.Contains("--update-only")) { await CliUpdateTests.RunAsync(); return 0; }
         if (args.Contains("--arch-only")) { await ArchitectureTests.RunAsync(root, shrink: false); return 0; }
         if (args.Contains("--relay-only")) { await BrowserRelayTests.RunAsync(); return 0; }

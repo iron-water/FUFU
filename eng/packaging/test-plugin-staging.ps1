@@ -149,17 +149,19 @@ try {
     [xml]$versionPropsXml = Get-Content -LiteralPath (Join-Path $root 'build/Version.props') -Raw
     $expectedRepoVersion = ($versionPropsXml.SelectSingleNode('/Project/PropertyGroup/Version')).InnerText.Trim()
     if ([string]::IsNullOrWhiteSpace($expectedRepoVersion)) { throw 'build/Version.props has no <Version> value.' }
-    $propNames = @('Version', 'EnableDevTooling', 'LocalPreviewFeatures', 'FuFuCodeProbeMarker', 'FuFuCodeTargetFramework')
+    $expectedStableMinorVersion = [regex]::Replace($expectedRepoVersion, '^(\d+\.\d+)\.\d+.*$', '$1.0')
+    $propNames = @('Version', 'EnableDevTooling', 'LocalPreviewFeatures', 'FuFuCodeProbeMarker', 'FuFuCodeTargetFramework', 'IncludeSourceRevisionInInformationalVersion')
     foreach ($probePath in $productProbes) {
         $p = Get-EvaluatedProperties -project $probePath -names $propNames -environment $evalEnv -logDir $tmp
-        Assert-Property $p 'Version' $expectedRepoVersion "$probePath default"
+        Assert-Property $p 'Version' $expectedStableMinorVersion "$probePath default (incremental library lock)"
+        Assert-Property $p 'IncludeSourceRevisionInInformationalVersion' 'false' "$probePath default (incremental library lock)"
         Assert-Property $p 'EnableDevTooling' 'false' "$probePath default"
         Assert-Property $p 'LocalPreviewFeatures' '' "$probePath implicit USERPROFILE import"
         Assert-Property $p 'FuFuCodeProbeMarker' '' "$probePath implicit USERPROFILE import"
         Assert-Property $p 'FuFuCodeTargetFramework' 'net11.0' "$probePath default"
 
         $p = Get-EvaluatedProperties -project $probePath -names $propNames -environment $evalEnv -logDir $tmp -arguments @("-p:FuFuCodeLocalProps=$localProps")
-        Assert-Property $p 'Version' $expectedRepoVersion "$probePath explicit local props"
+        Assert-Property $p 'Version' $expectedStableMinorVersion "$probePath explicit local props"
         Assert-Property $p 'EnableDevTooling' 'true' "$probePath explicit local props"
         Assert-Property $p 'LocalPreviewFeatures' 'true' "$probePath explicit local props"
         Assert-Property $p 'FuFuCodeProbeMarker' 'explicit' "$probePath explicit local props"
@@ -171,6 +173,8 @@ try {
         Assert-Property $p 'EnableDevTooling' 'true' "$probePath env local props"
 
         $p = Get-EvaluatedProperties -project $probePath -names $propNames -environment $evalEnv -logDir $tmp -arguments @("-p:FuFuCodeLocalProps=$localProps", '-p:FUFUCODE_BUILD_CHANNEL=github')
+        Assert-Property $p 'Version' $expectedRepoVersion "$probePath github channel exact version"
+        Assert-Property $p 'IncludeSourceRevisionInInformationalVersion' 'true' "$probePath github channel"
         Assert-Property $p 'EnableDevTooling' 'false' "$probePath github channel"
         Assert-Property $p 'LocalPreviewFeatures' '' "$probePath github channel"
         Assert-Property $p 'FuFuCodeProbeMarker' '' "$probePath github channel"

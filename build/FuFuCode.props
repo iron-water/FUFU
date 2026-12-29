@@ -5,8 +5,33 @@
     不能被这里的 Version 覆盖。
   -->
   
+  <!--
+    非正式发版的增量构建保护（默认开启）：
+    仅四个宿主入口（App / Cli / Fui / Daemon）及 GitHub/OfficialBuild 正式发版导入 build/Version.props
+    并保留精确 Patch 版本与 SourceRevisionId 提交哈希；其余底层库、插件与测试项目不把 build/Version.props
+    加入 $(MSBuildAllProjects)（避免 pre-commit 改写 Version.props 时间戳触发 42 个项目全量 CoreCompile），
+    而是直接读取其 Major.Minor 并锁定为 Major.Minor.0、关闭 SourceRevisionId 嵌入。
+    当 Major/Minor 变化时 CoreGenerateAssemblyInfo 内容改变仍会自动重编；仅 Patch 变化时 38 个库/插件/测试
+    全部零重编、只重编 4 个宿主入口。需强制全库打精确版本时传 `-p:FuFuCodeIncrementalLibraries=false` 或 `-p:OfficialBuild=true`。
+  -->
+  <PropertyGroup>
+    <FuFuCodeIncrementalLibraries Condition="'$(FuFuCodeIncrementalLibraries)' == '' And '$(FUFUCODE_BUILD_CHANNEL)' != 'github' And '$(OfficialBuild)' != 'true'">true</FuFuCodeIncrementalLibraries>
+    <_FufuIsHostProject Condition="'$(MSBuildProjectName)' == 'FuFuCode.App' Or '$(MSBuildProjectName)' == 'FuFuCode.Cli' Or '$(MSBuildProjectName)' == 'FuFuCode.Fui' Or '$(MSBuildProjectName)' == 'FuFuCode.Daemon'">true</_FufuIsHostProject>
+    <_FufuIncrementalNonHost Condition="'$(FuFuCodeIncrementalLibraries)' == 'true' And '$(FUFUCODE_BUILD_CHANNEL)' != 'github' And '$(OfficialBuild)' != 'true' And '$(_FufuIsHostProject)' != 'true' And !$(_FufuProjectPathSlash.StartsWith('$(_FuFuCodeReferencePrefix)'))">true</_FufuIncrementalNonHost>
+  </PropertyGroup>
+
   <Import Project="$(FufuRoot)build/Version.props"
-          Condition="!$(_FufuProjectPathSlash.StartsWith('$(_FuFuCodeReferencePrefix)'))" />
+          Condition="'$(_FufuIncrementalNonHost)' != 'true' And !$(_FufuProjectPathSlash.StartsWith('$(_FuFuCodeReferencePrefix)'))" />
+
+  <PropertyGroup Condition="'$(_FufuIncrementalNonHost)' == 'true'">
+    <_FuFuCodeRawVersion Condition="'$(Version)' != ''">$(Version)</_FuFuCodeRawVersion>
+    <_FuFuCodeRawVersion Condition="'$(_FuFuCodeRawVersion)' == ''">$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(FufuRoot)build/Version.props')), '&lt;Version[^&gt;]*&gt;\s*([^&lt;\s]+)\s*&lt;/Version&gt;').Groups[1].Value)</_FuFuCodeRawVersion>
+    <_FuFuCodeStableMinorVersion>$([System.Text.RegularExpressions.Regex]::Replace('$(_FuFuCodeRawVersion)', '^(\d+\.\d+)\.\d+.*$', '$1.0'))</_FuFuCodeStableMinorVersion>
+    <Version Condition="'$(_FuFuCodeStableMinorVersion)' != ''">$(_FuFuCodeStableMinorVersion)</Version>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
+  </PropertyGroup>
+
   <!--
     本机叠加层仅供本地构建；公开发布不得嵌入开发机的许可票据和配置。
     不再隐式读取用户主目录环境变量下的 Directory.Build.props：只有开发机显式给出本机属性文件
@@ -29,16 +54,9 @@
   </PropertyGroup>
 
   <!--
-    本机增量部署专用（默认关闭）：仅当 deploy-install / publish-local 显式传
-    `-p:FuFuCodeIncrementalLibraries=true` 且非 GitHub 发布构建时，将非宿主入口库与插件的
-    程序集版本固定为 Major.Minor.0 并关闭 SourceRevisionId 嵌入。
-    四个宿主入口（App / Cli / Fui / Daemon）与 build-info.json 仍保留完整提交版本，
-    从而在每次 commit 自动递进 Patch 版本号时保持底层公共库与插件的 MSBuild/Roslyn 增量缓存命中。
+    仅保留中英文卫星资源（剔除 Roslyn 等三方包附带的 12 种无用语言目录，减小包体并加速复制/打包）。
   -->
-  <PropertyGroup Condition="'$(FuFuCodeIncrementalLibraries)' == 'true' And '$(FUFUCODE_BUILD_CHANNEL)' != 'github' And !$(_FufuProjectPathSlash.StartsWith('$(_FuFuCodeReferencePrefix)')) And '$(MSBuildProjectName)' != 'FuFuCode.App' And '$(MSBuildProjectName)' != 'FuFuCode.Cli' And '$(MSBuildProjectName)' != 'FuFuCode.Fui' And '$(MSBuildProjectName)' != 'FuFuCode.Daemon'">
-    <_FuFuCodeStableMinorVersion>$([System.Text.RegularExpressions.Regex]::Replace('$(Version)', '^(\d+\.\d+)\.\d+.*$', '$1.0'))</_FuFuCodeStableMinorVersion>
-    <Version Condition="'$(_FuFuCodeStableMinorVersion)' != ''">$(_FuFuCodeStableMinorVersion)</Version>
-    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
-    <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
+  <PropertyGroup>
+    <SatelliteResourceLanguages Condition="'$(SatelliteResourceLanguages)' == ''">en;zh-Hans</SatelliteResourceLanguages>
   </PropertyGroup>
 </Project>

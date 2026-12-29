@@ -1,4 +1,4 @@
-<#
+﻿<#
 Automatically increments the 3rd SemVer component (Patch) in build/Version.props on every commit:
   - Invoked from .git/hooks/pre-commit (and pre-merge-commit) before commit creation.
   - Invoked from .git/hooks/post-commit to sync the real .git/index when `git commit --only`
@@ -152,8 +152,19 @@ $isMerge = ($mergeHeadPath -and (Test-Path -LiteralPath $mergeHeadPath))
 
 if ($hasHead -and -not $isMerge) {
     # Git runs pre-commit before rejecting empty commits; bail out when nothing is staged.
-    & git -C $top diff --cached --quiet *> $null
-    if ($LASTEXITCODE -eq 0) { exit 0 }
+    $stagedNames = @(& git -C $top diff --cached --name-only 2>$null | ForEach-Object { $_.Trim().Replace('\', '/') } | Where-Object { $_ })
+    if ($LASTEXITCODE -ne 0 -or $stagedNames.Count -eq 0) { exit 0 }
+
+    # Monorepo 隔离：仅当暂存变更命中 FuFuCode / 共享包 / 现役插件 / 根依赖配置时才递增 FuFuCode Patch；
+    # 仅改 Amadeus / Jiii / FuFuBot / eng / .github / 文档时不动 build/Version.props，避免无意义失效缓存与跨产品冲突。
+    $touchesFuFuCode = $false
+    foreach ($f in $stagedNames) {
+        if ($f -match '^(?:apps/FuFuCode/|packages/|extensions/fufucode/|third_party/|build/|Directory\.Build\.(?:props|targets)$|Directory\.Packages\.props$|global\.json$)') {
+            $touchesFuFuCode = $true
+            break
+        }
+    }
+    if (-not $touchesFuFuCode) { exit 0 }
 }
 
 $stagedRes = Invoke-GitBytes -WorkDir $top -Args @('cat-file', 'blob', ":${normRel}")

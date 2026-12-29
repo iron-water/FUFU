@@ -1,10 +1,9 @@
 name: Build
 
 # 日常 Linux 干净检出验证（push 日常分支 / pull_request / 手动触发）：
-#   1. dotnet build Fufu.slnx -c Release —— 按仓内 global.json 锁定的 .NET 11 SDK 验证整解 Release 编译；
-#   2. 锁镜像验证 —— 校验 third_party/FuFuReFS.lock.json 与随仓镜像 third_party/FuFuReFS 的锁定形状、文件清单与零漂移。
-#      只读离线执行，不拉兄弟仓；字节级上游比对仍由 eng/sync-fufurefs.ps1 -VerifyOnly 在持有 ../FuFuReFS 时本地执行，
-#      同理不运行需要外仓的 Chrix 可选联调（eng/test-chrix.ps1）与全量 eng/test-offline.ps1；
+#   1. 路径感知增量构建 —— 共享层（packages/、build/、Directory.*、Fufu.slnx 等）或手动触发时编译全量 Fufu.slnx；
+#      仅触及单一产品时编译对应筛选器（FuFuCode.slnf / Amadeus.slnf / Jiii.slnf）；仅触及文档守卫/CI 脚本时跳过 .NET 编译；
+#   2. 锁镜像验证 —— 触及 third_party/ 或全量模式时校验 third_party/FuFuReFS.lock.json 与随仓镜像零漂移；
 #   3. 文档合成测试 —— eng/ci/test-docs.ps1 用合成树验证 eng/check-docs.ps1，不依赖本机私有文档；
 #   4. 插件封存边界 T0 —— eng/packaging/test-plugin-staging.ps1 验证 extensions/future 的 FUFU001 封存边界、
 #      插件清单与载荷装配（与 eng/test-map.psd1 的 ext-archive / packaging.plugin-staging 同一入口）。
@@ -32,22 +31,109 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 1
+          fetch-depth: 0
+
+      - name: Detect affected build scopes
+        id: scope
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $eventName = '${{ github.event_name }}'
+          $full = $false
+          $files = @()
+
+          if ($eventName -eq 'workflow_dispatch') {
+            $full = $true
+          } elseif ($eventName -eq 'push') {
+            $before = '${{ github.event.before }}'
+            if ([string]::IsNullOrWhiteSpace($before) -or $before -eq '0000000000000000000000000000000000000000') {
+              $full = $true
+            } else {
+              $files = @(& git diff --name-only "$before..${{ github.sha }}" 2>$null)
+              if ($LASTEXITCODE -ne 0) { $full = $true }
+            }
+          } elseif ($eventName -eq 'pull_request') {
+            $base = '${{ github.event.pull_request.base.sha }}'
+            $head = '${{ github.event.pull_request.head.sha }}'
+            $files = @(& git diff --name-only "$base..$head" 2>$null)
+            if ($LASTEXITCODE -ne 0) { $full = $true }
+          } else {
+            $full = $true
+          }
+
+          $files = @($files | Where-Object { ![string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.Replace('\', '/').Trim() })
+          if (!$full -and $files.Count -eq 0) { $full = $true }
+
+          $fufucode = $full
+          $amadeus = $full
+          $jiii = $full
+          $fufurefs = $full
+          $docsGuard = $full
+          $pluginStaging = $full
+
+          if (!$full) {
+            foreach ($f in $files) {
+              if ($f -match '^(packages/|build/|Directory\.|global\.json$|Fufu\.slnx$|\.github/workflows/build\.yml$)') {
+                $full = $true; $fufucode = $true; $amadeus = $true; $jiii = $true
+                $fufurefs = $true; $docsGuard = $true; $pluginStaging = $true
+                break
+              }
+              if ($f -match '^(apps/FuFuCode/|extensions/|third_party/|FuFuCode\.slnf$|eng/packaging/)') { $fufucode = $true }
+              if ($f -match '^(apps/Amadeus/|Amadeus\.slnf$)') { $amadeus = $true }
+              if ($f -match '^(apps/Jiii/|Jiii\.slnf$)') { $jiii = $true }
+              if ($f -match '^third_party/') { $fufurefs = $true }
+              if ($f -match '^(eng/check-docs\.ps1$|eng/ci/|apps/Jiii/scripts/check-docs\.ps1$)') { $docsGuard = $true }
+              if ($f -match '^(apps/FuFuCode/|extensions/|eng/packaging/|build/|FuFuCode\.slnf$)') { $pluginStaging = $true }
+            }
+          }
+
+          $needsDotnet = $full -or $fufucode -or $amadeus -or $jiii -or $pluginStaging
+          $out = $env:GITHUB_OUTPUT
+          "full=$($full.ToString().ToLowerInvariant())" | Add-Content -LiteralPath $out
+          "fufucode=$($fufucode.ToString().ToLowerInvariant())" | Add-Content -LiteralPath $out
+          "amadeus=$($amadeus.ToString().ToLowerInvariant())" | Add-Content -LiteralPath $out
+          "jiii=$($jiii.ToString().ToLowerInvariant())" | Add-Content -LiteralPath $out
+          "fufurefs=$($fufurefs.ToString().ToLowerInvariant())" | Add-Content -LiteralPath $out
+          "docs_guard=$($docsGuard.ToString().ToLowerInvariant())" | Add-Content -LiteralPath $out
+          "plugin_staging=$($pluginStaging.ToString().ToLowerInvariant())" | Add-Content -LiteralPath $out
+          "needs_dotnet=$($needsDotnet.ToString().ToLowerInvariant())" | Add-Content -LiteralPath $out
+          Write-Host "Changed files: $($files.Count) | full=$full fufucode=$fufucode amadeus=$amadeus jiii=$jiii fufurefs=$fufurefs docs_guard=$docsGuard plugin_staging=$pluginStaging"
 
       - uses: actions/setup-dotnet@v6
+        if: steps.scope.outputs.needs_dotnet == 'true'
         with:
           dotnet-version: '11.0.x'
 
       - uses: actions/cache@v5
+        if: steps.scope.outputs.needs_dotnet == 'true'
         with:
           path: ~/.nuget/packages
           key: nuget-linux-build-${{ hashFiles('global.json', 'Directory.Packages.props', 'Directory.Build.props', 'build/*.props', '**/*.csproj') }}
           restore-keys: nuget-linux-build-
 
-      - name: Build Fufu.slnx (Release)
-        run: dotnet build Fufu.slnx -c Release
+      - name: Build affected solutions (Release)
+        if: steps.scope.outputs.full == 'true' || steps.scope.outputs.fufucode == 'true' || steps.scope.outputs.amadeus == 'true' || steps.scope.outputs.jiii == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ('${{ steps.scope.outputs.full }}' -eq 'true') {
+            Write-Host '==> dotnet build Fufu.slnx -c Release'
+            & dotnet build Fufu.slnx -c Release
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            $targets = [System.Collections.Generic.List[string]]::new()
+            if ('${{ steps.scope.outputs.fufucode }}' -eq 'true') { $targets.Add('FuFuCode.slnf') }
+            if ('${{ steps.scope.outputs.amadeus }}' -eq 'true') { $targets.Add('Amadeus.slnf') }
+            if ('${{ steps.scope.outputs.jiii }}' -eq 'true') { $targets.Add('Jiii.slnf') }
+            foreach ($t in $targets) {
+              Write-Host "==> dotnet build $t -c Release"
+              & dotnet build $t -c Release
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+          }
 
       - name: Verify pinned lock and vendored mirror (third_party/FuFuReFS)
+        if: steps.scope.outputs.full == 'true' || steps.scope.outputs.fufurefs == 'true'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -60,7 +146,7 @@ jobs:
           if ($lock.commit -cnotmatch '^[0-9a-f]{40}$') { throw "Pin a full commit in $lockPath." }
           if (!(Test-Path -LiteralPath $mirror -PathType Container)) { throw "Missing vendored mirror: $mirror" }
 
-          $allowed = '^(\.gitattributes|LICENSE|src/FuFuReFS/[A-Za-z0-9.]+\.(cs|csproj)|src/FuFuReFS\.Store/[A-Za-z0-9.]+\.(cs|csproj))$'
+          $allowed = '^(\.gitattributes|LICENSE|src/FuFuReFS/[A-Za-z0-9.]+\.(cs|csproj)|src/FuFuReFS\.Store/[A-Za-z0-9.]+\.(cs|csproj)|src/FuFuReFS\.Client/[A-Za-z0-9.]+\.(cs|csproj)|src/FuFuReFS\.Daemon/[A-Za-z0-9.]+\.(cs|csproj))$'
           $mirrorFull = (Resolve-Path -LiteralPath $mirror).Path
           $onDisk = @(Get-ChildItem -LiteralPath $mirror -Recurse -File -Force |
             ForEach-Object { [IO.Path]::GetRelativePath($mirrorFull, $_.FullName).Replace('\', '/') } |
@@ -82,9 +168,11 @@ jobs:
           Write-Host "PASS locked mirror: $($lock.repository)@$($lock.commit); $($onDisk.Count) vendored files tracked and clean."
 
       - name: Run docs guard synthetic test
+        if: steps.scope.outputs.full == 'true' || steps.scope.outputs.docs_guard == 'true'
         shell: pwsh
         run: pwsh -NoProfile -File eng/ci/test-docs.ps1
 
       - name: Run plugin archive boundary check (T0)
+        if: steps.scope.outputs.full == 'true' || steps.scope.outputs.plugin_staging == 'true'
         shell: pwsh
         run: pwsh -NoProfile -File eng/packaging/test-plugin-staging.ps1

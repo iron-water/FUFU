@@ -1,4 +1,5 @@
 using FuFuCode.Core;
+using FuFuCode.Host.Tests;
 using System.Buffers.Binary;
 using System.Text.Json;
 
@@ -23,7 +24,7 @@ internal static class CliUiTests
         }
         else
         {
-            app = Path.Combine(root, "extensions", "headless-ui", "bin", binary.Parent!.Name, binary.Name, hostName);
+            app = Path.Combine(root, "extensions", "fufucode", "headless-ui", "bin", binary.Parent!.Name, binary.Name, hostName);
         }
         if (!File.Exists(app))
         {
@@ -31,7 +32,7 @@ internal static class CliUiTests
             Environment.ExitCode = 1;
             return;
         }
-        var artifacts = Path.Combine(root, "tmp", "cli-ui-" + Guid.NewGuid().ToString("N") + " space!");
+        var artifacts = HostTestScratch.NewDir("cli-ui", " space!");
         Directory.CreateDirectory(artifacts);
         var records = new List<object>();
         async Task<(int Code, string Out, string Error)> Run(params string[] args)
@@ -158,8 +159,15 @@ internal static class CliUiTests
         }
         finally
         {
-            await File.WriteAllTextAsync(Path.Combine(artifacts, "report.json"), JsonSerializer.Serialize(records, new JsonSerializerOptions { WriteIndented = true }));
-            Console.WriteLine("UI artifacts: " + artifacts);
+            if (Environment.ExitCode != 0)
+            {
+                await File.WriteAllTextAsync(Path.Combine(artifacts, "report.json"), JsonSerializer.Serialize(records, new JsonSerializerOptions { WriteIndented = true }));
+                Console.WriteLine("UI artifacts: " + artifacts);
+            }
+            else
+            {
+                HostTestScratch.TryDelete(artifacts);
+            }
         }
     }
 

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using FuFuCode.Core;
+using FuFuCode.Host.Tests;
 
 internal static class SettingsAndDiagnosticsTests
 {
@@ -12,7 +13,8 @@ internal static class SettingsAndDiagnosticsTests
     /// <summary>设置存储的独立回归（不启动任何后端），也供 --settings-only 单跑。</summary>
     public static async Task<AppDataLayout> RunSettingsAsync(string root)
     {
-        var layout = new AppDataLayout(Path.Combine(root, "tmp", "m6-core-tests", Guid.NewGuid().ToString("N")));
+        _ = root;
+        var layout = new AppDataLayout(HostTestScratch.NewDir("m6-core-tests"));
         var store = new AppSettingsStore(layout);
         var changed = 0;
         store.Changed += _ => changed++;
@@ -99,34 +101,41 @@ internal static class SettingsAndDiagnosticsTests
             "M6 newer settings version cannot be overwritten");
 
         // Connect-only gateway (e.g. Magpie / Chrix sync) omits endpoint.modelId and selectedModel while providing models[].
-        var magpieLayout = new AppDataLayout(Path.Combine(root, "tmp", "m6-core-tests", Guid.NewGuid().ToString("N")));
-        var magpiePath = Path.Combine(magpieLayout.Root, "settings.json");
-        Directory.CreateDirectory(magpieLayout.Root);
-        File.WriteAllText(magpiePath, """
-            {
-              "version": 1,
-              "endpoint": {
-                "providerName": "Magpie",
-                "baseUrl": "http://127.0.0.1:3425/v1",
-                "apiKeyEnvironmentVariable": "MAGPIE_API_KEY",
-                "models": ["group/deepseek-flash", "openai/gpt-5.4"],
-                "api": "openai-completions"
-              }
-            }
-            """);
-        var magpieStore = new AppSettingsStore(magpieLayout);
-        Check(magpieStore.Current.ResolveEffectiveModelId() == "group/deepseek-flash",
-            "connect-only endpoint without modelId/selectedModel resolves first available model");
-        Check((magpieStore.Current with { SelectedModel = "openai/gpt-5.4" }).ResolveEffectiveModelId() == "openai/gpt-5.4",
-            "selectedModel overrides endpoint catalog fallback when endpoint.modelId is omitted");
-        Check((magpieStore.Current with
+        var magpieLayout = new AppDataLayout(HostTestScratch.NewDir("m6-magpie"));
+        try
         {
-            SelectedModel = "openai/gpt-5.4",
-            Endpoint = magpieStore.Current.Endpoint! with { ModelId = "explicit/model" }
-        }).ResolveEffectiveModelId() == "explicit/model",
-            "explicit endpoint.modelId takes priority over selectedModel and catalog");
-        Check(new AppSettings().ResolveEffectiveModelId() is null,
-            "unconfigured settings resolve no effective model");
+            var magpiePath = Path.Combine(magpieLayout.Root, "settings.json");
+            Directory.CreateDirectory(magpieLayout.Root);
+            File.WriteAllText(magpiePath, """
+                {
+                  "version": 1,
+                  "endpoint": {
+                    "providerName": "Magpie",
+                    "baseUrl": "http://127.0.0.1:3425/v1",
+                    "apiKeyEnvironmentVariable": "MAGPIE_API_KEY",
+                    "models": ["group/deepseek-flash", "openai/gpt-5.4"],
+                    "api": "openai-completions"
+                  }
+                }
+                """);
+            var magpieStore = new AppSettingsStore(magpieLayout);
+            Check(magpieStore.Current.ResolveEffectiveModelId() == "group/deepseek-flash",
+                "connect-only endpoint without modelId/selectedModel resolves first available model");
+            Check((magpieStore.Current with { SelectedModel = "openai/gpt-5.4" }).ResolveEffectiveModelId() == "openai/gpt-5.4",
+                "selectedModel overrides endpoint catalog fallback when endpoint.modelId is omitted");
+            Check((magpieStore.Current with
+            {
+                SelectedModel = "openai/gpt-5.4",
+                Endpoint = magpieStore.Current.Endpoint! with { ModelId = "explicit/model" }
+            }).ResolveEffectiveModelId() == "explicit/model",
+                "explicit endpoint.modelId takes priority over selectedModel and catalog");
+            Check(new AppSettings().ResolveEffectiveModelId() is null,
+                "unconfigured settings resolve no effective model");
+        }
+        finally
+        {
+            HostTestScratch.TryDelete(magpieLayout.Root);
+        }
         return layout;
     }
 
@@ -134,6 +143,18 @@ internal static class SettingsAndDiagnosticsTests
     public static async Task RunAsync(string root)
     {
         var layout = await RunSettingsAsync(root);
+        try
+        {
+            await RunDiagnosticsCoreAsync(layout);
+        }
+        finally
+        {
+            HostTestScratch.TryDelete(layout.Root);
+        }
+    }
+
+    private static async Task RunDiagnosticsCoreAsync(AppDataLayout layout)
+    {
 
         string unusedLogPath;
         await using (var unusedLog = new DiagnosticLog(layout))
