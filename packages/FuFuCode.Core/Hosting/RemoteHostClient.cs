@@ -134,6 +134,12 @@ public sealed class RemoteHostClient(RemoteSessionOptions options)
     public Task<HostOverview> OverviewAsync(CancellationToken ct = default) =>
         RemoteSession.QueryAsync<HostOverview>(Options, HostProtocol.Ops.Overview, null, ct);
 
+    public Task<IReadOnlyList<ProjectInventoryEntry>> ListProjectsAsync(CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<IReadOnlyList<ProjectInventoryEntry>>(Options, HostProtocol.Ops.ProjectList, null, ct);
+
+    public Task<ProjectRelocationResult> RelocateProjectAsync(HostProjectRelocateArgs args, CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<ProjectRelocationResult>(Options, HostProtocol.Ops.ProjectRelocate, args, ct);
+
     public Task<HostPendingApprovalsSnapshot> ListApprovalsAsync(string? sessionId = null, CancellationToken ct = default) =>
         RemoteSession.QueryAsync<HostPendingApprovalsSnapshot>(Options, HostProtocol.Ops.ApprovalsList,
             new HostApprovalsListArgs(sessionId), ct);

@@ -51,11 +51,17 @@ public sealed class AppDataLayout
 
     public static string NormalizeProjectPath(string path)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        var resolved = Fumo.Kernel.KernelPathResolver.ResolvePath(path, Environment.CurrentDirectory);
-        var full = Path.TrimEndingDirectorySeparator(resolved);
+        var full = NormalizePathWithoutExistence(path);
         if (!Directory.Exists(full)) throw new DirectoryNotFoundException(full);
         return full;
+    }
+
+    /// <summary>规范化项目路径但不要求目录当前存在于磁盘上（用于查询或迁移已改名/已移除的旧项目路径）。</summary>
+    public static string NormalizePathWithoutExistence(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        var resolved = Fumo.Kernel.KernelPathResolver.ResolvePath(path, Environment.CurrentDirectory);
+        return Path.TrimEndingDirectorySeparator(resolved);
     }
 
     internal static string PathKey(string path) => OperatingSystem.IsWindows() ? path.ToUpperInvariant() : path;

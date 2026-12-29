@@ -317,6 +317,45 @@ internal static class CliHelp
             EnNotes: ["In REPL, `/sessions fork <entryId>` omits the current session ID."]),
 
         new(
+            Name: "projects",
+            CategoryId: "chat",
+            Aliases: ["project"],
+            ZhShort: "查看已登记项目，或在目录改名/挪盘后无损重定位全部老会话与检查点",
+            EnShort: "List registered projects and atomically relocate sessions/checkpoints after folder rename or move",
+            ZhSummary: "列出本机 FuFuCode 索引中已登记的全部项目（含磁盘已缺失的孤儿项目），并支持在项目目录重命名或挪盘后一键无损重定位：同步更新会话索引、附加目录引用、信任状态、最近项目列表、工作区检查点库（FuFuReFS / ShadowGit）与安全策略。",
+            EnSummary: "List registered projects (including missing/orphaned paths) and atomically relocate all sessions, additional directory bindings, trust decisions, recent projects, workspace checkpoint stores, and security policy entries after renaming or moving a folder.",
+            Subcommands:
+            [
+                new("projects [list] [--missing]", "列出全部已登记项目（--missing 仅显示磁盘已不存在的路径）", "List registered projects (--missing filters to missing directories)"),
+                new("projects relocate <旧路径或ID> <新路径>", "将旧项目无损重定位到新路径（支持 --dry-run 预演、--merge 合并到已有会话的目标项目）", "Relocate a project to a new path (--dry-run to preview, --merge to merge into an existing target)"),
+            ],
+            Options:
+            [
+                new("--missing", "list 时仅显示磁盘上已不存在的旧项目路径", "Filter list to projects whose directory no longer exists on disk"),
+                new("--dry-run", "relocate 时仅预演变更清单，不改动数据库与磁盘文件", "Preview relocation plan without mutating DB or files"),
+                new("--merge", "目标路径已存在会话时显式允许将旧项目会话合并过去", "Explicitly merge sessions when target path already has sessions"),
+                new("--app-data <目录>", "指定独立数据根", "Use an alternate data root"),
+                new("--json", "输出结构化 JSON", "Output structured JSON"),
+            ],
+            Examples:
+            [
+                new("fufucode projects list --missing", "找出目录已改名或删除的孤儿项目", "Find projects whose folder no longer exists", ["projects", "list", "--missing"]),
+                new("fufucode projects relocate C:\\Projects\\Old C:\\Projects\\New --dry-run", "预演改名后的无损迁移清单", "Preview relocation after renaming a directory"),
+                new("fufucode projects relocate C:\\Projects\\Old C:\\Projects\\New", "正式将全部老会话与检查点迁移至新路径", "Relocate all sessions and checkpoints to the new path"),
+                new("fufucode projects relocate <旧项目ID> C:\\Projects\\New --merge", "将旧项目会话合并到已在使用的目标项目", "Merge old project sessions into an active target project"),
+            ],
+            ZhNotes:
+            [
+                "若在重定位前已在新目录打开过一次 FuFuCode（生成了 0 会话空占位），relocate 会自动吸收该空占位，无需 --merge。",
+                "若 FumoHost 正在运行，会自动检查受影响会话的在线状态，拒绝覆盖正在打开/运行的会话并自动卸载零订阅空闲会话。",
+            ],
+            EnNotes:
+            [
+                "If FuFuCode already created an empty 0-session placeholder at the new path, relocate absorbs it automatically without --merge.",
+                "When FumoHost is running, relocation routes through the daemon to refuse active/subscribed sessions and safely unload idle ones.",
+            ]),
+
+        new(
             Name: "team",
             CategoryId: "team",
             Aliases: [],

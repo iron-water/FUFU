@@ -218,6 +218,11 @@ internal sealed partial class HostConnection(HostRuntime runtime, WebSocket sock
                 token.ThrowIfCancellationRequested();
                 return hub.Manager.SetProjectTrustDecision(trust.ProjectPath, trust.Decision);
             }
+            case HostProtocol.Ops.ProjectList:
+                token.ThrowIfCancellationRequested();
+                return hub.ListProjects();
+            case HostProtocol.Ops.ProjectRelocate:
+                return await hub.RelocateProjectAsync(Args<HostProjectRelocateArgs>(request), token).ConfigureAwait(false);
             case HostProtocol.Ops.Team:
                 return hub.Teams.WithActivity(await hub.Teams.ExecuteAsync(Args<TeamCommand>(request), null, token).ConfigureAwait(false));
             case HostProtocol.Ops.TeamExternal:

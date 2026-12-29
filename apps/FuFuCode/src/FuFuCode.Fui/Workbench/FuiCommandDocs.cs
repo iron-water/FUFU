@@ -45,6 +45,25 @@ internal static class FuiCommandDocs
             Aliases: "/add-dir、/dirs",
             Tip: "启动时也可重复传入 --add-dir [ro:|rw:][alias=]path 预绑定多个目录。"),
 
+        ["projects"] = new(
+            "查看本机已登记项目，或在项目目录改名/挪盘后一键无损重定位全部老会话、附加目录引用与检查点。",
+            "/projects [list | missing | relocate <旧路径或ID> <新路径> [--merge] [--dry-run]]",
+            [
+                "不带参数或 list：列出本机全部已登记项目、会话数、附加目录引用数、检查点与信任状态。",
+                "missing（或 list --missing）：仅筛选磁盘目录已缺失（改名/挪盘/删除）的旧项目。",
+                "relocate <旧路径或ID> <新路径>：原子更新数据库索引、project.json、最近项目、安全策略与检查点库。",
+                "--dry-run：仅预演迁移影响与预检提示，不修改任何数据库或磁盘文件。",
+                "--merge：当目标路径已存在独立会话时，显式将旧项目会话合并过去（空占位目标会自动吸收，无需 --merge）。"
+            ],
+            [
+                "/projects",
+                "/projects missing",
+                "/projects relocate C:\\Projects\\Old C:\\Projects\\New --dry-run",
+                "/projects relocate C:\\Projects\\Old C:\\Projects\\New"
+            ],
+            Aliases: "/project",
+            Tip: "带空格的路径请用双引号包裹；正式迁移前请先关闭旧项目上已打开或正在运行的会话窗口。"),
+
         ["help"] = new(
             "打开 FUI 快捷键与编辑操作速查屏（不包含斜杠命令列表）。",
             "/help",

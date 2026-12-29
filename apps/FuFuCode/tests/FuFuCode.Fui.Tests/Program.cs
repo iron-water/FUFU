@@ -43,6 +43,7 @@ FuiAudioPlayer.SuppressPlaybackForTests = true;
     ("multi-tab-exit", "multi-tab & exit policy", true, false, MultiTabAndExitTests.RunAsync), // EnvMut
     ("self-update", "self-update & in-place relaunch", true, true, SelfUpdateFuiTests.RunAsync),
     ("session-directories", "multi-directory bindings", false, true, SessionDirectoriesFuiTests.RunAsync),
+    ("project-relocation", "project relocation command", false, true, ProjectRelocationFuiTests.RunAsync),
     ("adaptive-caps", "adaptive caps & mechanisms", false, true, AdaptiveCapsAndMechanismTests.RunAsync),
 ];
 

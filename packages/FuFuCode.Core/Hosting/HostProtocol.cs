@@ -34,6 +34,8 @@ public static class HostProtocol
         public const string Overview = "host.overview";
         public const string Shutdown = "host.shutdown";
         public const string ProjectTrust = "host.project.trust";
+        public const string ProjectList = "host.project.list";
+        public const string ProjectRelocate = "host.project.relocate";
         public const string List = "sessions.list";
         public const string Team = "team.command";
         public const string TeamExternal = "team.external";
@@ -651,6 +653,11 @@ public sealed record HostManageDynamicArgs(string SessionId, DynamicCapabilityKi
 /// <summary>尚未打开会话时按项目路径保存显式信任决定。缺失 Decision 不能默认为枚举零值 Trust。</summary>
 public sealed record HostProjectTrustArgs([property: JsonRequired] string ProjectPath,
     [property: JsonRequired] ProjectTrustDecision Decision);
+public sealed record HostProjectRelocateArgs(
+    [property: JsonRequired] string OldPathOrId,
+    [property: JsonRequired] string NewPath,
+    bool Merge = false,
+    bool DryRun = false);
 public sealed record HostSetProjectTrustArgs(string SessionId, ProjectTrustDecision Decision);
 
 /// <summary><see cref="Kind"/> 与 <see cref="PiExtensionUiResponse"/> 一一对应。</summary>

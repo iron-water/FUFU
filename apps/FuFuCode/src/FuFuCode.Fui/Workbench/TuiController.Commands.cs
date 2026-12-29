@@ -169,6 +169,7 @@ internal sealed partial class TuiController
             case "help": OpenHelpModal(); break;
             case "tab": RunTabCommand(argument); break;
             case "dir": RunDirCommand(argument); break;
+            case "projects": RunProjectsCommand(argument); break;
             case "panel": RunPanelCommand(argument); break;
             case "settings": RunSettingsCommand(argument); break;
             case "math-syntax": RunMathSyntaxCommand(argument); break;

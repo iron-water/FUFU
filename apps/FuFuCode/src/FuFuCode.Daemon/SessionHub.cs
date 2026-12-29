@@ -204,6 +204,142 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
         return new(child.Info, fork.ParentSessionId, fork.ForkEntryId);
     }
 
+    public IReadOnlyList<ProjectInventoryEntry> ListProjects() =>
+        ProjectRelocation.ListProjects(services.Manager.Layout, services.Manager.Metadata);
+
+    /// <summary>
+    /// 在宿主唯一闸门下执行或预演项目重定位：拒绝存在活跃/已订阅会话或运行中 Labmem 团队的迁移，
+    /// 自动卸载零订阅空闲会话后再原子更新元数据、标记文件、检查点库与安全策略。
+    /// </summary>
+    public async Task<ProjectRelocationResult> RelocateProjectAsync(HostProjectRelocateArgs args, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(args);
+        var metadata = services.Manager.Metadata;
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            var source = ProjectRelocation.ResolveSourceProject(metadata, args.OldPathOrId);
+            var oldFull = AppDataLayout.NormalizePathWithoutExistence(source.Path);
+            var newFull = args.DryRun
+                ? AppDataLayout.NormalizePathWithoutExistence(args.NewPath)
+                : (Directory.Exists(args.NewPath)
+                    ? AppDataLayout.NormalizeProjectPath(args.NewPath)
+                    : throw new DirectoryNotFoundException($"目标项目目录不存在，请先在磁盘上完成目录改名或移动后再执行迁移：{AppDataLayout.NormalizePathWithoutExistence(args.NewPath)}"));
+            var oldKey = AppDataLayout.PathKey(oldFull);
+            var newKey = AppDataLayout.PathKey(newFull);
+            if (string.Equals(oldKey, newKey, StringComparison.Ordinal))
+                throw new ArgumentException($"新旧项目路径相同，无需迁移：{newFull}");
+
+            var existingTarget = metadata.TryGetProjectByPathWithoutExistence(newFull);
+            var affectedProjectIds = new HashSet<string>(StringComparer.Ordinal) { source.Id };
+            var affectedSessionIds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var s in metadata.ListSessions(source.Id))
+            {
+                affectedProjectIds.Add(s.ProjectId);
+                affectedSessionIds.Add(s.Id);
+            }
+            if (existingTarget is not null)
+            {
+                affectedProjectIds.Add(existingTarget.Id);
+                foreach (var s in metadata.ListSessions(existingTarget.Id))
+                {
+                    affectedProjectIds.Add(s.ProjectId);
+                    affectedSessionIds.Add(s.Id);
+                }
+            }
+
+            var liveSnapshot = SnapshotLive();
+            var activeBlockers = new List<string>();
+            var idleToUnload = new List<HubSession>();
+            var hostOwnedAffectedIds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var live in liveSnapshot)
+            {
+                var matchesProject = affectedProjectIds.Contains(live.Info.ProjectId) ||
+                    string.Equals(AppDataLayout.PathKey(AppDataLayout.NormalizePathWithoutExistence(live.Info.ProjectPath)), oldKey, StringComparison.Ordinal);
+                var dirs = live.State.AdditionalDirectories ?? live.Info.AdditionalDirectories;
+                var matchesAdditionalDir = dirs is { Count: > 0 } && dirs.Any(d =>
+                    string.Equals(AppDataLayout.PathKey(AppDataLayout.NormalizePathWithoutExistence(d.Path)), oldKey, StringComparison.Ordinal));
+                if (!matchesProject && !matchesAdditionalDir) continue;
+
+                hostOwnedAffectedIds.Add(live.Info.Id);
+                if (live.Busy || live.SubscriberCount > 0 || live.HasBrowserSubscribers)
+                {
+                    var reasons = new List<string>();
+                    if (live.Busy) reasons.Add("运行中");
+                    if (live.SubscriberCount > 0) reasons.Add($"{live.SubscriberCount} 个客户端订阅");
+                    if (live.HasBrowserSubscribers) reasons.Add("浏览器端连接");
+                    activeBlockers.Add($"{live.Info.Id} ({string.Join("/", reasons)})");
+                }
+                else
+                {
+                    idleToUnload.Add(live);
+                }
+            }
+
+            var activeTeams = new List<string>();
+            foreach (var team in Teams.List())
+            {
+                var hitsTeam = team.Members.Any(m =>
+                    m.State is "running" or "waiting" &&
+                    (affectedSessionIds.Contains(m.Id) ||
+                     (!string.IsNullOrWhiteSpace(m.Project) &&
+                      string.Equals(AppDataLayout.PathKey(AppDataLayout.NormalizePathWithoutExistence(m.Project)), oldKey, StringComparison.Ordinal))));
+                if (hitsTeam) activeTeams.Add(team.Id);
+            }
+
+            var hostWarnings = new List<string>();
+            if (activeBlockers.Count > 0)
+            {
+                var msg = $"有 {activeBlockers.Count} 条受影响会话正在打开或运行（{string.Join("、", activeBlockers)}），请先关闭对应会话窗口或等待回合结束后再迁移。";
+                if (!args.DryRun) throw new InvalidOperationException(msg);
+                hostWarnings.Add("预检提示：" + msg);
+            }
+            if (activeTeams.Count > 0)
+            {
+                var msg = $"有 {activeTeams.Count} 个活跃 Labmem 团队正在旧项目上运行（{string.Join("、", activeTeams)}），请先结束团队后再迁移。";
+                if (!args.DryRun) throw new InvalidOperationException(msg);
+                hostWarnings.Add("预检提示：" + msg);
+            }
+
+            if (!args.DryRun && idleToUnload.Count > 0)
+            {
+                lock (_live)
+                    foreach (var idle in idleToUnload) _live.Remove(idle.Info.Id);
+                foreach (var idle in idleToUnload)
+                {
+                    services.Launches.Unload(idle.Info.Id);
+                    try { await idle.DisposeAsync().ConfigureAwait(false); }
+                    catch (Exception e) { services.Log.Write("relocate unload " + idle.Info.Id + " failed: " + e.Message); }
+                }
+            }
+
+            var result = ProjectRelocation.Relocate(
+                services.Manager.Layout,
+                args.OldPathOrId,
+                args.NewPath,
+                new ProjectRelocationOptions(args.Merge, args.DryRun),
+                metadata,
+                hostOwnedSessionIds: args.DryRun ? hostOwnedAffectedIds : null);
+
+            if (!args.DryRun)
+            {
+                var extPath = services.Extensions.Project.Path;
+                if (!string.IsNullOrWhiteSpace(extPath) &&
+                    string.Equals(AppDataLayout.PathKey(AppDataLayout.NormalizePathWithoutExistence(extPath)), oldKey, StringComparison.Ordinal))
+                {
+                    await services.Extensions.SetProjectAsync(result.NewPath).ConfigureAwait(false);
+                }
+                services.Surfaces?.NotifyChanged();
+            }
+
+            if (hostWarnings.Count > 0)
+                result = result with { Warnings = [.. hostWarnings, .. result.Warnings] };
+            return result;
+        }
+        finally { _gate.Release(); }
+    }
+
     public IReadOnlyList<HostSessionInfo> List(string? projectPath)
     {
         var metadata = services.Manager.Metadata;

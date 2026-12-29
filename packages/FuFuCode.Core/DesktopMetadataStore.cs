@@ -324,12 +324,376 @@ public sealed class DesktopMetadataStore
     public ProjectRecord? TryGetProject(string projectPath)
     {
         var full = AppDataLayout.NormalizeProjectPath(projectPath);
+        return TryGetProjectByPathWithoutExistence(full);
+    }
+
+    /// <summary>按规范化路径查找已登记项目（不要求目录当前存在于磁盘上，供项目迁移/盘点使用）。</summary>
+    public ProjectRecord? TryGetProjectByPathWithoutExistence(string projectPath)
+    {
+        var full = AppDataLayout.NormalizePathWithoutExistence(projectPath);
         using var connection = Open();
         using var select = connection.CreateCommand();
         select.CommandText = "SELECT id,path FROM projects WHERE path_key=$key";
         select.Parameters.AddWithValue("$key", AppDataLayout.PathKey(full));
         using var reader = select.ExecuteReader();
         return reader.Read() ? new ProjectRecord(reader.GetString(0), reader.GetString(1)) : null;
+    }
+
+    /// <summary>按项目 ID 查找项目记录及其可选根项目 <c>source_id</c>。</summary>
+    internal (ProjectRecord Project, string? SourceId)? TryGetProjectWithSource(string projectId)
+    {
+        if (string.IsNullOrWhiteSpace(projectId)) return null;
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT id, path, source_id FROM projects WHERE id=$id";
+        command.Parameters.AddWithValue("$id", projectId.Trim());
+        using var reader = command.ExecuteReader();
+        if (!reader.Read()) return null;
+        var sourceId = reader.IsDBNull(2) ? null : reader.GetString(2);
+        return (new ProjectRecord(reader.GetString(0), reader.GetString(1)), sourceId);
+    }
+
+    internal (int DirectSessions, int ChildForkProjects) CountProjectChildren(string projectId)
+    {
+        using var connection = Open();
+        using var sCmd = connection.CreateCommand();
+        sCmd.CommandText = "SELECT COUNT(1) FROM sessions WHERE project_id=$id";
+        sCmd.Parameters.AddWithValue("$id", projectId);
+        var sessions = Convert.ToInt32(sCmd.ExecuteScalar());
+
+        using var cCmd = connection.CreateCommand();
+        cCmd.CommandText = "SELECT COUNT(1) FROM projects WHERE source_id=$id";
+        cCmd.Parameters.AddWithValue("$id", projectId);
+        var children = Convert.ToInt32(cCmd.ExecuteScalar());
+        return (sessions, children);
+    }
+
+    internal int CountAdditionalDirectoryReferences(string projectPath)
+    {
+        var key = AppDataLayout.PathKey(AppDataLayout.NormalizePathWithoutExistence(projectPath));
+        using var connection = Open();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = "SELECT COUNT(1) FROM session_directories WHERE path_key=$key";
+        cmd.Parameters.AddWithValue("$key", key);
+        return Convert.ToInt32(cmd.ExecuteScalar());
+    }
+
+    internal sealed record ProjectDbRelocationSummary(
+        int AdditionalDirectoryBindingsUpdated,
+        int ForkProjectsUpdated,
+        bool RecentProjectsUpdated,
+        bool TrustPreserved);
+
+    /// <summary>
+    /// 在单个 SQLite 事务内原地更新项目路径（可选吸收同路径下的空占位项目行），
+    /// 并同步更新附加目录引用（<c>session_directories</c>）与最近项目偏好（<c>app.recentProjects</c>）。
+    /// </summary>
+    internal ProjectDbRelocationSummary RelocateProjectInPlace(
+        string projectId,
+        string oldPath,
+        string newPath,
+        string? emptyTargetProjectIdToAbsorb)
+    {
+        var oldKey = AppDataLayout.PathKey(AppDataLayout.NormalizePathWithoutExistence(oldPath));
+        var newFull = AppDataLayout.NormalizeProjectPath(newPath);
+        var newKey = AppDataLayout.PathKey(newFull);
+
+        using var connection = Open();
+        using var tx = connection.BeginTransaction();
+
+        var trustPreserved = HasPreference(connection, tx, ProjectTrustState.PreferenceKey(projectId));
+        if (!string.IsNullOrWhiteSpace(emptyTargetProjectIdToAbsorb))
+        {
+            // 复核目标行确实没有任何会话或分叉子项目，避免并发创建会话时被静默删除。
+            using (var checkSessions = connection.CreateCommand())
+            {
+                checkSessions.Transaction = tx;
+                checkSessions.CommandText = "SELECT COUNT(1) FROM sessions WHERE project_id=$id";
+                checkSessions.Parameters.AddWithValue("$id", emptyTargetProjectIdToAbsorb);
+                if (Convert.ToInt32(checkSessions.ExecuteScalar()) > 0)
+                    throw new InvalidOperationException("目标项目在迁移期间新建了会话；如需合并请显式指定 --merge。");
+            }
+            using (var checkChildren = connection.CreateCommand())
+            {
+                checkChildren.Transaction = tx;
+                checkChildren.CommandText = "SELECT COUNT(1) FROM projects WHERE source_id=$id";
+                checkChildren.Parameters.AddWithValue("$id", emptyTargetProjectIdToAbsorb);
+                if (Convert.ToInt32(checkChildren.ExecuteScalar()) > 0)
+                    throw new InvalidOperationException("目标项目存在关联分叉子工作区；如需合并请显式指定 --merge。");
+            }
+
+            var targetTrustKey = ProjectTrustState.PreferenceKey(emptyTargetProjectIdToAbsorb);
+            var sourceTrustKey = ProjectTrustState.PreferenceKey(projectId);
+            if (!trustPreserved && ReadPreference(connection, tx, targetTrustKey) is { } targetTrust)
+            {
+                UpsertPreference(connection, tx, sourceTrustKey, targetTrust);
+                trustPreserved = true;
+            }
+            DeletePreference(connection, tx, targetTrustKey);
+
+            using var deleteTarget = connection.CreateCommand();
+            deleteTarget.Transaction = tx;
+            deleteTarget.CommandText = "DELETE FROM projects WHERE id=$id";
+            deleteTarget.Parameters.AddWithValue("$id", emptyTargetProjectIdToAbsorb);
+            deleteTarget.ExecuteNonQuery();
+        }
+
+        using (var update = connection.CreateCommand())
+        {
+            update.Transaction = tx;
+            update.CommandText = "UPDATE projects SET path=$path, path_key=$key WHERE id=$id";
+            update.Parameters.AddWithValue("$path", newFull);
+            update.Parameters.AddWithValue("$key", newKey);
+            update.Parameters.AddWithValue("$id", projectId);
+            if (update.ExecuteNonQuery() != 1)
+                throw new KeyNotFoundException($"Unknown project {projectId}.");
+        }
+
+        var extraUpdated = RepointAdditionalDirectoriesInTransaction(connection, tx, oldKey, newFull, newKey);
+        var recentUpdated = RewriteRecentProjectsInTransaction(connection, tx, oldKey, newFull);
+
+        tx.Commit();
+        return new ProjectDbRelocationSummary(extraUpdated, 0, recentUpdated, trustPreserved);
+    }
+
+    /// <summary>
+    /// 在单个 SQLite 事务内将源项目（含其全部会话、分叉子项目与信任决定）合并到已有目标项目，
+    /// 并同步更新附加目录引用与最近项目偏好。
+    /// </summary>
+    internal ProjectDbRelocationSummary MergeProjectIntoTarget(
+        string oldProjectId,
+        string targetProjectId,
+        string oldPath,
+        string newPath,
+        IReadOnlyDictionary<string, string> remappedSessionFiles)
+    {
+        var oldKey = AppDataLayout.PathKey(AppDataLayout.NormalizePathWithoutExistence(oldPath));
+        var newFull = AppDataLayout.NormalizeProjectPath(newPath);
+        var newKey = AppDataLayout.PathKey(newFull);
+
+        using var connection = Open();
+        using var tx = connection.BeginTransaction();
+
+        foreach (var (sessionId, newFilePath) in remappedSessionFiles)
+        {
+            using var checkOwner = connection.CreateCommand();
+            checkOwner.Transaction = tx;
+            checkOwner.CommandText = "SELECT id FROM sessions WHERE file_path=$file AND id<>$id LIMIT 1";
+            checkOwner.Parameters.AddWithValue("$file", newFilePath);
+            checkOwner.Parameters.AddWithValue("$id", sessionId);
+            if (checkOwner.ExecuteScalar() is not null)
+                throw new IOException($"会话文件路径冲突：{newFilePath}");
+
+            using var moveSession = connection.CreateCommand();
+            moveSession.Transaction = tx;
+            moveSession.CommandText = "UPDATE sessions SET project_id=$target, file_path=$file WHERE id=$id AND project_id=$old";
+            moveSession.Parameters.AddWithValue("$target", targetProjectId);
+            moveSession.Parameters.AddWithValue("$file", newFilePath);
+            moveSession.Parameters.AddWithValue("$id", sessionId);
+            moveSession.Parameters.AddWithValue("$old", oldProjectId);
+            moveSession.ExecuteNonQuery();
+        }
+
+        // 其余未设置 file_path 的会话行也一并改挂到 targetProjectId。
+        using (var moveRemaining = connection.CreateCommand())
+        {
+            moveRemaining.Transaction = tx;
+            moveRemaining.CommandText = "UPDATE sessions SET project_id=$target WHERE project_id=$old";
+            moveRemaining.Parameters.AddWithValue("$target", targetProjectId);
+            moveRemaining.Parameters.AddWithValue("$old", oldProjectId);
+            moveRemaining.ExecuteNonQuery();
+        }
+
+        int forksUpdated;
+        using (var repointForks = connection.CreateCommand())
+        {
+            repointForks.Transaction = tx;
+            repointForks.CommandText = "UPDATE projects SET source_id=$target WHERE source_id=$old";
+            repointForks.Parameters.AddWithValue("$target", targetProjectId);
+            repointForks.Parameters.AddWithValue("$old", oldProjectId);
+            forksUpdated = repointForks.ExecuteNonQuery();
+        }
+
+        var oldTrustKey = ProjectTrustState.PreferenceKey(oldProjectId);
+        var targetTrustKey = ProjectTrustState.PreferenceKey(targetProjectId);
+        var targetHasTrust = HasPreference(connection, tx, targetTrustKey);
+        var trustPreserved = targetHasTrust;
+        if (!targetHasTrust && ReadPreference(connection, tx, oldTrustKey) is { } oldTrust)
+        {
+            UpsertPreference(connection, tx, targetTrustKey, oldTrust);
+            trustPreserved = true;
+        }
+        DeletePreference(connection, tx, oldTrustKey);
+
+        using (var deleteOld = connection.CreateCommand())
+        {
+            deleteOld.Transaction = tx;
+            deleteOld.CommandText = "DELETE FROM projects WHERE id=$old";
+            deleteOld.Parameters.AddWithValue("$old", oldProjectId);
+            deleteOld.ExecuteNonQuery();
+        }
+
+        var extraUpdated = RepointAdditionalDirectoriesInTransaction(connection, tx, oldKey, newFull, newKey);
+        var recentUpdated = RewriteRecentProjectsInTransaction(connection, tx, oldKey, newFull);
+
+        tx.Commit();
+        return new ProjectDbRelocationSummary(extraUpdated, forksUpdated, recentUpdated, trustPreserved);
+    }
+
+    private static int RepointAdditionalDirectoriesInTransaction(
+        SqliteConnection connection,
+        SqliteTransaction tx,
+        string oldKey,
+        string newFull,
+        string newKey)
+    {
+        var affectedSessions = new List<(string SessionId, string ProjectPathKey)>();
+        using (var select = connection.CreateCommand())
+        {
+            select.Transaction = tx;
+            select.CommandText = """
+                SELECT d.session_id, p.path_key
+                FROM session_directories AS d
+                JOIN sessions AS s ON s.id = d.session_id
+                JOIN projects AS p ON p.id = s.project_id
+                WHERE d.path_key = $oldKey
+                """;
+            select.Parameters.AddWithValue("$oldKey", oldKey);
+            using var reader = select.ExecuteReader();
+            while (reader.Read())
+                affectedSessions.Add((reader.GetString(0), reader.GetString(1)));
+        }
+
+        var updated = 0;
+        foreach (var (sessionId, primaryKey) in affectedSessions)
+        {
+            var isSelfBinding = string.Equals(primaryKey, newKey, StringComparison.Ordinal);
+            var alreadyHasNew = false;
+            if (!isSelfBinding)
+            {
+                using var check = connection.CreateCommand();
+                check.Transaction = tx;
+                check.CommandText = "SELECT 1 FROM session_directories WHERE session_id=$sid AND path_key=$newKey LIMIT 1";
+                check.Parameters.AddWithValue("$sid", sessionId);
+                check.Parameters.AddWithValue("$newKey", newKey);
+                alreadyHasNew = check.ExecuteScalar() is not null;
+            }
+
+            if (isSelfBinding || alreadyHasNew)
+            {
+                using var del = connection.CreateCommand();
+                del.Transaction = tx;
+                del.CommandText = "DELETE FROM session_directories WHERE session_id=$sid AND path_key=$oldKey";
+                del.Parameters.AddWithValue("$sid", sessionId);
+                del.Parameters.AddWithValue("$oldKey", oldKey);
+                updated += del.ExecuteNonQuery();
+            }
+            else
+            {
+                using var upd = connection.CreateCommand();
+                upd.Transaction = tx;
+                upd.CommandText = "UPDATE session_directories SET path=$newPath, path_key=$newKey WHERE session_id=$sid AND path_key=$oldKey";
+                upd.Parameters.AddWithValue("$newPath", newFull);
+                upd.Parameters.AddWithValue("$newKey", newKey);
+                upd.Parameters.AddWithValue("$sid", sessionId);
+                upd.Parameters.AddWithValue("$oldKey", oldKey);
+                updated += upd.ExecuteNonQuery();
+            }
+        }
+
+        // 同时清理“原属于 oldPath 的会话此前把 newPath 绑为附加目录”在主目录迁至 newPath 后形成的冗余自绑定。
+        using (var pruneSelf = connection.CreateCommand())
+        {
+            pruneSelf.Transaction = tx;
+            pruneSelf.CommandText = """
+                DELETE FROM session_directories
+                WHERE path_key = $newKey
+                  AND session_id IN (
+                      SELECT s.id FROM sessions AS s
+                      JOIN projects AS p ON p.id = s.project_id
+                      WHERE p.path_key = $newKey
+                  )
+                """;
+            pruneSelf.Parameters.AddWithValue("$newKey", newKey);
+            pruneSelf.ExecuteNonQuery();
+        }
+        return updated;
+    }
+
+    private static bool RewriteRecentProjectsInTransaction(
+        SqliteConnection connection,
+        SqliteTransaction tx,
+        string oldKey,
+        string newFull)
+    {
+        const string recentKey = "app.recentProjects";
+        var raw = ReadPreference(connection, tx, recentKey);
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+
+        List<string>? items;
+        try { items = System.Text.Json.JsonSerializer.Deserialize<List<string>>(raw); }
+        catch (System.Text.Json.JsonException) { return false; }
+        if (items is null || items.Count == 0) return false;
+
+        var changed = false;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var rewritten = new List<string>(items.Count);
+        foreach (var item in items)
+        {
+            if (string.IsNullOrWhiteSpace(item)) continue;
+            string normalized;
+            try { normalized = AppDataLayout.NormalizePathWithoutExistence(item); }
+            catch { normalized = item; }
+            var key = AppDataLayout.PathKey(normalized);
+            string effective;
+            if (string.Equals(key, oldKey, StringComparison.Ordinal))
+            {
+                effective = newFull;
+                key = AppDataLayout.PathKey(newFull);
+                changed = true;
+            }
+            else
+            {
+                effective = item;
+            }
+            if (seen.Add(key)) rewritten.Add(effective);
+            else changed = true;
+        }
+
+        if (!changed) return false;
+        UpsertPreference(connection, tx, recentKey, System.Text.Json.JsonSerializer.Serialize(rewritten));
+        return true;
+    }
+
+    private static bool HasPreference(SqliteConnection connection, SqliteTransaction tx, string key) =>
+        ReadPreference(connection, tx, key) is not null;
+
+    private static string? ReadPreference(SqliteConnection connection, SqliteTransaction tx, string key)
+    {
+        using var cmd = connection.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "SELECT value FROM preferences WHERE key=$key";
+        cmd.Parameters.AddWithValue("$key", key);
+        return cmd.ExecuteScalar() as string;
+    }
+
+    private static void UpsertPreference(SqliteConnection connection, SqliteTransaction tx, string key, string value)
+    {
+        using var cmd = connection.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "INSERT INTO preferences(key,value) VALUES($key,$value) ON CONFLICT(key) DO UPDATE SET value=excluded.value";
+        cmd.Parameters.AddWithValue("$key", key);
+        cmd.Parameters.AddWithValue("$value", value);
+        cmd.ExecuteNonQuery();
+    }
+
+    private static void DeletePreference(SqliteConnection connection, SqliteTransaction tx, string key)
+    {
+        using var cmd = connection.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "DELETE FROM preferences WHERE key=$key";
+        cmd.Parameters.AddWithValue("$key", key);
+        cmd.ExecuteNonQuery();
     }
 
     public SessionRecord CreateSession(ProjectRecord project, string? name = null, BackendId backend = BackendId.NativeCSharp)

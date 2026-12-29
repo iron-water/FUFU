@@ -154,6 +154,7 @@ public static class Program
             case "usage": return await CliReportCommands.UsageAsync(options, Console.Out);
             case "team": return await CliTeamCommands.RunAsync(options, active?.Session.Id, Console.Out, cancellationToken);
             case "trust": return await CliTrustCommands.RunAsync(options, Console.Out, cancellationToken);
+            case "projects" or "project": return await CliProjectCommands.RunAsync(options, Console.Out, cancellationToken);
             case "browser-relay": return await CliBrowserRelayCommands.RunAsync(options, Console.Out, cancellationToken);
             case "host": return await CliHostCommands.RunAsync(options, Console.Out, cancellationToken);
             case "update": return await CliUpdateCommands.RunAsync(options, Console.Out, cancellationToken);
@@ -1205,7 +1206,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
 {
     private static readonly HashSet<string> KnownCommands = new(StringComparer.OrdinalIgnoreCase)
     {
-        "chat", "sessions", "dirs", "models", "settings", "extensions", "ext", "diag", "approve",
+        "chat", "sessions", "projects", "project", "dirs", "models", "settings", "extensions", "ext", "diag", "approve",
         "changes", "usage", "ui", "open", "runtime",
         "status", "top", "commands", "team", "trust", "browser-relay", "host", "update", "help"
     };
