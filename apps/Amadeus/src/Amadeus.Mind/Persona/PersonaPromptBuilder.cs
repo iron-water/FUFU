@@ -47,7 +47,7 @@ public static class PersonaPromptBuilder
 
         var genInfo = new StringBuilder();
         genInfo.AppendLine("要动手多步才能做完的事，派给 dispatch_hand（手）。它在后台做，做完会来告诉你，不用等。");
-        genInfo.AppendLine("想记住或惦记的事用 note 逐条增改；翻旧事用 remember 搜，再用 recall 展开前后文。");
+        genInfo.AppendLine("想记住或惦记的事用 note 逐条增改；翻旧事用 remember 搜，传 around 可展开前后原话。");
         if (places is { Count: > 1 })
             genInfo.AppendLine($"说话用 <say> 发到眼前这个场合；发到别的场合写 <say to=\"名字\">。目前有：{string.Join("、", places.Select(p => p.Name))}。");
         genInfo.Append("没人说话时你也会醒来，眼前会放一样东西。想说就写在 <say> 里，不想说就不写。");

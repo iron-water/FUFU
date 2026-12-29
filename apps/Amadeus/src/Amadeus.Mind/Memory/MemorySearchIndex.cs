@@ -414,8 +414,8 @@ public sealed class MemorySearchIndex : IDisposable
 
     public static PureToolDefinition RememberToolDefinition { get; } = new(
         RememberToolName,
-        "按文字、时间区间、人物或类型搜索往事，返回原文片段与事件序号（#seq），再用 recall 展开前后文。",
-        """{"type":"object","properties":{"query":{"type":"string","description":"搜索关键词或句子（可选）"},"speaker":{"type":"string","description":"按说话人筛选（可选）"},"kind":{"type":"string","description":"按事件类型筛选（message/note/handover/material/hand-result，可选）"},"from_time":{"type":"string","description":"起始时间 ISO-8601（可选）"},"to_time":{"type":"string","description":"结束时间 ISO-8601（可选）"},"limit":{"type":"integer","description":"返回条数（1–20，默认 5）"}}}""");
+        "按文字、时间区间、人物或类型搜索往事，或传 around（事件序号）展开前后原话。",
+        """{"type":"object","properties":{"query":{"type":"string","description":"搜索关键词或句子（可选）"},"around":{"type":"integer","description":"事件序号：展开该处前后原话（可选）"},"speaker":{"type":"string","description":"按说话人筛选（可选）"},"kind":{"type":"string","description":"按事件类型筛选（message/note/handover/material/hand-result，可选）"},"from_time":{"type":"string","description":"起始时间 ISO-8601（可选）"},"to_time":{"type":"string","description":"结束时间 ISO-8601（可选）"},"limit":{"type":"integer","description":"返回条数（1–20，默认 5）"}}}""");
 
     public Capability CreateRememberCapability(KernelEventLog log) =>
         new(
@@ -429,6 +429,9 @@ public sealed class MemorySearchIndex : IDisposable
                     return Task.FromResult(new PureToolResult(call.Id, false, "参数必须是 JSON 对象。"));
 
                 SyncFromLog(log);
+
+                if (args.TryGetProperty("around", out var aroundElem) && aroundElem.ValueKind == JsonValueKind.Number && aroundElem.TryGetInt64(out var aroundSeq) && aroundSeq > 0)
+                    return Task.FromResult(new PureToolResult(call.Id, true, MemoryTools.FormatAround(log, aroundSeq)));
 
                 var queryText = TryString(args, "query");
                 var speaker = TryString(args, "speaker");

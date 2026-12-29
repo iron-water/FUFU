@@ -149,7 +149,7 @@ public sealed class SearchIndexAndSurfacingTests
                 while (seqEnd < line.Length && char.IsDigit(line[seqEnd])) seqEnd++;
                 var seq = int.Parse(line[(hashIdx + 1)..seqEnd]);
                 return Task.FromResult(PureModelResponse.FromToolCalls(
-                    [new("r2", "recall", $"{{\"from\":{Math.Max(1, seq - 1)},\"to\":{seq + 1}}}")]));
+                    [new("r2", "remember", $"{{\"around\":{seq}}}")]));
             }
             if (step == 2 && lastMsg?.Role == PureAgentRole.Tool)
             {

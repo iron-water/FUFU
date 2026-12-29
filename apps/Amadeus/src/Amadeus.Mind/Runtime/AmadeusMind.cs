@@ -736,7 +736,6 @@ public sealed class AmadeusMind : IDisposable
     [
         Notes.CreateCapability(Events, _clock),
         SearchIndex.CreateRememberCapability(Events),
-        RecallCapability.For(Events),
         Hands.CreateCapability(Events, OnHandReturned, () => { lock (_stateGate) return _canDispatchHand; }),
         Alarm.CreateCapability(Events),
     ];
