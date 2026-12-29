@@ -1,3 +1,6 @@
+using Amadeus.Host.Autostart;
+using Amadeus.Host.Hands;
+using Amadeus.Host.Sensing;
 using Amadeus.Mind;
 using Fumo.Protocols;
 
@@ -12,7 +15,15 @@ public static class Program
 
         try
         {
-            var layout = new HostLayout();
+            var (homeDir, positional) = ParseGlobalArgs(args);
+            var layout = new HostLayout(homeDir);
+
+            // 子命令：amadeus autostart on|off|status
+            if (positional.Count > 0 && string.Equals(positional[0], "autostart", StringComparison.OrdinalIgnoreCase))
+            {
+                return HandleAutostartCommand(positional.Skip(1).ToArray(), layout);
+            }
+
             using var instanceLock = layout.AcquireInstanceLock();
             var config = HostConfig.LoadOrCreateDefault(layout.ConfigPath);
 
@@ -25,6 +36,9 @@ public static class Program
             var apiKey = config.ResolveModelApiKey();
             var modelClient = ModelApi.CreateClient(config.Mind.Api, config.Mind.BaseUrl, apiKey, config.Mind.Model);
 
+            var scene = new WindowsScene(config.Owner.Name);
+            var handToolkit = new HostHandToolkit(layout.WorkspaceDir, config.Projects);
+
             using var inbox = new HostInboxStore(layout.ArchiveDbPath);
             await using var telegram = new TelegramChatChannel(config, inbox, observer);
             await using var runtime = new AmadeusHostRuntime(
@@ -33,7 +47,10 @@ public static class Program
                 modelClient,
                 telegram,
                 inbox,
-                observer);
+                observer,
+                sceneProvider: scene.GetSceneText,
+                handToolDispatcherFactory: () => handToolkit,
+                handToolDefinitionsProvider: handToolkit.GetToolDefinitions);
 
             using var shutdownCts = new CancellationTokenSource();
             Console.CancelKeyPress += (_, e) =>
@@ -52,6 +69,57 @@ public static class Program
         {
             observer.Error("Amadeus.Host 启动或运行失败", ex);
             return 1;
+        }
+    }
+
+    internal static (string? HomeDir, List<string> Positional) ParseGlobalArgs(string[] args)
+    {
+        string? home = null;
+        var positional = new List<string>();
+        for (var i = 0; i < args.Length; i++)
+        {
+            if (string.Equals(args[i], "--home", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+            {
+                home = args[++i];
+                continue;
+            }
+            positional.Add(args[i]);
+        }
+        return (home, positional);
+    }
+
+    private static int HandleAutostartCommand(string[] subArgs, HostLayout layout)
+    {
+        var action = subArgs.Length > 0 ? subArgs[0].Trim().ToLowerInvariant() : "status";
+        switch (action)
+        {
+            case "on":
+            case "enable":
+            {
+                var exe = Environment.ProcessPath
+                    ?? throw new InvalidOperationException("无法确定当前可执行文件路径。");
+                var status = AmadeusAutostart.Enable(exe, layout);
+                Console.WriteLine($"已开启开机自启：{status.Location}\\{status.EntryName} = {status.Command}");
+                return 0;
+            }
+            case "off":
+            case "disable":
+            {
+                var status = AmadeusAutostart.Disable(layout);
+                Console.WriteLine($"已关闭开机自启：{status.Location}\\{status.EntryName}");
+                return 0;
+            }
+            case "status":
+            {
+                var status = AmadeusAutostart.GetStatus(layout);
+                Console.WriteLine(status.Enabled
+                    ? $"开机自启已开启：{status.Location}\\{status.EntryName} = {status.Command}"
+                    : $"开机自启未开启（{status.EntryName}）。");
+                return 0;
+            }
+            default:
+                Console.Error.WriteLine("用法：amadeus autostart on|off|status");
+                return 2;
         }
     }
 }

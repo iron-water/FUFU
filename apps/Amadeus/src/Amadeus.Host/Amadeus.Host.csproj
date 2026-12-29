@@ -12,6 +12,7 @@
     <ProjectReference Include="../Amadeus.Mind/Amadeus.Mind.csproj" />
     <ProjectReference Include="../Amadeus.Telegram/Amadeus.Telegram.csproj" />
     <ProjectReference Include="$(FumoSourceDir)/Fumo.Protocols/Fumo.Protocols.csproj" />
+    <ProjectReference Include="$(FumoSourceDir)/Fumo.Coding/Fumo.Coding.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" />

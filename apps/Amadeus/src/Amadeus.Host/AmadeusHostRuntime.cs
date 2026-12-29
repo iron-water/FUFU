@@ -45,6 +45,7 @@ public sealed class AmadeusHostRuntime : IAsyncDisposable
     private readonly Lock _activeBatchGate = new();
     private readonly List<string> _activeTurnLineIds = [];
 
+    private DateTimeOffset _lastDispatchClockAt;
     private Task? _inFlightTurn;
     private bool _disposed;
 
@@ -92,6 +93,7 @@ public sealed class AmadeusHostRuntime : IAsyncDisposable
         _tuning = tuning ?? MindTuning.Default;
         _ownerPlace = config.BuildOwnerPlace();
         _usageDate = DateOnly.FromDateTime(_clock.Now.LocalDateTime);
+        _lastDispatchClockAt = _clock.Now;
         _groupWatcher = new GroupWatcher(_tuning);
 
         _outputSink = new HostOutputSink(
@@ -472,12 +474,54 @@ public sealed class AmadeusHostRuntime : IAsyncDisposable
         return result;
     }
 
+    /// <summary>
+    /// 电脑睡醒后积压消息合批处理：按场合（私聊 1 轮，每个有未读的群各 1 轮）一次性合并处理，绝不一句一句补回。
+    /// </summary>
+    public async Task<int> CoalesceBacklogAfterWakeAsync(CancellationToken ct = default)
+    {
+        var turns = 0;
+
+        // 1. 私聊积压合为一轮（优先）
+        ChatLine[] privateBatch;
+        lock (_privateGate)
+        {
+            privateBatch = _privateBuffer.Count > 0 ? [.. _privateBuffer] : [];
+            _privateBuffer.Clear();
+        }
+        if (privateBatch.Length > 0)
+        {
+            await ExecuteOwnerPrivateBatchAsync(privateBatch, existingBatchId: null, ct).ConfigureAwait(false);
+            turns++;
+        }
+
+        // 2. 各群聊积压按场合各合为一轮
+        var groupBatches = _groupWatcher.DrainAllAsBatches(_clock.Now);
+        foreach (var batch in groupBatches)
+        {
+            await ExecuteGroupBatchAsync(batch, ct).ConfigureAwait(false);
+            turns++;
+        }
+
+        _lastDispatchClockAt = _clock.Now;
+        return turns;
+    }
+
     private async Task RunPrivateDispatchLoopAsync(CancellationToken stopToken)
     {
+        _lastDispatchClockAt = _clock.Now;
         while (!stopToken.IsCancellationRequested)
         {
             var now = _clock.Now;
             var suppressAmbient = IsDailyLimitReached;
+
+            // 检测电脑休眠睡醒引起的长时间跳变：把积压的私聊/群聊消息按场合一次性合批，而不是逐句补回
+            if (now - _lastDispatchClockAt >= TimeSpan.FromMinutes(15) &&
+                (HasBufferedPrivate() || _groupWatcher.HasPendingUnread))
+            {
+                await CoalesceBacklogAfterWakeAsync(CancellationToken.None).ConfigureAwait(false);
+                continue;
+            }
+            _lastDispatchClockAt = now;
 
             // 1. 私聊严格优先于群聊
             ChatLine[]? readyPrivate = null;
@@ -659,9 +703,22 @@ public sealed class AmadeusHostRuntime : IAsyncDisposable
         return long.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out var id) && id > 0 ? id : null;
     }
 
-    private string BuildDefaultPlaceDescription() =>
-        MindEnvironment.DescribeMachine() + "\n" +
-        $"{_config.Owner.Name}可以通过 Telegram 找到你。";
+    private bool HasBufferedPrivate() { lock (_privateGate) return _privateBuffer.Count > 0; }
+
+    private string BuildDefaultPlaceDescription()
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine(MindEnvironment.DescribeMachine());
+        sb.Append($"{_config.Owner.Name}可以通过 Telegram 找到你。");
+        if (_config.Projects is { Count: > 0 })
+        {
+            var items = _config.Projects
+                .OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
+                .Select(kv => $"{kv.Key}({(string.IsNullOrWhiteSpace(kv.Value.PermissionMode) ? "plan" : kv.Value.PermissionMode)})");
+            sb.Append($"派手时可用 fufucode 处理以下项目：{string.Join("、", items)}。");
+        }
+        return sb.ToString();
+    }
 
     private void RecordTurnUsage(MindTurnResult result)
     {
