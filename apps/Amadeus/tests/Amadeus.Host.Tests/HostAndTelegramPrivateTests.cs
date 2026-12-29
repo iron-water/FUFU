@@ -117,21 +117,23 @@ public sealed class HostAndTelegramPrivateTests
             var l1 = new ChatLine("tg:42:1", place, "42", "他", true, true, "第一句", clock.Now, null);
             var l2 = new ChatLine("tg:42:2", place, "42", "他", true, true, "第二句", clock.Now.AddMilliseconds(500), null);
             var l3 = new ChatLine("tg:42:3", place, "42", "他", true, true, "第三句", clock.Now.AddSeconds(1), null);
-            inbox.ArchiveIncoming(l1, 1);
-            inbox.ArchiveIncoming(l2, 2);
-            inbox.ArchiveIncoming(l3, 3);
 
             using var runCts = new CancellationTokenSource();
             var runTask = host.RunAsync(runCts.Token);
-
-            channel.Push(l1);
             await clock.WaitForPendingDelayAsync(TimeSpan.FromSeconds(3));
+
+            inbox.ArchiveIncoming(l1, 1);
+            await host.EnqueueIncomingLineAsync(l1);
+            await clock.WaitForDelayAtMostAsync(TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
             clock.Advance(TimeSpan.FromMilliseconds(500));
-            channel.Push(l2);
+            inbox.ArchiveIncoming(l2, 2);
+            await host.EnqueueIncomingLineAsync(l2);
             clock.Advance(TimeSpan.FromMilliseconds(500));
-            channel.Push(l3);
+            inbox.ArchiveIncoming(l3, 3);
+            await host.EnqueueIncomingLineAsync(l3);
 
             // 推进 2 秒静默窗口，触发单轮合并
+            await clock.WaitForDelayAtMostAsync(TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
             clock.Advance(TimeSpan.FromSeconds(2.1));
             await turnDone.Task.WaitAsync(TimeSpan.FromSeconds(5));
 

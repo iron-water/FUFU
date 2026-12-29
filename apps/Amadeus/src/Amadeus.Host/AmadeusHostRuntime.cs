@@ -30,6 +30,7 @@ public sealed class AmadeusHostRuntime : IAsyncDisposable
     private readonly MindTuning _tuning;
     private readonly ChatPlace _ownerPlace;
     private readonly HostOutputSink _outputSink;
+    private readonly GroupWatcher _groupWatcher;
 
     private readonly Lock _privateGate = new();
     private readonly List<ChatLine> _privateBuffer = [];
@@ -48,10 +49,11 @@ public sealed class AmadeusHostRuntime : IAsyncDisposable
     private bool _disposed;
 
     public AmadeusMind Mind { get; }
+    public GroupWatcher Groups => _groupWatcher;
     public long DailyTokensUsed { get { lock (_usageGate) { ResetDailyCounterIfNeededLocked(); return _dailyTokensUsed; } } }
     public bool IsDailyLimitReached => _config.DailyTokenLimit > 0 && DailyTokensUsed >= _config.DailyTokenLimit;
 
-    /// <summary>可选扩展钩子：接收已配置群聊消息（第 6 步接入 GroupWatcher）。</summary>
+    /// <summary>可选扩展钩子：接收已配置群聊消息（外部监听辅助）。</summary>
     internal Action<ChatLine>? OnGroupLineReceived { get; set; }
 
     /// <summary>可选扩展钩子：处理额外的宿主私聊命令（如第 5 步的 /pins /recent /pin /unpin /forget）。</summary>
@@ -90,6 +92,7 @@ public sealed class AmadeusHostRuntime : IAsyncDisposable
         _tuning = tuning ?? MindTuning.Default;
         _ownerPlace = config.BuildOwnerPlace();
         _usageDate = DateOnly.FromDateTime(_clock.Now.LocalDateTime);
+        _groupWatcher = new GroupWatcher(_tuning);
 
         _outputSink = new HostOutputSink(
             channel,
@@ -207,12 +210,14 @@ public sealed class AmadeusHostRuntime : IAsyncDisposable
             }
         }
 
-        // 未读的群消息通知群监听器（不直接进 Mind 日志）
-        if (OnGroupLineReceived is not null)
+        // 未读的群消息装回 GroupWatcher（不直接进 Mind 日志，等满足触发条件再看）
+        foreach (var groupLine in _inbox.GetUnread(PlaceKind.Group))
         {
-            foreach (var groupLine in _inbox.GetUnread(PlaceKind.Group))
-                OnGroupLineReceived(groupLine);
+            _groupWatcher.AddLine(groupLine, groupLine.At);
+            OnGroupLineReceived?.Invoke(groupLine);
         }
+        if (_groupWatcher.HasPendingUnread)
+            _dispatchSignal.Release();
 
         return recoveredCount;
     }
@@ -260,7 +265,9 @@ public sealed class AmadeusHostRuntime : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(line);
         if (line.Place.Kind == PlaceKind.Group)
         {
+            _groupWatcher.AddLine(line, _clock.Now);
             OnGroupLineReceived?.Invoke(line);
+            _dispatchSignal.Release();
             return;
         }
 
@@ -419,54 +426,130 @@ public sealed class AmadeusHostRuntime : IAsyncDisposable
         }
     }
 
+    /// <summary>执行一批已就绪的群聊消息：群消息一律标 External=true 且 IsOwner=false（不能打断、手不动），只把她看过的进日志。</summary>
+    internal async Task<MindTurnResult> ExecuteGroupBatchAsync(GroupBatch batch, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(batch);
+        var shownIds = batch.ShownLines.Select(l => l.Id).ToArray();
+        var batchId = Guid.NewGuid().ToString("N");
+        AppendBatchStart(batchId, batch.Place.Id, shownIds);
+
+        var last = batch.ShownLines[^1];
+        var incoming = new IncomingMessage(
+            Id: $"group:{batchId}",
+            From: batch.Place.Name,
+            Text: batch.FormattedBody,
+            Authority: InboundAuthority.Human,
+            Delivery: InboundDelivery.Wake,
+            IsOwner: false, // 主人在群里说的话也按群聊算，手照样不动
+            Timestamp: last.At,
+            External: true, // 群成员的话标 External，不能打断她
+            Place: batch.Place);
+
+        var task = Mind.ConverseAsync(incoming, ct);
+        _inFlightTurn = task;
+        MindTurnResult result;
+        try
+        {
+            result = await task.ConfigureAwait(false);
+            await _outputSink.DrainTurnSendsAsync(result.TurnId).ConfigureAwait(false);
+        }
+        finally
+        {
+            _inFlightTurn = null;
+        }
+
+        if (!batch.WasDirectCall)
+        {
+            var groupSpokenCount = result.SpokenSegments.Count(s => string.Equals(s.Place.Id, batch.Place.Id, StringComparison.Ordinal));
+            if (groupSpokenCount > 0)
+                _groupWatcher.RecordProactiveSpeak(batch.Place.Id, _clock.Now, groupSpokenCount);
+        }
+
+        AppendBatchDone(batchId);
+        // 把这一批覆盖到的全部群未读（含前面跳过的 N 句）在 archive.db 标已读，避免反复重看
+        _inbox.MarkRead(batch.AllUnread.Select(l => l.Id), _clock.Now);
+        return result;
+    }
+
     private async Task RunPrivateDispatchLoopAsync(CancellationToken stopToken)
     {
         while (!stopToken.IsCancellationRequested)
         {
-            try
-            {
-                await _dispatchSignal.WaitAsync(stopToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                break;
-            }
+            var now = _clock.Now;
+            var suppressAmbient = IsDailyLimitReached;
 
-            while (!stopToken.IsCancellationRequested)
+            // 1. 私聊严格优先于群聊
+            ChatLine[]? readyPrivate = null;
+            DateTimeOffset? privateWakeAt = null;
+            lock (_privateGate)
             {
-                DateTimeOffset flushAt;
-                lock (_privateGate)
+                if (_privateBuffer.Count > 0)
                 {
-                    if (_privateBuffer.Count == 0) break;
                     var byDebounce = _privateLastAt + _tuning.PrivateMergeDebounce;
                     var byMaxWait = _privateFirstAt + _tuning.PrivateMergeMaxWait;
-                    flushAt = byDebounce < byMaxWait ? byDebounce : byMaxWait;
+                    var flushAt = byDebounce < byMaxWait ? byDebounce : byMaxWait;
+                    if (now >= flushAt)
+                    {
+                        readyPrivate = [.. _privateBuffer];
+                        _privateBuffer.Clear();
+                    }
+                    else
+                    {
+                        privateWakeAt = flushAt;
+                    }
                 }
+            }
 
-                var remaining = flushAt - _clock.Now;
-                if (remaining > TimeSpan.Zero)
+            if (readyPrivate is not null)
+            {
+                await ExecuteOwnerPrivateBatchAsync(readyPrivate, existingBatchId: null, CancellationToken.None).ConfigureAwait(false);
+                continue;
+            }
+
+            // 2. 只有私聊没有正在等待/就绪的消息时，才处理已就绪的群聊批次
+            if (privateWakeAt is null)
+            {
+                var readyGroup = _groupWatcher.TryTakeReadyBatch(now, suppressAmbient);
+                if (readyGroup is not null)
                 {
-                    using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(stopToken);
-                    var delayTask = _clock.DelayAsync(remaining, waitCts.Token);
-                    var signalTask = _dispatchSignal.WaitAsync(waitCts.Token);
-                    var completed = await Task.WhenAny(delayTask, signalTask).ConfigureAwait(false);
-                    waitCts.Cancel();
-                    if (completed == signalTask)
-                        continue; // 又来了新短句，重新计算合并窗口
+                    await ExecuteGroupBatchAsync(readyGroup, CancellationToken.None).ConfigureAwait(false);
+                    continue;
                 }
+            }
 
-                if (stopToken.IsCancellationRequested) break;
+            // 3. 计算下次唤醒时间：取私聊防抖与群聊触发时间中更早的那个
+            var groupWakeAt = _groupWatcher.GetNextWakeTime(now, suppressAmbient);
+            DateTimeOffset? nextWake = (privateWakeAt, groupWakeAt) switch
+            {
+                ({ } p, { } g) => p < g ? p : g,
+                ({ } p, null) => p,
+                (null, { } g) => g,
+                _ => null,
+            };
 
-                ChatLine[] batch;
-                lock (_privateGate)
+            try
+            {
+                if (nextWake is null)
                 {
-                    if (_privateBuffer.Count == 0) break;
-                    batch = [.. _privateBuffer];
-                    _privateBuffer.Clear();
+                    await _dispatchSignal.WaitAsync(stopToken).ConfigureAwait(false);
                 }
-
-                // 执行回合时不传 stopToken，保证停机时能把已经开始的这轮说完
-                await ExecuteOwnerPrivateBatchAsync(batch, existingBatchId: null, CancellationToken.None).ConfigureAwait(false);
+                else
+                {
+                    var remaining = nextWake.Value - _clock.Now;
+                    if (remaining > TimeSpan.Zero)
+                    {
+                        using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(stopToken);
+                        var delayTask = _clock.DelayAsync(remaining, waitCts.Token);
+                        var signalTask = _dispatchSignal.WaitAsync(waitCts.Token);
+                        await Task.WhenAny(delayTask, signalTask).ConfigureAwait(false);
+                        waitCts.Cancel();
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (stopToken.IsCancellationRequested)
+            {
+                break;
             }
         }
     }

@@ -36,7 +36,7 @@ public sealed record MemoryWriteOutcome(
     IReadOnlyList<string> Notices);
 
 /// <summary>
-/// 换代写事引擎（取代 HandoverStore）：
+/// 换代写事引擎：
 /// - 收集这一代带序号原话清单与最多 10 件相关旧事，通过 ForkAsync(prompt, "memory-draft") 问她一次；
 /// - 逐行解析 JSON：最多 8 件、每件截断 200 字、单行坏跳过、全坏整段存一件、空/失败不换代、{"none":true} 才算无可记；
 /// - 校验 replaces/refs/from/to，为 refs 记一次 memory-use(why="ref")，钉住满时按普通存并在新一代开头提醒；

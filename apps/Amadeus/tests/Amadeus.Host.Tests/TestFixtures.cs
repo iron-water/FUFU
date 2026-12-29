@@ -30,6 +30,28 @@ internal sealed class VirtualHostClock(DateTimeOffset start) : IMindClock
         await waitTask.WaitAsync(timeout);
     }
 
+    /// <summary>等待一个不超过 maxDelay 的短定时（例如 2 秒合并防抖），避免被 10 分钟闹钟误唤醒。</summary>
+    public async Task WaitForDelayAtMostAsync(TimeSpan maxDelay, TimeSpan timeout)
+    {
+        var deadline = DateTimeOffset.UtcNow + timeout;
+        while (true)
+        {
+            Task waitTask;
+            lock (_gate)
+            {
+                if (_waiters.Any(w => w.WakeAt - _now <= maxDelay))
+                    return;
+                if (_waiterRegistered.Task.IsCompleted)
+                    _waiterRegistered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                waitTask = _waiterRegistered.Task;
+            }
+            var rem = deadline - DateTimeOffset.UtcNow;
+            if (rem <= TimeSpan.Zero)
+                throw new TimeoutException($"Timed out waiting for delay <= {maxDelay}.");
+            await waitTask.WaitAsync(rem);
+        }
+    }
+
     public void Advance(TimeSpan delta)
     {
         List<TaskCompletionSource> toWake = [];
