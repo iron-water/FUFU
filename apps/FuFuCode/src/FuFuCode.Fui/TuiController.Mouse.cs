@@ -121,7 +121,7 @@ internal sealed partial class TuiController
                     if (chatCol >= 0 && (dm.ChatWidth <= 0 || chatCol < dm.ChatWidth))
                     {
                         var dir = mouse.Wheel == MouseWheel.Up ? -1 : 1;
-                        wheelDialog.Scroll = Math.Clamp(wheelDialog.Scroll + dir * paneStep, 0, dm.DialogMaxScroll);
+                        wheelDialog.SetManualScroll(Math.Clamp(wheelDialog.Scroll + dir * paneStep, 0, dm.DialogMaxScroll));
                         return;
                     }
                 }

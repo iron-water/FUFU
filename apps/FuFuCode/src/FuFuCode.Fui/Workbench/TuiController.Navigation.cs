@@ -169,6 +169,8 @@ internal sealed partial class TuiController
             if (lastFrame.Mouse is { } mouseRegions)
             {
                 _composerScroll = mouseRegions.ComposerScroll;
+                if (_dialog is not null && mouseRegions.DialogTop >= 0)
+                    _dialog.SyncPaintedScroll(mouseRegions.DialogScroll);
                 if (_pickerDetailAutoReveal)
                 {
                     _pickerDetailScroll = mouseRegions.PickerDetailScroll;

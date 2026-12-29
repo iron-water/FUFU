@@ -283,7 +283,7 @@ internal sealed partial class TuiController
         if (_dialog is not { } dialog || _lastFrame?.Mouse is not { DialogScrollbarTop: >= 0 } regions) return false;
         var span = Math.Max(1, regions.DialogScrollbarBottom - regions.DialogScrollbarTop);
         var ratio = Math.Clamp((mouseRow - regions.DialogScrollbarTop) / (double)span, 0.0, 1.0);
-        dialog.Scroll = (int)Math.Round(ratio * Math.Max(0, regions.DialogMaxScroll));
+        dialog.SetManualScroll((int)Math.Round(ratio * Math.Max(0, regions.DialogMaxScroll)));
         Dirty = true;
         return true;
     }

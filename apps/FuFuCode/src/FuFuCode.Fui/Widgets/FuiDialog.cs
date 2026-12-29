@@ -258,7 +258,8 @@ internal sealed record FuiDialogView(
     string FooterHint,
     IReadOnlyList<FuiDialogTab>? Tabs = null,
     int ActiveTabIndex = 0,
-    bool IsExtensionDialog = false);
+    bool IsExtensionDialog = false,
+    bool AutoRevealFocus = true);
 
 internal sealed class FuiDialog
 {
@@ -270,6 +271,7 @@ internal sealed class FuiDialog
     private int _focusSlot; // 0.._focusableFieldIndices.Count-1 => field; >= => button
     private int _focusedSubIndex;
     private int _scroll;
+    private bool _autoRevealFocus = true;
 
     public string Id { get; }
     public string Title { get; private set; }
@@ -285,7 +287,28 @@ internal sealed class FuiDialog
     public IReadOnlyList<FuiDialogButton> Buttons => _buttons;
     public IReadOnlyList<FuiDialogTab>? Tabs => _tabs;
     public int ActiveTabIndex => _activeTabIndex;
-    public int Scroll { get => _scroll; set => _scroll = Math.Max(0, value); }
+    public bool AutoRevealFocus => _autoRevealFocus;
+    public int Scroll
+    {
+        get => _scroll;
+        set
+        {
+            _scroll = Math.Max(0, value);
+            _autoRevealFocus = false;
+        }
+    }
+
+    internal void SetManualScroll(int scroll)
+    {
+        _scroll = Math.Max(0, scroll);
+        _autoRevealFocus = false;
+    }
+
+    internal void SyncPaintedScroll(int scroll)
+    {
+        _scroll = Math.Max(0, scroll);
+        _autoRevealFocus = false;
+    }
 
     internal FuiDialog(
         string id,
@@ -340,6 +363,7 @@ internal sealed class FuiDialog
         _tabs = tabs is { Count: > 0 } ? [.. tabs] : null;
         _activeTabIndex = _tabs is { Count: > 0 } ? Math.Clamp(activeTabIndex, 0, _tabs.Count - 1) : 0;
         _scroll = 0;
+        _autoRevealFocus = true;
         RebuildFocusableIndices();
     }
 
@@ -386,15 +410,21 @@ internal sealed class FuiDialog
         _fields.FirstOrDefault(f => string.Equals(f.Id, id, StringComparison.Ordinal));
 
     internal FuiDialogView Snapshot() =>
-        new(Id, Title, Subtitle, _fields, _buttons, FocusedControlIndex, _focusedSubIndex, _scroll, FooterHint, _tabs, _activeTabIndex, IsExtensionDialog);
+        new(Id, Title, Subtitle, _fields, _buttons, FocusedControlIndex, _focusedSubIndex, _scroll, FooterHint, _tabs, _activeTabIndex, IsExtensionDialog, _autoRevealFocus);
 
     internal void FocusField(int fieldIndex, int subIndex = -1)
     {
         var slot = _focusableFieldIndices.IndexOf(fieldIndex);
         if (slot < 0) return;
         _focusSlot = slot;
-        if (subIndex >= 0) _focusedSubIndex = subIndex;
+        if (subIndex >= 0)
+        {
+            _focusedSubIndex = subIndex;
+            if (FocusedField is { Kind: FuiDialogControlKind.Checkbox } chk && chk.Options.Count > 0)
+                chk.SelectedIndex = Math.Clamp(subIndex, 0, chk.Options.Count - 1);
+        }
         else SyncSubIndexForFocusedField();
+        _autoRevealFocus = true;
     }
 
     internal void FocusButton(int buttonIndex)
@@ -413,6 +443,7 @@ internal sealed class FuiDialog
         input.TextValue = input.TextValue.Insert(cursor, insert);
         input.TextCursor = cursor + insert.Length;
         input.OnLiveChange?.Invoke(input);
+        _autoRevealFocus = true;
         return true;
     }
 
@@ -452,12 +483,16 @@ internal sealed class FuiDialog
                 if (input.Multiline && !ctrl)
                 {
                     InsertInto(input, "\n");
+                    _autoRevealFocus = true;
                     return (true, false, null, false);
                 }
                 return (true, true, PrimaryButtonId, false);
             }
             if (HandleTextInputKey(input, key, ctrl, alt))
+            {
+                _autoRevealFocus = true;
                 return (true, false, null, false);
+            }
         }
 
         // Focused on a button.
@@ -467,12 +502,12 @@ internal sealed class FuiDialog
                 return (true, true, btn.Id, false);
             if (key.Key is ConsoleKey.LeftArrow or ConsoleKey.UpArrow)
             {
-                MoveFocus(-1);
+                MoveFocus(-1, fromArrow: key.Key == ConsoleKey.UpArrow);
                 return (true, false, null, false);
             }
             if (key.Key is ConsoleKey.RightArrow or ConsoleKey.DownArrow)
             {
-                MoveFocus(1);
+                MoveFocus(1, fromArrow: key.Key == ConsoleKey.DownArrow);
                 return (true, false, null, false);
             }
             return (true, false, null, false);
@@ -491,16 +526,19 @@ internal sealed class FuiDialog
                     {
                         field.BoolValue = !field.BoolValue;
                         field.OnLiveChange?.Invoke(field);
+                        _autoRevealFocus = true;
                         return (true, false, null, false);
                     }
                     if (key.Key == ConsoleKey.LeftArrow)
                     {
                         if (field.BoolValue) { field.BoolValue = false; field.OnLiveChange?.Invoke(field); }
+                        _autoRevealFocus = true;
                         return (true, false, null, false);
                     }
                     if (key.Key == ConsoleKey.RightArrow)
                     {
                         if (!field.BoolValue) { field.BoolValue = true; field.OnLiveChange?.Invoke(field); }
+                        _autoRevealFocus = true;
                         return (true, false, null, false);
                     }
                     break;
@@ -511,6 +549,7 @@ internal sealed class FuiDialog
                     {
                         var delta = key.Key is ConsoleKey.RightArrow or ConsoleKey.DownArrow ? 1 : -1;
                         field.StepNumeric(delta, coarse: shift);
+                        _autoRevealFocus = true;
                         return (true, false, null, false);
                     }
                     if (UpDownAdjustsChoice && !ctrl && !alt && key.KeyChar is >= '1' and <= '9' &&
@@ -520,17 +559,20 @@ internal sealed class FuiDialog
                         if (idx <= field.Max)
                         {
                             field.SetNumericSnapped(idx);
+                            _autoRevealFocus = true;
                             return (true, false, null, false);
                         }
                     }
                     if (key.Key == ConsoleKey.Home)
                     {
                         field.SetNumericSnapped(field.Min);
+                        _autoRevealFocus = true;
                         return (true, false, null, false);
                     }
                     if (key.Key == ConsoleKey.End)
                     {
                         field.SetNumericSnapped(field.Max);
+                        _autoRevealFocus = true;
                         return (true, false, null, false);
                     }
                     break;
@@ -543,6 +585,7 @@ internal sealed class FuiDialog
                         var delta = key.Key is ConsoleKey.RightArrow or ConsoleKey.DownArrow ? 1 : -1;
                         field.SelectedIndex = (field.SelectedIndex + delta + field.Options.Count) % field.Options.Count;
                         field.OnLiveChange?.Invoke(field);
+                        _autoRevealFocus = true;
                         return (true, false, null, false);
                     }
                     if (!ctrl && !alt && key.KeyChar is >= '1' and <= '9')
@@ -552,6 +595,7 @@ internal sealed class FuiDialog
                         {
                             field.SelectedIndex = idx;
                             field.OnLiveChange?.Invoke(field);
+                            _autoRevealFocus = true;
                             return (true, false, null, false);
                         }
                     }
@@ -573,8 +617,9 @@ internal sealed class FuiDialog
                             field.SelectedIndex--;
                             _focusedSubIndex = field.SelectedIndex;
                             field.OnLiveChange?.Invoke(field);
+                            _autoRevealFocus = true;
                         }
-                        else MoveFocus(-1);
+                        else MoveFocus(-1, fromArrow: true);
                         return (true, false, null, false);
                     }
                     if (key.Key == ConsoleKey.DownArrow)
@@ -584,8 +629,9 @@ internal sealed class FuiDialog
                             field.SelectedIndex++;
                             _focusedSubIndex = field.SelectedIndex;
                             field.OnLiveChange?.Invoke(field);
+                            _autoRevealFocus = true;
                         }
-                        else MoveFocus(1);
+                        else MoveFocus(1, fromArrow: true);
                         return (true, false, null, false);
                     }
                     if (!ctrl && !alt && key.KeyChar is >= '1' and <= '9')
@@ -596,6 +642,7 @@ internal sealed class FuiDialog
                             field.SelectedIndex = idx;
                             _focusedSubIndex = idx;
                             field.OnLiveChange?.Invoke(field);
+                            _autoRevealFocus = true;
                             return (true, false, null, false);
                         }
                     }
@@ -612,20 +659,32 @@ internal sealed class FuiDialog
                     }
                     if (key.Key == ConsoleKey.UpArrow)
                     {
-                        if (_focusedSubIndex > 0) _focusedSubIndex--;
-                        else MoveFocus(-1);
+                        if (_focusedSubIndex > 0)
+                        {
+                            _focusedSubIndex--;
+                            field.SelectedIndex = _focusedSubIndex;
+                            _autoRevealFocus = true;
+                        }
+                        else MoveFocus(-1, fromArrow: true);
                         return (true, false, null, false);
                     }
                     if (key.Key == ConsoleKey.DownArrow)
                     {
-                        if (_focusedSubIndex + 1 < field.Options.Count) _focusedSubIndex++;
-                        else MoveFocus(1);
+                        if (_focusedSubIndex + 1 < field.Options.Count)
+                        {
+                            _focusedSubIndex++;
+                            field.SelectedIndex = _focusedSubIndex;
+                            _autoRevealFocus = true;
+                        }
+                        else MoveFocus(1, fromArrow: true);
                         return (true, false, null, false);
                     }
                     if (key.Key == ConsoleKey.Spacebar && field.Options.Count > 0)
                     {
                         var idx = Math.Clamp(_focusedSubIndex, 0, field.Options.Count - 1);
+                        field.SelectedIndex = idx;
                         ToggleChecked(field, idx);
+                        _autoRevealFocus = true;
                         return (true, false, null, false);
                     }
                     if (!ctrl && !alt && key.KeyChar is >= '1' and <= '9')
@@ -634,7 +693,9 @@ internal sealed class FuiDialog
                         if (idx < field.Options.Count)
                         {
                             _focusedSubIndex = idx;
+                            field.SelectedIndex = idx;
                             ToggleChecked(field, idx);
+                            _autoRevealFocus = true;
                             return (true, false, null, false);
                         }
                     }
@@ -649,6 +710,7 @@ internal sealed class FuiDialog
                         _focusedSubIndex = field.SelectedIndex;
                         field.ColorRgb = field.SwatchColors[field.SelectedIndex];
                         field.OnLiveChange?.Invoke(field);
+                        _autoRevealFocus = true;
                         return (true, false, null, false);
                     }
                     if (key.Key == ConsoleKey.RightArrow)
@@ -657,6 +719,7 @@ internal sealed class FuiDialog
                         _focusedSubIndex = field.SelectedIndex;
                         field.ColorRgb = field.SwatchColors[field.SelectedIndex];
                         field.OnLiveChange?.Invoke(field);
+                        _autoRevealFocus = true;
                         return (true, false, null, false);
                     }
                     if (key.Key == ConsoleKey.UpArrow)
@@ -667,8 +730,9 @@ internal sealed class FuiDialog
                             _focusedSubIndex = field.SelectedIndex;
                             field.ColorRgb = field.SwatchColors[field.SelectedIndex];
                             field.OnLiveChange?.Invoke(field);
+                            _autoRevealFocus = true;
                         }
-                        else MoveFocus(-1);
+                        else MoveFocus(-1, fromArrow: true);
                         return (true, false, null, false);
                     }
                     if (key.Key == ConsoleKey.DownArrow)
@@ -679,22 +743,24 @@ internal sealed class FuiDialog
                             _focusedSubIndex = field.SelectedIndex;
                             field.ColorRgb = field.SwatchColors[field.SelectedIndex];
                             field.OnLiveChange?.Invoke(field);
+                            _autoRevealFocus = true;
                         }
-                        else MoveFocus(1);
+                        else MoveFocus(1, fromArrow: true);
                         return (true, false, null, false);
                     }
                     if (key.Key == ConsoleKey.Spacebar)
                     {
                         field.ColorRgb = field.SwatchColors[Math.Clamp(field.SelectedIndex, 0, count - 1)];
                         field.OnLiveChange?.Invoke(field);
+                        _autoRevealFocus = true;
                         return (true, false, null, false);
                     }
                     break;
             }
         }
 
-        if (key.Key == ConsoleKey.UpArrow) { MoveFocus(-1); return (true, false, null, false); }
-        if (key.Key == ConsoleKey.DownArrow) { MoveFocus(1); return (true, false, null, false); }
+        if (key.Key == ConsoleKey.UpArrow) { MoveFocus(-1, fromArrow: true); return (true, false, null, false); }
+        if (key.Key == ConsoleKey.DownArrow) { MoveFocus(1, fromArrow: true); return (true, false, null, false); }
         return (true, false, null, false);
     }
 
@@ -811,19 +877,45 @@ internal sealed class FuiDialog
         field.OnLiveChange?.Invoke(field);
     }
 
-    private void MoveFocus(int delta)
+    private void MoveFocus(int delta, bool fromArrow = false)
     {
         if (TotalFocusSlots <= 0) return;
         _focusSlot = (_focusSlot + delta + TotalFocusSlots) % TotalFocusSlots;
-        SyncSubIndexForFocusedField();
+        SyncSubIndexForFocusedField(fromArrow ? delta : 0);
+        _autoRevealFocus = true;
     }
 
-    private void SyncSubIndexForFocusedField()
+    private void SyncSubIndexForFocusedField(int arrowDelta = 0)
     {
         if (FocusedField is { Kind: FuiDialogControlKind.Radio or FuiDialogControlKind.ColorPalette } sel)
+        {
             _focusedSubIndex = sel.SelectedIndex;
+        }
+        else if (FocusedField is { Kind: FuiDialogControlKind.Checkbox } chk)
+        {
+            if (chk.Options.Count == 0)
+            {
+                _focusedSubIndex = 0;
+            }
+            else if (arrowDelta < 0)
+            {
+                _focusedSubIndex = chk.Options.Count - 1;
+                chk.SelectedIndex = _focusedSubIndex;
+            }
+            else if (arrowDelta > 0)
+            {
+                _focusedSubIndex = 0;
+                chk.SelectedIndex = 0;
+            }
+            else
+            {
+                _focusedSubIndex = Math.Clamp(chk.SelectedIndex, 0, chk.Options.Count - 1);
+            }
+        }
         else
+        {
             _focusedSubIndex = 0;
+        }
     }
 
     private static bool HandleTextInputKey(FuiDialogField input, ConsoleKeyInfo key, bool ctrl, bool alt)

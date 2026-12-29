@@ -8,7 +8,8 @@ internal sealed record FuiDialogPaintResult(
     int ScrollbarTopRow = -1,
     int ScrollbarBottomRow = -1,
     int CursorRow = -1,
-    int CursorCol = -1);
+    int CursorCol = -1,
+    int Scroll = 0);
 
 /// <summary>
 /// GUI-style modal dialog renderer supporting switches, draggable sliders, segmented chips,
@@ -22,7 +23,7 @@ internal static class FuiDialogPanel
         int FieldIndex = -1,
         bool HasCursor = false,
         int CursorCol = -1,
-        bool ContainsSelectedOption = false);
+        bool IsFocusedTarget = false);
 
     internal static int DesiredRows(FuiDialogView dialog, int columns)
     {
@@ -70,16 +71,39 @@ internal static class FuiDialogPanel
         var scroll = Math.Clamp(dialog.Scroll, 0, maxScroll);
         var showScrollbar = maxScroll > 0 && bodyCapacity >= 2 && columns >= 16;
 
-        // Auto-ensure focused field (preferring the wrapped row holding the active option) is visible.
-        if (maxScroll > 0 && dialog.FocusedControlIndex >= 0 && dialog.FocusedControlIndex < dialog.Fields.Count)
+        // Auto-reveal the focused option/control only when focus or selection moved;
+        // manual wheel / scrollbar scrolling sets AutoRevealFocus = false so Paint never fights the user.
+        if (dialog.AutoRevealFocus && maxScroll > 0 && dialog.FocusedControlIndex >= 0 && dialog.FocusedControlIndex < dialog.Fields.Count)
         {
-            var focusedTarget = bodyLines.FindIndex(l => l.FieldIndex == dialog.FocusedControlIndex && l.ContainsSelectedOption);
-            if (focusedTarget < 0)
-                focusedTarget = bodyLines.FindIndex(l => l.FieldIndex == dialog.FocusedControlIndex);
-            if (focusedTarget >= 0)
+            var targetFirst = bodyLines.FindIndex(l => l.FieldIndex == dialog.FocusedControlIndex && l.IsFocusedTarget);
+            var targetLast = targetFirst >= 0
+                ? bodyLines.FindLastIndex(l => l.FieldIndex == dialog.FocusedControlIndex && l.IsFocusedTarget)
+                : -1;
+            if (targetFirst < 0)
             {
-                if (focusedTarget < scroll) scroll = focusedTarget;
-                else if (focusedTarget >= scroll + bodyCapacity) scroll = Math.Min(maxScroll, focusedTarget - bodyCapacity + 1);
+                targetFirst = bodyLines.FindIndex(l => l.FieldIndex == dialog.FocusedControlIndex);
+                targetLast = targetFirst;
+            }
+            if (targetFirst >= 0)
+            {
+                var firstInteractive = -1;
+                for (var fi = 0; fi < dialog.Fields.Count; fi++)
+                {
+                    if (dialog.Fields[fi].IsInteractive) { firstInteractive = fi; break; }
+                }
+                if (dialog.FocusedControlIndex == firstInteractive &&
+                    dialog.FocusedSubIndex == 0 &&
+                    targetLast < bodyCapacity)
+                {
+                    scroll = 0;
+                }
+                else
+                {
+                    if (targetLast >= scroll + bodyCapacity)
+                        scroll = Math.Min(maxScroll, targetLast - bodyCapacity + 1);
+                    if (targetFirst < scroll)
+                        scroll = targetFirst;
+                }
             }
         }
 
@@ -88,19 +112,25 @@ internal static class FuiDialogPanel
         var sbTop = showScrollbar ? startRow + nextRow : -1;
         var sbBottom = showScrollbar ? startRow + nextRow + bodyCapacity - 1 : -1;
         var sbCol = showScrollbar ? columns - 2 : -1;
-        var thumbRow = showScrollbar && maxScroll > 0
-            ? (int)Math.Round((scroll / (double)maxScroll) * Math.Max(0, bodyCapacity - 1))
+        var thumbSize = showScrollbar
+            ? Math.Clamp((int)Math.Round(bodyCapacity * (bodyCapacity / (double)Math.Max(1, bodyLines.Count))), 1, Math.Max(1, bodyCapacity - 1))
             : 0;
+        var thumbTravel = Math.Max(0, bodyCapacity - thumbSize);
+        var thumbStart = showScrollbar && maxScroll > 0
+            ? (int)Math.Round((scroll / (double)maxScroll) * thumbTravel)
+            : 0;
+        var thumbEnd = thumbStart + thumbSize - 1;
 
         for (var i = 0; i < bodyCapacity; i++)
         {
             var screenRow = startRow + nextRow;
             var lineIdx = scroll + i;
+            var isThumb = showScrollbar && i >= thumbStart && i <= thumbEnd;
             if (lineIdx < bodyLines.Count)
             {
                 var line = bodyLines[lineIdx];
                 rows[nextRow] = showScrollbar
-                    ? OverlayScrollbar(line.Row, columns, i == thumbRow)
+                    ? OverlayScrollbar(line.Row, columns, isThumb)
                     : line.Row;
                 foreach (var relHit in line.RelativeHits)
                     hits.Add(relHit with { Row = screenRow });
@@ -113,7 +143,7 @@ internal static class FuiDialogPanel
             else
             {
                 var empty = FrameLine([], innerWidth, columns, Ink.Plain);
-                rows[nextRow] = showScrollbar ? OverlayScrollbar(empty, columns, i == thumbRow) : empty;
+                rows[nextRow] = showScrollbar ? OverlayScrollbar(empty, columns, isThumb) : empty;
             }
             nextRow++;
         }
@@ -128,7 +158,7 @@ internal static class FuiDialogPanel
         if (nextRow < rows.Length)
             rows[nextRow] = PaintBottomBorder(dialog.FooterHint, columns);
 
-        return new(rows.Length, hits.ToArray(), maxScroll, sbCol, sbTop, sbBottom, cursorRow, cursorCol);
+        return new(rows.Length, hits.ToArray(), maxScroll, sbCol, sbTop, sbBottom, cursorRow, cursorCol, scroll);
     }
 
     private static ScreenRow PaintTopBorder(string title, int columns, int screenRow, List<FuiDialogHit> hits)
@@ -323,7 +353,7 @@ internal static class FuiDialogPanel
             }
         }
 
-        return new(FrameLine(spans, innerWidth, innerWidth + 4, Ink.Plain), hits, fieldIndex);
+        return new(FrameLine(spans, innerWidth, innerWidth + 4, Ink.Plain), hits, fieldIndex, IsFocusedTarget: focused);
     }
 
     private static PaintedBodyLine BuildSliderLine(FuiDialogField field, int innerWidth, int fieldIndex, bool focused)
@@ -380,7 +410,7 @@ internal static class FuiDialogPanel
         col += 3;
 
         spans.Add(new(valText, focused ? Ink.Assistant : Ink.Info));
-        return new(FrameLine(spans, innerWidth, innerWidth + 4, Ink.Plain), hits, fieldIndex);
+        return new(FrameLine(spans, innerWidth, innerWidth + 4, Ink.Plain), hits, fieldIndex, IsFocusedTarget: focused);
     }
 
     private static void AppendSegmentedLines(List<PaintedBodyLine> target, FuiDialogField field, int innerWidth, int fieldIndex, bool focused)
@@ -412,7 +442,7 @@ internal static class FuiDialogPanel
             if (chipsInRow > 0 && col + neededWithSpace > maxCol)
             {
                 target.Add(new(FrameLine(spans, innerWidth, innerWidth + 4, Ink.Plain), hits, fieldIndex,
-                    ContainsSelectedOption: rowHasSelected));
+                    IsFocusedTarget: focused && rowHasSelected));
                 hits = new List<FuiDialogHit>(field.Options.Count - i);
                 spans = new List<StyledSpan>((field.Options.Count - i) * 2 + 2)
                 {
@@ -445,7 +475,7 @@ internal static class FuiDialogPanel
         }
 
         target.Add(new(FrameLine(spans, innerWidth, innerWidth + 4, Ink.Plain), hits, fieldIndex,
-            ContainsSelectedOption: rowHasSelected));
+            IsFocusedTarget: focused && rowHasSelected));
     }
 
     private static void AppendChoiceListLines(List<PaintedBodyLine> target, FuiDialogField field, int innerWidth,
@@ -485,7 +515,7 @@ internal static class FuiDialogPanel
             var hitKind = isCheckbox ? FuiDialogHitKind.CheckboxOption : FuiDialogHitKind.RadioOption;
             var rowHit = new FuiDialogHit(hitKind, 0, 2, innerWidth + 2, fieldIndex, i, opt.Value);
             var row = FrameLine(spans, innerWidth, innerWidth + 4, textInk);
-            target.Add(new(row, [rowHit], fieldIndex));
+            target.Add(new(row, [rowHit], fieldIndex, IsFocusedTarget: isRowFocused));
 
             if (!string.IsNullOrWhiteSpace(opt.Description))
             {
@@ -496,7 +526,7 @@ internal static class FuiDialogPanel
                     var descRow = FrameLine(
                         [new("        ", Ink.Plain), new(descSlices[s].Text, Ink.Quiet)],
                         innerWidth, innerWidth + 4, Ink.Quiet);
-                    target.Add(new(descRow, [rowHit], fieldIndex));
+                    target.Add(new(descRow, [rowHit], fieldIndex, IsFocusedTarget: isRowFocused));
                 }
             }
         }
@@ -509,7 +539,7 @@ internal static class FuiDialogPanel
             [new((focused ? "▸ " : "  ") + TerminalText.Clip(field.Label, Math.Max(4, innerWidth - 2)),
                 focused ? Ink.Header : Ink.Info)],
             innerWidth, innerWidth + 4, Ink.Info);
-        target.Add(new(labelRow, [], fieldIndex));
+        target.Add(new(labelRow, [], fieldIndex, IsFocusedTarget: focused));
 
         var boxWidth = Math.Max(8, innerWidth - 4);
         var shownRaw = field.TextValue.Length == 0
@@ -536,7 +566,8 @@ internal static class FuiDialogPanel
             [new(FuiDialogHitKind.TextInput, 0, inputStartCol, inputStartCol + boxWidth - 2, fieldIndex)],
             fieldIndex,
             HasCursor: focused,
-            CursorCol: inputStartCol + caretOffset));
+            CursorCol: inputStartCol + caretOffset,
+            IsFocusedTarget: focused));
     }
 
     private static void AppendColorPaletteLines(List<PaintedBodyLine> target, FuiDialogField field, int innerWidth,
@@ -570,6 +601,7 @@ internal static class FuiDialogPanel
             var spans = new List<StyledSpan>(cols * 3 + 2);
             var hits = new List<FuiDialogHit>(cols);
             var col = 2; // after "│ "
+            var rowHasSelected = false;
             spans.Add(new("  ", Ink.Plain));
             col += 2;
             for (var c = 0; c < cols; c++)
@@ -579,6 +611,7 @@ internal static class FuiDialogPanel
                 if (col + cellWidth > innerWidth + 2) break;
                 var swatchRgb = swatches[idx];
                 var selected = idx == field.SelectedIndex;
+                if (selected) rowHasSelected = true;
                 var cellStart = col;
                 if (wideCells)
                 {
@@ -605,7 +638,8 @@ internal static class FuiDialogPanel
                     FuiBorderColors.FormatHex(swatchRgb)));
                 col += cellWidth;
             }
-            target.Add(new(FrameLine(spans, innerWidth, innerWidth + 4, Ink.Plain), hits, fieldIndex));
+            target.Add(new(FrameLine(spans, innerWidth, innerWidth + 4, Ink.Plain), hits, fieldIndex,
+                IsFocusedTarget: focused && rowHasSelected));
         }
     }
 

@@ -206,7 +206,8 @@ internal sealed record MouseRegions(
     int PickerDetailScroll = 0,
     LabmemHit[]? LabmemHits = null,
     int ComposerDraftWidth = 0,
-    int ComposerScroll = 0);
+    int ComposerScroll = 0,
+    int DialogScroll = 0);
 
 internal readonly record struct MouseZone(int Start, int End, string Action);
 
@@ -410,7 +411,8 @@ internal static class MouseInput
         {
             if (mouse.Row <= regions.DialogBottom)
             {
-                if (regions.DialogScrollbarCol >= 0 && chatColumn == regions.DialogScrollbarCol &&
+                if (regions.DialogScrollbarCol >= 0 &&
+                    chatColumn >= regions.DialogScrollbarCol && chatColumn <= regions.DialogScrollbarCol + 1 &&
                     mouse.Row >= regions.DialogScrollbarTop && mouse.Row <= regions.DialogScrollbarBottom)
                     return new(MouseHitKind.DialogScrollbar, Index: mouse.Row);
                 if (regions.DialogHits is { Length: > 0 } dialogHits)

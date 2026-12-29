@@ -389,6 +389,7 @@ internal sealed partial class TerminalLayout
         var dialogScrollbarTop = -1;
         var dialogScrollbarBottom = -1;
         var dialogMaxScroll = 0;
+        var dialogScroll = 0;
         var dialogCursorRow = -1;
         var dialogCursorCol = -1;
 
@@ -402,6 +403,7 @@ internal sealed partial class TerminalLayout
             dialogScrollbarTop = painted.ScrollbarTopRow;
             dialogScrollbarBottom = painted.ScrollbarBottomRow;
             dialogMaxScroll = painted.MaxScroll;
+            dialogScroll = painted.Scroll;
             dialogCursorRow = painted.CursorRow;
             dialogCursorCol = painted.CursorCol;
             row += panelRows;
@@ -668,7 +670,8 @@ internal sealed partial class TerminalLayout
                 pickerDetailScrollbarCol, pickerDetailScrollbarTop, pickerDetailScrollbarBottom,
                 composerPreviewMaxScroll, leftSidebarBodyZones, rightSidebarBodyZones, pickerDetailScroll,
                 ComposerDraftWidth: draftWidth,
-                ComposerScroll: start),
+                ComposerScroll: start,
+                DialogScroll: dialogScroll),
             panes, scrollbarSnapshot);
     }
 }

@@ -705,11 +705,17 @@ internal static class InteractiveAskAudioAndTitleTests
         Require(longFrame.Mouse!.DialogMaxScroll > 0,
             $"overflowing ask_user reports DialogMaxScroll > 0 (got {longFrame.Mouse.DialogMaxScroll})");
 
-        // Wheel Down inside dialog bounds -> scrolls dialog downward, keeps transcript at 0.
+        // Wheel Down inside dialog bounds -> scrolls dialog downward, keeps transcript at 0,
+        // and ACTUALLY paints lower options without snapping back on subsequent repaints!
         var wheelInDlgDown = new MouseEvent(65, 12, longFrame.Mouse.DialogTop + 3, false, MouseWheel.Down, false, false, TimestampMs: 1000);
         uiLong.Mouse(wheelInDlgDown, longFrame.ViewportRows, longFrame.MaxScroll, longFrame.PickerRows, MouseHit.None);
         Require(uiLong.ActiveDialog!.Scroll > 0 && uiLong.View().Scroll == 0,
             "wheel inside overflowing ask_user scrolls dialog content independently");
+        var wheeledFrame1 = layout.Arrange(uiLong.View(), 100, 30);
+        uiLong.UpdateLayoutMetrics(100, 0, 0, 0, 0, wheeledFrame1);
+        var wheeledFrame2 = layout.Arrange(uiLong.View(), 100, 30); // simulate animation repaint
+        Require(wheeledFrame1.Mouse!.DialogScroll > 0 && wheeledFrame2.Mouse!.DialogScroll == wheeledFrame1.Mouse.DialogScroll,
+            $"painted dialog scroll honors manual mouse wheel without snapping back (f1={wheeledFrame1.Mouse.DialogScroll}, f2={wheeledFrame2.Mouse!.DialogScroll})");
 
         // Wheel Up strictly above DialogTop -> scrolls transcript history upward without moving dialog scroll!
         var dlgScrollBefore = uiLong.ActiveDialog.Scroll;
@@ -717,6 +723,166 @@ internal static class InteractiveAskAudioAndTitleTests
         uiLong.Mouse(wheelAboveLongDlgUp, longFrame.ViewportRows, longFrame.MaxScroll, longFrame.PickerRows, MouseHit.None);
         Require(uiLong.View().Scroll > 0 && uiLong.ActiveDialog.Scroll == dlgScrollBefore,
             "wheel above overflowing ask_user scrolls transcript history without shifting dialog scroll");
+
+        // 3. Overflowing multi-select ask_user: Down/Up keyboard focus tracking, directional entry from TextInput,
+        //    scrollbar drag down & up, and wheel scroll down & up must all visibly move the rendered page.
+        var manyDirsJson = string.Join(",\n", Enumerable.Range(1, 16).Select(i =>
+            i % 4 == 0
+                ? $$$"""{ "label": "Dir{{{i:D2}}}", "description": "带说明目录 {{{i:D2}}}" }"""
+                : $$$"""{ "label": "Dir{{{i:D2}}}" }"""));
+        var multiLongAskArgs = $$$"""
+            {
+              "title": "选择要移入 Archive 的目录",
+              "questions": [
+                {
+                  "id": "dirs",
+                  "header": "开发项目与备份",
+                  "question": "开发项目与备份",
+                  "multi_select": true,
+                  "options": [
+                    {{{manyDirsJson}}}
+                  ]
+                }
+              ]
+            }
+            """;
+        var sessionMultiLong = new WaveDialogSession(history);
+        var uiMultiLong = new TuiController(sessionMultiLong, CancellationToken.None);
+        sessionMultiLong.Emit(new TuiEvent.DialogRequest("req-multi-long", "ask_user", "选择要移入 Archive 的目录", PayloadJson: multiLongAskArgs));
+        uiMultiLong.Update();
+
+        TerminalFrame PaintMulti(int width = 100, int height = 30)
+        {
+            var f = layout.Arrange(uiMultiLong.View(), width, height);
+            uiMultiLong.UpdateLayoutMetrics(width, 0, 0, 0, 0, f);
+            return f;
+        }
+
+        string DialogBodyText(TerminalFrame f) =>
+            string.Join("\n", Enumerable.Range(f.Mouse!.DialogTop, f.Mouse.DialogBottom - f.Mouse.DialogTop + 1).Select(r => f.Rows[r].Text));
+
+        var mFrame0 = PaintMulti();
+        Require(mFrame0.Mouse!.DialogMaxScroll > 4 && mFrame0.Mouse.DialogScrollbarCol >= 0,
+            $"multi-select ask_user overflows with scrollbar (max={mFrame0.Mouse.DialogMaxScroll})");
+        Require(!DialogBodyText(mFrame0).Contains("16. Dir16", StringComparison.Ordinal),
+            "initial multi-select viewport does not yet show bottom option 16");
+
+        // Press DownArrow through the checkbox list: viewport MUST scroll smoothly as soon as focus passes bottom edge
+        // (well before switching fields to TextInput!).
+        var sawScrollInsideCheckbox = false;
+        for (var step = 1; step <= 15; step++)
+        {
+            uiMultiLong.Key(new('\0', ConsoleKey.DownArrow, false, false, false), mFrame0.ViewportRows, mFrame0.MaxScroll);
+            var mf = PaintMulti();
+            Require(uiMultiLong.ActiveDialog!.FocusedField?.Kind == FuiDialogControlKind.Checkbox,
+                $"still inside Checkbox at step {step}");
+            var expectedLabel = $"{step + 1}. Dir{step + 1:D2}";
+            Require(DialogBodyText(mf).Contains(expectedLabel, StringComparison.Ordinal),
+                $"pressing DownArrow to {expectedLabel} must scroll it into view (scroll={mf.Mouse!.DialogScroll})");
+            if (mf.Mouse.DialogScroll > 0) sawScrollInsideCheckbox = true;
+        }
+        Require(sawScrollInsideCheckbox, "DownArrow inside Checkbox scrolled the dialog viewport");
+
+        // One more DownArrow reaches the 17th option ("其他") and reveals it; one more enters custom TextInput and reveals the input box itself.
+        uiMultiLong.Key(new('\0', ConsoleKey.DownArrow, false, false, false), mFrame0.ViewportRows, mFrame0.MaxScroll);
+        var otherOptFrame = PaintMulti();
+        Require(uiMultiLong.ActiveDialog!.FocusedField?.Kind == FuiDialogControlKind.Checkbox &&
+                uiMultiLong.ActiveDialog.Snapshot().FocusedSubIndex == 16 &&
+                DialogBodyText(otherOptFrame).Contains("17. ✎ 其他", StringComparison.Ordinal),
+            "DownArrow reaches and scrolls the 17th 'Other' checkbox option into view");
+
+        uiMultiLong.Key(new('\0', ConsoleKey.DownArrow, false, false, false), mFrame0.ViewportRows, mFrame0.MaxScroll);
+        var customFrame = PaintMulti();
+        Require(uiMultiLong.ActiveDialog!.FocusedField?.Kind == FuiDialogControlKind.TextInput,
+            "DownArrow past last Checkbox option focuses custom TextInput");
+        Require(DialogBodyText(customFrame).Contains("输入自定义回答", StringComparison.Ordinal),
+            "focusing custom TextInput scrolls the input box into view");
+
+        // Pressing UpArrow from custom TextInput must re-enter Checkbox at the LAST option (index 16), NOT jump to option 1!
+        uiMultiLong.Key(new('\0', ConsoleKey.UpArrow, false, false, false), customFrame.ViewportRows, customFrame.MaxScroll);
+        var backToLastFrame = PaintMulti();
+        Require(uiMultiLong.ActiveDialog.FocusedField?.Kind == FuiDialogControlKind.Checkbox &&
+                uiMultiLong.ActiveDialog.Snapshot().FocusedSubIndex == 16,
+            $"UpArrow from TextInput re-enters Checkbox at last option 16 (got {uiMultiLong.ActiveDialog.Snapshot().FocusedSubIndex})");
+        Require(DialogBodyText(backToLastFrame).Contains("17. ✎ 其他", StringComparison.Ordinal),
+            "re-entering Checkbox from below keeps bottom option visible");
+
+        // Pressing UpArrow all the way back to option 1 smoothly scrolls upward and restores scroll == 0.
+        for (var step = 15; step >= 0; step--)
+        {
+            uiMultiLong.Key(new('\0', ConsoleKey.UpArrow, false, false, false), backToLastFrame.ViewportRows, backToLastFrame.MaxScroll);
+            var upFrame = PaintMulti();
+            var expectedLabel = $"{step + 1}. Dir{step + 1:D2}";
+            Require(DialogBodyText(upFrame).Contains(expectedLabel, StringComparison.Ordinal),
+                $"pressing UpArrow to {expectedLabel} must scroll it into view (scroll={upFrame.Mouse!.DialogScroll})");
+        }
+        var backTopFrame = PaintMulti();
+        Eq(0, backTopFrame.Mouse!.DialogScroll, "returning to first Checkbox option restores scroll=0 and header visibility");
+
+        // Dragging the side scrollbar down while focus stays at option 1 MUST move the rendered page down and STAY down!
+        var sbCol = backTopFrame.Mouse.ChatOffsetX + backTopFrame.Mouse.DialogScrollbarCol;
+        var sbPress = new MouseEvent(0, sbCol, backTopFrame.Mouse.DialogScrollbarTop, false, MouseWheel.None, false, true);
+        var sbHit = MouseInput.HitTest(backTopFrame.Mouse, sbPress);
+        Eq(MouseHitKind.DialogScrollbar, sbHit.Kind, "clicking dialog scrollbar track hits DialogScrollbar");
+        // Also verify right border column right next to scrollbar hits DialogScrollbar.
+        var sbEdgeHit = MouseInput.HitTest(backTopFrame.Mouse, sbPress with { Column = sbCol + 1 });
+        Eq(MouseHitKind.DialogScrollbar, sbEdgeHit.Kind, "clicking dialog right border beside scrollbar also hits DialogScrollbar");
+
+        uiMultiLong.Mouse(sbPress, backTopFrame.ViewportRows, backTopFrame.MaxScroll, backTopFrame.PickerRows, sbHit);
+        uiMultiLong.Mouse(new MouseEvent(32, sbCol, backTopFrame.Mouse.DialogScrollbarBottom, false, MouseWheel.None, true, false),
+            backTopFrame.ViewportRows, backTopFrame.MaxScroll, backTopFrame.PickerRows, MouseHit.None);
+        uiMultiLong.Mouse(new MouseEvent(0, sbCol, backTopFrame.Mouse.DialogScrollbarBottom, true, MouseWheel.None, false, false),
+            backTopFrame.ViewportRows, backTopFrame.MaxScroll, backTopFrame.PickerRows, MouseHit.None);
+        var draggedDownFrame = PaintMulti();
+        var draggedDownRepaint = PaintMulti();
+        Eq(draggedDownFrame.Mouse!.DialogMaxScroll, draggedDownFrame.Mouse.DialogScroll,
+            "dragging dialog scrollbar to bottom scrolls rendered page to maxScroll");
+        Eq(draggedDownFrame.Mouse.DialogScroll, draggedDownRepaint.Mouse!.DialogScroll,
+            "dialog stays at bottom scroll on subsequent animation repaints without snapping back to focused option 1");
+        Require(DialogBodyText(draggedDownFrame).Contains("16. Dir16", StringComparison.Ordinal),
+            "dragging dialog scrollbar to bottom visibly paints option 16");
+
+        // Wheel up from bottom smoothly scrolls back upward and visibly changes the painted page.
+        uiMultiLong.Mouse(new MouseEvent(64, 12, draggedDownFrame.Mouse.DialogTop + 3, false, MouseWheel.Up, false, false, TimestampMs: 2000),
+            draggedDownFrame.ViewportRows, draggedDownFrame.MaxScroll, draggedDownFrame.PickerRows, MouseHit.None);
+        var wheeledBackUp = PaintMulti();
+        Require(wheeledBackUp.Mouse!.DialogScroll < draggedDownFrame.Mouse.DialogScroll,
+            $"mouse wheel up from bottom visibly scrolls dialog upward ({wheeledBackUp.Mouse.DialogScroll} < {draggedDownFrame.Mouse.DialogScroll})");
+
+        // Dragging scrollbar back to top restores top options visibly.
+        uiMultiLong.Mouse(new MouseEvent(0, sbCol, wheeledBackUp.Mouse.DialogScrollbarBottom, false, MouseWheel.None, false, true),
+            wheeledBackUp.ViewportRows, wheeledBackUp.MaxScroll, wheeledBackUp.PickerRows,
+            new MouseHit(MouseHitKind.DialogScrollbar, Index: wheeledBackUp.Mouse.DialogScrollbarBottom));
+        uiMultiLong.Mouse(new MouseEvent(32, sbCol, wheeledBackUp.Mouse.DialogScrollbarTop, false, MouseWheel.None, true, false),
+            wheeledBackUp.ViewportRows, wheeledBackUp.MaxScroll, wheeledBackUp.PickerRows, MouseHit.None);
+        uiMultiLong.Mouse(new MouseEvent(0, sbCol, wheeledBackUp.Mouse.DialogScrollbarTop, true, MouseWheel.None, false, false),
+            wheeledBackUp.ViewportRows, wheeledBackUp.MaxScroll, wheeledBackUp.PickerRows, MouseHit.None);
+        var draggedTopFrame = PaintMulti();
+        Eq(0, draggedTopFrame.Mouse!.DialogScroll, "dragging dialog scrollbar back to top restores scroll=0");
+        Require(DialogBodyText(draggedTopFrame).Contains("1. Dir01", StringComparison.Ordinal),
+            "dragging scrollbar back to top visibly paints option 1");
+
+        // Single-select Radio dialog also scrolls on DownArrow and UpArrow.
+        var radioLongFrame0 = layout.Arrange(uiLong.View(), 100, 30);
+        uiLong.UpdateLayoutMetrics(100, 0, 0, 0, 0, radioLongFrame0);
+        for (var r = 1; r <= 13; r++)
+        {
+            uiLong.Key(new('\0', ConsoleKey.DownArrow, false, false, false), radioLongFrame0.ViewportRows, radioLongFrame0.MaxScroll);
+            var rf = layout.Arrange(uiLong.View(), 100, 30);
+            uiLong.UpdateLayoutMetrics(100, 0, 0, 0, 0, rf);
+            var rfText = string.Join("\n", Enumerable.Range(rf.Mouse!.DialogTop, rf.Mouse.DialogBottom - rf.Mouse.DialogTop + 1).Select(row => rf.Rows[row].Text));
+            Require(rfText.Contains($"{r + 1}. Option {r + 1}", StringComparison.Ordinal),
+                $"Radio DownArrow keeps option {r + 1} visible in viewport");
+        }
+        for (var r = 12; r >= 0; r--)
+        {
+            uiLong.Key(new('\0', ConsoleKey.UpArrow, false, false, false), radioLongFrame0.ViewportRows, radioLongFrame0.MaxScroll);
+            var rf = layout.Arrange(uiLong.View(), 100, 30);
+            uiLong.UpdateLayoutMetrics(100, 0, 0, 0, 0, rf);
+            var rfText = string.Join("\n", Enumerable.Range(rf.Mouse!.DialogTop, rf.Mouse.DialogBottom - rf.Mouse.DialogTop + 1).Select(row => rf.Rows[row].Text));
+            Require(rfText.Contains($"{r + 1}. Option {r + 1}", StringComparison.Ordinal),
+                $"Radio UpArrow keeps option {r + 1} visible in viewport");
+        }
     }
 
     private static void AskUserToolCardProjection()
