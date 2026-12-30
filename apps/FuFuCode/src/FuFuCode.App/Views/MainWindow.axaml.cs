@@ -119,6 +119,16 @@ public partial class MainWindow : Window
         if (Program.SelfTestMode)
             ConfirmDiscardSettingsForTesting = _ => Task.FromResult(true);
         InitializeComponent();
+        ScopedStyles.Attach(CustomCaption, "ChromeBarStyles.axaml");
+        ScopedStyles.Attach(CustomStatusBar, "ChromeBarStyles.axaml");
+        ScopedStyles.Attach(SidebarBorder, "DockHostStyles.axaml");
+        ScopedStyles.Attach(RightPanelBorder, "DockHostStyles.axaml");
+        ScopedStyles.Attach(TerminalBorder, "DockHostStyles.axaml");
+        ScopedStyles.Attach(StartupOverlay, "StartupOverlayStyles.axaml");
+        ScopedStyles.Attach(NotificationPrompt, "ToastStyles.axaml");
+        ScopedStyles.Attach(IslandScrim, "ScrimButtonStyles.axaml");
+        ScopedStyles.Attach(RightDrawerScrim, "ScrimButtonStyles.axaml");
+        ScopedStyles.Attach(GlobalOverlay, "ScrimButtonStyles.axaml");
         Fumo.Kernel.Diagnostics.StartupProbe.Mark("window.xaml", "InitializeComponent done");
         InitializeWorkspaceShell();
         Fumo.Kernel.Diagnostics.StartupProbe.Mark("window.workspace-shell", "dock/workbench pages registered");

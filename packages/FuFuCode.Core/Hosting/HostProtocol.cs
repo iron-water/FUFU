@@ -508,10 +508,251 @@ public static class HostProtocol
 
     public static T Read<T>(JsonElement element) =>
         element.Deserialize<T>(Json) ?? throw new InvalidDataException($"缺少 {typeof(T).Name}。");
+
+    /// <summary>优先返回流式解码阶段已还原的强类型载荷，彻底避免经过 JsonElement/JsonDocument 产生巨型连续缓冲。</summary>
+    public static T Read<T>(HostFrame frame)
+    {
+        ArgumentNullException.ThrowIfNull(frame);
+        if (frame.TypedPayload is T typed) return typed;
+        return Read<T>(frame.Payload);
+    }
+
+    /// <summary>优先返回流式解码阶段已还原的强类型请求参数，避免大附件/大图请求经 JsonDocument 落入 LOH。</summary>
+    public static T Read<T>(HostRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (request.TypedArgs is T typed) return typed;
+        return Read<T>(request.Args);
+    }
+
+    /// <summary>将已知帧类型映射到其线协议声明类型（多态类型返回基类以保持 $kind 语义）。</summary>
+    internal static Type? TryResolveFramePayloadType(string? frameType) => frameType switch
+    {
+        Frames.Event => typeof(SessionEvent),
+        Frames.State => typeof(HostSessionState),
+        Frames.Sent => typeof(HostSent),
+        Frames.Approval => typeof(HostApproval),
+        Frames.ApprovalClosed => typeof(HostApprovalClosed),
+        Frames.Dialog => typeof(HostDialog),
+        Frames.DialogClosed => typeof(HostDialogClosed),
+        Frames.Notice => typeof(HostNotice),
+        Frames.ToolCall => typeof(HostToolCallRequest),
+        Frames.Checkpoint => typeof(HostCheckpointNotice),
+        Frames.Team => typeof(TeamResult),
+        Frames.Surface => typeof(HostSurfaceStateSnapshot),
+        _ => null,
+    };
+
+    /// <summary>将可能携带大体积参数（图片附件/工具结果/大文本）的请求操作映射到强类型参数 DTO。</summary>
+    internal static Type? TryResolveRequestArgsType(string? op) => op switch
+    {
+        Ops.Send => typeof(HostSendArgs),
+        Ops.ToolResult => typeof(HostToolCallResultArgs),
+        Ops.Create => typeof(HostCreateArgs),
+        Ops.Team or Ops.TeamExternal => typeof(TeamCommand),
+        _ => null,
+    };
+
+    /// <summary>
+    /// 直接基于分段 <see cref="Utf8JsonReader"/> 流式读取 <see cref="HostFrame"/>：
+    /// 已知帧类型（如 <c>team</c>、<c>event</c>、<c>surface</c>）直接反序列化为强类型载荷，
+    /// 彻底绕开 <c>JsonDocument.TryParseValue</c> 把多段 64 KiB 帧拍平进数 MB <c>ArrayPool&lt;byte&gt;.Shared</c> LOH 数组。
+    /// </summary>
+    public static HostFrame ReadFrame(ref Utf8JsonReader reader)
+    {
+        if (reader.TokenType != JsonTokenType.StartObject)
+            throw new JsonException("宿主帧必须是 JSON 对象。");
+
+        var session = string.Empty;
+        var epoch = string.Empty;
+        long seq = 0;
+        var type = string.Empty;
+        string? closedToolCall = null;
+        JsonElement rawPayload = default;
+        object? typedPayload = null;
+        var hasPayload = false;
+
+        while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
+        {
+            if (reader.TokenType != JsonTokenType.PropertyName)
+                throw new JsonException("宿主帧格式无效。");
+
+            if (reader.ValueTextEquals("session"u8))
+            {
+                if (!reader.Read()) throw new JsonException("宿主帧不完整。");
+                session = reader.TokenType == JsonTokenType.String ? reader.GetString() ?? string.Empty : string.Empty;
+            }
+            else if (reader.ValueTextEquals("epoch"u8))
+            {
+                if (!reader.Read()) throw new JsonException("宿主帧不完整。");
+                epoch = reader.TokenType == JsonTokenType.String ? reader.GetString() ?? string.Empty : string.Empty;
+            }
+            else if (reader.ValueTextEquals("seq"u8))
+            {
+                if (!reader.Read()) throw new JsonException("宿主帧不完整。");
+                if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt64(out var parsedSeq)) seq = parsedSeq;
+            }
+            else if (reader.ValueTextEquals("type"u8))
+            {
+                if (!reader.Read()) throw new JsonException("宿主帧不完整。");
+                type = reader.TokenType == JsonTokenType.String ? reader.GetString() ?? string.Empty : string.Empty;
+            }
+            else if (reader.ValueTextEquals("closedToolCall"u8))
+            {
+                if (!reader.Read()) throw new JsonException("宿主帧不完整。");
+                closedToolCall = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+            }
+            else if (reader.ValueTextEquals("payload"u8))
+            {
+                if (!reader.Read()) throw new JsonException("宿主帧不完整。");
+                hasPayload = true;
+                if (reader.TokenType == JsonTokenType.Null)
+                {
+                    rawPayload = default;
+                }
+                else if (TryResolveFramePayloadType(type) is { } targetType)
+                {
+                    var checkpoint = reader;
+                    try
+                    {
+                        typedPayload = JsonSerializer.Deserialize(ref reader, targetType, Json);
+                    }
+                    catch (JsonException)
+                    {
+                        reader = checkpoint;
+                        rawPayload = JsonElement.ParseValue(ref reader);
+                    }
+                }
+                else
+                {
+                    rawPayload = JsonElement.ParseValue(ref reader);
+                }
+            }
+            else
+            {
+                reader.Skip();
+            }
+        }
+
+        if (hasPayload && typedPayload is not null)
+            return new HostFrame(session, epoch, seq, type, typedPayload, closedToolCall);
+        return new HostFrame(session, epoch, seq, type, rawPayload) { ClosedToolCall = closedToolCall };
+    }
+
+    /// <summary>
+    /// 直接基于分段 <see cref="Utf8JsonReader"/> 流式读取 <see cref="HostRequest"/>：
+    /// 大附件/大文本操作直接反序列化强类型参数，避免 <c>JsonDocument.TryParseValue</c> 在宿主侧制造巨型连续缓冲。
+    /// </summary>
+    public static HostRequest? ReadRequest(ref Utf8JsonReader reader)
+    {
+        if (!reader.Read()) return null;
+        if (reader.TokenType == JsonTokenType.Null) return null;
+        if (reader.TokenType != JsonTokenType.StartObject)
+            throw new JsonException("请求必须是 JSON 对象。");
+
+        long id = 0;
+        string? op = null;
+        JsonElement rawArgs = default;
+        object? typedArgs = null;
+        var hasArgs = false;
+
+        while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
+        {
+            if (reader.TokenType != JsonTokenType.PropertyName)
+                throw new JsonException("请求格式无效。");
+
+            if (reader.ValueTextEquals("id"u8))
+            {
+                if (!reader.Read()) throw new JsonException("请求不完整。");
+                if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt64(out var parsedId)) id = parsedId;
+            }
+            else if (reader.ValueTextEquals("op"u8))
+            {
+                if (!reader.Read()) throw new JsonException("请求不完整。");
+                op = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+            }
+            else if (reader.ValueTextEquals("args"u8))
+            {
+                if (!reader.Read()) throw new JsonException("请求不完整。");
+                hasArgs = true;
+                if (reader.TokenType == JsonTokenType.Null)
+                {
+                    rawArgs = default;
+                }
+                else if (TryResolveRequestArgsType(op) is { } targetType)
+                {
+                    var checkpoint = reader;
+                    try
+                    {
+                        typedArgs = JsonSerializer.Deserialize(ref reader, targetType, Json);
+                    }
+                    catch (JsonException)
+                    {
+                        reader = checkpoint;
+                        rawArgs = JsonElement.ParseValue(ref reader);
+                    }
+                }
+                else
+                {
+                    rawArgs = JsonElement.ParseValue(ref reader);
+                }
+            }
+            else
+            {
+                reader.Skip();
+            }
+        }
+
+        if (op is null) return null;
+        return hasArgs && typedArgs is not null
+            ? new HostRequest(id, op, typedArgs)
+            : new HostRequest(id, op, rawArgs);
+    }
 }
 
 /// <summary>客户端请求。<see cref="Id"/> 由客户端分配，应答原样带回。</summary>
-public sealed record HostRequest(long Id, string Op, JsonElement Args);
+public sealed record HostRequest
+{
+    private JsonElement _args;
+
+    [JsonConstructor]
+    public HostRequest(long id, string op, JsonElement args)
+    {
+        Id = id;
+        Op = op;
+        _args = args;
+    }
+
+    internal HostRequest(long id, string op, object? typedArgs)
+    {
+        Id = id;
+        Op = op;
+        TypedArgs = typedArgs;
+    }
+
+    public long Id { get; init; }
+    public string Op { get; init; }
+
+    public JsonElement Args
+    {
+        get
+        {
+            if (_args.ValueKind == JsonValueKind.Undefined && TypedArgs is not null)
+            {
+                var declaredType = HostProtocol.TryResolveRequestArgsType(Op) ?? TypedArgs.GetType();
+                _args = JsonSerializer.SerializeToElement(TypedArgs, declaredType, HostProtocol.Json);
+            }
+            return _args;
+        }
+        init => _args = value;
+    }
+
+    [JsonIgnore]
+    internal object? TypedArgs { get; init; }
+
+    [JsonIgnore]
+    internal bool HasRawArgs => _args.ValueKind != JsonValueKind.Undefined;
+}
 
 /// <summary>宿主发往客户端的一条消息：应答（<c>res</c>）或会话帧（<c>frame</c>）。</summary>
 public sealed record HostMessage(string T)
@@ -527,10 +768,57 @@ public sealed record HostMessage(string T)
 }
 
 /// <summary>会话帧按装载编号；团队帧的 Session 为空，按订阅编号。每个 Epoch 内 Seq 从 1 起递增。</summary>
-public sealed record HostFrame(string Session, string Epoch, long Seq, string Type, JsonElement Payload)
+public sealed record HostFrame
 {
+    private JsonElement _payload;
+
+    [JsonConstructor]
+    public HostFrame(string session, string epoch, long seq, string type, JsonElement payload)
+    {
+        Session = session;
+        Epoch = epoch;
+        Seq = seq;
+        Type = type;
+        _payload = payload;
+    }
+
+    internal HostFrame(string session, string epoch, long seq, string type, object? typedPayload, string? closedToolCall = null)
+    {
+        Session = session;
+        Epoch = epoch;
+        Seq = seq;
+        Type = type;
+        TypedPayload = typedPayload;
+        ClosedToolCall = closedToolCall;
+    }
+
+    public string Session { get; init; }
+    public string Epoch { get; init; }
+    public long Seq { get; init; }
+    public string Type { get; init; }
+
+    public JsonElement Payload
+    {
+        get
+        {
+            if (_payload.ValueKind == JsonValueKind.Undefined && TypedPayload is not null)
+            {
+                var declaredType = HostProtocol.TryResolveFramePayloadType(Type) ?? TypedPayload.GetType();
+                _payload = JsonSerializer.SerializeToElement(TypedPayload, declaredType, HostProtocol.Json);
+            }
+            return _payload;
+        }
+        init => _payload = value;
+    }
+
     /// <summary>仅随目标连接的 state 帧发送。旧版 v3 客户端仍按普通状态帧处理。</summary>
     public string? ClosedToolCall { get; init; }
+
+    [JsonIgnore]
+    internal object? TypedPayload { get; init; }
+
+    [JsonIgnore]
+    internal bool HasRawPayload => _payload.ValueKind != JsonValueKind.Undefined;
 }
 
 public sealed record HostHello(int Protocol, string Client);

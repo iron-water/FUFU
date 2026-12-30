@@ -18,6 +18,7 @@ internal static class GrepPipeline
     private const int EarlyStopUnlockFileThreshold = 4;
     private const int EarlyStopUnlockDirThreshold = 3;
     private const int MaxAheadFiles = 4096;
+    private static int s_activePipelines;
 
     /// <summary>单文件目标零线程直扫入口：避免为单个文件起额外 OS 线程与工作池。</summary>
     public static void RunSingleFile(string full, string display, GrepSearchPage page, GrepMatcher matcher,
@@ -243,19 +244,25 @@ internal static class GrepPipeline
                 }
             }
 
-            var maxWorkers = Math.Clamp(Environment.ProcessorCount, 2, 24);
-            // 仅单一扁平目录无子目录（如 4 个 4MB 文件）：按文件数匹配精准工作线程数
-            var hasDirsToExplore = _dirStack.Count > 0;
-            var workerCount = hasDirsToExplore
-                ? maxWorkers
-                : Math.Clamp(_topNodes.Count == 1 ? _topNodes[0].Files.Length - 1 : maxWorkers, 0, maxWorkers);
-
-            Task[] workers = workerCount > 0 ? new Task[workerCount] : [];
-            for (var w = 0; w < workerCount; w++)
-                workers[w] = Task.Run(WorkerLoop, CancellationToken.None);
-
+            var activePipelines = Interlocked.Increment(ref s_activePipelines);
+            Task[] workers = [];
             try
             {
+                var maxWorkers = CodingResourceCaches.ComputeGrepWorkerCount(
+                    CodingResourceCaches.MemoryState.Capture(), activePipelines);
+                // 仅单一扁平目录无子目录（如 4 个 4MB 文件）：按文件数匹配精准工作线程数
+                var hasDirsToExplore = _dirStack.Count > 0;
+                var workerCount = hasDirsToExplore
+                    ? maxWorkers
+                    : Math.Clamp(_topNodes.Count == 1 ? _topNodes[0].Files.Length - 1 : maxWorkers, 0, maxWorkers);
+
+                if (workerCount > 0)
+                {
+                    workers = new Task[workerCount];
+                    for (var w = 0; w < workerCount; w++)
+                        workers[w] = Task.Run(WorkerLoop, CancellationToken.None);
+                }
+
                 try
                 {
                     // 优先消费 immediateFiles（游标所在目录余下部分）
@@ -299,6 +306,7 @@ internal static class GrepPipeline
                 }
                 if (workers.Length > 0)
                     Task.WaitAll(workers);
+                Interlocked.Decrement(ref s_activePipelines);
             }
         }
 

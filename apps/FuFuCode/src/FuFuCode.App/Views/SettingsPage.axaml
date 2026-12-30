@@ -13,9 +13,9 @@
       <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
         <Button x:Name="SettingsBackButton" Classes="iconButton toolButton"
                 Command="{Binding BackOrReturnCommand}" AutomationProperties.HelpText="{Binding BackToolTip}" AutomationProperties.Name="返回">
-          <PathIcon Data="{DynamicResource Icon.ArrowLeft}" Width="14" Height="14"/>
+          <PathIcon Data="{StaticResource Icon.ArrowLeft}" Width="14" Height="14"/>
         </Button>
-        <TextBlock Text="设置" FontSize="{DynamicResource AppFontSizeCaption}" Foreground="{DynamicResource AppTextPrimary}"
+        <TextBlock Text="设置" FontSize="{StaticResource AppFontSizeCaption}" Foreground="{DynamicResource AppTextPrimary}"
                    VerticalAlignment="Center"/>
       </StackPanel>
       <TextBox x:Name="SettingsSearchBox" Grid.Column="1" Classes="searchInput" Text="{Binding SearchText}" PlaceholderText="查找设置"
@@ -23,7 +23,7 @@
                CornerRadius="{DynamicResource ControlCornerRadius}"
                AutomationProperties.Name="搜索设置">
         <TextBox.InnerLeftContent>
-          <PathIcon Data="{DynamicResource Icon.Search}" Width="14" Height="14" Margin="10,0,4,0"
+          <PathIcon Data="{StaticResource Icon.Search}" Width="14" Height="14" Margin="10,0,4,0"
                     Foreground="{DynamicResource AppTextSecondary}"/>
         </TextBox.InnerLeftContent>
       </TextBox>
@@ -101,9 +101,9 @@
                     AutomationProperties.Name="{Binding CurrentPinToolTip}"
                     AutomationProperties.AutomationId="settings-pin-current">
               <Panel>
-                <PathIcon Data="{DynamicResource Icon.PinFilled}" Width="14" Height="14"
+                <PathIcon Data="{StaticResource Icon.PinFilled}" Width="14" Height="14"
                           Foreground="{DynamicResource AppAccent}" IsVisible="{Binding IsCurrentPagePinned}"/>
-                <PathIcon Data="{DynamicResource Icon.Pin}" Width="14" Height="14"
+                <PathIcon Data="{StaticResource Icon.Pin}" Width="14" Height="14"
                           Foreground="{DynamicResource AppTextSecondary}" IsVisible="{Binding !IsCurrentPagePinned}"/>
               </Panel>
             </Button>
@@ -123,13 +123,13 @@
               </Border>
               <Border Classes="errorCard" IsVisible="{Binding HasAppearanceError}" Margin="0,0,0,8">
                 <StackPanel Orientation="Horizontal" Spacing="8">
-                  <PathIcon Data="{DynamicResource Icon.ErrorCircle}" Width="16" Height="16" VerticalAlignment="Top"/>
+                  <PathIcon Data="{StaticResource Icon.ErrorCircle}" Width="16" Height="16" VerticalAlignment="Top"/>
                   <TextBlock Classes="body" TextWrapping="Wrap" Text="{Binding AppearanceError}"/>
                 </StackPanel>
               </Border>
               <Border Classes="errorCard" IsVisible="{Binding HasSettingsLoadError}" Margin="0,0,0,8">
                 <StackPanel Orientation="Horizontal" Spacing="8">
-                  <PathIcon Data="{DynamicResource Icon.Warning}" Width="16" Height="16" VerticalAlignment="Top"/>
+                  <PathIcon Data="{StaticResource Icon.Warning}" Width="16" Height="16" VerticalAlignment="Top"/>
                   <TextBlock Classes="body" TextWrapping="Wrap"
                              Text="{Binding SettingsLoadError, StringFormat='settings.json 加载失败：{0}'}"/>
                 </StackPanel>
@@ -151,7 +151,7 @@
                                               IconName="{Binding Icon}" CategoryColor="{Binding IconColor}"/>
                           <TextBlock Grid.Column="1" Classes="settingsRowTitle" Text="{Binding Title}"
                                      VerticalAlignment="Center" HorizontalAlignment="Left"/>
-                          <PathIcon Grid.Column="2" Data="{DynamicResource Icon.ChevronRight}" Width="12" Height="12"
+                          <PathIcon Grid.Column="2" Data="{StaticResource Icon.ChevronRight}" Width="12" Height="12"
                                     VerticalAlignment="Center" Foreground="{DynamicResource AppTextSecondary}"/>
                         </Grid>
                       </Button>
@@ -175,7 +175,7 @@
                             <StackPanel Spacing="2" VerticalAlignment="Center">
                               <TextBlock Classes="settingsRowTitle" Text="{Binding Title}"/>
                             </StackPanel>
-                            <PathIcon Grid.Column="1" Data="{DynamicResource Icon.ChevronRight}"
+                            <PathIcon Grid.Column="1" Data="{StaticResource Icon.ChevronRight}"
                                       Width="12" Height="12" VerticalAlignment="Center"
                                       Foreground="{DynamicResource AppTextSecondary}"/>
                           </Grid>

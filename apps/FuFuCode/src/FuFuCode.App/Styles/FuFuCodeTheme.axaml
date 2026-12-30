@@ -342,7 +342,7 @@
 
     <!-- ================= 字阶 ================= -->
     <Style Selector="TextBlock.caption">
-        <Setter Property="FontSize" Value="{DynamicResource AppFontSizeCaption}"/>
+        <Setter Property="FontSize" Value="{StaticResource AppFontSizeCaption}"/>
         <Setter Property="Foreground" Value="{DynamicResource AppTextSecondary}"/>
     </Style>
     <Style Selector="TextBlock.body">
@@ -358,11 +358,11 @@
         <Setter Property="FontWeight" Value="SemiBold"/>
     </Style>
     <Style Selector="TextBlock.subtitle">
-        <Setter Property="FontSize" Value="{DynamicResource AppFontSizeSubtitle}"/>
+        <Setter Property="FontSize" Value="{StaticResource AppFontSizeSubtitle}"/>
         <Setter Property="FontWeight" Value="SemiBold"/>
     </Style>
     <Style Selector="TextBlock.title">
-        <Setter Property="FontSize" Value="{DynamicResource AppFontSizeTitle}"/>
+        <Setter Property="FontSize" Value="{StaticResource AppFontSizeTitle}"/>
         <Setter Property="FontWeight" Value="SemiBold"/>
     </Style>
     <Style Selector="TextBlock.secondary">
@@ -389,13 +389,8 @@
         <Setter Property="BorderThickness" Value="0,0,1,0"/>
     </Style>
 
-    <!-- 二级面（卡片/顶栏/停靠区/设置行/输入卡）上的图标：悬停/按压使用 WinUI subtle 叠层自动抬亮。 -->
-    <Style Selector="Border.chromeBar Button.iconButton:pointerover /template/ ContentPresenter#PART_ContentPresenter,
-                     Border.dockHost Button.iconButton:pointerover /template/ ContentPresenter#PART_ContentPresenter,
-                     Border.settingsRow Button.iconButton:pointerover /template/ ContentPresenter#PART_ContentPresenter,
-                     Border.card Button.iconButton:pointerover /template/ ContentPresenter#PART_ContentPresenter,
-                     Border.toolCard Button.iconButton:pointerover /template/ ContentPresenter#PART_ContentPresenter,
-                     Border.composerCard Button.iconButton:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <!-- 二级面上的图标按钮悬停（其余 chromeBar / dockHost / settingsRow / toolCard / composerCard 已按作用域分拆）。 -->
+    <Style Selector="Border.card Button.iconButton:pointerover /template/ ContentPresenter#PART_ContentPresenter">
         <Setter Property="Background" Value="{DynamicResource AppHover}"/>
     </Style>
 
@@ -446,37 +441,10 @@
         <Setter Property="Foreground" Value="{DynamicResource SystemFillColorCriticalBrush}"/>
     </Style>
 
-    <!-- ================= 时间线 ================= -->
-    <!-- 发送状态由文字表达，回执前后不切换整条气泡亮度。失败描边不改变布局。 -->
-    <Style Selector="Border.userBubble.failed">
-      <Setter Property="BorderBrush" Value="{DynamicResource AppCriticalForeground}"/>
-      <Setter Property="BorderThickness" Value="1"/>
-    </Style>
-    <Style Selector="Border.userBubble">
-        <Setter Property="Background" Value="{DynamicResource AppUserBubble}"/>
-        <Setter Property="CornerRadius" Value="{DynamicResource AppCornerCard}"/>
-        <Setter Property="Padding" Value="12,8"/>
-        <Setter Property="MaxWidth" Value="560"/>
-        <Setter Property="HorizontalAlignment" Value="Right"/>
-    </Style>
-
-    <!-- 代码块卡片 -->
-    <Style Selector="Border.codeCard">
-        <Setter Property="Background" Value="{DynamicResource AppCodeBackground}"/>
-        <Setter Property="BorderBrush" Value="{DynamicResource AppCodeBorder}"/>
-        <Setter Property="BorderThickness" Value="1"/>
-        <Setter Property="CornerRadius" Value="{DynamicResource AppCornerCard}"/>
-    </Style>
-
-    <!-- 思考块（轻量展开器） -->
-    <Style Selector="Border.thinkingBlock">
-        <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
-        <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}"/>
-        <Setter Property="BorderThickness" Value="1"/>
-        <Setter Property="CornerRadius" Value="{DynamicResource AppCornerCard}"/>
-    </Style>
-
-    <!-- 错误 / 提示卡（InfoBar 风格；H1 严重性类保留） -->
+    <!-- 错误 / 提示卡（InfoBar 风格；H1 严重性类保留）
+         时间线（userBubble/codeCard/thinkingBlock/backToLatest）已迁至 ChatTimelineStyles.axaml；
+         输入区（composerCard/composerInput/queueStrip/restoreInfo）已迁至 ComposerStyles.axaml；
+         启动遮罩（startupOverlay）已迁至 StartupOverlayStyles.axaml。 -->
     <Style Selector="Border.errorCard">
         <Setter Property="Background" Value="{DynamicResource AppErrorBackground}"/>
         <Setter Property="BorderBrush" Value="{DynamicResource AppErrorBorder}"/>
@@ -485,7 +453,7 @@
         <Setter Property="Padding" Value="12,8"/>
     </Style>
     <Style Selector="Border.errorCard PathIcon">
-        <Setter Property="Foreground" Value="{DynamicResource MsRed}"/>
+        <Setter Property="Foreground" Value="{StaticResource MsRed}"/>
     </Style>
     <Style Selector="Border.errorCard.neutral">
         <Setter Property="Background" Value="{DynamicResource AppCardBackground}"/>
@@ -499,104 +467,6 @@
         <Setter Property="BorderBrush" Value="{DynamicResource AppInfoForeground}"/>
     </Style>
     <Style Selector="Border.errorCard.info PathIcon">
-        <Setter Property="Foreground" Value="{DynamicResource MsBlue}"/>
-    </Style>
-
-    <!-- ================= 输入区（composer） ================= -->
-    <!-- Windows Fluent 卡片：AppCardBackground 底 + 1px 描边 + 轻阴影，圆角 8（Fluent 2 卡片标准）。
-         不再做背景模糊——BackdropBlurBand 已移除（2026-10-27 实测该滤镜链不出模糊）。 -->
-    <Style Selector="Border.composerCard">
-        <!-- 必须不透明：AppCardBackground 是 Fluent 卡片填充（带 alpha），时间线文字会透出来。 -->
-        <Setter Property="Background" Value="{DynamicResource AppComposerBackground}"/>
-        <Setter Property="BorderBrush" Value="{DynamicResource AppComposerStroke}"/>
-        <Setter Property="BorderThickness" Value="1"/>
-        <Setter Property="CornerRadius" Value="{DynamicResource AppCornerCard}"/>
-        <Setter Property="Padding" Value="{DynamicResource AppInsetCard}"/>
-        <Setter Property="BoxShadow" Value="{DynamicResource FluentPillShadow}"/>
-        <Setter Property="Transitions">
-            <Transitions>
-                <BrushTransition Property="BorderBrush" Duration="0:0:0.083" Easing="LinearEasing"/>
-            </Transitions>
-        </Setter>
-    </Style>
-    <Style Selector="Border.composerCard:pointerover">
-        <Setter Property="BorderBrush" Value="{DynamicResource AppComposerStrokeHover}"/>
-    </Style>
-    <Style Selector="Border.composerCard:focus-within">
-        <Setter Property="BorderBrush" Value="{DynamicResource AppComposerStrokeFocused}"/>
-    </Style>
-    <Style Selector="TextBox.composerInput">
-        <Setter Property="Background" Value="Transparent"/>
-        <Setter Property="BorderThickness" Value="0"/>
-        <Setter Property="Padding" Value="0,4"/>
-        <Setter Property="FontSize" Value="{DynamicResource AppFontSizeBody}"/>
-        <Setter Property="LineHeight" Value="{DynamicResource AppLineHeightBody}"/>
-    </Style>
-    <!-- UI-1 单闭合边框原则：composerCard 已闭合，工具栏内的模型/思考选择器降级为无框轻质填充，
-         仅靠悬停底色传达可交互性，避免"容器内再套闭合框"。 -->
-    <Style Selector="Border.composerCard ComboBox">
-        <Setter Property="Background" Value="Transparent"/>
-        <Setter Property="BorderThickness" Value="0"/>
-    </Style>
-    <Style Selector="Border.composerCard ComboBox /template/ Border#Background">
-        <Setter Property="Background" Value="Transparent"/>
-        <Setter Property="BorderThickness" Value="0"/>
-    </Style>
-    <Style Selector="Border.composerCard ComboBox:pointerover /template/ Border#Background">
-        <Setter Property="Background" Value="{DynamicResource AppHover}"/>
-        <Setter Property="BorderThickness" Value="0"/>
-    </Style>
-    <Style Selector="Border.composerCard ComboBox:pressed /template/ Border#Background,
-                     Border.composerCard ComboBox:focus /template/ Border#Background,
-                     Border.composerCard ComboBox:focus-visible /template/ Border#Background,
-                     Border.composerCard ComboBox:dropdownopen /template/ Border#Background">
-        <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
-        <Setter Property="BorderThickness" Value="0"/>
-    </Style>
-
-    <!-- 排队条：卡片内顶部 subtle 列表 -->
-    <Style Selector="Border.queueStrip">
-        <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
-        <!-- UI-1 单闭合边框原则：外层 composerCard 已闭合，内部条只保留轻质填充，不再加闭合框。 -->
-        <Setter Property="BorderThickness" Value="0"/>
-        <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
-        <Setter Property="Padding" Value="12,6"/>
-    </Style>
-    <!-- 恢复草稿提示（subtle InfoBar） -->
-    <Style Selector="Border.restoreInfo">
-        <Setter Property="Background" Value="{DynamicResource AppInfoBackground}"/>
-        <!-- UI-1 单闭合边框原则：同上，仅靠表面色差分传达层级。 -->
-        <Setter Property="BorderThickness" Value="0"/>
-        <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
-        <Setter Property="Padding" Value="12,6"/>
-    </Style>
-    <!-- 同心圆角：输入卡外圆角 8、内缩 16，内部提示条已无外角可对齐，圆角钳到 0。 -->
-    <Style Selector="Border.composerCard Border.queueStrip, Border.composerCard Border.restoreInfo">
-        <Setter Property="CornerRadius" Value="0"/>
-    </Style>
-
-    <!-- “回到最新”浮动 pill -->
-    <Style Selector="Button.backToLatest">
-        <Setter Property="CornerRadius" Value="16"/>
-        <Setter Property="Padding" Value="12,6"/>
-        <Setter Property="Background" Value="{DynamicResource AppDialogBackground}"/>
-        <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
-        <Setter Property="BorderThickness" Value="1"/>
-        <Setter Property="Transitions">
-            <Transitions>
-                <BrushTransition Property="Background" Duration="0:0:0.083" Easing="LinearEasing"/>
-            </Transitions>
-        </Setter>
-    </Style>
-    <Style Selector="Button.backToLatest:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-        <Setter Property="Background" Value="{DynamicResource AppHover}"/>
-    </Style>
-    <Style Selector="Button.backToLatest:pressed /template/ ContentPresenter#PART_ContentPresenter">
-        <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
-    </Style>
-
-    <!-- 启动遮罩 -->
-    <Style Selector="Border.startupOverlay">
-        <Setter Property="Background" Value="{DynamicResource AppStartupBackground}"/>
+        <Setter Property="Foreground" Value="{StaticResource MsBlue}"/>
     </Style>
 </Styles>

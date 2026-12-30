@@ -345,7 +345,7 @@ public sealed partial class KernelEventLog
         finally
         {
             ArrayPool<byte>.Shared.Return(readBuffer);
-            ArrayPool<byte>.Shared.Return(lineBuffer);
+            if (lineBuffer.Length <= initialCapacity) ArrayPool<byte>.Shared.Return(lineBuffer);
         }
     }
 
@@ -355,11 +355,13 @@ public sealed partial class KernelEventLog
         var required = lineLength + slice.Length;
         if (required > lineBuffer.Length)
         {
+            const int pooledLimit = 64 * 1024;
             var newSize = lineBuffer.Length;
             while (newSize < required) newSize *= 2;
-            var grown = ArrayPool<byte>.Shared.Rent(newSize);
+            // 超出 64 KiB SOH 的长行直接按需分配，绝不归还 LOH 数组到全局 ArrayPool<byte>.Shared 长期驻留。
+            var grown = newSize <= pooledLimit ? ArrayPool<byte>.Shared.Rent(newSize) : new byte[newSize];
             if (lineLength > 0) Buffer.BlockCopy(lineBuffer, 0, grown, 0, lineLength);
-            ArrayPool<byte>.Shared.Return(lineBuffer);
+            if (lineBuffer.Length <= pooledLimit) ArrayPool<byte>.Shared.Return(lineBuffer);
             lineBuffer = grown;
         }
         slice.CopyTo(lineBuffer.AsSpan(lineLength));

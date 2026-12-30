@@ -92,6 +92,7 @@ internal sealed class DockRegionView : UserControl
 
     public DockRegionView()
     {
+        ScopedStyles.Attach(this, "DockRegionStyles.axaml");
         _empty.Classes.Add("dockEmpty");
         AutomationProperties.SetName(_empty, "暂无页面，可用打开功能页按钮添加页面");
         DetachedFromVisualTree += (_, _) =>

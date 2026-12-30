@@ -238,7 +238,7 @@ public sealed class RemoteSurfaceClient(RemoteSessionOptions options) : IAsyncDi
                         if (_client != client) break;
                         if (_subscription is not { } current || frame.Epoch != current.Epoch || frame.Seq <= current.Seq)
                             continue;
-                        PublishLocked(new(frame.Epoch, frame.Seq, HostProtocol.Read<HostSurfaceStateSnapshot>(frame.Payload)));
+                        PublishLocked(new(frame.Epoch, frame.Seq, HostProtocol.Read<HostSurfaceStateSnapshot>(frame)));
                     }
                     finally { _gate.Release(); }
                 }

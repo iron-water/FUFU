@@ -216,6 +216,7 @@ internal sealed class FloatingDocks(IMainWindowShell shell)
             Grid.SetColumn(dockActions, 1); captionGrid.Children.Add(dockActions);
             Grid.SetColumn(captionActions, 2); captionGrid.Children.Add(captionActions);
             var captionBar = new Border { Child = captionGrid, Height = 40 }; captionBar.Classes.Add("chromeBar");
+            ScopedStyles.Attach(captionBar, "ChromeBarStyles.axaml");
             var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
             root.Children.Add(captionBar);
             Grid.SetRow(dock, 1); root.Children.Add(dock); window.Content = root;

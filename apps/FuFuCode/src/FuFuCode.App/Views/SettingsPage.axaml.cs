@@ -46,6 +46,7 @@ public partial class SettingsPage : UserControl
 
     public SettingsPage()
     {
+        Infrastructure.ScopedStyles.Attach(this, "SettingsStyles.axaml");
         InitializeComponent();
         InitializeNavigationMarker();
         SettingsScrollContent.RenderTransformOrigin = new RelativePoint(0.5, 0.15, RelativeUnit.Relative);

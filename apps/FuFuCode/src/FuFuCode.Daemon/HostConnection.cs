@@ -144,7 +144,7 @@ internal sealed partial class HostConnection(HostRuntime runtime, WebSocket sock
             try
             {
                 var reader = new Utf8JsonReader(payload);
-                request = JsonSerializer.Deserialize<HostRequest>(ref reader, HostProtocol.Json);
+                request = HostProtocol.ReadRequest(ref reader);
             }
             catch (JsonException) { request = null; }
             if (request is null)
@@ -539,7 +539,7 @@ internal sealed partial class HostConnection(HostRuntime runtime, WebSocket sock
         finally { _subscriptionGate.Release(); }
     }
 
-    private static T Args<T>(HostRequest request) => HostProtocol.Read<T>(request.Args);
+    private static T Args<T>(HostRequest request) => HostProtocol.Read<T>(request);
 
     private void Reply(long id, object? result)
     {

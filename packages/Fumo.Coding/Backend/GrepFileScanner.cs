@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using Fumo.Kernel;
 using System;
 using System.Buffers;
@@ -102,31 +104,92 @@ internal sealed class GrepFileResult
 /// </summary>
 internal static class GrepFileScanner
 {
-    /// <summary>工作线程可复用扫描暂存区：避免每文件分配 64 KiB + 128 KiB LOH 流缓冲。</summary>
+    private static readonly ConcurrentStack<ScratchBuffers> ScratchPool = new();
+    private static int s_pooledScratchCount;
+
+    private sealed class ScratchBuffers(byte[] io, char[]? chars)
+    {
+        public readonly byte[] Io = io;
+        public char[]? Chars = chars;
+    }
+
+    internal static int PooledScratchCountForTesting => Volatile.Read(ref s_pooledScratchCount);
+
+    /// <summary>按当前静态配置与内存压力裁剪闲置扫描暂存池（aggressive 时全清）。</summary>
+    internal static int TrimScratchPool(bool aggressive = false)
+    {
+        var limit = aggressive ? 0 : CodingResourceCaches.ComputeScratchPoolCapacity(CodingResourceCaches.MemoryState.Capture());
+        var dropped = 0;
+        while (Volatile.Read(ref s_pooledScratchCount) > limit && ScratchPool.TryPop(out _))
+        {
+            Interlocked.Decrement(ref s_pooledScratchCount);
+            dropped++;
+        }
+        return dropped;
+    }
+
+    /// <summary>
+    /// 工作线程可复用扫描暂存区：
+    /// <list type="bullet">
+    ///   <item>常驻 I/O 缓冲为严格低于 LOH 阈值（85 KB）的 64 KiB SOH 数组，绝大多数源码文件仍单次系统调用读完；</item>
+    ///   <item>UTF-16 解码缓冲惰性按需分配（常驻上限 32,768 chars = 64 KiB SOH）；单次扫描遇大块/长行时临时扩充，释放即丢弃，绝不向 <see cref="ArrayPool{T}.Shared"/> 滞留 256 KiB / 1 MiB LOH 桶。</item>
+    /// </list>
+    /// </summary>
     internal sealed class Scratch : IDisposable
     {
-        public const int IoChunkSize = 256 * 1024;
-        private byte[]? _io = ArrayPool<byte>.Shared.Rent(IoChunkSize);
-        private char[]? _chars = ArrayPool<char>.Shared.Rent(IoChunkSize);
+        public const int IoChunkSize = 64 * 1024;
+        internal const int PooledCharLength = 32 * 1024;
+        private ScratchBuffers? _buffers;
+        private char[]? _transientChars;
 
-        public byte[] IoBuffer => _io ?? throw new ObjectDisposedException(nameof(Scratch));
+        public Scratch()
+        {
+            if (ScratchPool.TryPop(out var pooled))
+            {
+                Interlocked.Decrement(ref s_pooledScratchCount);
+                _buffers = pooled;
+            }
+            else
+            {
+                _buffers = new ScratchBuffers(new byte[IoChunkSize], null);
+            }
+        }
+
+        public byte[] IoBuffer => _buffers?.Io ?? throw new ObjectDisposedException(nameof(Scratch));
 
         public Span<char> EnsureChars(int minLength)
         {
-            var chars = _chars ?? throw new ObjectDisposedException(nameof(Scratch));
-            if (chars.Length < minLength)
+            var buffers = _buffers ?? throw new ObjectDisposedException(nameof(Scratch));
+            if (minLength <= PooledCharLength)
             {
-                ArrayPool<char>.Shared.Return(chars);
-                chars = ArrayPool<char>.Shared.Rent(minLength);
-                _chars = chars;
+                buffers.Chars ??= new char[PooledCharLength];
+                return buffers.Chars;
             }
-            return chars;
+            var transient = _transientChars;
+            if (transient is null || transient.Length < minLength)
+            {
+                transient = new char[minLength];
+                _transientChars = transient;
+            }
+            return transient;
         }
 
         public void Dispose()
         {
-            if (Interlocked.Exchange(ref _io, null) is { } io) ArrayPool<byte>.Shared.Return(io);
-            if (Interlocked.Exchange(ref _chars, null) is { } ch) ArrayPool<char>.Shared.Return(ch);
+            _transientChars = null;
+            var buffers = Interlocked.Exchange(ref _buffers, null);
+            if (buffers is null) return;
+
+            var limit = CodingResourceCaches.ComputeScratchPoolCapacity(CodingResourceCaches.MemoryState.Capture());
+            if (Volatile.Read(ref s_pooledScratchCount) < limit)
+            {
+                if (Interlocked.Increment(ref s_pooledScratchCount) <= limit)
+                {
+                    ScratchPool.Push(buffers);
+                    return;
+                }
+                Interlocked.Decrement(ref s_pooledScratchCount);
+            }
         }
     }
 
@@ -878,7 +941,9 @@ internal static class GrepFileScanner
             return true;
         }
 
-        var rented = ArrayPool<char>.Shared.Rent(isAscii ? rawLine.Length : Encoding.UTF8.GetMaxCharCount(rawLine.Length));
+        var needed = isAscii ? rawLine.Length : Encoding.UTF8.GetMaxCharCount(rawLine.Length);
+        var usePool = needed <= Scratch.PooledCharLength;
+        var rented = usePool ? ArrayPool<char>.Shared.Rent(needed) : new char[needed];
         try
         {
             var written = isAscii
@@ -895,7 +960,7 @@ internal static class GrepFileScanner
         }
         finally
         {
-            ArrayPool<char>.Shared.Return(rented);
+            if (usePool) ArrayPool<char>.Shared.Return(rented);
         }
     }
 
@@ -972,7 +1037,7 @@ internal static class GrepFileScanner
         try
         {
             using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            var len = (int)Math.Min(RandomAccess.GetLength(handle), 256 * 1024);
+            var len = (int)Math.Min(RandomAccess.GetLength(handle), Scratch.IoChunkSize);
             if (len <= 0) return null;
             var buf = ArrayPool<byte>.Shared.Rent(len);
             try

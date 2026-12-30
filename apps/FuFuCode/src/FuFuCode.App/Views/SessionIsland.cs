@@ -103,6 +103,8 @@ internal sealed class SessionIsland(
     /// <summary>构建/重建会话岛：接管顶栏中央（隐藏"品牌+裸标题"回退块）。</summary>
     public void Build()
     {
+        Infrastructure.ScopedStyles.Attach(_host, "SessionIslandStyles.axaml");
+        Infrastructure.ScopedStyles.Attach(_overlay, "SessionIslandStyles.axaml");
         if (!_islandMotionInitialized)
         {
             _islandMotionInitialized = true;

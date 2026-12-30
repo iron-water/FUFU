@@ -7,7 +7,9 @@ using FuFuCode.App.Abstractions;
 using FuFuCode.Core;
 using FuFuCode.Core.Backend;
 using FuFuCode.Core.Memory;
+using Fumo.Coding;
 using Fumo.Coding.Reading;
+using Fumo.Shell;
 
 namespace FuFuCode.Fumo.Tests;
 
@@ -24,6 +26,7 @@ internal static class AdaptiveMechanismsTests
             TestRunCommandCharBudgetWithoutLineWalls(checks);
             TestCompactionAdaptiveInstructionBudget(checks);
             TestMemoryNotebookAndMcpConcurrency(checks, root.FullName);
+            TestGrepSpillAndEventSummaryMemoryBounds(checks, root.FullName);
             await TestCoordinatorAdaptiveBudgetAndImageSteerAsync(checks);
         }
         finally
@@ -286,6 +289,90 @@ internal static class AdaptiveMechanismsTests
     {
         public Task<PureToolResult> DispatchAsync(PureToolCall call, CancellationToken cancellationToken = default) =>
             handler(call);
+    }
+
+    private static void TestGrepSpillAndEventSummaryMemoryBounds(Checks checks, string root)
+    {
+        const long GiB = 1024L * 1024 * 1024;
+        var lowState = new CodingResourceCaches.MemoryState(32 * GiB, 8 * GiB, 28 * GiB, 16);
+        var elevatedState = new CodingResourceCaches.MemoryState(32 * GiB, 21 * GiB, 28 * GiB, 16);
+        var highState = new CodingResourceCaches.MemoryState(32 * GiB, 25 * GiB, 28 * GiB, 16);
+        var smallHost = new CodingResourceCaches.MemoryState(8 * GiB, 2 * GiB, 7 * GiB, 8);
+
+        // S1: Scratch buffer stays strictly below LOH (85 KB) and adaptive worker/pool limits scale by static hardware x dynamic load.
+        checks.Equal(64 * 1024, GrepFileScanner.Scratch.IoChunkSize, "S1：GrepFileScanner.Scratch.IoChunkSize 为 64 KiB SOH");
+        checks.Equal(32 * 1024, GrepFileScanner.Scratch.PooledCharLength, "S1：GrepFileScanner.Scratch 常驻解码缓冲不超过 32K chars (64 KiB SOH)");
+
+        var workersSingle = CodingResourceCaches.ComputeGrepWorkerCount(lowState, activePipelines: 1);
+        var workersFour = CodingResourceCaches.ComputeGrepWorkerCount(lowState, activePipelines: 4);
+        var workersHigh = CodingResourceCaches.ComputeGrepWorkerCount(highState, activePipelines: 1);
+        checks.Check(workersFour < workersSingle && workersFour >= 1 && workersHigh < workersSingle,
+            $"S1：GrepPipeline 并发 worker 随并发管线数与内存压力自适应收敛 (single={workersSingle}, four={workersFour}, high={workersHigh})");
+
+        checks.Check(CodingResourceCaches.ComputeScratchPoolCapacity(smallHost) < CodingResourceCaches.ComputeScratchPoolCapacity(lowState) &&
+                     CodingResourceCaches.ComputeScratchPoolCapacity(highState) < CodingResourceCaches.ComputeScratchPoolCapacity(elevatedState),
+            "S1：Scratch 暂存池容量按主机配置与实时内存压力自适应");
+
+        // S1: Long single line (>128 KiB) uses transient char buffer and drops it on Dispose; bounded pool obeys Trim.
+        var grepDir = Directory.CreateDirectory(Path.Combine(root, "grep-loh")).FullName;
+        var longLineFile = Path.Combine(grepDir, "long.txt");
+        var longLine = new string('a', 70_000) + "NEEDLE_SOH_BOUND" + new string('b', 70_000) + "\n";
+        File.WriteAllText(longLineFile, longLine, new UTF8Encoding(false));
+        CodingResourceCaches.Trim(aggressive: true);
+        var scanMatcher = new GrepMatcher(new GrepQuery("NEEDLE_SOH_BOUND", IgnoreCase: false, Literal: true, Multiline: false));
+        using (var scratch = new GrepFileScanner.Scratch())
+        {
+            var scanRes = GrepFileScanner.Scan(longLineFile, scanMatcher,
+                new GrepScanOptions(GrepOutputMode.Content, 0, 5 * 1024 * 1024, 10, 8192),
+                startAfter: 0, stop: () => false, CancellationToken.None, scratch, knownSize: -1, isReparsePoint: false);
+            checks.Check(scanRes.Blocks is { Count: 1 } &&
+                         scanRes.Blocks[0].Rows.Any(r => r.Text.Contains("NEEDLE_SOH_BOUND", StringComparison.Ordinal)),
+                "S1：超长单行（>128 KiB）在 64 KiB SOH 分块扫描与临时解码缓冲下准确命中");
+        }
+        var poolCapNow = CodingResourceCaches.ComputeScratchPoolCapacity(CodingResourceCaches.MemoryState.Capture());
+        checks.Check(GrepFileScanner.PooledScratchCountForTesting <= poolCapNow,
+            $"S1：Scratch 归还受自适应上限约束 (pooled={GrepFileScanner.PooledScratchCountForTesting}, cap={poolCapNow})");
+
+        // S2: NonBacktracking regex cache is bounded by adaptive LRU and cleared on aggressive Trim.
+        checks.Check(CodingResourceCaches.ComputeRegexCacheCapacity(smallHost) < CodingResourceCaches.ComputeRegexCacheCapacity(lowState) &&
+                     CodingResourceCaches.ComputeRegexCacheCapacity(highState) < CodingResourceCaches.ComputeRegexCacheCapacity(elevatedState) &&
+                     CodingResourceCaches.ComputeRegexIdleTtl(highState) < CodingResourceCaches.ComputeRegexIdleTtl(lowState),
+            "S2：NonBacktracking 正则缓存容量与空闲 TTL 按硬件档位与实时内存压力自适应");
+
+        CodingResourceCaches.Trim(aggressive: true);
+        checks.Equal(0, GrepMatcher.CachedRegexCountForTesting, "S2：aggressive Trim 立即清空正则自动机缓存");
+        var regexCapNow = CodingResourceCaches.ComputeRegexCacheCapacity(CodingResourceCaches.MemoryState.Capture());
+        for (var i = 0; i < regexCapNow + 12; i++)
+            _ = new GrepMatcher(new GrepQuery($"pattern_{i:D3}_[0-9]+", IgnoreCase: false, Literal: false, Multiline: false));
+        checks.Check(GrepMatcher.CachedRegexCountForTesting <= regexCapNow,
+            $"S2：编译超量正则后缓存受 LRU 容量约束 (cached={GrepMatcher.CachedRegexCountForTesting}, cap={regexCapNow})");
+        var trimmed = CodingResourceCaches.Trim(aggressive: true);
+        checks.Check(trimmed > 0 && GrepMatcher.CachedRegexCountForTesting == 0 && GrepFileScanner.PooledScratchCountForTesting == 0,
+            $"S2：CodingResourceCaches.Trim(aggressive: true) 清空正则与扫描暂存池 (trimmed={trimmed})");
+
+        // S1: CommandOutputSpill streams >64 KiB single write in SOH chunks without corrupting multi-byte UTF-8.
+        var spillDir = Directory.CreateDirectory(Path.Combine(root, "spill")).FullName;
+        var bigUnicode = string.Concat(Enumerable.Repeat("中文边界测试-AlphaBeta1234567890\n", 4_500)); // >130K chars / >180 KiB UTF-8
+        using var capture = new CommandStreamCapture(headLimit: 512, tailLimit: 512, streamLabel: "stdout", spillDirectory: spillDir);
+        capture.Append(bigUnicode.AsSpan());
+        var captured = capture.Finish(keepSpill: true);
+        checks.Check(captured.Spill is { } spillInfo && File.Exists(spillInfo.Path) &&
+                     File.ReadAllText(spillInfo.Path, Encoding.UTF8) == bigUnicode,
+            "S1：CommandOutputSpill 单次写入 >130K 多字节字符时按 SOH 分块流式落盘且内容完全无损");
+
+        // S1: KernelEventLog.InspectSummary handles >64 KiB single JSONL line cleanly without LOH pool retention.
+        var bigEventPath = Path.Combine(root, "big-event.jsonl");
+        var hugePayload = new string('Z', 110_000);
+        File.WriteAllText(bigEventPath,
+            $$"""
+            {"Kind":"message","Sequence":1,"Generation":1,"Detail":"{{hugePayload}}"}
+            {"Kind":"message","Sequence":2,"Generation":1,"Detail":"ok"}
+            """,
+            new UTF8Encoding(false));
+        using var eventStream = File.OpenRead(bigEventPath);
+        var summary = KernelEventLog.InspectSummary(eventStream);
+        checks.Check(summary.EventCount == 2 && summary.MessageCount == 2,
+            $"S1：KernelEventLog.InspectSummary 正确扫描含 >100 KiB 超长行的事件日志 (events={summary.EventCount}, messages={summary.MessageCount})");
     }
 
     private static byte[] BuildSyntheticXlsx(int sheetCount, int rowsPerSheet)

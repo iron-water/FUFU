@@ -27,6 +27,7 @@ public sealed class StoragePage : UserControl
     public StoragePage(StorageManagerViewModel viewModel)
     {
         _vm = viewModel ?? throw new ArgumentNullException(nameof(viewModel));
+        Infrastructure.ScopedStyles.Attach(this, "SettingsStyles.axaml");
         Build();
         _vm.ViewChanged += () => Dispatcher.UIThread.Post(RenderSections);
         _vm.PropertyChanged += (_, args) =>

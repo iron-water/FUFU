@@ -355,49 +355,49 @@ public sealed partial class RemoteSession : IAsyncDisposable
             switch (frame.Type)
             {
                 case HostProtocol.Frames.Event:
-                    update = new RemoteUpdate.Event(HostProtocol.Read<SessionEvent>(frame.Payload));
+                    update = new RemoteUpdate.Event(HostProtocol.Read<SessionEvent>(frame));
                     break;
                 case HostProtocol.Frames.State:
                     if (frame.ClosedToolCall is { } completed) _toolCalls.Remove(completed);
-                    _state = HostProtocol.Read<HostSessionState>(frame.Payload);
+                    _state = HostProtocol.Read<HostSessionState>(frame);
                     if (_state.AdditionalDirectories is not null)
                         _info = _info with { AdditionalDirectories = _state.AdditionalDirectories };
                     update = new RemoteUpdate.State(_state);
                     break;
                 case HostProtocol.Frames.Sent:
-                    update = new RemoteUpdate.Sent(HostProtocol.Read<HostSent>(frame.Payload));
+                    update = new RemoteUpdate.Sent(HostProtocol.Read<HostSent>(frame));
                     break;
                 case HostProtocol.Frames.Approval:
-                    var approval = HostProtocol.Read<HostApproval>(frame.Payload);
+                    var approval = HostProtocol.Read<HostApproval>(frame);
                     _approvals[approval.ApprovalId] = approval;
                     update = new RemoteUpdate.Approval(approval);
                     break;
                 case HostProtocol.Frames.ApprovalClosed:
-                    var closed = HostProtocol.Read<HostApprovalClosed>(frame.Payload);
+                    var closed = HostProtocol.Read<HostApprovalClosed>(frame);
                     _approvals.Remove(closed.ApprovalId);
                     update = new RemoteUpdate.ApprovalClosed(closed);
                     break;
                 case HostProtocol.Frames.Dialog:
-                    var dialog = HostProtocol.Read<HostDialog>(frame.Payload);
+                    var dialog = HostProtocol.Read<HostDialog>(frame);
                     _dialogs[dialog.DialogId] = dialog;
                     update = new RemoteUpdate.Dialog(dialog);
                     break;
                 case HostProtocol.Frames.DialogClosed:
-                    var gone = HostProtocol.Read<HostDialogClosed>(frame.Payload);
+                    var gone = HostProtocol.Read<HostDialogClosed>(frame);
                     _dialogs.Remove(gone.DialogId);
                     update = new RemoteUpdate.DialogClosed(gone);
                     break;
                 case HostProtocol.Frames.Notice:
-                    update = new RemoteUpdate.Notice(HostProtocol.Read<HostNotice>(frame.Payload));
+                    update = new RemoteUpdate.Notice(HostProtocol.Read<HostNotice>(frame));
                     break;
                 case HostProtocol.Frames.ToolCall:
-                    var call = HostProtocol.Read<HostToolCallRequest>(frame.Payload);
+                    var call = HostProtocol.Read<HostToolCallRequest>(frame);
                     if (call.Target is not null && call.Target != ClientName.Trim()) return true;
                     if (call.Target is not null && !_toolCalls.TryAdd(call.CallId, call)) return true;
                     update = new RemoteUpdate.ToolCall(call);
                     break;
                 case HostProtocol.Frames.Checkpoint:
-                    update = new RemoteUpdate.Checkpoint(HostProtocol.Read<HostCheckpointNotice>(frame.Payload));
+                    update = new RemoteUpdate.Checkpoint(HostProtocol.Read<HostCheckpointNotice>(frame));
                     break;
                 case HostProtocol.Frames.Closed:
                     _toolCalls.Clear();

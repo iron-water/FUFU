@@ -25,7 +25,10 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
         this.services = services;
         this.idleGrace = idleGrace;
         Teams = new TeamRuntime(this, services);
-        _reclaimer = new AdaptiveIdleReclaimer(() => AnyBusy, LiveSessionCount);
+        _reclaimer = new AdaptiveIdleReclaimer(
+            () => AnyBusy,
+            LiveSessionCount,
+            trimCachesAction: aggressive => Fumo.Coding.CodingResourceCaches.Trim(aggressive));
     }
 
     internal void NoteLargePayloadBytes(long bytes) => _reclaimer.NoteBurstBytes(bytes);
@@ -647,10 +650,10 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
     }
 
     /// <summary>
-    /// 在非忙期（零活跃回合）按宿主机静态硬件档位、实时内存压力与活会话数自适应触发空闲 LOH/Gen2 归还：
-    /// 活跃回合绝不触发以保证零交互卡顿；高配低载抬高门槛与冷却，高压或大快照/卸载后更积极归还内存给系统。
+    /// 在回合结算或会话卸载边界触发自适应回收：非忙期正常执行空闲 LOH 归还；
+    /// 长期多回合并发忙期先执行零停顿的轻量检索缓存裁剪，仅当 LOH 严重碎片化且超过长冷却窗时执行一次受控压缩。
     /// </summary>
-    private void MaybeCompactLohWhenIdle() => _reclaimer.TryReclaimIfIdle();
+    private void MaybeCompactLohWhenIdle() => _reclaimer.TryReclaimAtBoundary();
 
     public async ValueTask DisposeAsync()
     {

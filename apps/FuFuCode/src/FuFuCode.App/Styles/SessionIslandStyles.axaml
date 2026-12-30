@@ -1,0 +1,159 @@
+<Styles xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <!-- 会话灵动岛专属样式（由 SessionIsland 挂到 IslandHost 与 IslandOverlay，不污染聊天时间线）。 -->
+  <Style Selector="Border.sessionIsland">
+    <Setter Property="Background" Value="{DynamicResource AppCardBackground}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="BoxShadow" Value="{DynamicResource FluentPillShadow}"/>
+    <Setter Property="Transitions">
+      <Transitions>
+        <BrushTransition Property="Background" Duration="0:0:0.083" Easing="LinearEasing"/>
+      </Transitions>
+    </Setter>
+  </Style>
+  <Style Selector="Border.sessionIsland:pointerover">
+    <Setter Property="Background" Value="{DynamicResource AppHover}"/>
+  </Style>
+  <Style Selector="Border.sessionIsland TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
+  </Style>
+  <Style Selector="Border.sessionIsland TextBlock.dim">
+    <Setter Property="Foreground" Value="{DynamicResource AppTextSecondary}"/>
+  </Style>
+  <Style Selector="Border.sessionIsland PathIcon">
+    <Setter Property="Foreground" Value="{DynamicResource AppTextDim}"/>
+  </Style>
+  <Style Selector="Border.sessionIsland Border.running">
+    <Setter Property="Background" Value="{DynamicResource AppTextPrimary}"/>
+  </Style>
+  <Style Selector="Border.sessionIsland Border.idle">
+    <Setter Property="Background" Value="{DynamicResource AppTextDim}"/>
+    <Setter Property="Opacity" Value="0.6"/>
+  </Style>
+  <Style Selector="Border.sessionIsland Border.failed">
+    <Setter Property="Background" Value="{DynamicResource AppCriticalForeground}"/>
+  </Style>
+  <Style Selector="Border.sessionIsland Border.islandBackendCircle">
+    <Setter Property="Background" Value="{DynamicResource AppCardStroke}"/>
+  </Style>
+  <Style Selector="Border.islandSatellite">
+    <Setter Property="Background" Value="{DynamicResource AppCardBackground}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="BoxShadow" Value="{DynamicResource FluentPillShadow}"/>
+    <Setter Property="Transitions">
+      <Transitions>
+        <BrushTransition Property="Background" Duration="0:0:0.083" Easing="LinearEasing"/>
+        <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.083" Easing="0,0,0,1"/>
+      </Transitions>
+    </Setter>
+  </Style>
+  <Style Selector="Border.islandSatellite:pointerover">
+    <Setter Property="Background" Value="{DynamicResource AppHover}"/>
+    <Setter Property="RenderTransform" Value="scale(1.08)"/>
+  </Style>
+  <Style Selector="Border.islandSatellite TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
+  </Style>
+  <Style Selector="Border.islandPanel">
+    <Setter Property="Background" Value="{DynamicResource MenuSurfaceBrush}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource OverlayCornerRadius}"/>
+    <Setter Property="BoxShadow" Value="{DynamicResource FluentFlyoutShadow}"/>
+  </Style>
+  <Style Selector="Border.islandPanelTail">
+    <Setter Property="Background" Value="{DynamicResource MenuSurfaceBrush}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+  </Style>
+  <Style Selector="Border.islandPanel TextBlock.meta">
+    <Setter Property="Foreground" Value="{DynamicResource AppTextSecondary}"/>
+  </Style>
+  <Style Selector="Border.islandWidget">
+    <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource AppCornerCard}"/>
+    <Setter Property="Padding" Value="12"/>
+  </Style>
+  <Style Selector="Border.islandStatusDot.running">
+    <Setter Property="Background" Value="{DynamicResource AppTextPrimary}"/>
+  </Style>
+  <Style Selector="Border.islandStatusDot.idle">
+    <Setter Property="Background" Value="{DynamicResource AppTextDim}"/>
+    <Setter Property="Opacity" Value="0.6"/>
+  </Style>
+  <Style Selector="Border.islandStatusDot.failed">
+    <Setter Property="Background" Value="{DynamicResource AppCriticalForeground}"/>
+  </Style>
+  <Style Selector="Button.islandTileSmall">
+    <Setter Property="MinWidth" Value="72"/>
+    <Setter Property="Height" Value="52"/>
+    <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource OverlayCornerRadius}"/>
+    <Setter Property="Padding" Value="6,6"/>
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="HorizontalContentAlignment" Value="Center"/>
+    <Setter Property="VerticalContentAlignment" Value="Center"/>
+    <Setter Property="Foreground" Value="{DynamicResource AppTextSecondary}"/>
+  </Style>
+  <Style Selector="Button.islandTileSmall PathIcon">
+    <Setter Property="Foreground" Value="{DynamicResource AppTextSecondary}"/>
+  </Style>
+  <Style Selector="Button.islandTileSmall /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource OverlayCornerRadius}"/>
+  </Style>
+  <Style Selector="Button.islandTileSmall:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource ControlFillColorSecondaryBrush}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource ControlElevationBorderBrush}"/>
+  </Style>
+  <Style Selector="Button.islandTileSmall:pointerover PathIcon">
+    <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
+  </Style>
+  <Style Selector="Button.islandTileSmall:pointerover TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
+  </Style>
+  <Style Selector="Button.islandTileSmall:pressed /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
+  </Style>
+  <Style Selector="Button.islandGear">
+    <Setter Property="Width" Value="36"/>
+    <Setter Property="Height" Value="36"/>
+    <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="18"/>
+    <Setter Property="Padding" Value="0"/>
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="HorizontalContentAlignment" Value="Center"/>
+    <Setter Property="VerticalContentAlignment" Value="Center"/>
+    <Setter Property="Foreground" Value="{DynamicResource AppTextSecondary}"/>
+  </Style>
+  <Style Selector="Button.islandGear PathIcon">
+    <Setter Property="Foreground" Value="{DynamicResource AppTextSecondary}"/>
+  </Style>
+  <Style Selector="Button.islandGear /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="18"/>
+  </Style>
+  <Style Selector="Button.islandGear:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource ControlFillColorSecondaryBrush}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource ControlElevationBorderBrush}"/>
+  </Style>
+  <Style Selector="Button.islandGear:pointerover PathIcon">
+    <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
+  </Style>
+  <Style Selector="Button.islandGear:pressed /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
+  </Style>
+</Styles>

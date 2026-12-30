@@ -148,12 +148,17 @@ public partial class ChatPage : UserControl
 
     public ChatPage()
     {
+        Infrastructure.ScopedStyles.Attach(this, "ChatTimelineStyles.axaml");
         InitializeComponent();
+        Infrastructure.ScopedStyles.Attach(ComposerCard, "ComposerStyles.axaml");
+        Infrastructure.ScopedStyles.Attach(MessageRuler, "MessageRulerStyles.axaml");
         InitializeComposerTools();
         InitializeDraftFold();
         foreach (var picker in new[] { ModelButton.Flyout, CommandFlyoutButton.Flyout })
         {
             if (picker is not Flyout flyout) continue;
+            if (flyout.Content is Control flyoutSurface)
+                Infrastructure.ScopedStyles.Attach(flyoutSurface, "ModelPickerStyles.axaml");
             flyout.Opened += (_, _) =>
             {
                 if (flyout.Content is Control surface)

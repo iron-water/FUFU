@@ -9,5 +9,6 @@
     <ProjectReference Include="../Fumo.Kernel/Fumo.Kernel.csproj" />
     <!-- The desktop logical view reuses the parsers, formatters and path locks. -->
     <InternalsVisibleTo Include="Fumo" />
+    <InternalsVisibleTo Include="FuFuCode.Fumo.Tests" />
   </ItemGroup>
 </Project>

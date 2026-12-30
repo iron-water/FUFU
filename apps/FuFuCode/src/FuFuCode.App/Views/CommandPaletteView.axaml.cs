@@ -21,6 +21,7 @@ public partial class CommandPaletteView : UserControl
 
     public CommandPaletteView()
     {
+        Infrastructure.ScopedStyles.Attach(this, "CommandPaletteStyles.axaml");
         InitializeComponent();
         AddHandler(KeyDownEvent, OnPaletteKeyDown, RoutingStrategies.Tunnel);
         ActionsList.DoubleTapped += (_, _) => _vm?.ExecuteSelectedCommand.Execute(null);

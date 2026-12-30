@@ -2,6 +2,7 @@ using Fumo.Kernel;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -32,12 +33,119 @@ internal sealed class GrepMatcher
     internal static readonly UTF8Encoding StrictUtf8 = new(false, true);
     internal static readonly UTF8Encoding LaxUtf8 = new(false, false);
 
-    private static readonly ConcurrentDictionary<SpecKey, CompiledSpec> SpecCache = new();
-    private const int MaxCachedSpecs = 64;
+    // 字面量规格极轻量（数百字节），可宽裕缓存；
+    // NonBacktracking 正则自动机在扫描过程中会惰性生长出数 MB 的 Symbolic BDD 转移表，
+    // 必须走按硬件档位 + 实时内存压力 + 空闲 TTL 自适应的独立有界 LRU，防止静态缓存长期钉死数十 MB LOH。
+    private static readonly ConcurrentDictionary<SpecKey, CompiledSpec> LiteralSpecCache = new();
+    private const int MaxLiteralCachedSpecs = 64;
+
+    private static readonly Lock RegexCacheLock = new();
+    private static readonly Dictionary<SpecKey, LinkedListNode<RegexCacheEntry>> RegexCacheMap = new();
+    private static readonly LinkedList<RegexCacheEntry> RegexCacheLru = new();
 
     private readonly record struct SpecKey(string Pattern, bool IgnoreCase, bool Multiline, bool IsRegex);
     private sealed record CompiledSpec(Regex? Regex, RegexPrefilter Prefilter, byte[] PatternUtf8, bool PatternIsAscii,
         RegexPrefilter.AsciiLiteral? LiteralAscii, bool PatternHasNewline);
+    private sealed class RegexCacheEntry(SpecKey key, CompiledSpec spec, long lastUsedTicks)
+    {
+        public readonly SpecKey Key = key;
+        public readonly CompiledSpec Spec = spec;
+        public long LastUsedTicks = lastUsedTicks;
+    }
+
+    internal static int CachedRegexCountForTesting
+    {
+        get { lock (RegexCacheLock) return RegexCacheMap.Count; }
+    }
+
+    /// <summary>按当前内存压力与 TTL 裁剪正则自动机缓存；aggressive 时全清以立即释放 BDD 状态表。</summary>
+    internal static int TrimRegexCache(bool aggressive = false)
+    {
+        var state = CodingResourceCaches.MemoryState.Capture();
+        var capacity = aggressive ? 0 : CodingResourceCaches.ComputeRegexCacheCapacity(state);
+        var ttl = CodingResourceCaches.ComputeRegexIdleTtl(state);
+        var now = Stopwatch.GetTimestamp();
+
+        lock (RegexCacheLock)
+        {
+            if (aggressive)
+            {
+                var count = RegexCacheMap.Count;
+                RegexCacheMap.Clear();
+                RegexCacheLru.Clear();
+                return count;
+            }
+            return EvictRegexLocked(capacity, ttl, now);
+        }
+    }
+
+    private static int EvictRegexLocked(int maxCount, TimeSpan ttl, long nowTicks)
+    {
+        var removed = 0;
+        while (RegexCacheLru.Last is { } tail)
+        {
+            var expired = Stopwatch.GetElapsedTime(tail.Value.LastUsedTicks, nowTicks) >= ttl;
+            if (RegexCacheMap.Count <= maxCount && !expired) break;
+            RegexCacheLru.RemoveLast();
+            RegexCacheMap.Remove(tail.Value.Key);
+            removed++;
+        }
+        return removed;
+    }
+
+    private static bool TryGetCachedSpec(SpecKey key, out CompiledSpec spec)
+    {
+        if (!key.IsRegex) return LiteralSpecCache.TryGetValue(key, out spec!);
+        lock (RegexCacheLock)
+        {
+            if (RegexCacheMap.TryGetValue(key, out var node))
+            {
+                node.Value.LastUsedTicks = Stopwatch.GetTimestamp();
+                if (!ReferenceEquals(RegexCacheLru.First, node))
+                {
+                    RegexCacheLru.Remove(node);
+                    RegexCacheLru.AddFirst(node);
+                }
+                spec = node.Value.Spec;
+                return true;
+            }
+        }
+        spec = null!;
+        return false;
+    }
+
+    private static CompiledSpec StoreCachedSpec(SpecKey key, CompiledSpec spec)
+    {
+        if (!key.IsRegex)
+        {
+            if (LiteralSpecCache.Count >= MaxLiteralCachedSpecs) LiteralSpecCache.Clear();
+            return LiteralSpecCache.GetOrAdd(key, spec);
+        }
+
+        var state = CodingResourceCaches.MemoryState.Capture();
+        var capacity = CodingResourceCaches.ComputeRegexCacheCapacity(state);
+        var ttl = CodingResourceCaches.ComputeRegexIdleTtl(state);
+        var now = Stopwatch.GetTimestamp();
+
+        lock (RegexCacheLock)
+        {
+            if (RegexCacheMap.TryGetValue(key, out var existing))
+            {
+                existing.Value.LastUsedTicks = now;
+                if (!ReferenceEquals(RegexCacheLru.First, existing))
+                {
+                    RegexCacheLru.Remove(existing);
+                    RegexCacheLru.AddFirst(existing);
+                }
+                return existing.Value.Spec;
+            }
+            EvictRegexLocked(Math.Max(0, capacity - 1), ttl, now);
+            var node = new LinkedListNode<RegexCacheEntry>(new RegexCacheEntry(key, spec, now));
+            RegexCacheLru.AddFirst(node);
+            RegexCacheMap[key] = node;
+            return spec;
+        }
+    }
 
     private readonly string _pattern;
     private readonly StringComparison _comparison;
@@ -78,7 +186,7 @@ internal sealed class GrepMatcher
         var isRegex = !query.Literal && query.Pattern.AsSpan().IndexOfAny(@"\.^$|?*+()[]{}") >= 0;
 
         var key = new SpecKey(_pattern, query.IgnoreCase, query.Multiline, isRegex);
-        if (!SpecCache.TryGetValue(key, out var spec))
+        if (!TryGetCachedSpec(key, out var spec))
         {
             var regex = isRegex ? CreateRegex(query.Pattern, query.IgnoreCase, query.Multiline) : null;
             var prefilter = regex is not null
@@ -90,9 +198,7 @@ internal sealed class GrepMatcher
             RegexPrefilter.AsciiLiteral? litAscii = !isRegex && !hasNewline && isAscii
                 ? RegexPrefilter.BuildAsciiLiteral(_pattern, query.IgnoreCase)
                 : null;
-            spec = new CompiledSpec(regex, prefilter, patternUtf8, isAscii, litAscii, hasNewline);
-            if (SpecCache.Count >= MaxCachedSpecs) SpecCache.Clear();
-            SpecCache.TryAdd(key, spec);
+            spec = StoreCachedSpec(key, new CompiledSpec(regex, prefilter, patternUtf8, isAscii, litAscii, hasNewline));
         }
 
         _regex = spec.Regex;

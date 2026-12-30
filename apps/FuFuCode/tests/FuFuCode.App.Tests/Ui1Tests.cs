@@ -261,6 +261,113 @@ internal static class Ui1Tests
             FuFuCode.App.Program.NativeMotionSelfTest = prevMotionSelfTest;
         }
 
+        // 6f. A1/A2：样式按视图宿主作用域隔离（不向全局/无关 Border 扇出），且设置页不再使用 DynamicResource 图标
+        {
+            var probeHost = new StackPanel();
+            var detachedSettingsRow = new Border { Classes = { "settingsRow" } };
+            var detachedNotifyCard = new Border { Classes = { "notificationCard" } };
+            var detachedStartupCard = new Border { Classes = { "startupCard" } };
+            var detachedIsland = new Border { Classes = { "sessionIsland" } };
+            probeHost.Children.Add(detachedSettingsRow);
+            probeHost.Children.Add(detachedNotifyCard);
+            probeHost.Children.Add(detachedStartupCard);
+            probeHost.Children.Add(detachedIsland);
+            grid.Children.Add(probeHost);
+            TestUiHost.PumpTicks(4);
+            Check(detachedSettingsRow.MinHeight == 0 &&
+                  detachedNotifyCard.Padding == default &&
+                  detachedStartupCard.Padding == default &&
+                  detachedIsland.BorderThickness == default,
+                "A1：全局作用域不再承载 settingsRow / notificationCard / startupCard / sessionIsland 样式，避免向无关 Border 扇出");
+            grid.Children.Remove(probeHost);
+
+            // 作用域宿主内样式正常生效：SettingsPage / ChatPage / NotificationCenterView / CommandPaletteView
+            var settingsPage = new FuFuCode.App.Views.SettingsPage();
+            var settingsProbeRow = new Border { Classes = { "settingsRow" } };
+            settingsPage.Content = settingsProbeRow;
+            grid.Children.Add(settingsPage);
+            TestUiHost.PumpTicks(4);
+            Check(settingsProbeRow.MinHeight >= 56 && settingsProbeRow.BorderThickness == new Thickness(1),
+                $"A1：SettingsPage 作用域内 Border.settingsRow 样式正常生效 (minH={settingsProbeRow.MinHeight})");
+            grid.Children.Remove(settingsPage);
+
+            var chatPage = new FuFuCode.App.Views.ChatPage();
+            var chatBubble = new Border { Classes = { "userBubble" } };
+            var chatNonComposer = new Border { Classes = { "composerCard" } };
+            var composerCard = chatPage.FindControl<Border>("ComposerCard");
+            grid.Children.Add(chatPage);
+            TestUiHost.PumpTicks(4);
+            Check(composerCard is not null && composerCard.BorderThickness == new Thickness(1) && composerCard.Padding == new Thickness(16),
+                "A1：ChatPage.ComposerCard 独立承载 ComposerStyles，边框与内边距正常生效");
+            var chatRoot = chatPage.FindControl<Grid>("ChatRoot");
+            chatRoot?.Children.Add(chatBubble);
+            chatRoot?.Children.Add(chatNonComposer);
+            TestUiHost.PumpTicks(4);
+            Check(chatBubble.MaxWidth == 560 && chatNonComposer.Padding == default,
+                "A1：ChatPage 时间线样式命中 userBubble 且 ComposerStyles 不向时间线无关 Border 扩散");
+            chatRoot?.Children.Remove(chatBubble);
+            chatRoot?.Children.Remove(chatNonComposer);
+            grid.Children.Remove(chatPage);
+
+            var notifyView = new FuFuCode.App.Views.NotificationCenterView();
+            var notifyProbe = new Border { Classes = { "notificationCard" } };
+            notifyView.Content = notifyProbe;
+            grid.Children.Add(notifyView);
+            TestUiHost.PumpTicks(4);
+            Check(notifyProbe.Padding == new Thickness(12, 10),
+                "A1：NotificationCenterView 作用域内 Border.notificationCard 样式正常生效");
+            grid.Children.Remove(notifyView);
+
+            var paletteView = new FuFuCode.App.Views.CommandPaletteView();
+            grid.Children.Add(paletteView);
+            TestUiHost.PumpTicks(4);
+            var palettePanel = paletteView.GetVisualDescendants().OfType<Border>().FirstOrDefault(b => b.Classes.Contains("overlayPanel"));
+            Check(palettePanel is not null && palettePanel.BorderThickness == new Thickness(1),
+                "A1：CommandPaletteView 作用域内 Border.overlayPanel 样式正常生效");
+            grid.Children.Remove(paletteView);
+
+            // A1/A2 静态源码守卫：App.axaml 全局样式表中 Border 选择器数量保持收敛，且 SettingsPage.axaml 无 DynamicResource 图标
+            static System.IO.DirectoryInfo? FindRepoRootForStyleGuard(string start)
+            {
+                var dir = new System.IO.DirectoryInfo(start);
+                while (dir is not null &&
+                       !System.IO.File.Exists(System.IO.Path.Combine(dir.FullName, "Fufu.slnx")) &&
+                       !System.IO.File.Exists(System.IO.Path.Combine(dir.FullName, "FuFuCode.sln")))
+                    dir = dir.Parent;
+                return dir;
+            }
+            var repoRoot = FindRepoRootForStyleGuard(AppContext.BaseDirectory) ?? FindRepoRootForStyleGuard(Environment.CurrentDirectory);
+            Check(repoRoot is not null, "A1：可定位仓库根以审计全局样式表");
+            var appSrcDir = System.IO.Path.Combine(repoRoot!.FullName, "apps", "FuFuCode", "src", "FuFuCode.App");
+            var globalStyleFiles = new[]
+            {
+                "FuFuCodeTheme.axaml", "ControlStyles.axaml", "WorkbenchStyles.axaml",
+                "CardInteractionStyles.axaml", "DockInteractionStyles.axaml", "ScrollInteractionStyles.axaml",
+                "SearchInputStyles.axaml", "MarkdownTableStyles.axaml"
+            };
+            var globalBorderStyleCount = 0;
+            var globalDirectBorderStyleCount = 0;
+            foreach (var file in globalStyleFiles)
+            {
+                var doc = System.Xml.Linq.XDocument.Load(System.IO.Path.Combine(appSrcDir, "Styles", file));
+                foreach (var sel in doc.Descendants()
+                    .Where(e => e.Name.LocalName == "Style")
+                    .Select(e => e.Attribute("Selector")?.Value ?? ""))
+                {
+                    if (!sel.Contains("Border", StringComparison.Ordinal)) continue;
+                    globalBorderStyleCount++;
+                    if (!sel.Contains("/template/", StringComparison.Ordinal))
+                        globalDirectBorderStyleCount++;
+                }
+            }
+            Check(globalBorderStyleCount <= 100 && globalDirectBorderStyleCount <= 40,
+                $"A1：全局 Application.Styles 中 Border 样式规则保持低扇出 (总计={globalBorderStyleCount}，非模板直配={globalDirectBorderStyleCount}，优化前 234)");
+
+            var settingsAxamlText = System.IO.File.ReadAllText(System.IO.Path.Combine(appSrcDir, "Views", "SettingsPage.axaml"));
+            Check(!settingsAxamlText.Contains("{DynamicResource Icon.", StringComparison.Ordinal),
+                "A2：SettingsPage.axaml 全部矢量图标已切换为 StaticResource，不再创建 DynamicResourceExpression");
+        }
+
         window.Close();
 
         Console.WriteLine();

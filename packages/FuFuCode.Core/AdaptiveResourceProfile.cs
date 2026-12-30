@@ -24,6 +24,15 @@ public enum MemoryPressureLevel
 /// <summary>空闲期 LOH 碎片压缩策略（阈值与最小冷却时间）。</summary>
 public readonly record struct LohCompactionPolicy(long FragmentationThresholdBytes, TimeSpan Cooldown);
 
+/// <summary>
+/// 持续并发忙期（长期存在后台活跃回合，常规空闲窗迟迟无法进入）下的 LOH 严重碎片安全阀策略：
+/// 门槛显著高于空闲窗、冷却更长，且要求碎片占比同时超限，仅在回合结算/会话卸载等自然边界执行一次受控归还。
+/// </summary>
+public readonly record struct SustainedLoadLohPolicy(
+    long FragmentationThresholdBytes,
+    double MinFragmentationRatio,
+    TimeSpan Cooldown);
+
 /// <summary>单次大快照或大历史装载并释放临时对象后的空闲归还策略（触发门槛、防抖延迟与冷却时间）。</summary>
 public readonly record struct BurstReclaimPolicy(long TriggerBytes, TimeSpan Delay, TimeSpan Cooldown);
 
@@ -237,6 +246,36 @@ public static class AdaptiveResourceProfile
     }
 
     /// <summary>
+    /// 持续并发忙期（如多个后台会话轮番运行导致 <c>AnyBusy</c> 长期为 true）下的 LOH 严重碎片安全阀策略：
+    /// 高配低载门槛更高、冷却更长以保护吞吐；内存高压或受限硬件时更积极收口，防止 LOH 长期膨胀数百 MB。
+    /// </summary>
+    public static SustainedLoadLohPolicy HostSustainedLoadLohPolicy(int liveSessionCount) =>
+        HostSustainedLoadLohPolicy(AdaptiveResourceSnapshot.Capture(), liveSessionCount);
+
+    public static SustainedLoadLohPolicy HostSustainedLoadLohPolicy(AdaptiveResourceSnapshot snapshot, int liveSessionCount)
+    {
+        var sessionScale = liveSessionCount >= 6 ? 0.85 : 1.0;
+        var (baseBytes, ratio, cooldown) = (snapshot.HardwareTier, snapshot.MemoryPressure) switch
+        {
+            (HardwarePerformanceTier.Workstation or HardwarePerformanceTier.High, MemoryPressureLevel.High) =>
+                (48 * MiB, 0.35, TimeSpan.FromSeconds(90)),
+            (_, MemoryPressureLevel.High) =>
+                (32 * MiB, 0.35, TimeSpan.FromSeconds(60)),
+            (HardwarePerformanceTier.Workstation or HardwarePerformanceTier.High, MemoryPressureLevel.Elevated) =>
+                (64 * MiB, 0.40, TimeSpan.FromSeconds(150)),
+            (_, MemoryPressureLevel.Elevated) =>
+                (48 * MiB, 0.40, TimeSpan.FromSeconds(120)),
+            (HardwarePerformanceTier.Workstation, _) =>
+                (128 * MiB, 0.45, TimeSpan.FromSeconds(300)),
+            (HardwarePerformanceTier.High, _) =>
+                (96 * MiB, 0.45, TimeSpan.FromSeconds(240)),
+            _ =>
+                (64 * MiB, 0.45, TimeSpan.FromSeconds(180)),
+        };
+        return new(Math.Max(24 * MiB, (long)(baseBytes * sessionScale)), ratio, cooldown);
+    }
+
+    /// <summary>
     /// 单次大快照/大历史装载并释放临时对象后的空闲归还策略：
     /// 仅在完全空闲且经过防抖延迟后执行一次 Gen2+LOH 压缩归还操作系统，
     /// 活跃回合绝不触发，高配低载抬高触发门槛与冷却时间避免无谓 GC 扰动。
@@ -329,12 +368,17 @@ public static class AdaptiveResourceProfile
 /// </summary>
 public sealed class AdaptiveIdleReclaimer : IDisposable
 {
+    private static readonly TimeSpan LightCacheTrimInterval = TimeSpan.FromSeconds(30);
+
     private readonly Func<bool> _isBusy;
     private readonly Func<int> _liveSessionCount;
     private readonly Func<AdaptiveResourceSnapshot> _captureSnapshot;
     private readonly Action _compactAction;
+    private readonly Action<bool>? _trimCachesAction;
+    private readonly Func<(long SizeBytes, long FragmentationBytes)> _readLohMetrics;
     private long _pendingBurstBytes;
     private long _lastCompactTimestamp;
+    private long _lastTrimTimestamp;
     private int _scheduled;
     private int _disposed;
 
@@ -342,12 +386,16 @@ public sealed class AdaptiveIdleReclaimer : IDisposable
         Func<bool> isBusy,
         Func<int>? liveSessionCount = null,
         Func<AdaptiveResourceSnapshot>? captureSnapshot = null,
-        Action? compactAction = null)
+        Action? compactAction = null,
+        Action<bool>? trimCachesAction = null,
+        Func<(long SizeBytes, long FragmentationBytes)>? readLohMetrics = null)
     {
         _isBusy = isBusy ?? throw new ArgumentNullException(nameof(isBusy));
         _liveSessionCount = liveSessionCount ?? (() => 1);
         _captureSnapshot = captureSnapshot ?? AdaptiveResourceSnapshot.Capture;
         _compactAction = compactAction ?? DefaultCompactLoh;
+        _trimCachesAction = trimCachesAction;
+        _readLohMetrics = readLohMetrics ?? DefaultReadLohMetrics;
     }
 
     /// <summary>记录一次已释放的大块突发负载（如历史快照发送/接收），达到档位门槛后安排一次空闲归还。</summary>
@@ -377,9 +425,8 @@ public sealed class AdaptiveIdleReclaimer : IDisposable
         var hasFragmentation = false;
         if (!hasBurst)
         {
-            var generations = GC.GetGCMemoryInfo().GenerationInfo;
-            hasFragmentation = generations.Length > 3 &&
-                generations[3].FragmentationAfterBytes >= lohPolicy.FragmentationThresholdBytes;
+            var (_, lohFrag) = _readLohMetrics();
+            hasFragmentation = lohFrag >= lohPolicy.FragmentationThresholdBytes;
         }
         if (!hasBurst && !hasFragmentation) return false;
 
@@ -390,8 +437,68 @@ public sealed class AdaptiveIdleReclaimer : IDisposable
         if (Interlocked.CompareExchange(ref _lastCompactTimestamp, now, last) != last) return false;
 
         Interlocked.Exchange(ref _pendingBurstBytes, 0);
+        _trimCachesAction?.Invoke(true);
+        Volatile.Write(ref _lastTrimTimestamp, now);
         _compactAction();
         return true;
+    }
+
+    /// <summary>
+    /// 在回合结算或会话卸载等自然边界调用：
+    /// 非忙期沿用常规空闲回收；若长期处于多会话并发忙期，则先执行零停顿的轻量缓存裁剪，
+    /// 仅当 LOH 碎片同时突破严重字节门槛、碎片占比门槛与长冷却窗时，才执行一次受控 LOH 压缩防止内存失控。
+    /// </summary>
+    public bool TryReclaimAtBoundary()
+    {
+        if (Volatile.Read(ref _disposed) != 0) return false;
+
+        if (!_isBusy())
+        {
+            if (TryReclaimIfIdle()) return true;
+            MaybeLightTrimCaches();
+            return false;
+        }
+
+        MaybeLightTrimCaches();
+
+        var snapshot = _captureSnapshot();
+        var policy = AdaptiveResourceProfile.HostSustainedLoadLohPolicy(snapshot, _liveSessionCount());
+        var (lohSize, lohFrag) = _readLohMetrics();
+        if (lohSize <= 0 ||
+            lohFrag < policy.FragmentationThresholdBytes ||
+            (double)lohFrag / lohSize < policy.MinFragmentationRatio)
+        {
+            return false;
+        }
+
+        var now = Stopwatch.GetTimestamp();
+        var last = Volatile.Read(ref _lastCompactTimestamp);
+        if (last != 0 && Stopwatch.GetElapsedTime(last, now) < policy.Cooldown) return false;
+        if (Interlocked.CompareExchange(ref _lastCompactTimestamp, now, last) != last) return false;
+
+        Interlocked.Exchange(ref _pendingBurstBytes, 0);
+        _trimCachesAction?.Invoke(true);
+        Volatile.Write(ref _lastTrimTimestamp, now);
+        _compactAction();
+        return true;
+    }
+
+    private void MaybeLightTrimCaches()
+    {
+        if (_trimCachesAction is null) return;
+        var now = Stopwatch.GetTimestamp();
+        var last = Volatile.Read(ref _lastTrimTimestamp);
+        if (last != 0 && Stopwatch.GetElapsedTime(last, now) < LightCacheTrimInterval) return;
+        if (Interlocked.CompareExchange(ref _lastTrimTimestamp, now, last) != last) return;
+        _trimCachesAction(false);
+    }
+
+    private static (long SizeBytes, long FragmentationBytes) DefaultReadLohMetrics()
+    {
+        var generations = GC.GetGCMemoryInfo().GenerationInfo;
+        return generations.Length > 3
+            ? (generations[3].SizeAfterBytes, generations[3].FragmentationAfterBytes)
+            : (0, 0);
     }
 
     private void ScheduleDelayedCheck(TimeSpan delay)

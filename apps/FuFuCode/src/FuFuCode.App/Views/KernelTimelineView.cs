@@ -15,6 +15,7 @@ public sealed class KernelTimelineView : UserControl
 
     public KernelTimelineView()
     {
+        Infrastructure.ScopedStyles.Attach(this, "SettingsStyles.axaml");
         Content = new ScrollViewer { Content = _body };
         DataContextChanged += (_, _) =>
         {

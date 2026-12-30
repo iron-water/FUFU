@@ -1,0 +1,235 @@
+<Styles xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <!-- 对话页时间线、工具卡、变更卡与内联 diff 专属样式（挂在 ChatPage 上，不扩散到设置页/停靠区/浮层/窗口 chrome）。 -->
+
+  <!-- 1. 来自 FuFuCodeTheme.axaml 的时间线基础块 -->
+  <Style Selector="Border.toolCard Button.iconButton:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource AppHover}"/>
+  </Style>
+  <Style Selector="Border.userBubble.failed">
+    <Setter Property="BorderBrush" Value="{DynamicResource AppCriticalForeground}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+  </Style>
+  <Style Selector="Border.userBubble">
+    <Setter Property="Background" Value="{DynamicResource AppUserBubble}"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource AppCornerCard}"/>
+    <Setter Property="Padding" Value="12,8"/>
+    <Setter Property="MaxWidth" Value="560"/>
+    <Setter Property="HorizontalAlignment" Value="Right"/>
+  </Style>
+  <Style Selector="Border.codeCard">
+    <Setter Property="Background" Value="{DynamicResource AppCodeBackground}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppCodeBorder}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource AppCornerCard}"/>
+  </Style>
+  <Style Selector="Border.thinkingBlock">
+    <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource AppCornerCard}"/>
+  </Style>
+  <Style Selector="Button.backToLatest">
+    <Setter Property="CornerRadius" Value="16"/>
+    <Setter Property="Padding" Value="12,6"/>
+    <Setter Property="Background" Value="{DynamicResource AppDialogBackground}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="Transitions">
+      <Transitions>
+        <BrushTransition Property="Background" Duration="0:0:0.083" Easing="LinearEasing"/>
+      </Transitions>
+    </Setter>
+  </Style>
+  <Style Selector="Button.backToLatest:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource AppHover}"/>
+  </Style>
+  <Style Selector="Button.backToLatest:pressed /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
+  </Style>
+
+  <!-- 2. 来自 WorkbenchStyles.axaml 的时间线与 diff 构件 -->
+  <Style Selector="Border.diffRow">
+    <Setter Property="Padding" Value="0,0,12,0"/>
+    <Setter Property="MinHeight" Value="19"/>
+  </Style>
+  <Style Selector="Border.diffRow.added">
+    <Setter Property="Background" Value="{DynamicResource AppDiffAddedBackground}"/>
+  </Style>
+  <Style Selector="Border.diffRow.removed">
+    <Setter Property="Background" Value="{DynamicResource AppDiffRemovedBackground}"/>
+  </Style>
+  <Style Selector="TextBlock.diffGutter">
+    <Setter Property="FontSize" Value="12"/>
+    <Setter Property="Padding" Value="0,0,6,0"/>
+    <Setter Property="Foreground" Value="{DynamicResource AppDiffLineNumber}"/>
+    <Setter Property="VerticalAlignment" Value="Top"/>
+  </Style>
+  <Style Selector="TextBlock.diffMarker">
+    <Setter Property="Width" Value="12"/>
+    <Setter Property="Foreground" Value="{DynamicResource AppTextDim}"/>
+    <Setter Property="VerticalAlignment" Value="Top"/>
+  </Style>
+  <Style Selector="TextBlock.diffMarker.added">
+    <Setter Property="Foreground" Value="{DynamicResource AppDiffAddedForeground}"/>
+  </Style>
+  <Style Selector="TextBlock.diffMarker.removed">
+    <Setter Property="Foreground" Value="{DynamicResource AppDiffRemovedForeground}"/>
+  </Style>
+  <Style Selector="TextBlock.diffText">
+    <Setter Property="FontSize" Value="12"/>
+    <Setter Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
+    <Setter Property="TextWrapping" Value="NoWrap"/>
+  </Style>
+  <Style Selector="Border.turnSummary">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource ControlStrokeColorSecondaryBrush}"/>
+    <Setter Property="BorderThickness" Value="2,0,0,0"/>
+    <Setter Property="Padding" Value="12,4,0,4"/>
+    <Setter Property="Margin" Value="0,10,0,0"/>
+  </Style>
+  <Style Selector="Button.toolGroupHeader, Button.reasoningHeader">
+    <Setter Property="MinHeight" Value="36"/>
+    <Setter Property="VerticalContentAlignment" Value="Center"/>
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="Cursor" Value="Hand"/>
+  </Style>
+  <Style Selector="Button.toolGroupHeader /template/ ContentPresenter#PART_ContentPresenter,
+                   Button.toolGroupHeader:pointerover /template/ ContentPresenter#PART_ContentPresenter,
+                   Button.toolGroupHeader:pressed /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="Transparent"/>
+  </Style>
+  <Style Selector="Button.composerReveal">
+    <Setter Property="Background" Value="{DynamicResource AppCardBackground}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="16"/>
+    <Setter Property="Opacity" Value="0.92"/>
+  </Style>
+  <Style Selector="Button.referenceChip">
+    <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppDividerSubtle}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="12"/>
+    <Setter Property="Padding" Value="8,4"/>
+    <Setter Property="MinHeight" Value="24"/>
+  </Style>
+  <Style Selector="Button.referenceChip:pointerover">
+    <Setter Property="Background" Value="{DynamicResource AppCardBackground}"/>
+  </Style>
+  <Style Selector="Border.changeCard Button.changeFileRow">
+    <Setter Property="CornerRadius" Value="0"/>
+  </Style>
+  <Style Selector="Button.changeFileRow">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="CornerRadius" Value="4"/>
+  </Style>
+  <Style Selector="Button.changeFileRow:pointerover">
+    <Setter Property="Background" Value="{DynamicResource AppBaseHighlight}"/>
+  </Style>
+  <Style Selector="Button.changeFileRow.expanded">
+    <Setter Property="Background" Value="{DynamicResource AppBaseHighlight}"/>
+  </Style>
+  <Style Selector="Button.changeFileRow /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="CornerRadius" Value="0"/>
+  </Style>
+  <Style Selector="Button.changeFileRow:pointerover /template/ ContentPresenter#PART_ContentPresenter,
+                   Button.changeFileRow:pressed /template/ ContentPresenter#PART_ContentPresenter,
+                   Button.changeFileRow.expanded /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource AppHover}"/>
+  </Style>
+  <Style Selector="Border.relatedFilesGroup Button.changeFileRow">
+    <Setter Property="Background" Value="Transparent"/>
+  </Style>
+  <Style Selector="Border.relatedFilesGroup Button.changeFileRow:disabled /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="Transparent"/>
+  </Style>
+  <Style Selector="Border.diffWell">
+    <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppDividerSubtle}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="4"/>
+  </Style>
+  <Style Selector="Border.changeIcon">
+    <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
+    <Setter Property="HorizontalAlignment" Value="Center"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+  <Style Selector="TextBlock.changePath">
+    <Setter Property="Foreground" Value="{DynamicResource AppTextSecondary}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+  <Style Selector="TextBlock.additions">
+    <Setter Property="Foreground" Value="{DynamicResource AppDiffAddedForeground}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+  <Style Selector="TextBlock.deletions">
+    <Setter Property="Foreground" Value="{DynamicResource AppDiffRemovedForeground}"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+
+  <!-- 3. 来自 CardInteractionStyles.axaml 的工具组卡 / 工具卡 / 回合变更卡（保持最晚层叠） -->
+  <Style Selector="Border.nestedFill">
+    <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
+  </Style>
+  <Style Selector="Border.toolGroupCard">
+    <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource AppCornerCard}"/>
+  </Style>
+  <Style Selector="Border.toolGroupCard:pointerover">
+    <Setter Property="BorderBrush" Value="{DynamicResource ControlElevationBorderBrush}"/>
+  </Style>
+  <Style Selector="Border.toolGroupCard:focus-within, Border.thinkingBlock:focus-within">
+    <Setter Property="BorderBrush" Value="{DynamicResource SystemControlFocusVisualPrimaryBrush}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+  </Style>
+  <Style Selector="Border.toolCard">
+    <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource OverlayCornerRadius}"/>
+  </Style>
+  <Style Selector="Border.toolCard:not(.success):not(.failed):not(.running):pointerover,
+                   Border.toolCard:not(.success):not(.failed):not(.running).pointerHover">
+    <Setter Property="BorderBrush" Value="{DynamicResource ControlElevationBorderBrush}"/>
+  </Style>
+  <Style Selector="Border.toolCard.success">
+    <Setter Property="BorderBrush" Value="{DynamicResource AppSuccessForeground}"/>
+  </Style>
+  <Style Selector="Border.toolCard.failed">
+    <Setter Property="BorderBrush" Value="{DynamicResource AppCriticalForeground}"/>
+  </Style>
+  <Style Selector="Border.toolCard.running">
+    <Setter Property="BorderBrush" Value="{DynamicResource AppCautionForeground}"/>
+  </Style>
+  <Style Selector="Border.toolCard.pointerHover,
+                   Border.toolCard:pointerover">
+    <Setter Property="Background" Value="{DynamicResource AppCardHover}"/>
+  </Style>
+  <Style Selector="Border.toolCard Border.nestedFill,
+                   Border.toolCard Border.innerWell">
+    <Setter Property="CornerRadius" Value="0"/>
+  </Style>
+  <Style Selector="Border.changeCard">
+    <Setter Property="ClipToBounds" Value="True"/>
+    <Setter Property="Padding" Value="1"/>
+    <Setter Property="Background" Value="{DynamicResource AppCardBackground}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource AppCornerCard}"/>
+  </Style>
+  <Style Selector="Border.changeCard:pointerover">
+    <Setter Property="BorderBrush" Value="{DynamicResource ControlElevationBorderBrush}"/>
+  </Style>
+  <Style Selector="Border.changeCard Border.diffWell">
+    <Setter Property="CornerRadius" Value="0"/>
+    <Setter Property="BorderThickness" Value="0,1,0,0"/>
+  </Style>
+</Styles>

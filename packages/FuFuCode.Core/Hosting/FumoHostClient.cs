@@ -221,7 +221,7 @@ public sealed class FumoHostClient : IAsyncDisposable
                 if (!reader.Read()) throw new InvalidDataException("宿主消息不完整。");
                 frame = reader.TokenType == JsonTokenType.Null
                     ? null
-                    : JsonSerializer.Deserialize<HostFrame>(ref reader, HostProtocol.Json);
+                    : HostProtocol.ReadFrame(ref reader);
             }
             else if (reader.ValueTextEquals("result"u8))
             {

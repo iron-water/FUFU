@@ -134,7 +134,7 @@ public static class NativeSessionFactory
             GrantCeiling = dynamicAgent || permissions.Grants.HasFlag(AgentGrants.DynamicTools) ? host.GrantCeiling :
                 host.GrantCeiling & ~(ModelGrant.SessionScripts | ModelGrant.SessionCSharp),
         };
-        var log = new KernelEventLog();
+        var log = new KernelEventLog { CurrentGenerationOnly = true };
         log.Bind(persistFilePath);
         // 新会话默认优先 Starry.Store，不可用时回退影子 Git；已有会话保留原检查点格式。
         // FUFUCODE_CHECKPOINT_BACKEND 或项目 .fumo/workspace.json 的 history 可显式指定 shadow-git / refs / dual。

@@ -359,33 +359,47 @@ public sealed class CommandStreamCapture : IDisposable
         if (_spillStream is null || _spillCapped) return;
         try
         {
-            var maxBytes = Math.Max(16, _utf8Encoder.GetByteCount(chars, flush));
-            var rented = System.Buffers.ArrayPool<byte>.Shared.Rent(maxBytes);
+            // 按严格低于 LOH 阈值的 64 KiB 块流式编码落盘，避免超大单次输出向 ArrayPool<byte>.Shared 滞留巨型数组。
+            const int maxRentBytes = 64 * 1024;
+            const int maxCharChunk = 16 * 1024;
+            var rentSize = chars.Length <= maxCharChunk
+                ? Math.Clamp(_utf8Encoder.GetByteCount(chars, flush), 16, maxRentBytes)
+                : maxRentBytes;
+            var rented = System.Buffers.ArrayPool<byte>.Shared.Rent(rentSize);
             try
             {
-                var encoded = _utf8Encoder.GetBytes(chars, rented, flush);
-                if (encoded == 0) return;
-                var remaining = _maxSpillBytes - _spillBytesWritten;
-                if (remaining <= 0)
+                var offset = 0;
+                do
                 {
-                    _spillCapped = true;
-                    CloseSpillStream();
-                    return;
-                }
-                if (encoded > remaining)
-                {
-                    var take = CommandOutputSpillStore.SafeUtf8PrefixLength(rented.AsSpan(0, encoded), (int)Math.Min(remaining, int.MaxValue));
-                    if (take > 0)
+                    var takeChars = Math.Min(maxCharChunk, chars.Length - offset);
+                    var isLast = offset + takeChars >= chars.Length;
+                    var slice = chars.Slice(offset, takeChars);
+                    offset += takeChars;
+
+                    var encoded = _utf8Encoder.GetBytes(slice, rented, isLast && flush);
+                    if (encoded == 0) continue;
+                    var remaining = _maxSpillBytes - _spillBytesWritten;
+                    if (remaining <= 0)
                     {
-                        _spillStream.Write(rented, 0, take);
-                        _spillBytesWritten += take;
+                        _spillCapped = true;
+                        CloseSpillStream();
+                        return;
                     }
-                    _spillCapped = true;
-                    CloseSpillStream();
-                    return;
-                }
-                _spillStream.Write(rented, 0, encoded);
-                _spillBytesWritten += encoded;
+                    if (encoded > remaining)
+                    {
+                        var take = CommandOutputSpillStore.SafeUtf8PrefixLength(rented.AsSpan(0, encoded), (int)Math.Min(remaining, int.MaxValue));
+                        if (take > 0)
+                        {
+                            _spillStream.Write(rented, 0, take);
+                            _spillBytesWritten += take;
+                        }
+                        _spillCapped = true;
+                        CloseSpillStream();
+                        return;
+                    }
+                    _spillStream.Write(rented, 0, encoded);
+                    _spillBytesWritten += encoded;
+                } while (offset < chars.Length);
             }
             finally
             {

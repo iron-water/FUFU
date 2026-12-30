@@ -17,6 +17,7 @@ public partial class NotificationCenterView : UserControl
     }
     public NotificationCenterView()
     {
+        Infrastructure.ScopedStyles.Attach(this, "NotificationCenterStyles.axaml");
         InitializeComponent();
         KeyDown += (_, args) =>
         {

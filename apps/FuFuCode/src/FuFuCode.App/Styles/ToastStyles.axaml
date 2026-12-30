@@ -1,0 +1,31 @@
+<Styles xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <!-- 应用内浮层通知条样式（仅挂在 MainWindow.NotificationPrompt 上）。 -->
+  <Style Selector="Border.toast">
+    <Setter Property="Background" Value="{DynamicResource MenuSurfaceBrush}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource OverlayCornerRadius}"/>
+    <Setter Property="BoxShadow" Value="{DynamicResource FluentToastShadow}"/>
+  </Style>
+  <Style Selector="Border.toastGlyph">
+    <Setter Property="Width" Value="24"/>
+    <Setter Property="Height" Value="24"/>
+    <Setter Property="CornerRadius" Value="12"/>
+    <Setter Property="Background" Value="{DynamicResource AppSubtleBackground}"/>
+    <Setter Property="VerticalAlignment" Value="Top"/>
+  </Style>
+  <Style Selector="Border.toastGlyph TextBlock">
+    <Setter Property="HorizontalAlignment" Value="Center"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="Foreground" Value="{DynamicResource AppTextDim}"/>
+  </Style>
+  <Style Selector="Border.toastGlyph.success TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource AppSuccessForeground}"/>
+  </Style>
+  <Style Selector="Border.toastGlyph.critical TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource AppCriticalForeground}"/>
+  </Style>
+  <Style Selector="Border.toastGlyph.attention TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource SystemFillColorAttentionBrush}"/>
+  </Style>
+</Styles>

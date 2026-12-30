@@ -2047,6 +2047,47 @@ internal static class DaemonTests
             Assert(chunks.Length >= 3 && totalBytes > 180_000 && chunks.All(c => c.Length <= HostProtocol.MaxWebSocketFrameBytes),
                 "超大响应被切为不超过 64 KiB 的 SOH 分块，避免 LOH 分配");
 
+            // H1：多片 ReadOnlySequence 上的 HostFrame / HostRequest 直反序列化，不创建 JsonDocument，并保留多态与错误 ID 语义。
+            var deltaText = new string('D', 120_000);
+            var frameBytes = HostProtocol.Serialize(new HostFrame(
+                "sess-h1",
+                "ep-1",
+                7L,
+                HostProtocol.Frames.Event,
+                HostProtocol.ToElement<SessionEvent>(new SessionEvent.TextAppended("m-1", 0, deltaText))));
+            var frameSeq = BuildChunkedSequence([frameBytes.AsMemory(0, 40_000), frameBytes.AsMemory(40_000, 40_000), frameBytes.AsMemory(80_000)]);
+            var frameReader = new Utf8JsonReader(frameSeq);
+            Assert(frameReader.Read(), "H1：分段读取器定位到 HostFrame 对象起点");
+            var decodedFrame = HostProtocol.ReadFrame(ref frameReader);
+            Assert(decodedFrame is not null && !decodedFrame.HasRawPayload,
+                "H1：多片 HostFrame 直接按类型解码，不落盘原始 JsonDocument/JsonElement");
+            var decodedEvent = HostProtocol.Read<SessionEvent>(decodedFrame!);
+            Assert(decodedEvent is SessionEvent.TextAppended { Delta: var decodedDelta } && decodedDelta == deltaText,
+                "H1：HostProtocol.Read<SessionEvent>(frame) 直接返回已解码多态事件");
+            var lazyPayload = decodedFrame!.Payload;
+            Assert(lazyPayload.ValueKind == JsonValueKind.Object &&
+                   HostProtocol.Read<SessionEvent>(lazyPayload) is SessionEvent.TextAppended { Delta: var lazyDelta } &&
+                   lazyDelta == deltaText,
+                "H1：惰性访问 HostFrame.Payload 仍保留多态鉴别符并可完整回读");
+
+            var reqChunks = HostProtocol.SerializeRequestChunks(99L, HostProtocol.Ops.Send,
+                new HostSendArgs("sess-h1", new string('M', 90_000)));
+            var reqSeq = BuildChunkedSequence(reqChunks);
+            var reqReader = new Utf8JsonReader(reqSeq);
+            var decodedReq = HostProtocol.ReadRequest(ref reqReader);
+            Assert(decodedReq is not null && decodedReq.Id == 99 && !decodedReq.HasRawArgs,
+                "H1：多片 HostRequest 直接按 Op 强类型解码 args，不创建原始 JsonDocument");
+            var decodedSend = HostProtocol.Read<HostSendArgs>(decodedReq!);
+            Assert(decodedSend is not null && decodedSend.SessionId == "sess-h1" && decodedSend.Text.Length == 90_000,
+                "H1：HostProtocol.Read<HostSendArgs>(request) 返回完整强类型参数");
+
+            var badReqBytes = Encoding.UTF8.GetBytes("""{"id":123,"op":"session.send","args":"not-an-object"}""");
+            var badReqReader = new Utf8JsonReader(badReqBytes);
+            var badReq = HostProtocol.ReadRequest(ref badReqReader);
+            Assert(badReq is not null && badReq.Id == 123 && badReq.HasRawArgs &&
+                   badReq.Args.ValueKind == JsonValueKind.String,
+                "H1：args 类型畸形时检查点回退为原始 JsonElement，保留请求 Id 以正确回错误帧");
+
             // 真实 RemoteSession：完成对话后 ReleaseSnapshotPayload 释放 Timeline 与历史大负载但保留 FilePath 与元数据。
             await using var fixture = await Fixture.CreateAsync();
             await using var remote = await RemoteSession.CreateAsync(
@@ -2064,6 +2105,13 @@ internal static class DaemonTests
                    reopened.Snapshot.History.Native.Count > 0 &&
                    HostHistoryHelper.IsEmptyEntriesPayload(reopened.Snapshot.History.Entries),
                 "原生会话重连快照保留完整时间线与原生历史，不再在线路冗余传输等价 Pi entries");
+
+            // K1：生产原生会话默认启用 KernelEventLog.CurrentGenerationOnly（换代时持久化 Carry 窗口）
+            await using var kernelClient = await fixture.ConnectAsync("kernel-window-probe");
+            _ = await kernelClient.RequestAsync<HostKernelTimeline>(
+                HostProtocol.Ops.Kernel, new HostKernelArgs(remote.Id, "reload"));
+            Assert(File.Exists(filePath) && File.ReadAllText(filePath).Contains("\"Carry\"", StringComparison.Ordinal),
+                "K1：生产原生会话已启用 CurrentGenerationOnly，换代时持久化 Carry 窗口");
 
             // 零 JSON 还原 SessionHistory，并直接复用原生消息的字符串引用，不重复复制大字符串。
             var rebuiltHistory = HostHistoryHelper.ToSessionHistory(reopened.Snapshot.History);
@@ -2100,6 +2148,59 @@ internal static class DaemonTests
             Assert(reclaimer.TryReclaimIfIdle() && compactCount == 1, "空闲后超过大突发门槛立即触发一次回收");
             reclaimer.NoteBurstBytes(4 * MiB);
             Assert(!reclaimer.TryReclaimIfIdle() && compactCount == 1, "冷却期内不重复触发回收");
+
+            // K2：长忙期边界收口——先执行零停顿轻量缓存裁剪，仅当 LOH 碎片字节与占比同时破严重门槛才执行一次受控压缩。
+            var sustainedPolicyLow = AdaptiveResourceProfile.HostSustainedLoadLohPolicy(high32Low, liveSessionCount: 4);
+            var sustainedPolicyHigh = AdaptiveResourceProfile.HostSustainedLoadLohPolicy(high32High, liveSessionCount: 4);
+            Assert(sustainedPolicyHigh.FragmentationThresholdBytes < sustainedPolicyLow.FragmentationThresholdBytes &&
+                   sustainedPolicyHigh.Cooldown < sustainedPolicyLow.Cooldown,
+                "K2：长忙期 LOH 兜底阈值与冷却随内存压力自适应收紧");
+
+            var lightTrims = 0;
+            var aggressiveTrims = 0;
+            var boundaryCompacts = 0;
+            var fakeLoh = (SizeBytes: 512 * MiB, FragmentationBytes: 32 * MiB);
+            using var sustainedReclaimer = new AdaptiveIdleReclaimer(
+                isBusy: () => true,
+                liveSessionCount: () => 4,
+                captureSnapshot: () => high32High,
+                compactAction: () => boundaryCompacts++,
+                trimCachesAction: aggressive => { if (aggressive) aggressiveTrims++; else lightTrims++; },
+                readLohMetrics: () => fakeLoh);
+
+            // 碎片未达门槛：只做零停顿轻量缓存裁剪，不压缩；30s 内再次调用也不重复裁剪。
+            Assert(!sustainedReclaimer.TryReclaimAtBoundary() && boundaryCompacts == 0 && lightTrims == 1 && aggressiveTrims == 0,
+                "K2：长忙期碎片未超门槛时仅执行轻量缓存裁剪，不触发 GC 停顿");
+            Assert(!sustainedReclaimer.TryReclaimAtBoundary() && lightTrims == 1 && boundaryCompacts == 0,
+                "K2：轻量缓存裁剪受间隔节流，不每回合反复执行");
+
+            // 碎片字节超门槛但占比低（< MinFragmentationRatio）：仍不触发压缩。
+            fakeLoh = (SizeBytes: 2048 * MiB, FragmentationBytes: sustainedPolicyHigh.FragmentationThresholdBytes + 16 * MiB);
+            Assert(!sustainedReclaimer.TryReclaimAtBoundary() && boundaryCompacts == 0,
+                "K2：碎片字节达标但占比偏低时不误触发长忙期压缩");
+
+            // 碎片字节与占比同时突破严重门槛：触发一次激进缓存裁剪 + 受控压缩，冷却期内不重复触发。
+            fakeLoh = (SizeBytes: 300 * MiB, FragmentationBytes: Math.Max(sustainedPolicyHigh.FragmentationThresholdBytes + 16 * MiB, 180 * MiB));
+            Assert(sustainedReclaimer.TryReclaimAtBoundary() && boundaryCompacts == 1 && aggressiveTrims == 1,
+                "K2：长忙期碎片字节与占比同时突破严重门槛时触发一次受控 LOH 压缩");
+            Assert(!sustainedReclaimer.TryReclaimAtBoundary() && boundaryCompacts == 1,
+                "K2：长忙期受控 LOH 压缩遵守长冷却窗，不重复触发");
+            Assert(!sustainedReclaimer.TryReclaimIfIdle() && boundaryCompacts == 1,
+                "K2：TryReclaimIfIdle 契约保持不变，忙期仍永不触发");
+
+            static ReadOnlySequence<byte> BuildChunkedSequence(IReadOnlyList<ReadOnlyMemory<byte>> segments)
+            {
+                SequenceSegment? first = null;
+                SequenceSegment? last = null;
+                foreach (var seg in segments)
+                {
+                    var node = new SequenceSegment(seg);
+                    if (first is null) first = node;
+                    else last!.Append(node);
+                    last = node;
+                }
+                return new ReadOnlySequence<byte>(first!, 0, last!, last!.Memory.Length);
+            }
         });
 
         await Case("elevation: HostWelcome, HostStatus and RemoteSession report host elevation accurately", async () =>
@@ -2966,5 +3067,17 @@ internal sealed class ExternalBrowserFixtureExtension : IExtension
                 origin: "fixture.browser-relay"));
         }
         return Task.CompletedTask;
+    }
+}
+
+file sealed class SequenceSegment : ReadOnlySequenceSegment<byte>
+{
+    public SequenceSegment(ReadOnlyMemory<byte> memory) => Memory = memory;
+
+    public SequenceSegment Append(SequenceSegment next)
+    {
+        next.RunningIndex = RunningIndex + Memory.Length;
+        Next = next;
+        return next;
     }
 }

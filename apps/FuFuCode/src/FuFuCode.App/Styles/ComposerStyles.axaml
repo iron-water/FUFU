@@ -1,0 +1,97 @@
+<Styles xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <!-- 输入区专属样式（仅挂在 ChatPage.ComposerCard 上，隔离于高频增长的时间线控件树）。 -->
+  <Style Selector="Border.composerCard Button.iconButton:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource AppHover}"/>
+  </Style>
+  <Style Selector="Border.composerCard">
+    <Setter Property="Background" Value="{DynamicResource AppComposerBackground}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource AppComposerStroke}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource AppCornerCard}"/>
+    <Setter Property="Padding" Value="{StaticResource AppInsetCard}"/>
+    <Setter Property="BoxShadow" Value="{DynamicResource FluentPillShadow}"/>
+    <Setter Property="Transitions">
+      <Transitions>
+        <BrushTransition Property="BorderBrush" Duration="0:0:0.083" Easing="LinearEasing"/>
+      </Transitions>
+    </Setter>
+  </Style>
+  <Style Selector="Border.composerCard:pointerover">
+    <Setter Property="BorderBrush" Value="{DynamicResource AppComposerStrokeHover}"/>
+  </Style>
+  <Style Selector="Border.composerCard:focus-within">
+    <Setter Property="BorderBrush" Value="{DynamicResource AppComposerStrokeFocused}"/>
+  </Style>
+  <Style Selector="TextBox.composerInput">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="Padding" Value="0,4"/>
+    <Setter Property="FontSize" Value="{DynamicResource AppFontSizeBody}"/>
+    <Setter Property="LineHeight" Value="{DynamicResource AppLineHeightBody}"/>
+  </Style>
+  <Style Selector="Border.composerCard ComboBox">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="0"/>
+  </Style>
+  <Style Selector="Border.composerCard ComboBox /template/ Border#Background">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="0"/>
+  </Style>
+  <Style Selector="Border.composerCard ComboBox:pointerover /template/ Border#Background">
+    <Setter Property="Background" Value="{DynamicResource AppHover}"/>
+    <Setter Property="BorderThickness" Value="0"/>
+  </Style>
+  <Style Selector="Border.composerCard ComboBox:pressed /template/ Border#Background,
+                   Border.composerCard ComboBox:focus /template/ Border#Background,
+                   Border.composerCard ComboBox:focus-visible /template/ Border#Background,
+                   Border.composerCard ComboBox:dropdownopen /template/ Border#Background">
+    <Setter Property="Background" Value="{DynamicResource AppPressed}"/>
+    <Setter Property="BorderThickness" Value="0"/>
+  </Style>
+  <Style Selector="Border.queueStrip">
+    <Setter Property="Background" Value="{DynamicResource AppInnerWell}"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
+    <Setter Property="Padding" Value="12,6"/>
+  </Style>
+  <Style Selector="Border.restoreInfo">
+    <Setter Property="Background" Value="{DynamicResource AppInfoBackground}"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
+    <Setter Property="Padding" Value="12,6"/>
+  </Style>
+  <Style Selector="Border.composerCard Border.queueStrip, Border.composerCard Border.restoreInfo">
+    <Setter Property="CornerRadius" Value="0"/>
+  </Style>
+
+  <!-- 晚于基础输入规则的状态覆写（原 WorkbenchStyles.axaml）。 -->
+  <Style Selector="TextBox.composerInput:focus /template/ Border#PART_BorderElement">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="0"/>
+  </Style>
+  <Style Selector="TextBox.composerInput:pointerover /template/ Border#PART_BorderElement">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="0"/>
+  </Style>
+  <Style Selector="TextBox.composerInput:pointerover:focus /template/ Border#PART_BorderElement">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="0"/>
+  </Style>
+  <Style Selector="Grid#ComposerToolbar Button.iconButton">
+    <Setter Property="Margin" Value="0,0,4,0"/>
+  </Style>
+  <Style Selector="Button.composerSend:not(:disabled)">
+    <Setter Property="Background" Value="{DynamicResource AppAccent}"/>
+    <Setter Property="Foreground" Value="{DynamicResource AccentButtonForeground}"/>
+  </Style>
+  <Style Selector="Button.composerSend:not(:disabled) /template/ ContentPresenter#PART_ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource AppAccent}"/>
+    <Setter Property="Foreground" Value="{DynamicResource AccentButtonForeground}"/>
+  </Style>
+  <Style Selector="Button.composerSend:not(:disabled) PathIcon">
+    <Setter Property="Foreground" Value="{DynamicResource AccentButtonForeground}"/>
+  </Style>
+  <Style Selector="Button.composerSend:not(:disabled) TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource AccentButtonForeground}"/>
+  </Style>
+</Styles>
