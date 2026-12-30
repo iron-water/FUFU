@@ -271,7 +271,7 @@ internal static class CliHelp
             ZhNotes:
             [
                 "附加目录变更受 CapabilityRegistry（session.directories）双锁治理，未锁时模型也可通过 kernel(set_permission) 查改。",
-                "检查点（ShadowGit / FuFuReFS）与 Labmem 分叉仍锚定主目录。",
+                "检查点（ShadowGit / Starry）与 Labmem 分叉仍锚定主目录。",
             ],
             EnNotes:
             [
@@ -322,7 +322,7 @@ internal static class CliHelp
             Aliases: ["project"],
             ZhShort: "查看已登记项目，或在目录改名/挪盘后无损重定位全部老会话与检查点",
             EnShort: "List registered projects and atomically relocate sessions/checkpoints after folder rename or move",
-            ZhSummary: "列出本机 FuFuCode 索引中已登记的全部项目（含磁盘已缺失的孤儿项目），并支持在项目目录重命名或挪盘后一键无损重定位：同步更新会话索引、附加目录引用、信任状态、最近项目列表、工作区检查点库（FuFuReFS / ShadowGit）与安全策略。",
+            ZhSummary: "列出本机 FuFuCode 索引中已登记的全部项目（含磁盘已缺失的孤儿项目），并支持在项目目录重命名或挪盘后一键无损重定位：同步更新会话索引、附加目录引用、信任状态、最近项目列表、工作区检查点库（Starry / ShadowGit）与安全策略。",
             EnSummary: "List registered projects (including missing/orphaned paths) and atomically relocate all sessions, additional directory bindings, trust decisions, recent projects, workspace checkpoint stores, and security policy entries after renaming or moving a folder.",
             Subcommands:
             [

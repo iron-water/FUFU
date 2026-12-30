@@ -2,8 +2,8 @@ using Fumo.Kernel;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using FuFuReFS;
-using FuFuReFS.Store;
+using Starry;
+using Starry.Store;
 
 namespace Fumo;
 
@@ -63,7 +63,7 @@ internal static class WorkspaceFiles
     // Linux 下由 PlatformFs.DeleteEntryIncludingSymlinks 处理悬空软链、目录软链与只读父目录。
     internal static void DeleteTree(string path)
     {
-        if (OperatingSystem.IsWindows()) ReFS.DeleteDirectory(path);
+        if (OperatingSystem.IsWindows()) Trees.DeleteDirectory(path);
         else PlatformFs.DeleteEntryIncludingSymlinks(path);
     }
 

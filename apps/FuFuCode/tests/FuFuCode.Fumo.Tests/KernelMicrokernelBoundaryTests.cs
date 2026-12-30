@@ -53,11 +53,11 @@ internal static class KernelMicrokernelBoundaryTests
         checks.Check(codingRefs.Contains("Fumo.Kernel") && codingRefs.All(n => n == "Fumo.Kernel" || IsBclAssembly(n)),
             $"Fumo.Coding 只依赖 Fumo.Kernel 和 BCL（实际：{string.Join(", ", codingRefs)}）");
 
-        // 4. 独立性公理：Scripting 仅依赖 Kernel + BCL + 脚本引擎，与 Protocols / Coding / 工作区 / FuFuReFS 正交
+        // 4. 独立性公理：Scripting 仅依赖 Kernel + BCL + 脚本引擎，与 Protocols / Coding / 工作区 / Starry 正交
         var scriptingRefs = Refs(scriptingAsm);
         checks.Check(scriptingRefs.Contains("Fumo.Kernel") &&
                      scriptingRefs.All(n => n == "Fumo.Kernel" || IsBclAssembly(n) || IsScriptingEngineAssembly(n)),
-            $"Fumo.Scripting 只依赖 Fumo.Kernel + BCL + 脚本引擎，与 Protocols / Coding / Fumo / FuFuReFS 正交（实际：{string.Join(", ", scriptingRefs)}）");
+            $"Fumo.Scripting 只依赖 Fumo.Kernel + BCL + 脚本引擎，与 Protocols / Coding / Fumo / Starry 正交（实际：{string.Join(", ", scriptingRefs)}）");
 
         // 5. 去掉类型转发后，模型协议只由会话宿主使用。检查程序集实际依赖。
         var workspaceRefs = Refs(workspaceAsm);

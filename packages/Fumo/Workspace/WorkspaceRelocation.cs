@@ -15,7 +15,6 @@ public enum CheckpointStoreMoveStatus
 /// <summary>工作区级路径键控存储（检查点库与托管分叉视图元数据）的重定位结果。</summary>
 public sealed record WorkspaceRelocationResult(
     CheckpointStoreMoveStatus RefsV3Status,
-    CheckpointStoreMoveStatus LegacyRefsStatus,
     CheckpointStoreMoveStatus ShadowGitStatus,
     int ForkViewsUpdated,
     IReadOnlyList<string> Warnings);
@@ -27,16 +26,13 @@ public sealed record WorkspaceRelocationResult(
 /// </summary>
 public static class WorkspaceRelocation
 {
-    private const string LegacyRefsHistoryDirectoryName = "workspace-history-refs";
-
     public static bool HasRefsStore(string projectPath, string dataRoot)
     {
         if (string.IsNullOrWhiteSpace(projectPath) || string.IsNullOrWhiteSpace(dataRoot)) return false;
         try
         {
             var fullData = Path.GetFullPath(dataRoot);
-            return Directory.Exists(CheckpointBackends.StorePathFor(projectPath, fullData)) ||
-                   Directory.Exists(LegacyRefsStorePathFor(projectPath, fullData));
+            return Directory.Exists(CheckpointBackends.StorePathFor(projectPath, fullData));
         }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
         {
@@ -58,7 +54,7 @@ public static class WorkspaceRelocation
     }
 
     /// <summary>
-    /// 将与 <paramref name="oldProjectPath"/> 绑定的检查点库（FuFuReFS v3 / 旧版 refs / 影子 Git）
+    /// 将与 <paramref name="oldProjectPath"/> 绑定的检查点库（Starry v3 / 影子 Git）
     /// 与托管分叉视图元数据无损重定位至 <paramref name="newProjectPath"/>。
     /// 若目标路径已有独立检查点库，绝不覆盖，记录 <see cref="CheckpointStoreMoveStatus.SkippedConflict"/> 与告警。
     /// </summary>
@@ -78,12 +74,10 @@ public static class WorkspaceRelocation
         var oldFull = WorkspaceFiles.Full(oldProjectPath);
         var newFull = WorkspaceFiles.Full(newProjectPath);
         if (WorkspaceFiles.Comparer.Equals(oldFull, newFull))
-            return new(CheckpointStoreMoveStatus.None, CheckpointStoreMoveStatus.None, CheckpointStoreMoveStatus.None, 0, []);
+            return new(CheckpointStoreMoveStatus.None, CheckpointStoreMoveStatus.None, 0, []);
 
         var oldRefsV3 = CheckpointBackends.StorePathFor(oldFull, fullData);
         var newRefsV3 = CheckpointBackends.StorePathFor(newFull, fullData);
-        var oldLegacyRefs = LegacyRefsStorePathFor(oldFull, fullData);
-        var newLegacyRefs = LegacyRefsStorePathFor(newFull, fullData);
         var oldShadow = ShadowGitHistory.RepositoryPath(oldFull, fullData);
         var newShadow = ShadowGitHistory.RepositoryPath(newFull, fullData);
 
@@ -91,14 +85,12 @@ public static class WorkspaceRelocation
         var movedPairs = new List<(string From, string To)>();
 
         CheckpointStoreMoveStatus refsV3Status;
-        CheckpointStoreMoveStatus legacyRefsStatus;
         CheckpointStoreMoveStatus shadowStatus;
 
         try
         {
-            refsV3Status = RelocateStoreDirectory(oldRefsV3, newRefsV3, "FuFuReFS v3 检查点库", dryRun, movedPairs, warnings,
+            refsV3Status = RelocateStoreDirectory(oldRefsV3, newRefsV3, "Starry v3 检查点库", dryRun, movedPairs, warnings,
                 beforeMove: path => TryForgetRefsWorkspace(path, oldFull));
-            legacyRefsStatus = RelocateStoreDirectory(oldLegacyRefs, newLegacyRefs, "旧版 FuFuReFS 检查点库", dryRun, movedPairs, warnings);
             shadowStatus = RelocateStoreDirectory(oldShadow, newShadow, "影子 Git 检查点库", dryRun, movedPairs, warnings);
         }
         catch
@@ -117,14 +109,12 @@ public static class WorkspaceRelocation
             oldShadow, newShadow, shadowRelocated,
             dryRun, warnings);
 
-        return new WorkspaceRelocationResult(refsV3Status, legacyRefsStatus, shadowStatus, forkViewsUpdated, warnings);
+        return new WorkspaceRelocationResult(refsV3Status, shadowStatus, forkViewsUpdated, warnings);
     }
 
     public static string RefsV3StorePathFor(string root, string dataRoot) =>
         CheckpointBackends.StorePathFor(root, Path.GetFullPath(dataRoot));
 
-    public static string LegacyRefsStorePathFor(string root, string dataRoot) =>
-        Path.Combine(Path.GetFullPath(dataRoot), LegacyRefsHistoryDirectoryName, WorkspaceFiles.Hash(WorkspaceFiles.Key(root)));
 
     private static CheckpointStoreMoveStatus RelocateStoreDirectory(
         string source,
@@ -170,11 +160,11 @@ public static class WorkspaceRelocation
     {
         try
         {
-            FuFuReFS.Store.SnapshotStore.Open(storePath).ForgetWorkspace(oldWorkspaceRoot);
+            Starry.Store.SnapshotStore.Open(storePath).ForgetWorkspace(oldWorkspaceRoot);
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
         {
-            // 非完整初始化的目录或占位夹具忽略解绑；真实 FuFuReFS 仓会在此解绑旧路径以让新路径直接附着。
+            // 非完整初始化的目录或占位夹具忽略解绑；真实 Starry 仓会在此解绑旧路径以让新路径直接附着。
         }
     }
 

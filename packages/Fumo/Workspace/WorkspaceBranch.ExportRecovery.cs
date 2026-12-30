@@ -31,7 +31,7 @@ public abstract partial class WorkspaceBranch
     private Lease ResumeStoreExportView(string view)
     {
         // Only reopen and destroy the existing owned view; never capture or initialize a tree.
-        var store = FuFuReFS.Store.SnapshotStore.Open(Location);
+        var store = Starry.Store.SnapshotStore.Open(Location);
         return new StoreLease(store, store.OpenWorkspace(view));
     }
 

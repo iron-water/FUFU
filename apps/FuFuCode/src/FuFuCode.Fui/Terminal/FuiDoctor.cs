@@ -37,7 +37,8 @@ internal sealed record FuiDoctorLocalContext(
     string? ClipboardStatus,
     int TranscriptLineCount,
     int AttachmentCount,
-    int BackgroundCommandCount);
+    int BackgroundCommandCount,
+    IReadOnlyList<LegacyWorkspaceStore>? LegacyStores = null);
 
 internal sealed record FuiDoctorLiveSnapshot(
     DateTimeOffset CollectedAt,
@@ -71,7 +72,8 @@ internal sealed record FuiDoctorLiveSnapshot(
     string GitStatus,
     string? AppProxyUrl,
     string? HostElevationStatus = null,
-    string? LatestVersionSummary = null);
+    string? LatestVersionSummary = null,
+    IReadOnlyList<LegacyWorkspaceStore>? LegacyStores = null);
 
 internal interface IFuiDoctorSession
 {
@@ -146,6 +148,14 @@ internal static class FuiDoctor
             Row("技能 (Skills)", live.SkillsSummary);
             Row("浏览器中继", live.BrowserRelayStatus);
             Row("图表与公式", live.DiagramAndMathStatus);
+        }
+
+        var legacyStores = live?.LegacyStores ?? local?.LegacyStores;
+        if (legacyStores is { Count: > 0 })
+        {
+            Section("旧格式存储");
+            foreach (var store in legacyStores)
+                Row("旧格式", WorkspaceLegacyDiagnostics.Describe(store));
         }
 
         Section("进程与环境");

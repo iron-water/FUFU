@@ -427,7 +427,7 @@ FuFuCode native package ($RuntimeIdentifier, v$AppVersion)
 Linux 3.0 ships CLI + FUI + FumoHost (plus bundled extensions).
 Temporarily unsupported on Linux in 3.0 (Windows-only):
   - Desktop GUI (Avalonia App)
-  - FuFuReFS checkpoint backend (Linux uses shadow-git checkpoints)
+  - Starry checkpoint backend (Linux uses shadow-git checkpoints)
   - OS write isolation (fumo.write-isolation)
 
 Install for the current user (no root needed):
@@ -587,7 +587,7 @@ if ($isWindowsTarget -and -not $FrameworkDependent -and (Test-Path -LiteralPath 
     $updateManifest = [ordered]@{
         version = $AppVersion
         releaseDate = (Get-Date).ToUniversalTime().ToString("o")
-        releaseNotes = "FuFuCode v$AppVersion。升级前请备份数据目录；2.x/3.x 不读取旧 1.x FUMO 会话快照。Linux 3.0 交付 CLI + FUI + FumoHost（不含桌面端/FuFuReFS/WriteIsolation）。变更详见 GitHub Release。"
+        releaseNotes = "FuFuCode v$AppVersion。升级前请备份数据目录；2.x/3.x 不读取旧 1.x FUMO 会话快照。Linux 3.0 交付 CLI + FUI + FumoHost（不含桌面端/Starry/WriteIsolation）。变更详见 GitHub Release。"
         packageUrl = "$OutName.exe"
         sha256 = $setupSha256
         packageSizeBytes = $setupBytes

@@ -1,8 +1,8 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.Versioning;
-using FuFuReFS;
-using FuFuReFS.Client;
-using FuFuReFS.Store;
+using Starry;
+using Starry.Client;
+using Starry.Store;
 
 namespace Fumo;
 
@@ -15,7 +15,7 @@ public sealed record RefsDaemonCheckpoint(string Id, int ChangedPaths, bool Incr
 /// <summary>异步回收队列回执。</summary>
 public sealed record RefsDaemonReclaim(bool Queued, string? Reason, long LogicalBytes);
 
-/// <summary>FuFuReFS 常驻服务或本地纯库回退会话的运行态快照。</summary>
+/// <summary>Starry 常驻服务或本地纯库回退会话的运行态快照。</summary>
 public sealed record RefsDaemonStatus(
     int ActiveLeases,
     int ReadyWorkspaces,
@@ -32,11 +32,11 @@ public sealed record RefsDaemonStatus(
     bool JournalHasNames);
 
 /// <summary>
-/// 可选的本地 <c>FuFuReFS.Daemon</c> + <see cref="DaemonClient"/> 托管适配器：
+/// 可选的本地 <c>Starry.Daemon</c> + <see cref="DaemonClient"/> 托管适配器：
 /// <list type="bullet">
 ///   <item>按显式参数 &gt; 环境变量 <c>FUFUCODE_REFS_DAEMON_PIPE</c> &gt; 项目 <c>.fumo/workspace.json</c> 的
 ///         <c>refsDaemonPipe</c> 解析可选命名管道；</item>
-///   <item>在 Windows 且配置了管道名时连接同权限本地 <c>FuFuReFS.Daemon</c>（保活长连接 + 预热/跨重启复用池）；</item>
+///   <item>在 Windows 且配置了管道名时连接同权限本地 <c>Starry.Daemon</c>（保活长连接 + 预热/跨重启复用池）；</item>
 ///   <item>未配置管道、Daemon 未启动、低权限环境无法连接或非 Windows 平台时，通过 <c>fallbackStore</c> 或直连
 ///         <see cref="SnapshotStore"/> 透明降级为纯库无服务模式，不强依赖任何后台守护进程。</item>
 /// </list>
@@ -110,7 +110,7 @@ public sealed class RefsDaemonAdapter : IDisposable
     }
 
     /// <summary>
-    /// 打开 Store v3 会话适配器：Windows 且存在配置管道时优先连本地 <c>FuFuReFS.Daemon</c> 并带
+    /// 打开 Store v3 会话适配器：Windows 且存在配置管道时优先连本地 <c>Starry.Daemon</c> 并带
     /// <c>fallbackStore</c> 透明回退；否则直接走无服务的纯库 <see cref="SnapshotStore"/>。
     /// </summary>
     public static RefsDaemonAdapter Open(string storePath, string branch = "main",
@@ -129,7 +129,7 @@ public sealed class RefsDaemonAdapter : IDisposable
         return new RefsDaemonAdapter(fullStore, branch, effectivePipe, transport);
     }
 
-    // 隔离 Windows 专属类型，避免非 Windows 平台提前 JIT FuFuReFS.Client.DaemonClient。
+    // 隔离 Windows 专属类型，避免非 Windows 平台提前 JIT Starry.Client.DaemonClient。
     [MethodImpl(MethodImplOptions.NoInlining)]
     [SupportedOSPlatform("windows")]
     private static ITransport OpenWindowsDaemonTransport(string pipeName, int timeoutMs, string storePath, string branch) =>

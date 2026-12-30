@@ -1,4 +1,4 @@
-using FuFuReFS;
+using Starry;
 
 namespace Fumo;
 
@@ -20,6 +20,6 @@ public static class RefsSecurityAudit
             MaxSecurityDescriptorBytes = maxSecurityDescriptorBytes ?? SecurityAuditOptions.DefaultMaxSecurityDescriptorBytes,
             MaxStreamBufferBytes = maxStreamBufferBytes ?? SecurityAuditOptions.DefaultMaxStreamBufferBytes,
         };
-        return ReFS.AuditSecurity(path, options, cancellationToken);
+        return Trees.AuditSecurity(path, options, cancellationToken);
     }
 }

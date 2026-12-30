@@ -175,7 +175,7 @@ internal static class LabmemWorkspaceLifecycleTests
                 "retirement drops private storage instead of recreating a checkout");
             checks.Equal(commit, await Git(source, "rev-parse", "HEAD"), "retirement does not touch the real repository");
         }
-        finally { FuFuReFS.ReFS.DeleteDirectory(temp); }
+        finally { Starry.Trees.DeleteDirectory(temp); }
     }
 
     // Independent Git fixtures: keep the original lifecycle case and each backend within
@@ -184,7 +184,7 @@ internal static class LabmemWorkspaceLifecycleTests
     {
         var temp = Directory.CreateTempSubdirectory("lab-retry-").FullName;
         try { await InterruptedExportAsync(new Checks(), temp, storeAvailable); }
-        finally { FuFuReFS.ReFS.DeleteDirectory(temp); }
+        finally { Starry.Trees.DeleteDirectory(temp); }
     }
 
     private static async Task InterruptedExportAsync(Checks checks, string temp, bool storeAvailable)

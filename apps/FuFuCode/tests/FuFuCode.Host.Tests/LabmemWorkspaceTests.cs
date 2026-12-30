@@ -112,6 +112,6 @@ internal static class LabmemWorkspaceTests
                 }
             }
         }
-        finally { FuFuReFS.ReFS.DeleteDirectory(temp); }
+        finally { Starry.Trees.DeleteDirectory(temp); }
     }
 }

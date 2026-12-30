@@ -10,8 +10,8 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 
-using FuFuReFS;
-using FuFuReFS.Store;
+using Starry;
+using Starry.Store;
 
 namespace Fumo;
 

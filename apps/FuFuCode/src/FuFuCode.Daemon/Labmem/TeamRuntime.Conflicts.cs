@@ -161,7 +161,7 @@ internal sealed partial class TeamRuntime
                     continue;
                 }
                 // Remove acknowledged paths before observing the next window. Remove(root) alone
-                // does not invalidate previously reported Pending entries in FuFuReFS.Store.
+                // does not invalidate previously reported Pending entries in Starry.Store.
                 var activeFacts = team.Inbox.Where(IsConflict).Select(n => n.Id).ToHashSet(StringComparer.Ordinal);
                 foreach (var (path, fact) in group.Pending.ToArray())
                 {

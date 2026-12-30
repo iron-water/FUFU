@@ -1,3 +1,4 @@
+using Fumo;
 using Fumo.Kernel;
 using Fumo.Security;
 namespace FuFuCode.Fui;
@@ -419,7 +420,8 @@ internal sealed partial class TuiController
             return;
         }
 
-        var syncReport = FuiDoctor.Format(settings, terminal, runtimeState, environment, projectPath, live: null, local);
+        var syncLocal = local with { LegacyStores = WorkspaceLegacyDiagnostics.Inspect(runtimeState.DataRoot) };
+        var syncReport = FuiDoctor.Format(settings, terminal, runtimeState, environment, projectPath, live: null, local: syncLocal);
         Info(syncReport);
     }
 

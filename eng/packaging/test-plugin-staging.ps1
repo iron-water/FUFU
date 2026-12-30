@@ -194,7 +194,7 @@ try {
         }
     }
 
-    # Payload staging: host-owned contracts (Fumo.*, FuFuCode.Extensions.Sdk, Core/App/Imaging/FuFuReFS) never ship with a plugin;
+    # Payload staging: host-owned contracts (Fumo.*, FuFuCode.Extensions.Sdk, Core/App/Imaging/Starry) never ship with a plugin;
     # plugin-private dependencies stay. Other-product trees never stage into the FuFuCode out/ext.
     $stageProj = @'
 <Project>
@@ -208,11 +208,11 @@ try {
     $hostOwned = @('Fumo.dll', 'Fumo.Kernel.dll', 'Fumo.Extensions.dll', 'Fumo.Acp.dll', 'Fumo.Protocols.dll',
         'FuFuCode.BrowserRelay.dll', 'FuFuCode.Updates.dll', 'FuFuCode.Imports.dll', 'FuFuCode.Rendering.dll',
         'FuFuCode.Extensions.Sdk.dll', 'FuFuCode.Core.dll', 'FuFuCode.App.Abstractions.dll', 'FuFuCode.App.ExtensionUi.dll',
-        'FuFuCode.Imaging.dll', 'FuFuReFS.dll', 'FuFuReFS.Store.dll', 'FuFuReFS.Client.dll')
+        'FuFuCode.Imaging.dll', 'Starry.dll', 'Starry.Store.dll', 'Starry.Client.dll')
     $privateKept = @('FuFuCode.Extensions.Sample.dll', 'Contoso.Private.dll', 'Chrix.Sdk.dll',
         'runtimes/win-x64/native/private.dll', 'nested/private.dat')
     $alwaysDropped = @('FuFuCode.Extensions.Sample.pdb', 'FuFuCode.Extensions.Sample.deps.json',
-        'FuFuCode.Extensions.Sample.runtimeconfig.json', 'licenses/FuFuReFS-LICENSE.txt', 'skills/guide/SKILL.md')
+        'FuFuCode.Extensions.Sample.runtimeconfig.json', 'licenses/Starry-LICENSE.txt', 'skills/guide/SKILL.md')
     foreach ($rel in $hostOwned + $privateKept + $alwaysDropped) {
         $path = Join-Path $fakeOut $rel
         [void][IO.Directory]::CreateDirectory((Split-Path -Path $path -Parent))

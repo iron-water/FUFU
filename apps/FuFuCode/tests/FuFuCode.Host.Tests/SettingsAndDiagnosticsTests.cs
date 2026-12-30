@@ -146,6 +146,7 @@ internal static class SettingsAndDiagnosticsTests
         try
         {
             await RunDiagnosticsCoreAsync(layout);
+            await LegacyWorkspaceDiagnosticsTests.RunAsync();
         }
         finally
         {

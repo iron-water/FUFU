@@ -2,7 +2,7 @@ using Fumo.Kernel;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
-using FuFuReFS;
+using Starry;
 
 namespace Fumo;
 
@@ -74,7 +74,7 @@ public sealed class DevDriveHistory : IWorkspaceForkProvider
         var warm = Directory.EnumerateDirectories(b.Pool.Warm, key[..10] + "-*").FirstOrDefault();
         bool overflow = false;
         if (warm is null) overflow = WorkspaceFiles.Clone(tree, b.ViewRoot, b.Pool, ct);
-        else { Directory.Move(warm, b.ViewRoot); ReFS.RebaseLinksAfterMove(b.ViewRoot, warm, ct); }
+        else { Directory.Move(warm, b.ViewRoot); Trees.RebaseLinksAfterMove(b.ViewRoot, warm, ct); }
         entry = entry with { UsedUtc = DateTimeOffset.UtcNow, CloneSeconds = warm is null ? Stopwatch.GetElapsedTime(start).TotalSeconds : entry.CloneSeconds };
         WorkspaceCache.CountClone(b.Pool, entry, overflow);
         int k = Math.Min(b.Pool.Options.WarmCount, b.Request.Concurrency);

@@ -1001,7 +1001,7 @@ internal static class GrepFileScanner
     }
 
     /// <summary>
-    /// 零拷贝 Span 扫描入口（供 <c>ReFS.ReadFilesBatch</c> / <c>SnapshotStore.VisitFilesBatch</c> 异步冷批读复用）。
+    /// 零拷贝 Span 扫描入口（供 <c>Trees.ReadFilesBatch</c> / <c>SnapshotStore.VisitFilesBatch</c> 异步冷批读复用）。
     /// 常见 UTF-8 单行正选路径直接扫描调用方缓冲，仅宽 BOM / 非 UTF-8 / 多行 / 续页 / 上下文等路径按需拷贝到内存流。
     /// </summary>
     internal static GrepFileResult ScanSpan(ReadOnlySpan<byte> raw, GrepMatcher matcher, in GrepScanOptions options,

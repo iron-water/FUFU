@@ -11,7 +11,7 @@
         'FuFuCode.Imports.*'
         'FuFuCode.Rendering.*'
         'FuFuCode.Imaging.*'
-        'FuFuReFS.*'
+        'Starry.*'
         'Jint.*'
         'Acornima.*'
         'Lua.dll'

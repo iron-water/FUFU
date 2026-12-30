@@ -4,7 +4,7 @@ using System.Text.Json;
 
 namespace Fumo;
 
-/// <summary>工作区检查点后端。新会话优先使用 FuFuReFS.Store；<c>dual</c> 仅显式启用。</summary>
+/// <summary>工作区检查点后端。新会话优先使用 Starry.Store；<c>dual</c> 仅显式启用。</summary>
 public enum CheckpointBackend
 {
     ShadowGit,
@@ -25,11 +25,12 @@ public static class CheckpointBackends
 
     public const string EnvironmentVariable = "FUFUCODE_CHECKPOINT_BACKEND";
     public const string ProjectKey = "history";
-    internal const string RefsHistoryDirectoryName = "workspace-history-refs-v3";
+    // FuFuReFS.Store/3 and Starry.Store/3 have distinct on-disk identities. Keep both roots for rollback.
+    internal const string RefsHistoryDirectoryName = "workspace-history-starry-v3";
     internal static string StorePathFor(string root, string dataRoot) => Path.Combine(
         Path.GetFullPath(dataRoot), RefsHistoryDirectoryName, WorkspaceFiles.Hash(WorkspaceFiles.Key(root)));
 
-    /// <summary>FuFuReFS 检查点后端当前仅支持 Windows；Linux 3.0 暂时仅标记支持影子 Git。</summary>
+    /// <summary>Starry 检查点后端当前仅支持 Windows；Linux 3.0 暂时仅标记支持影子 Git。</summary>
     public static bool IsRefsSupported => OperatingSystem.IsWindows();
 
     private static CheckpointBackend DefaultBackend => IsRefsSupported ? CheckpointBackend.Refs : CheckpointBackend.ShadowGit;
@@ -46,7 +47,7 @@ public static class CheckpointBackends
             case ShadowGit or "shadowgit" or "git":
                 backend = CheckpointBackend.ShadowGit;
                 return true;
-            case Refs or "fufurefs" or "store" or "checkpoints":
+            case Refs or "starry" or "store" or "checkpoints":
                 backend = CheckpointBackend.Refs;
                 return true;
             case Dual or "both" or "compare":
@@ -126,7 +127,8 @@ public static class CheckpointBackends
         var mode = configured ?? DefaultBackend;
 
         // Keep a persisted timeline in its original ID space when settings change between launches.
-        bool needsStore = Guid.TryParseExact(currentCheckpoint, "N", out _) || workspaces?.Lookup(workspaceRoot)?.HistoryStoreKey != null;
+        bool hasGeneration = Guid.TryParseExact(currentCheckpoint, "N", out _);
+        bool needsStore = hasGeneration || workspaces?.Lookup(workspaceRoot)?.HistoryStoreKey != null;
         if (needsStore) mode = CheckpointBackend.Refs;
         else if (currentCheckpoint?.Length is 40 or 64 && mode == CheckpointBackend.Refs)
         {
@@ -142,18 +144,19 @@ public static class CheckpointBackends
         if (!IsRefsSupported)
         {
             if (needsStore)
-                return new(null, null, Refs, "Linux 3.0 暂不支持 FuFuReFS 检查点后端（仅支持 shadow-git）。", notice);
+                return new(null, null, Refs, "Linux 3.0 暂不支持 Starry 检查点后端（仅支持 shadow-git）。", notice);
             if (mode != CheckpointBackend.ShadowGit)
             {
                 mode = CheckpointBackend.ShadowGit;
-                notice = Join(notice, "Linux 3.0 暂不支持 FuFuReFS 检查点后端，已使用 shadow-git。");
+                notice = Join(notice, "Linux 3.0 暂不支持 Starry 检查点后端，已使用 shadow-git。");
             }
         }
         switch (mode)
         {
             case CheckpointBackend.Refs:
             {
-                if (RefsCheckpointHistory.TryCreate(workspaceRoot, dataRoot, out var refs, out var refsReason, workspaces, limits))
+                if (RefsCheckpointHistory.TryCreate(workspaceRoot, dataRoot, out var refs, out var refsReason, workspaces, limits,
+                    hasGeneration ? currentCheckpoint : null))
                     return new(refs, null, Refs, null, notice);
                 if (needsStore) return new(null, null, Refs, refsReason, notice);
                 // Only a new history is allowed to fall back to another ID format.

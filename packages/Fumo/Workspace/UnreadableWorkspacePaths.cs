@@ -32,7 +32,7 @@ internal static class UnreadableWorkspacePaths
                 }
                 catch (Exception attrEx) when (attrEx is IOException or UnauthorizedAccessException)
                 {
-                    // 属性读取同样拒绝访问时放行跳过（FuFuReFS 已在权限判定前先拦截 reparse point）。
+                    // 属性读取同样拒绝访问时放行跳过（Starry 已在权限判定前先拦截 reparse point）。
                 }
                 var rel = Path.GetRelativePath(canonicalRoot, full)
                     .Replace(Path.DirectorySeparatorChar, '/')

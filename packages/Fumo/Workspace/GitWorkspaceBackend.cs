@@ -1,6 +1,6 @@
 using Fumo.Kernel;
 using System.Text;
-using FuFuReFS.Store;
+using Starry.Store;
 
 namespace Fumo;
 

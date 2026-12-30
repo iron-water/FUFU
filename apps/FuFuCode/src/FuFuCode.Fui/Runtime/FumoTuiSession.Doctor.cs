@@ -35,8 +35,9 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
         var relayProbeTask = ProbeBrowserRelayAsync(ct);
         var inspectTask = ProbeInspectionAsync(ct);
         var versionTask = FuiVersionChecker.CheckLatestAsync(BuildInfo.ResolveCurrent(), force: true, DoctorProbeTimeoutMs, ct);
+        var legacyStoresTask = Task.Run(() => WorkspaceLegacyDiagnostics.Inspect(_runtime.Layout.Root, ct), ct);
 
-        await Task.WhenAll(endpointProbeTask, gitProbeTask, factsProbeTask, historyProbeTask, relayProbeTask, inspectTask, versionTask)
+        await Task.WhenAll(endpointProbeTask, gitProbeTask, factsProbeTask, historyProbeTask, relayProbeTask, inspectTask, versionTask, legacyStoresTask)
             .ConfigureAwait(false);
         var endpointProbe = await endpointProbeTask.ConfigureAwait(false);
         var gitStatus = await gitProbeTask.ConfigureAwait(false);
@@ -45,6 +46,7 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
         var relaySummary = await relayProbeTask.ConfigureAwait(false);
         var inspection = await inspectTask.ConfigureAwait(false);
         var versionSnap = await versionTask.ConfigureAwait(false);
+        var legacyStores = await legacyStoresTask.ConfigureAwait(false);
 
         var sessionStats = CollectSessionAndStorageStats(facts, factsError, hostHistory);
         var capabilityStats = CollectCapabilityStats(facts, factsError, relaySummary);
@@ -117,7 +119,8 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
             GitStatus: gitStatus,
             AppProxyUrl: appSettings.ProxyUrl,
             HostElevationStatus: hostElevationStatus,
-            LatestVersionSummary: versionSnap.Summary);
+            LatestVersionSummary: versionSnap.Summary,
+            LegacyStores: legacyStores);
     }
 
     private async Task<HostInspection?> ProbeInspectionAsync(CancellationToken ct)

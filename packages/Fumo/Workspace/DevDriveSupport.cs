@@ -1,5 +1,5 @@
 using Fumo.Kernel;
-using FuFuReFS;
+using Starry;
 
 namespace Fumo;
 
@@ -9,7 +9,7 @@ public sealed record DevDriveSupport(bool Supported, string Reason)
     public static DevDriveSupport Probe(string path)
     {
         if (!OperatingSystem.IsWindows()) return new(false, "不支持：Dev Drive 需要 Windows。");
-        var volume = ReFS.Probe(path);
+        var volume = Trees.Probe(path);
         if (!volume.SupportsBlockCloning)
             return new(false, volume.FileSystem is { } fs && fs != "ReFS" ? $"不支持：当前卷为 {fs}，需要 ReFS Dev Drive。" : "无法使用 ReFS 区块克隆：" + volume.UnavailableReason);
         return volume.IsDevDrive switch

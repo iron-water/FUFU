@@ -110,7 +110,7 @@ internal static class WorkspaceDependencies
                     await Command(spec.Install, work, ct);
                     foreach (var path in key.Share) CopyShare(work, cached, cached, path, pool, ct);
                     if (spec.ReadOnly && OperatingSystem.IsWindows())
-                        FuFuReFS.ReFS.SealDirectory(cached, Path.Combine(item, "seal.json"), ct);
+                        Starry.Trees.SealDirectory(cached, Path.Combine(item, "seal.json"), ct);
                     WorkspaceFiles.Save(meta, key);
                 }
                 catch { pool.Retire(item, pool.Dependencies); throw; }
@@ -125,8 +125,8 @@ internal static class WorkspaceDependencies
                     var parent = Path.GetDirectoryName(Path.Combine(tree, path))!;
                     WorkspaceFiles.NoLinks(parent);
                     Directory.CreateDirectory(parent);
-                    var dependency = FuFuReFS.Store.SharedDependencies.ReadOnly(Path.GetFileName(path), Path.Combine(cached, path));
-                    FuFuReFS.Store.SharedDependencies.Declare(dependency).Mount(parent, dependency.Name, ct);
+                    var dependency = Starry.Store.SharedDependencies.ReadOnly(Path.GetFileName(path), Path.Combine(cached, path));
+                    Starry.Store.SharedDependencies.Declare(dependency).Mount(parent, dependency.Name, ct);
                     continue;
                 }
                 CopyShare(cached, tree, finalRoot, path, pool, ct);

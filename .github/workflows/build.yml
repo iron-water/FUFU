@@ -3,7 +3,7 @@ name: Build
 # 日常 Linux 干净检出验证（push 日常分支 / pull_request / 手动触发）：
 #   1. 路径感知增量构建 —— 共享层（packages/、build/、Directory.*、Fufu.slnx 等）或手动触发时编译全量 Fufu.slnx；
 #      仅触及单一产品时编译对应筛选器（FuFuCode.slnf / Amadeus.slnf / Jiii.slnf）；仅触及文档守卫/CI 脚本时跳过 .NET 编译；
-#   2. 锁镜像验证 —— 触及 third_party/ 或全量模式时校验 third_party/FuFuReFS.lock.json 与随仓镜像零漂移；
+#   2. 锁镜像验证 —— 触及 third_party/ 或全量模式时校验 third_party/Starry.lock.json 与随仓镜像零漂移；
 #   3. 文档合成测试 —— eng/ci/test-docs.ps1 用合成树验证 eng/check-docs.ps1，不依赖本机私有文档；
 #   4. 插件封存边界 T0 —— eng/packaging/test-plugin-staging.ps1 验证 extensions/future 的 FUFU001 封存边界、
 #      插件清单与载荷装配（与 eng/test-map.psd1 的 ext-archive / packaging.plugin-staging 同一入口）。
@@ -67,7 +67,7 @@ jobs:
           $fufucode = $full
           $amadeus = $full
           $jiii = $full
-          $fufurefs = $full
+          $starry = $full
           $docsGuard = $full
           $pluginStaging = $full
 
@@ -75,13 +75,13 @@ jobs:
             foreach ($f in $files) {
               if ($f -match '^(packages/|build/|Directory\.|global\.json$|Fufu\.slnx$|\.github/workflows/build\.yml$)') {
                 $full = $true; $fufucode = $true; $amadeus = $true; $jiii = $true
-                $fufurefs = $true; $docsGuard = $true; $pluginStaging = $true
+                $starry = $true; $docsGuard = $true; $pluginStaging = $true
                 break
               }
               if ($f -match '^(apps/FuFuCode/|extensions/|third_party/|FuFuCode\.slnf$|eng/packaging/)') { $fufucode = $true }
               if ($f -match '^(apps/Amadeus/|Amadeus\.slnf$)') { $amadeus = $true }
               if ($f -match '^(apps/Jiii/|Jiii\.slnf$)') { $jiii = $true }
-              if ($f -match '^third_party/') { $fufurefs = $true }
+              if ($f -match '^third_party/') { $starry = $true }
               if ($f -match '^(eng/check-docs\.ps1$|eng/ci/|apps/Jiii/scripts/check-docs\.ps1$)') { $docsGuard = $true }
               if ($f -match '^(apps/FuFuCode/|extensions/|eng/packaging/|build/|FuFuCode\.slnf$)') { $pluginStaging = $true }
             }
@@ -93,11 +93,11 @@ jobs:
           "fufucode=$($fufucode.ToString().ToLowerInvariant())" | Add-Content -LiteralPath $out
           "amadeus=$($amadeus.ToString().ToLowerInvariant())" | Add-Content -LiteralPath $out
           "jiii=$($jiii.ToString().ToLowerInvariant())" | Add-Content -LiteralPath $out
-          "fufurefs=$($fufurefs.ToString().ToLowerInvariant())" | Add-Content -LiteralPath $out
+          "starry=$($starry.ToString().ToLowerInvariant())" | Add-Content -LiteralPath $out
           "docs_guard=$($docsGuard.ToString().ToLowerInvariant())" | Add-Content -LiteralPath $out
           "plugin_staging=$($pluginStaging.ToString().ToLowerInvariant())" | Add-Content -LiteralPath $out
           "needs_dotnet=$($needsDotnet.ToString().ToLowerInvariant())" | Add-Content -LiteralPath $out
-          Write-Host "Changed files: $($files.Count) | full=$full fufucode=$fufucode amadeus=$amadeus jiii=$jiii fufurefs=$fufurefs docs_guard=$docsGuard plugin_staging=$pluginStaging"
+          Write-Host "Changed files: $($files.Count) | full=$full fufucode=$fufucode amadeus=$amadeus jiii=$jiii starry=$starry docs_guard=$docsGuard plugin_staging=$pluginStaging"
 
       - uses: actions/setup-dotnet@v6
         if: steps.scope.outputs.needs_dotnet == 'true'
@@ -132,13 +132,13 @@ jobs:
             }
           }
 
-      - name: Verify pinned lock and vendored mirror (third_party/FuFuReFS)
-        if: steps.scope.outputs.full == 'true' || steps.scope.outputs.fufurefs == 'true'
+      - name: Verify pinned lock and vendored mirror (third_party/Starry)
+        if: steps.scope.outputs.full == 'true' || steps.scope.outputs.starry == 'true'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $lockPath = 'third_party/FuFuReFS.lock.json'
-          $mirror = 'third_party/FuFuReFS'
+          $lockPath = 'third_party/Starry.lock.json'
+          $mirror = 'third_party/Starry'
           $lock = Get-Content -Raw -LiteralPath $lockPath | ConvertFrom-Json
           if ($lock.repository -notmatch '^https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+(\.git)?$') {
             throw "Unexpected lock repository: $($lock.repository)"
@@ -146,7 +146,7 @@ jobs:
           if ($lock.commit -cnotmatch '^[0-9a-f]{40}$') { throw "Pin a full commit in $lockPath." }
           if (!(Test-Path -LiteralPath $mirror -PathType Container)) { throw "Missing vendored mirror: $mirror" }
 
-          $allowed = '^(\.gitattributes|LICENSE|src/FuFuReFS/[A-Za-z0-9.]+\.(cs|csproj)|src/FuFuReFS\.Store/[A-Za-z0-9.]+\.(cs|csproj)|src/FuFuReFS\.Client/[A-Za-z0-9.]+\.(cs|csproj)|src/FuFuReFS\.Daemon/[A-Za-z0-9.]+\.(cs|csproj))$'
+          $allowed = '^(\.gitattributes|LICENSE|build/Version\.props|src/Starry(\.Store|\.Client|\.Daemon)?/[A-Za-z0-9.]+\.(cs|csproj))$'
           $mirrorFull = (Resolve-Path -LiteralPath $mirror).Path
           $onDisk = @(Get-ChildItem -LiteralPath $mirror -Recurse -File -Force |
             ForEach-Object { [IO.Path]::GetRelativePath($mirrorFull, $_.FullName).Replace('\', '/') } |
@@ -157,9 +157,10 @@ jobs:
             if ($rel -notmatch $allowed) { throw "Unrecognized file in vendored mirror: $mirror/$rel" }
             if ($rel -cnotin $tracked) { throw "Vendored mirror file is not tracked: $mirror/$rel" }
           }
-          foreach ($required in @('.gitattributes', 'LICENSE', 'src/FuFuReFS/FuFuReFS.csproj',
-              'src/FuFuReFS.Store/FuFuReFS.Store.csproj', 'src/FuFuReFS.Store/BranchMerge.cs',
-              'src/FuFuReFS.Store/DeferredFork.cs')) {
+          foreach ($required in @('.gitattributes', 'LICENSE', 'build/Version.props', 'src/Starry/Starry.csproj',
+              'src/Starry.Client/Starry.Client.csproj', 'src/Starry.Daemon/Starry.Daemon.csproj',
+              'src/Starry.Store/Starry.Store.csproj', 'src/Starry.Store/BranchMerge.cs',
+              'src/Starry.Store/DeferredFork.cs')) {
             if ($required -cnotin $onDisk) { throw "Incomplete vendored mirror: missing $mirror/$required" }
           }
           if ($tracked.Count -ne $onDisk.Count) { throw 'Incomplete vendored file set.' }

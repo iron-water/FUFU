@@ -895,9 +895,11 @@ internal static class CliTests
             Check(jsonAll.Code == 0, "fufucode help --json exits 0");
             using (var doc = JsonDocument.Parse(jsonAll.Out))
             {
-                Check(doc.RootElement.GetProperty("language").GetString() == "zh" &&
-                      doc.RootElement.GetProperty("commands").GetArrayLength() == 22,
-                    "fufucode help --json returns zh language and all 22 commands");
+                var names = doc.RootElement.GetProperty("commands").EnumerateArray()
+                    .Select(c => c.GetProperty("name").GetString()).ToArray();
+                Check(doc.RootElement.GetProperty("language").GetString() == "zh" && names.Length == 23 &&
+                      names.Distinct(StringComparer.Ordinal).Count() == 23 && names.Contains("projects"),
+                    "fufucode help --json returns zh language and all 23 distinct commands including projects");
             }
 
             // 5. Validation errors remain exit 2 on stderr

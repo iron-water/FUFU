@@ -134,7 +134,7 @@
         }
         @{
             Name = 'fumo-workspace'
-            Globs = @('packages/Fumo/Workspace/**', 'third_party/FuFuReFS/**')
+            Globs = @('packages/Fumo/Workspace/**', 'third_party/Starry/**')
             Suites = @(
                 @{ Project = 'FuFuCode.Fumo.Tests'; FastCases = @('workspace-batch', 'logical-workspace'); ImpactCases = @('workspace-batch', 'logical-workspace', 'gitsnapshot', 'checkpoint-backend') }
                 @{ Project = 'FuFuCode.Host.Tests'; FastCases = @('daemon:labmem: workspace'); ImpactCases = @('daemon:labmem: workspace', 'daemon:labmem: interrupted export'); Workspace = $true }
@@ -307,7 +307,7 @@
         }
         @{
             Name = 'eng-guards'
-            Globs = @('eng/ci/**', 'eng/git/**', 'eng/sync-fufurefs.ps1')
+            Globs = @('eng/ci/**', 'eng/git/**', 'eng/sync-starry.ps1')
             Scripts = @('guard.privacy')
         }
         # Direct test edits run that suite cleanly.

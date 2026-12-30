@@ -1,3 +1,4 @@
+using Fumo;
 using Fumo.Kernel;
 using System.Text.Json;
 using FuFuCode.Fui;
@@ -810,6 +811,44 @@ internal static class SettingsTests
         Eq(TerminalText.Width(bpRow.AsSpan(0, bpRow.IndexOf("已发送启用", StringComparison.Ordinal))),
             TerminalText.Width(termRow.AsSpan(0, termRow.IndexOf("Windows Terminal", StringComparison.Ordinal))),
             "live doctor aligns ASCII and CJK labels to identical column");
+
+        var legacyStore = new LegacyWorkspaceStore("workspace-history-refs-v3",
+            @"C:\tmp\fui-data\workspace-history-refs-v3", 2048, 2, 1, 0);
+        var legacyLiveReport = FuiDoctor.Format(FuiSettings.Default, wt, runtime, wtEnv, @"C:\Projects\FuFuCode",
+            liveSnap with { LegacyStores = [legacyStore] }, localCtx);
+        Require(legacyLiveReport.Contains("── 旧格式存储 ──", StringComparison.Ordinal) &&
+                legacyLiveReport.Contains(@"C:\tmp\fui-data\workspace-history-refs-v3", StringComparison.Ordinal) &&
+                legacyLiveReport.Contains("逻辑占用 2.0 KB", StringComparison.Ordinal) &&
+                legacyLiveReport.Contains("旧格式，新版不读取，可手动删除", StringComparison.Ordinal),
+            "live doctor renders legacy stores with absolute path, logical usage and old-format notice");
+        var legacySyncLocal = localCtx with { LegacyStores = [legacyStore with { SkippedEntries = 2 }] };
+        var legacySyncReport = FuiDoctor.Format(FuiSettings.Default, wt, runtime, wtEnv, @"C:\Projects\FuFuCode",
+            live: null, local: legacySyncLocal);
+        Require(legacySyncReport.Contains(@"C:\tmp\fui-data\workspace-history-refs-v3", StringComparison.Ordinal) &&
+                legacySyncReport.Contains("逻辑占用 2.0 KB", StringComparison.Ordinal) &&
+                legacySyncReport.Contains("跳过 2", StringComparison.Ordinal) &&
+                legacySyncReport.Contains("旧格式，新版不读取，可手动删除", StringComparison.Ordinal),
+            "sync doctor renders legacy stores and skipped entries");
+
+        var legacyRoot = NewRoot();
+        try
+        {
+            var legacyPath = Directory.CreateDirectory(Path.Combine(legacyRoot.FullName, "workspace-history-refs-v3")).FullName;
+            File.WriteAllBytes(Path.Combine(legacyPath, "data.bin"), new byte[1024]);
+            var legacyUi = new TuiController(new Session(), CancellationToken.None, terminal: wt,
+                terminalState: runtime with { DataRoot = legacyRoot.FullName });
+            Type(legacyUi, "/doctor");
+            Key(legacyUi, ConsoleKey.Enter, ctrl: true);
+            Require(legacyUi.View().Lines.Any(line => line.Kind == "info" &&
+                    line.Text.Contains("旧格式，新版不读取，可手动删除", StringComparison.Ordinal) &&
+                    line.Text.Contains(legacyPath, StringComparison.Ordinal) &&
+                    line.Text.Contains("逻辑占用 1.0 KB", StringComparison.Ordinal)),
+                "doctor command renders legacy storage diagnostics from the data root");
+        }
+        finally
+        {
+            legacyRoot.Delete(true);
+        }
     }
 
     private static void HyperlinkRendering()

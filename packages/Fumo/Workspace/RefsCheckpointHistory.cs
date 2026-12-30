@@ -2,8 +2,8 @@ using Fumo.Kernel;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using FuFuReFS;
-using FuFuReFS.Store;
+using Starry;
+using Starry.Store;
 
 namespace Fumo;
 
@@ -22,10 +22,13 @@ public sealed class RefsCheckpointHistory : IWorkspaceHistory, ICheckpointForkHi
     public WorkspaceCaps Caps => WorkspaceCaps.Checkpoint | WorkspaceCaps.Restore | WorkspaceCaps.Fork;
     private string LockPath => Branch == "history" ? StorePath + ".lock" : StorePath + "." + Branch + ".lock";
     private static string ForkBranch(string path) => "fork-" + Path.GetFileName(path);
-    private static string SharedStore(string dataRoot, string key)
+    private static string SharedStore(string dataRoot, WorkspaceRecord view)
     {
+        var key = view.HistoryStoreKey!;
         if (key.Length != 64 || !key.All(char.IsAsciiHexDigit)) throw new InvalidDataException("无效的历史库标识。");
         var path = Path.Combine(Path.GetFullPath(dataRoot), CheckpointBackends.RefsHistoryDirectoryName, key);
+        if (!WorkspaceFiles.Comparer.Equals(WorkspaceFiles.Full(view.SourceGit), path))
+            throw new InvalidDataException("分叉绑定的历史库与当前 Starry 库不一致，已保留原绑定。");
         if (!File.Exists(Path.Combine(path, "format"))) throw new DirectoryNotFoundException(path);
         return path;
     }
@@ -33,11 +36,15 @@ public sealed class RefsCheckpointHistory : IWorkspaceHistory, ICheckpointForkHi
     public static string StorePathFor(string root, string dataRoot) => CheckpointBackends.StorePathFor(root, dataRoot);
 
     public static bool TryCreate(string root, string dataRoot, out RefsCheckpointHistory? history, out string? reason,
-        WorkspaceService? workspaces = null, ShadowCheckpointLimits? limits = null)
+        WorkspaceService? workspaces = null, ShadowCheckpointLimits? limits = null) =>
+        TryCreate(root, dataRoot, out history, out reason, workspaces, limits, null);
+
+    internal static bool TryCreate(string root, string dataRoot, out RefsCheckpointHistory? history, out string? reason,
+        WorkspaceService? workspaces, ShadowCheckpointLimits? limits, string? requiredCheckpoint)
     {
         try
         {
-            history = new(root, dataRoot, workspaces, limits);
+            history = new(root, dataRoot, workspaces, limits, requiredCheckpoint);
             reason = null;
             return true;
         }
@@ -50,13 +57,19 @@ public sealed class RefsCheckpointHistory : IWorkspaceHistory, ICheckpointForkHi
     }
 
     public RefsCheckpointHistory(string root, string dataRoot, WorkspaceService? workspaces = null, ShadowCheckpointLimits? limits = null)
+        : this(root, dataRoot, workspaces, limits, null) { }
+
+    private RefsCheckpointHistory(string root, string dataRoot, WorkspaceService? workspaces, ShadowCheckpointLimits? limits,
+        string? requiredCheckpoint)
     {
         Root = WorkspaceFiles.Full(root);
         if (ShadowGitHistory.DiagnoseRoot(Root, dataRoot) is { } reason) throw new ArgumentException(reason);
         WorkspaceFiles.NoLinks(Root);
         this.workspaces = workspaces ?? new WorkspaceService(dataRoot);
         var view = this.workspaces.Lookup(Root);
-        StorePath = view?.HistoryStoreKey is { } key ? SharedStore(dataRoot, key) : StorePathFor(Root, dataRoot);
+        StorePath = view?.HistoryStoreKey != null ? SharedStore(dataRoot, view) : StorePathFor(Root, dataRoot);
+        if (requiredCheckpoint != null && !File.Exists(Path.Combine(StorePath, "format")))
+            throw new InvalidDataException("此会话没有对应的 Starry 历史库。旧版检查点保留在原库，请用原版本访问。");
         if (view?.HistoryStoreKey != null) Branch = ForkBranch(Root);
         limits ??= ShadowCheckpointLimits.Unlimited;
         limits.Validate();
@@ -65,6 +78,8 @@ public sealed class RefsCheckpointHistory : IWorkspaceHistory, ICheckpointForkHi
         shared = new(view?.Dependencies.SelectMany(d => d.Share)
             ?? WorkspaceConfiguration.Load(Root).Dependencies?.SelectMany(d => d.Share) ?? [], WorkspaceFiles.Comparer);
         store = OpenStore();
+        // A project can already have a fresh Starry history when an older session resumes.
+        if (requiredCheckpoint != null) _ = store.GetCommitMetadata(new GenerationId(requiredCheckpoint));
     }
 
     private SnapshotStore OpenStore()
@@ -143,7 +158,7 @@ public sealed class RefsCheckpointHistory : IWorkspaceHistory, ICheckpointForkHi
     internal static async Task RemoveForkAsync(WorkspacePool pool, WorkspaceRecord record)
     {
         string view = record.Identity.ViewRoot, branch = ForkBranch(view);
-        string path = SharedStore(pool.DataRoot, record.HistoryStoreKey!);
+        string path = SharedStore(pool.DataRoot, record);
         using var lease = await WorkspaceFiles.LockAsync(path + "." + branch + ".lock", default);
         var store = SnapshotStore.Open(path);
         await DeferredRefsFork.FinishRemoval(view).ConfigureAwait(false);
@@ -184,7 +199,7 @@ public sealed class RefsCheckpointHistory : IWorkspaceHistory, ICheckpointForkHi
         Directory.Move(old, next);
     }
 
-    private FuFuReFS.Store.Workspace Connect(CancellationToken ct)
+    private Starry.Store.Workspace Connect(CancellationToken ct)
     {
         if (!store.TryHead(Branch, out _))
         {
@@ -214,7 +229,7 @@ public sealed class RefsCheckpointHistory : IWorkspaceHistory, ICheckpointForkHi
         var name = Reference(owner, id);
         if (store.TryHead(name, out _)) store.DeleteBranch(name, id);
     }
-    private void Publish(FuFuReFS.Store.Workspace workspace, GenerationId expected, CancellationToken ct)
+    private void Publish(Starry.Store.Workspace workspace, GenerationId expected, CancellationToken ct)
     {
         if (!store.Publish(workspace, Branch, expected, ct: ct).Published)
             throw new IOException("工作区检查点已被其他会话推进。");

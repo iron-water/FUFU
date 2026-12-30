@@ -8,26 +8,26 @@ param(
     [Parameter(ParameterSetName='HotPaths')][ValidateRange(1,300000)][int]$Files=10000,
     [Parameter(ParameterSetName='HotPaths')][ValidateRange(1,20)][int]$Samples=7,
     [Parameter(ParameterSetName='HotPaths')][ValidateSet('deep','wide')][string]$Shape='deep',
-    [string]$FuFuReFSCheckout=''
+    [string]$StarryCheckout=''
 )
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $buildProps=@()
-if($FuFuReFSCheckout){
-    if(!(Test-Path -LiteralPath $FuFuReFSCheckout -PathType Container)){throw "FuFuReFSCheckout not found: $FuFuReFSCheckout"}
-    $checkout=(Resolve-Path -LiteralPath $FuFuReFSCheckout).Path
-    $required=@('src/FuFuReFS/FuFuReFS.csproj','src/FuFuReFS/BatchRead.cs','src/FuFuReFS/SecurityAudit.cs','src/FuFuReFS.Store/FuFuReFS.Store.csproj','src/FuFuReFS.Store/BranchMerge.cs','src/FuFuReFS.Store/DeferredFork.cs','src/FuFuReFS.Store/BatchReads.cs','src/FuFuReFS.Client/FuFuReFS.Client.csproj','src/FuFuReFS.Client/DaemonClient.cs','src/FuFuReFS.Daemon/FuFuReFS.Daemon.csproj','LICENSE')
+if($StarryCheckout){
+    if(!(Test-Path -LiteralPath $StarryCheckout -PathType Container)){throw "StarryCheckout not found: $StarryCheckout"}
+    $checkout=(Resolve-Path -LiteralPath $StarryCheckout).Path
+    $required=@('build/Version.props','src/Starry/Starry.csproj','src/Starry/BatchRead.cs','src/Starry/SecurityAudit.cs','src/Starry.Store/Starry.Store.csproj','src/Starry.Store/BranchMerge.cs','src/Starry.Store/DeferredFork.cs','src/Starry.Store/BatchReads.cs','src/Starry.Client/Starry.Client.csproj','src/Starry.Client/DaemonClient.cs','src/Starry.Daemon/Starry.Daemon.csproj','LICENSE')
     $missing=@($required|Where-Object{!(Test-Path -LiteralPath (Join-Path $checkout $_) -PathType Leaf)})
-    if($missing.Count){throw "FuFuReFS checkout missing required files: $($missing -join ', ')"}
+    if($missing.Count){throw "Starry checkout missing required files: $($missing -join ', ')"}
     $commit=(& git -C $checkout rev-parse HEAD 2>$null)
     $dirty=(& git -C $checkout status --porcelain 2>$null)
-    Write-Host "FuFuReFSCheckout=$checkout commit=$commit dirty=$([bool]$dirty)" -ForegroundColor Cyan
-    $buildProps+="-p:FuFuReFSCheckout=$checkout"
+    Write-Host "StarryCheckout=$checkout commit=$commit dirty=$([bool]$dirty)" -ForegroundColor Cyan
+    $buildProps+="-p:StarryCheckout=$checkout"
 }
 $artifacts=Join-Path $repo ('tmp/artifacts-refs-'+[Guid]::NewGuid().ToString('N').Substring(0,10))
 $config=if ($HotPaths) {'Release'} else {'Debug'}
-$daemonCheckout = if ($FuFuReFSCheckout) { $checkout } else { Join-Path $repo 'third_party/FuFuReFS' }
-$daemonProj = Join-Path $daemonCheckout 'src/FuFuReFS.Daemon/FuFuReFS.Daemon.csproj'
+$daemonCheckout = if ($StarryCheckout) { $checkout } else { Join-Path $repo 'third_party/Starry' }
+$daemonProj = Join-Path $daemonCheckout 'src/Starry.Daemon/Starry.Daemon.csproj'
 $prevDaemonBin = $env:FUFUCODE_REFS_DAEMON_BIN
 try {
     dotnet build (Join-Path $repo 'apps/FuFuCode/tests/FuFuCode.Host.Tests') -c $config --artifacts-path $artifacts --nologo -v:q @buildProps
@@ -35,7 +35,7 @@ try {
     if (Test-Path -LiteralPath $daemonProj -PathType Leaf) {
         dotnet build $daemonProj -c $config --artifacts-path $artifacts --nologo -v:q
         if($LASTEXITCODE){exit $LASTEXITCODE}
-        $env:FUFUCODE_REFS_DAEMON_BIN = Join-Path $artifacts ("bin/FuFuReFS.Daemon/"+$config.ToLowerInvariant()+"/FuFuReFS.Daemon.dll")
+        $env:FUFUCODE_REFS_DAEMON_BIN = Join-Path $artifacts ("bin/Starry.Daemon/"+$config.ToLowerInvariant()+"/Starry.Daemon.dll")
     }
     $entry=Join-Path $artifacts ("bin/FuFuCode.Host.Tests/"+$config.ToLowerInvariant()+"/FuFuCode.Host.Tests.dll")
     $volume=(Resolve-Path -LiteralPath $DevDrive).Path

@@ -65,7 +65,7 @@ internal sealed partial class TeamRuntime
     internal static string ValidateExternalWorkspace(string? workingDirectory, bool isLogical)
     {
         if (isLogical)
-            throw new NotSupportedException("外部代理成员不支持尚未物化的 FuFuReFS 逻辑工作区，请先物化或使用物理 shared_rw / fork 目录。");
+            throw new NotSupportedException("外部代理成员不支持尚未物化的 Starry 逻辑工作区，请先物化或使用物理 shared_rw / fork 目录。");
         if (string.IsNullOrWhiteSpace(workingDirectory) || !Path.IsPathFullyQualified(workingDirectory))
             throw new InvalidOperationException("外部代理成员缺少有效的物理工作目录。");
         if (!Directory.Exists(workingDirectory))

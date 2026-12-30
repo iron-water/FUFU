@@ -1,6 +1,6 @@
 using Fumo.Kernel;
 using System.Collections.Concurrent;
-using FuFuReFS.Store;
+using Starry.Store;
 
 namespace Fumo;
 

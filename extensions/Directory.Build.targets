@@ -32,11 +32,11 @@
         宿主提供的程序集不随插件载荷复制（运行期由宿主默认加载上下文解析，保证类型同一）：
           · Fumo.*（Fumo.dll / Fumo.Kernel / Fumo.Protocols / Fumo.Coding / Fumo.Scripting / Fumo.Extensions）。
           · 扩展契约 FuFuCode.Extensions.Sdk*；
-          · FuFuCode.Core* / FuFuCode.App* / FuFuCode.Imaging* / FuFuReFS* 与 FuFuReFS 许可文本、宿主技能目录。
+          · FuFuCode.Core* / FuFuCode.App* / FuFuCode.Imaging* / Starry* 与 Starry 许可文本、宿主技能目录。
         插件自身程序集与私有依赖（如 Chrix.Sdk、第三方库、runtimes 原生库）原样保留。
       -->
       <_ExtensionPayload Include="$(OutDir)**/*"
-                         Exclude="$(OutDir)**/*.pdb;$(OutDir)**/*.deps.json;$(OutDir)**/*.runtimeconfig.json;$(OutDir)Fumo.dll;$(OutDir)Fumo.*.dll;$(OutDir)FuFuCode.BrowserRelay.dll;$(OutDir)FuFuCode.Updates.dll;$(OutDir)FuFuCode.Imports.dll;$(OutDir)FuFuCode.Rendering.dll;$(OutDir)FuFuCode.Extensions.Sdk*.dll;$(OutDir)FuFuCode.Core*.dll;$(OutDir)FuFuCode.App*.dll;$(OutDir)FuFuCode.Imaging*.dll;$(OutDir)FuFuReFS*.dll;$(OutDir)licenses/FuFuReFS-LICENSE.txt;$(OutDir)skills/**" />
+                         Exclude="$(OutDir)**/*.pdb;$(OutDir)**/*.deps.json;$(OutDir)**/*.runtimeconfig.json;$(OutDir)Fumo.dll;$(OutDir)Fumo.*.dll;$(OutDir)FuFuCode.BrowserRelay.dll;$(OutDir)FuFuCode.Updates.dll;$(OutDir)FuFuCode.Imports.dll;$(OutDir)FuFuCode.Rendering.dll;$(OutDir)FuFuCode.Extensions.Sdk*.dll;$(OutDir)FuFuCode.Core*.dll;$(OutDir)FuFuCode.App*.dll;$(OutDir)FuFuCode.Imaging*.dll;$(OutDir)Starry*.dll;$(OutDir)licenses/Starry-LICENSE.txt;$(OutDir)skills/**" />
     </ItemGroup>
     <ItemGroup Condition="'$(ExtensionHostProgram)' == 'true'">
       <!-- 独立宿主程序（清单 bin）：只带程序本身、runtimeconfig 与桌面端不提供的依赖（ExtensionHostDependency）；

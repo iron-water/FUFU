@@ -58,9 +58,9 @@
     <Project Path="extensions/fufucode/sidebar-sessions/Core/FuFuCode.Extensions.SidebarSessions.csproj" />
   </Folder>
   <Folder Name="/third_party/">
-    <Project Path="third_party/FuFuReFS/src/FuFuReFS/FuFuReFS.csproj" />
-    <Project Path="third_party/FuFuReFS/src/FuFuReFS.Store/FuFuReFS.Store.csproj" />
-    <Project Path="third_party/FuFuReFS/src/FuFuReFS.Client/FuFuReFS.Client.csproj" />
-    <Project Path="third_party/FuFuReFS/src/FuFuReFS.Daemon/FuFuReFS.Daemon.csproj" />
+    <Project Path="third_party/Starry/src/Starry/Starry.csproj" />
+    <Project Path="third_party/Starry/src/Starry.Store/Starry.Store.csproj" />
+    <Project Path="third_party/Starry/src/Starry.Client/Starry.Client.csproj" />
+    <Project Path="third_party/Starry/src/Starry.Daemon/Starry.Daemon.csproj" />
   </Folder>
 </Solution>

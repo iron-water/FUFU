@@ -136,7 +136,7 @@ public static class NativeSessionFactory
         };
         var log = new KernelEventLog();
         log.Bind(persistFilePath);
-        // 新会话默认优先 FuFuReFS.Store，不可用时回退影子 Git；已有会话保留原检查点格式。
+        // 新会话默认优先 Starry.Store，不可用时回退影子 Git；已有会话保留原检查点格式。
         // FUFUCODE_CHECKPOINT_BACKEND 或项目 .fumo/workspace.json 的 history 可显式指定 shadow-git / refs / dual。
         var checkpoints = executionRoute.RequiresProvider
             ? new CheckpointBackends.HistorySetup(null, null, "provider", "此工作区不能用宿主检查点后端替代其执行提供者。", null)

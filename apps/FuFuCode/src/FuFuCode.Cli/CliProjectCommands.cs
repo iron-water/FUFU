@@ -173,7 +173,7 @@ internal static class CliProjectCommands
             (r.SessionFilesMoved > 0 ? $"（搬移文件/目录 {r.SessionFilesMoved} 项）" : "") +
             (r.ForkProjectsUpdated > 0 ? $"（更新子分叉归属 {r.ForkProjectsUpdated} 个）" : ""));
         sb.AppendLine($"  附加目录引用更新：{r.AdditionalDirectoryBindingsUpdated} 条 · 最近项目列表：{(r.RecentProjectsUpdated ? "已更新" : "无需变更")} · 信任状态：{(r.TrustPreserved ? "已保留" : "无")} · 安全策略：{(r.SecurityPolicyUpdated ? "已更新" : "无需变更")}");
-        sb.AppendLine($"  工作区检查点：FuFuReFS={FormatCp(r.Workspace.RefsV3Status)} · 旧refs={FormatCp(r.Workspace.LegacyRefsStatus)} · ShadowGit={FormatCp(r.Workspace.ShadowGitStatus)} · 分叉元数据={r.Workspace.ForkViewsUpdated}");
+        sb.AppendLine($"  工作区检查点：Starry={FormatCp(r.Workspace.RefsV3Status)} · ShadowGit={FormatCp(r.Workspace.ShadowGitStatus)} · 分叉元数据={r.Workspace.ForkViewsUpdated}");
         if (r.Warnings.Count > 0)
         {
             sb.AppendLine("  提示/警告：");

@@ -1,6 +1,6 @@
 using global::Fumo;
 using System.Security.Cryptography;
-using FuFuReFS.Store;
+using Starry.Store;
 namespace FuFuCode.Fumo.Tests;
 
 internal static class CheckpointBackendTests
@@ -33,16 +33,16 @@ internal static class CheckpointBackendTests
                 disabledGit is { History: null, Backend: "shadow-git", Notice: null } && !Directory.Exists(data),
                 "检查点关闭时仍保留原后端且不初始化任何历史库");
 
-            // FuFuReFS.Store 是硬依赖（Store/逻辑合并/延迟分叉源码与程序集不再可选，工作区项目直接构建引用）。
+            // Starry.Store 是硬依赖（Store/逻辑合并/延迟分叉源码与程序集不再可选，工作区项目直接构建引用）。
             // refs 历史实现与 CheckpointBackends 同属工作区程序集 Fumo：用编译期类型引用核对归属，
             // 不再写死反射类型全名——命名空间或类型改名会直接编译失败，而不是静默退回 shadow-git 期望的假通过。
             check.Check(typeof(RefsCheckpointHistory).Assembly == typeof(CheckpointBackends).Assembly &&
                         typeof(RefsCheckpointHistory).Namespace == typeof(CheckpointBackends).Namespace &&
                         typeof(CheckpointBackends).Assembly.GetName().Name == "Fumo",
-                "FuFuReFS.Store 检查点实现 RefsCheckpointHistory 随工作区程序集 Fumo 一起构建");
+                "Starry.Store 检查点实现 RefsCheckpointHistory 随工作区程序集 Fumo 一起构建");
             check.Check(typeof(RefsCheckpointHistory).Assembly.GetReferencedAssemblies()
-                    .Any(a => a.Name == "FuFuReFS.Store"),
-                "工作区程序集直接引用 FuFuReFS.Store（Store 为硬依赖）");
+                    .Any(a => a.Name == "Starry.Store"),
+                "工作区程序集直接引用 Starry.Store（Store 为硬依赖）");
 
             // Store 的 Auto 模式仅在 Windows 启用；Linux 3.0 运行期只支持影子 Git（平台降级，不是缺少 Store 程序集）。
             var refsSupported = CheckpointBackends.IsRefsSupported;
@@ -72,7 +72,7 @@ internal static class CheckpointBackendTests
 
             // Store 已是硬依赖，仍要实际走一次运行期无法创建存储目录的降级路径（新会话回退影子 Git）。
             var blocked = Directory.CreateDirectory(Path.Combine(temp, "blocked")).FullName;
-            File.WriteAllText(Path.Combine(blocked, "workspace-history-refs-v3"), "occupied");
+            File.WriteAllText(Path.Combine(blocked, "workspace-history-starry-v3"), "occupied");
             var fallback = Open(mode: "refs", storage: blocked);
             check.Check(fallback is { Backend: "shadow-git", History: ShadowGitHistory, Notice.Length: > 0 } &&
                 (await fallback.History.CheckpointAsync(default)).Length is 40 or 64,
@@ -152,7 +152,7 @@ internal static class CheckpointBackendTests
                 }
 
                 // Store v3 语义与旧 v2 目录隔离验证：
-                // 1) 已有旧 v2 目录（workspace-history-refs/<sha>）绝不被原地覆写，新会话在独立 workspace-history-refs-v3 初始化；
+                // 1) 已有 FuFuReFS v2/v3 目录保持不变，新会话在独立 workspace-history-starry-v3 初始化；
                 // 2) 直接打开 v2 存储目录抛出 InvalidDataException 且不改写任何字节；
                 // 3) >= 1 MiB 文件使用 Merkle 根摘要（与 SnapshotStore.ContentDigest 一致、不同于平坦 SHA-256），
                 //    < 1 MiB 文件保留平坦 SHA-256，且 dual CompareShadowAsync（VisitFilesBatch QD=64）零差异通过；
@@ -180,15 +180,28 @@ internal static class CheckpointBackendTests
                 check.Equal("legacy-v2-untouched", File.ReadAllText(legacySentinelPath),
                     "拒绝打开旧 v2 目录时绝不删改已有文件");
 
+                var legacyV3Dir = Directory.CreateDirectory(Path.Combine(v3Data, "workspace-history-refs-v3", legacyKey)).FullName;
+                var legacyV3Format = Path.Combine(legacyV3Dir, "format");
+                File.WriteAllText(legacyV3Format, "\"FuFuReFS.Store/3/Windows\"");
+                var legacyId = Guid.NewGuid().ToString("N");
+                CheckpointBackends.HistorySetup Reopen(string checkpoint) =>
+                    CheckpointBackends.Create(v3Root, v3Root, v3Data, "on", null, null, currentCheckpoint: checkpoint);
+                check.Check(Reopen(legacyId) is { Backend: "refs", History: null, UnavailableReason.Length: > 0 } &&
+                    !Directory.Exists(v3StorePath), "旧代标识不得创建新的空历史库");
                 var v3Setup = CheckpointBackends.Create(v3Root, v3Root, v3Data, "on", null, null, backendOverride: "refs");
                 check.Check(v3Setup is { Backend: "refs", History: RefsCheckpointHistory }, "存在旧 v2 目录时新建独立 v3 目录初始化成功");
                 var v3History = (RefsCheckpointHistory)v3Setup.History!;
                 var v3Cp = await v3History.CheckpointAsync(default);
-                check.Check(File.ReadAllText(Path.Combine(v3History.StorePath, "format")).Contains("FuFuReFS.Store/3/", StringComparison.Ordinal),
+                check.Check(File.ReadAllText(Path.Combine(v3History.StorePath, "format")).Contains("Starry.Store/3/", StringComparison.Ordinal),
                     "新初始化的历史库写入 Store v3 格式标记");
                 check.Equal("legacy-v2-untouched", File.ReadAllText(legacySentinelPath),
                     "初始化独立 v3 目录后旧 v2 目录完好无损");
 
+                check.Check(Reopen(v3Cp) is { History: RefsCheckpointHistory } &&
+                    Reopen(legacyId) is { Backend: "refs", History: null, UnavailableReason.Length: > 0 },
+                    "同一项目已有 Starry 检查点时仍拒绝混用旧代标识");
+                check.Check(File.ReadAllText(legacyV3Format) == "\"FuFuReFS.Store/3/Windows\"" &&
+                    Directory.GetFileSystemEntries(legacyV3Dir).Length == 1, "旧版 v3 库完整且没有新写入");
                 var openedV3 = SnapshotStore.Open(v3History.StorePath);
                 var manifestV3 = openedV3.Manifest(new GenerationId(v3Cp));
                 var smallEntry = manifestV3.GetEntry("small.txt")!;

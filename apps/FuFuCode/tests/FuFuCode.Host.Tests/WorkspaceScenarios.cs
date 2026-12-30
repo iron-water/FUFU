@@ -3,7 +3,7 @@ using Fumo.Kernel;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
-using FuFuReFS;
+using Starry;
 using FuFuCode.Core;
 using FuFuCode.Core.Backend;
 
@@ -45,12 +45,12 @@ internal static class WorkspaceScenarios
     // accrues block references. The separate same-commit test exercises the durable provider rotation.
     internal static async Task CloneQuota(string drive)
     {
-        var support = ReFS.Probe(drive); if (!support.SupportsBlockCloning) throw new PlatformNotSupportedException(support.UnavailableReason);
+        var support = Trees.Probe(drive); if (!support.SupportsBlockCloning) throw new PlatformNotSupportedException(support.UnavailableReason);
         var root=Directory.CreateDirectory(Path.Combine(Path.GetFullPath(drive),"ff-dev-quota-"+Guid.NewGuid().ToString("N")));
         try
         {
             var basis=Directory.CreateDirectory(Path.Combine(root.FullName,"original")).FullName;var random=new byte[support.ClusterBytes];Random.Shared.NextBytes(random);File.WriteAllBytes(Path.Combine(basis,"block"),random);
-            long fallbacks=0;for(int i=0;i<10_000;i++){var dest=Path.Combine(root.FullName,i.ToString());fallbacks+=ReFS.CloneDirectory(basis,dest).ReferenceLimitFallbacks; if(i%1000==0 || i==9999)Check(File.ReadAllBytes(Path.Combine(dest,"block")).SequenceEqual(random),"block clone "+(i+1));}
+            long fallbacks=0;for(int i=0;i<10_000;i++){var dest=Path.Combine(root.FullName,i.ToString());fallbacks+=Trees.CloneDirectory(basis,dest).ReferenceLimitFallbacks; if(i%1000==0 || i==9999)Check(File.ReadAllBytes(Path.Combine(dest,"block")).SequenceEqual(random),"block clone "+(i+1));}
             Console.WriteLine($"PASS 10,000 retained clones; error-347 physical fallbacks: {fallbacks}");await Task.CompletedTask;
         }
         finally {CleanAndVerifyRemoved(root);}
@@ -494,7 +494,7 @@ internal static class WorkspaceScenarios
             new Random(7).NextBytes(big);
             File.WriteAllBytes(Path.Combine(src, "big.bin"), big);
 
-            var store = FuFuReFS.Store.SnapshotStore.Open(storePath);
+            var store = Starry.Store.SnapshotStore.Open(storePath);
             store.Initialize("main", src);
 
             // 1. 实机冷批读 VisitFilesBatch(QD=64) 校验大小文件（含 >=1 MiB Merkle 根）
@@ -503,11 +503,11 @@ internal static class WorkspaceScenarios
             RefsColdBatch.VisitSnapshotFiles(storePath, head.Value, (_, span) => { if (span.Length > 0) seen++; });
             Check(seen == 129, "R: Store v3 VisitFilesBatch(QD=64) 校验全部 129 个文件（含 >=1 MiB Merkle 根）");
 
-            // 2. 实机离线安全审计 ReFS.AuditSecurity
+            // 2. 实机离线安全审计 Trees.AuditSecurity
             var audit = RefsSecurityAudit.Audit(src);
-            Check(audit.Complete && audit.Clean && audit.Files == 129, "R: ReFS.AuditSecurity 实机清洁目录校验通过");
+            Check(audit.Complete && audit.Clean && audit.Files == 129, "R: Trees.AuditSecurity 实机清洁目录校验通过");
 
-            // 3. 实机 FuFuReFS.Daemon 保活长连接 + 预热复用 + 优雅关闭重启复用 + 未启动透明降级
+            // 3. 实机 Starry.Daemon 保活长连接 + 预热复用 + 优雅关闭重启复用 + 未启动透明降级
             var daemonBin = Environment.GetEnvironmentVariable("FUFUCODE_REFS_DAEMON_BIN");
             if (!string.IsNullOrWhiteSpace(daemonBin) && File.Exists(daemonBin))
             {
@@ -530,12 +530,12 @@ internal static class WorkspaceScenarios
                     psi.ArgumentList.Add("main");
                     psi.ArgumentList.Add("--capacity");
                     psi.ArgumentList.Add("1");
-                    var p = Process.Start(psi) ?? throw new IOException("无法启动 FuFuReFS.Daemon");
+                    var p = Process.Start(psi) ?? throw new IOException("无法启动 Starry.Daemon");
                     var ready = await p.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(15));
                     if (ready != "READY")
                     {
                         var err = await p.StandardError.ReadToEndAsync();
-                        throw new IOException($"FuFuReFS.Daemon 未就绪（stdout={ready}, stderr={err}）");
+                        throw new IOException($"Starry.Daemon 未就绪（stdout={ready}, stderr={err}）");
                     }
                     return p;
                 }
@@ -547,7 +547,7 @@ internal static class WorkspaceScenarios
                     {
                         using var adapter = RefsDaemonAdapter.Open(storePath, "main", pipe, connectTimeoutMs: 3000);
                         var st0 = adapter.Status();
-                        Check(!st0.LocalFallback, "R: FuFuReFS.Daemon 保活命名管道已直连（LocalFallback=false）");
+                        Check(!st0.LocalFallback, "R: Starry.Daemon 保活命名管道已直连（LocalFallback=false）");
                         var fr1Watch = Stopwatch.StartNew();
                         var read1 = adapter.ReadFile("f000.txt");
                         var fr1Ms = fr1Watch.Elapsed.TotalMilliseconds;
@@ -558,21 +558,21 @@ internal static class WorkspaceScenarios
                         var listed = adapter.List();
                         var listMs = listWatch.Elapsed.TotalMilliseconds;
                         Check(Encoding.UTF8.GetString(read1) == "line-0\n" && stEntry?.Length == big.Length && listed.Count == 129,
-                            $"R: FuFuReFS.Daemon 保活 ReadFile({fr1Ms:F2}ms)/Stat({statMs:F2}ms)/List({listMs:F2}ms) 全校验通过");
+                            $"R: Starry.Daemon 保活 ReadFile({fr1Ms:F2}ms)/Stat({statMs:F2}ms)/List({listMs:F2}ms) 全校验通过");
 
                         var l1 = adapter.Fork();
                         File.WriteAllText(Path.Combine(l1.Root, "f000.txt"), "edited-1\n");
                         var cp1 = adapter.Checkpoint(l1.Id);
-                        Check(Guid.TryParseExact(cp1.Id, "N", out _), "R: FuFuReFS.Daemon 首次 Fork + Checkpoint 成功");
-                        Check(adapter.Return(l1.Id), "R: FuFuReFS.Daemon Return 成功归还热复用池");
+                        Check(Guid.TryParseExact(cp1.Id, "N", out _), "R: Starry.Daemon 首次 Fork + Checkpoint 成功");
+                        Check(adapter.Return(l1.Id), "R: Starry.Daemon Return 成功归还热复用池");
 
                         var l2 = adapter.Fork();
-                        Check(l2.Warm, "R: FuFuReFS.Daemon 二次 Fork 命中热复用池（Warm=true）");
-                        Check(adapter.Return(l2.Id), "R: FuFuReFS.Daemon 二次 Return 再次入热池");
+                        Check(l2.Warm, "R: Starry.Daemon 二次 Fork 命中热复用池（Warm=true）");
+                        Check(adapter.Return(l2.Id), "R: Starry.Daemon 二次 Return 再次入热池");
 
                         adapter.ShutdownDaemon();
                         await d1.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
-                        Check(d1.ExitCode == 0, "R: FuFuReFS.Daemon 优雅关闭并封存重启复用池");
+                        Check(d1.ExitCode == 0, "R: Starry.Daemon 优雅关闭并封存重启复用池");
                     }
                     finally { if (!d1.HasExited) { d1.Kill(true); await d1.WaitForExitAsync(); } }
                 }
@@ -585,11 +585,11 @@ internal static class WorkspaceScenarios
                         using var adapter = RefsDaemonAdapter.Open(storePath, "main", pipe, connectTimeoutMs: 3000);
                         var st = adapter.Status();
                         Check(!st.LocalFallback && st.Restored >= 1 && st.ReadyWorkspaces >= 1,
-                            $"R: FuFuReFS.Daemon 重启后自动恢复签名热复用池（Restored={st.Restored}, Ready={st.ReadyWorkspaces}）");
+                            $"R: Starry.Daemon 重启后自动恢复签名热复用池（Restored={st.Restored}, Ready={st.ReadyWorkspaces}）");
                         var l3 = adapter.Fork();
-                        Check(l3.Warm, "R: FuFuReFS.Daemon 重启后首次 Fork 即命中恢复热池（Warm=true）");
+                        Check(l3.Warm, "R: Starry.Daemon 重启后首次 Fork 即命中恢复热池（Warm=true）");
                         var destroyReceipt = adapter.Destroy(l3.Id);
-                        Check(destroyReceipt.Queued, "R: FuFuReFS.Daemon Destroy 异步回收队列受理成功");
+                        Check(destroyReceipt.Queued, "R: Starry.Daemon Destroy 异步回收队列受理成功");
                         adapter.ShutdownDaemon();
                         await d2.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
                     }
@@ -600,7 +600,7 @@ internal static class WorkspaceScenarios
                 using (var fallback = RefsDaemonAdapter.Open(storePath, "main", pipe, connectTimeoutMs: 100))
                 {
                     Check(fallback.Status().LocalFallback && Encoding.UTF8.GetString(fallback.ReadFile("f000.txt")) == "line-0\n",
-                        "R: FuFuReFS.Daemon 停止后 RefsDaemonAdapter 通过 fallbackStore 透明降级纯库");
+                        "R: Starry.Daemon 停止后 RefsDaemonAdapter 通过 fallbackStore 透明降级纯库");
                 }
             }
         }

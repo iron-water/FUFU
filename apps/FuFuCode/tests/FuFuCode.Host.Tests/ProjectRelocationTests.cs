@@ -37,7 +37,7 @@ internal static class ProjectRelocationTests
         {
             var layout = new AppDataLayout(Path.Combine(root, "data"));
             layout.EnsureCreated();
-            var oldDir = Directory.CreateDirectory(Path.Combine(root, "FuFuReFS")).FullName;
+            var oldDir = Directory.CreateDirectory(Path.Combine(root, "PreviousProject")).FullName;
             var newDir = Path.Combine(root, "Starry");
             var otherDir = Directory.CreateDirectory(Path.Combine(root, "OtherRepo")).FullName;
 
@@ -77,12 +77,14 @@ internal static class ProjectRelocationTests
             Assert(oldSessions.Count == 1, "seeded 1 direct session");
             var sessionId = oldSessions[0].Id;
 
-            // 造出三类工作区检查点库（FuFuReFS v3 / 旧 refs / ShadowGit）与一个托管分叉视图元数据 JSON。
+            // 造出三类工作区检查点库（Starry v3 / 旧 refs / ShadowGit）与一个托管分叉视图元数据 JSON。
             var oldRefsV3 = WorkspaceRelocation.RefsV3StorePathFor(oldDir, layout.Root);
             Directory.CreateDirectory(oldRefsV3);
             File.WriteAllText(Path.Combine(oldRefsV3, "manifest.txt"), "refs-v3-ok");
 
-            var oldLegacyRefs = WorkspaceRelocation.LegacyRefsStorePathFor(oldDir, layout.Root);
+            string OldStore(string project) => Path.Combine(layout.Root, "workspace-history-refs",
+                Path.GetFileName(WorkspaceRelocation.RefsV3StorePathFor(project, layout.Root)));
+            var oldLegacyRefs = OldStore(oldDir);
             Directory.CreateDirectory(oldLegacyRefs);
             File.WriteAllText(Path.Combine(oldLegacyRefs, "legacy.txt"), "legacy-ok");
 
@@ -108,7 +110,7 @@ internal static class ProjectRelocationTests
             };
             File.WriteAllText(viewPath, JsonSerializer.Serialize(viewRecord, ViewJsonOptions));
 
-            // 模拟用户在磁盘上把目录从 FuFuReFS 改名为 Starry。
+            // 模拟用户在磁盘上把目录从 PreviousProject 改名为 Starry。
             Directory.Move(oldDir, newDir);
 
             // 盘点列表应准确识别缺失项目、检查点与跨项目引用。
@@ -125,7 +127,6 @@ internal static class ProjectRelocationTests
                    dry.AdditionalDirectoryBindingsUpdated == 1 && dry.RecentProjectsUpdated &&
                    dry.TrustPreserved && dry.SecurityPolicyUpdated &&
                    dry.Workspace.RefsV3Status == CheckpointStoreMoveStatus.WouldMove &&
-                   dry.Workspace.LegacyRefsStatus == CheckpointStoreMoveStatus.WouldMove &&
                    dry.Workspace.ShadowGitStatus == CheckpointStoreMoveStatus.WouldMove &&
                    dry.Workspace.ForkViewsUpdated == 1,
                 "dry-run predicts every affected component accurately");
@@ -141,7 +142,6 @@ internal static class ProjectRelocationTests
                    relocated.AdditionalDirectoryBindingsUpdated == 1 && relocated.RecentProjectsUpdated &&
                    relocated.TrustPreserved && relocated.SecurityPolicyUpdated &&
                    relocated.Workspace.RefsV3Status == CheckpointStoreMoveStatus.Moved &&
-                   relocated.Workspace.LegacyRefsStatus == CheckpointStoreMoveStatus.Moved &&
                    relocated.Workspace.ShadowGitStatus == CheckpointStoreMoveStatus.Moved &&
                    relocated.Workspace.ForkViewsUpdated == 1,
                 "in-place relocation succeeds and reports all updates");
@@ -156,7 +156,7 @@ internal static class ProjectRelocationTests
 
             var markerJson = File.ReadAllText(SessionAdoption.MarkerPath(layout, oldProject.Id));
             Assert(markerJson.Contains("Starry", StringComparison.OrdinalIgnoreCase) &&
-                   !markerJson.Contains("FuFuReFS", StringComparison.OrdinalIgnoreCase),
+                   !markerJson.Contains("PreviousProject", StringComparison.OrdinalIgnoreCase),
                 "project.json marker updated to newDir");
 
             var recent = JsonSerializer.Deserialize<string[]>(store.GetPreference("app.recentProjects")!)!;
@@ -181,12 +181,12 @@ internal static class ProjectRelocationTests
                 "security.json ProjectModelGrants and WritableRoots repointed");
 
             var newRefsV3 = WorkspaceRelocation.RefsV3StorePathFor(newDir, layout.Root);
-            var newLegacyRefs = WorkspaceRelocation.LegacyRefsStorePathFor(newDir, layout.Root);
+            var newLegacyRefs = OldStore(newDir);
             var newShadowGit = ShadowGitHistory.RepositoryPath(newDir, layout.Root);
             Assert(File.ReadAllText(Path.Combine(newRefsV3, "manifest.txt")) == "refs-v3-ok" && !Directory.Exists(oldRefsV3),
-                "FuFuReFS v3 checkpoint store moved to new hash");
-            Assert(File.ReadAllText(Path.Combine(newLegacyRefs, "legacy.txt")) == "legacy-ok" && !Directory.Exists(oldLegacyRefs),
-                "legacy refs checkpoint store moved to new hash");
+                "Starry v3 checkpoint store moved to new hash");
+            Assert(File.ReadAllText(Path.Combine(oldLegacyRefs, "legacy.txt")) == "legacy-ok" && !Directory.Exists(newLegacyRefs),
+                "relocation leaves obsolete stores in place");
             Assert(File.ReadAllText(Path.Combine(newShadowGit, "HEAD")).Contains("main", StringComparison.Ordinal) && !Directory.Exists(oldShadowGit),
                 "ShadowGit checkpoint store moved to new UPPERCASE hash");
 
@@ -270,7 +270,7 @@ internal static class ProjectRelocationTests
             BindForkSource(layout, forkProj.Id, projOldB.Id);
             var sessForkB = store.CreateSession(forkProj, "分叉子会话");
 
-            // 同时给 OldB 与 NewB 建 FuFuReFS 检查点库，验证冲突时不覆盖目标且发出警告。
+            // 同时给 OldB 与 NewB 建 Starry 检查点库，验证冲突时不覆盖目标且发出警告。
             var oldBCp = WorkspaceRelocation.RefsV3StorePathFor(oldB, layout.Root);
             var newBCp = WorkspaceRelocation.RefsV3StorePathFor(newB, layout.Root);
             Directory.CreateDirectory(oldBCp);

@@ -1,5 +1,5 @@
-using FuFuReFS;
-using FuFuReFS.Store;
+using Starry;
+using Starry.Store;
 
 namespace Fumo;
 
@@ -16,7 +16,7 @@ public static class RefsColdBatch
         int queueDepth = DefaultQueueDepth, bool noBuffering = false, int maxBufferBytes = 1 << 20,
         CancellationToken cancellationToken = default)
     {
-        ReFS.ReadFilesBatch(paths, onFile, new BatchReadOptions
+        Trees.ReadFilesBatch(paths, onFile, new BatchReadOptions
         {
             QueueDepth = queueDepth,
             NoBuffering = noBuffering,

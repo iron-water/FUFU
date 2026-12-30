@@ -48,7 +48,7 @@ public sealed record ProjectRelocationResult(
 /// <summary>
 /// 项目重命名 / 挪盘无损重定位：
 /// 单一事务统筹 <c>desktop.db</c>（<c>projects</c> / <c>sessions</c> / <c>session_directories</c> / <c>preferences</c>）、
-/// <c>sessions/&lt;projectId&gt;/project.json</c>、工作区检查点库（FuFuReFS v3 / 旧 refs / 影子 Git）、
+/// <c>sessions/&lt;projectId&gt;/project.json</c>、工作区检查点库（Starry v3 / 影子 Git）、
 /// 托管分叉视图元数据以及 <c>security.json</c> 中的按项目路径键。
 /// </summary>
 public static class ProjectRelocation
@@ -271,7 +271,6 @@ public static class ProjectRelocation
         {
             warnings.Add($"工作区检查点库未能自动迁移（老对话可正常续聊，但历史检查点回退受影响）：{ex.Message}");
             workspaceResult = new WorkspaceRelocationResult(
-                CheckpointStoreMoveStatus.Failed,
                 CheckpointStoreMoveStatus.Failed,
                 CheckpointStoreMoveStatus.Failed,
                 0,

@@ -52,7 +52,7 @@ internal static class GrepScopeTests
 
     /// <summary>
     /// 工作区之外的目标目录：展示路径相对目标仓库根，.gitignore 分层从仓库根一路装到检索根。
-    /// 旧实现把检索坐标与 .gitignore 绑死在工作区根上，外部目录的规则整层丢失（FuFuReFS 会话的 WSL2 UNC 目标）。
+    /// 旧实现把检索坐标与 .gitignore 绑死在工作区根上，外部目录的规则整层丢失（Starry 会话的 WSL2 UNC 目标）。
     /// </summary>
     private static async Task CheckExternalScopeAsync(Checks checks)
     {

@@ -1,3 +1,4 @@
+using Fumo;
 using Fumo.Kernel;
 using System.Text.Json;
 using FuFuCode.Core;
@@ -21,6 +22,7 @@ internal static class CliStatusCommands
             throw new ArgumentException("Usage: fufucode status [--json].");
 
         var layout = new AppDataLayout(options.AppDataRoot);
+        var legacyStores = WorkspaceLegacyDiagnostics.Inspect(layout.Root, cancellationToken);
         var settings = new AppSettingsStore(layout);
 
         var endpoint = settings.Current.Endpoint;
@@ -82,7 +84,17 @@ internal static class CliStatusCommands
                     managedPath = status.ManagedPath,
                     diagnostic = status.Diagnostic
                 }),
-                extensions = new { present = catalog.All.Count, enabled = enabledExtensions, errors = catalog.Errors.Count }
+                extensions = new { present = catalog.All.Count, enabled = enabledExtensions, errors = catalog.Errors.Count },
+                legacyStores = legacyStores.Select(store => new
+                {
+                    name = store.Name,
+                    path = store.Path,
+                    logicalBytes = store.LogicalBytes,
+                    fileCount = store.FileCount,
+                    directoryCount = store.DirectoryCount,
+                    skippedEntries = store.SkippedEntries,
+                    message = WorkspaceLegacyDiagnostics.Message
+                }).ToArray()
             }));
             return 0;
         }
@@ -101,6 +113,8 @@ internal static class CliStatusCommands
             toolchains.Select(status => status.Id + "=" + (status.Available ? "ok" : "missing"))));
         await output.WriteLineAsync($"extensions : {enabledExtensions}/{catalog.All.Count} enabled" +
             (catalog.Errors.Count == 0 ? "" : $", {catalog.Errors.Count} invalid"));
+        foreach (var store in legacyStores)
+            await output.WriteLineAsync($"legacy     : {WorkspaceLegacyDiagnostics.Describe(store)}");
         return 0;
     }
 }

@@ -28,7 +28,7 @@ internal static class DeferredWorkspaceTests
             ownedPool = service.Pool.Root;
             for (var i = 0; i < 256; i++) File.WriteAllText(Path.Combine(source, $"file{i:000}"), "original");
             var baseline = await setup.History.CheckpointAsync(default);
-            var store = Directory.GetDirectories(Path.Combine(data, "workspace-history-refs-v3")).Single();
+            var store = RefsCheckpointHistory.StorePathFor(source, data);
             checks.Check(!Directory.EnumerateFiles(Path.Combine(store, "pins")).Any(), "ordinary checkpoints do not accumulate pins");
             Environment.SetEnvironmentVariable(flag, "1");
             await using var view = await forks.ForkAsync(new(source, source), baseline, default);
@@ -50,8 +50,8 @@ internal static class DeferredWorkspaceTests
         finally
         {
             Environment.SetEnvironmentVariable(flag, old);
-            if (ownedPool != null && Directory.Exists(ownedPool)) FuFuReFS.ReFS.DeleteDirectory(ownedPool);
-            FuFuReFS.ReFS.DeleteDirectory(temp);
+            if (ownedPool != null && Directory.Exists(ownedPool)) Starry.Trees.DeleteDirectory(ownedPool);
+            Starry.Trees.DeleteDirectory(temp);
         }
     }
 }
