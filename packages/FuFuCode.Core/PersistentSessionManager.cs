@@ -21,7 +21,7 @@ public sealed partial class PersistentSessionManager
     {
         _layout = layout ?? new AppDataLayout();
         _metadata = new DesktopMetadataStore(_layout);
-        MigrateChatViews();
+        // Never move an older chat view or register it as a workspace during startup.
         _settings = new AppSettingsStore(_layout);
         _credentials = credentialResolver ?? new LocalMagpieCredentialResolver(_layout);
         // 收养未入索引的历史文件，确保能按项目和会话 ID 检索、恢复。

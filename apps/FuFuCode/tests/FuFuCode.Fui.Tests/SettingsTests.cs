@@ -706,17 +706,36 @@ internal static class SettingsTests
                 report.Contains("FUI build", StringComparison.Ordinal),
             "doctor includes runtime capability matrix, workspace status, versions, and unknown values");
 
-        var refsStatus = FuiDoctor.FormatWorkspaceStatus(true, "ReFS Dev Drive", "Dev Drive 已启用", @"R:\Fumo\abc", null, "ReFS (R:)");
-        Eq("ReFS Dev Drive · R:\\Fumo\\abc", refsStatus.DoctorValue, "ReFS doctor value");
-        Eq("ReFS (R:)", refsStatus.SidebarLabel, "ReFS sidebar label");
-        Require(refsStatus.IsReFS, "ReFS status sets IsReFS");
-        var gitFallback = FuiDoctor.FormatWorkspaceStatus(false, "不支持：当前卷为 NTFS", "退回 git worktree：不支持：当前卷为 NTFS", @"C:\Public\Fumo\abc", null, "ReFS (C:)");
-        Require(gitFallback.DoctorValue.Contains("退回 git worktree", StringComparison.Ordinal) && !gitFallback.IsReFS, "fallback doctor value");
-        Eq("git worktree", gitFallback.SidebarLabel, "fallback sidebar label");
-        var projectGit = FuiDoctor.FormatWorkspaceStatus(true, "ReFS Dev Drive", "Dev Drive 已启用", @"R:\Fumo\abc", "git", "ReFS (R:)");
-        Require(projectGit.DoctorValue.Contains("项目指定", StringComparison.Ordinal) && !projectGit.IsReFS, "project git override");
-        var projectRefsMissing = FuiDoctor.FormatWorkspaceStatus(false, "无 Dev Drive", "退回 git worktree：无 Dev Drive", @"C:\Public\Fumo\abc", "refs", "ReFS (C:)");
-        Require(projectRefsMissing.DoctorValue.Contains("ReFS 不可用", StringComparison.Ordinal) && !projectRefsMissing.IsReFS, "project refs missing");
+        var starryStatus = FuiDoctor.FormatWorkspaceStatus(true, "ReFS Dev Drive 支持写时复制", "ReFS Dev Drive 支持写时复制", @"R:\Fumo\abc", null, "ReFS (R:)");
+        Eq("Starry · ReFS Dev Drive 支持写时复制 · R:\\Fumo\\abc", starryStatus.DoctorValue, "Starry supported doctor value");
+        Eq("ReFS (R:)", starryStatus.SidebarLabel, "Starry supported sidebar label");
+        Require(starryStatus.IsReFS, "Starry supported status sets IsReFS");
+        var starryFallback = FuiDoctor.FormatWorkspaceStatus(false, "NTFS 未检测到可用的写时复制能力", "当前卷不支持写时复制，将完整检出", @"C:\Public\Fumo\abc", null, "ReFS (C:)");
+        Eq("Starry · 当前卷不支持写时复制，将完整检出 · C:\\Public\\Fumo\\abc", starryFallback.DoctorValue, "Starry fallback doctor value");
+        Eq("完整检出", starryFallback.SidebarLabel, "Starry fallback sidebar label");
+        Require(!starryFallback.IsReFS, "Starry fallback status does not set IsReFS");
+        var projectStarry = FuiDoctor.FormatWorkspaceStatus(true, "ReFS Dev Drive 支持写时复制", "ReFS Dev Drive 支持写时复制", @"R:\Fumo\abc", "starry", "ReFS (R:)");
+        Eq("Starry · ReFS Dev Drive 支持写时复制 · R:\\Fumo\\abc", projectStarry.DoctorValue, "project starry supported doctor value");
+        Eq("ReFS (R:)", projectStarry.SidebarLabel, "project starry supported sidebar label");
+        Require(projectStarry.IsReFS, "project starry supported status sets IsReFS");
+        var projectStarryFallback = FuiDoctor.FormatWorkspaceStatus(false, "NTFS 未检测到可用的写时复制能力", "当前卷不支持写时复制，将完整检出", @"C:\Public\Fumo\abc", "starry", "ReFS (C:)");
+        Eq("Starry · 当前卷不支持写时复制，将完整检出 · C:\\Public\\Fumo\\abc", projectStarryFallback.DoctorValue, "project starry fallback doctor value");
+        Eq("完整检出", projectStarryFallback.SidebarLabel, "project starry fallback sidebar label");
+        Require(!projectStarryFallback.IsReFS, "project starry fallback status does not set IsReFS");
+        foreach (var removed in new[] { "git", "refs" })
+        {
+            var rejected = false;
+            try { _ = FuiDoctor.FormatWorkspaceStatus(true, "ReFS Dev Drive 支持写时复制", "ReFS Dev Drive 支持写时复制", @"R:\Fumo\abc", removed, "ReFS (R:)"); }
+            catch (SessionExecutionException error)
+            {
+                rejected = error.Reason == "providerUnavailable" && error.Message.Contains("已移除", StringComparison.Ordinal) &&
+                    error.Message.Contains("starry", StringComparison.Ordinal);
+            }
+            Require(rejected, $"FormatWorkspaceStatus rejects removed provider {removed}");
+        }
+        var externalProvider = FuiDoctor.FormatWorkspaceStatus(true, "ReFS Dev Drive 支持写时复制", "ReFS Dev Drive 支持写时复制", @"R:\Fumo\abc", "chrix", "ReFS (R:)");
+        Require(externalProvider.DoctorValue == "chrix · R:\\Fumo\\abc" && externalProvider.SidebarLabel == "chrix" && !externalProvider.IsReFS,
+            "external provider keeps generic workspace status");
         Eq("未知", FuiDoctor.ResolveWorkspace("未知").DoctorValue, "unknown dataRoot yields unknown workspace status");
         var unknown = FuiDoctor.Format(FuiSettings.Default,
             FuiTerminalDetector.Detect(Env(), false, false),

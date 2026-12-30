@@ -32,6 +32,7 @@ public sealed partial class WorkspaceService
         pool.VerifyProjectionOwner();
         WorkspaceFiles.NoLinks(pool.Views);
         var record = WorkspaceFiles.Read<WorkspaceRecord>(Metadata(path));
+        ThrowIfRemovedProvider(record.Provider);
         if (record.Identity is null || record.Materialization is null || record.Materialization.ExecutionBinding is not null || record.Dependencies is null ||
             !WorkspaceFiles.Comparer.Equals(path, record.Identity.ViewRoot) ||
             !SessionExecutionProviderIds.IsValid(record.Provider) || !Path.IsPathFullyQualified(record.Identity.ProjectPath) ||

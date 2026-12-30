@@ -21,6 +21,7 @@ public sealed record WorkspaceConfiguration(
         var file = Path.Combine(project, ".fumo", "workspace.json");
         if (!File.Exists(file)) return new();
         var cfg = WorkspaceFiles.Read<WorkspaceConfiguration>(file);
+        WorkspaceService.ThrowIfRemovedProvider(cfg.Provider);
         if (!string.IsNullOrWhiteSpace(cfg.Checkpoints))
         {
             var mode = cfg.Checkpoints.Trim().ToLowerInvariant();
@@ -105,7 +106,7 @@ internal static class WorkspaceDependencies
                 {
                     // Start from the same isolated bytes as this baseline, without any installer touching the user's checkout.
                     if (pool.Support.Supported && Directory.Exists(Path.Combine(tree, ".git"))) WorkspaceFiles.Clone(tree, work, pool, ct);
-                    else await DevDriveHistory.Checkout(build, work, ct);
+                    else await StarryWorkspaceProvider.Checkout(build, work, ct);
                     if (build.Request.Trusted?.Invoke() != true) throw new UnauthorizedAccessException("来源项目的信任已撤销。");
                     await Command(spec.Install, work, ct);
                     foreach (var path in key.Share) CopyShare(work, cached, cached, path, pool, ct);

@@ -9,20 +9,20 @@ namespace Fumo;
 internal sealed record WorkspaceBase(string Key, string Commit, string Git, string Repository, string Objects, string? DerivedFrom,
     string AutoCrlf, string Eol, string[] Dependencies, DateTimeOffset CreatedUtc, DateTimeOffset UsedUtc, long Bytes, int Clones = 0, double CloneSeconds = 0, int Rotations = 0);
 
-public sealed class DevDriveHistory : IWorkspaceForkProvider
+public sealed class StarryWorkspaceProvider : IWorkspaceForkProvider
 {
-    public string Name => "refs";
+    public string Name => "starry";
+
     public async Task<WorkspaceMaterialization> CreateAsync(WorkspaceBuild b, CancellationToken ct)
     {
-        if (!b.Pool.Support.Supported) throw new PlatformNotSupportedException(b.Pool.Support.Reason);
-        // ReFS only runs on Windows, where a path cannot contain a newline. Ask Git once for both
-        // paths; linked worktrees must still resolve to the common object store.
+        WorkspaceFiles.Direct(b.ViewRoot, b.Pool.Views);
+        // Resolve the supplied Git directory, including a chat's external shadow repository.
+        // The common directory also covers sources with per-worktree Git metadata.
         var paths = (await WorkspaceGit.Text(b.GitDirectory, b.Request.Repository,
             ["rev-parse", "--path-format=absolute", "--git-common-dir", "--git-path", "objects"], ct)).Split('\n');
         if (paths.Length != 2) throw new InvalidDataException("Git 未返回来源仓库与对象目录。");
         var common = WorkspaceFiles.Full(paths[0].TrimEnd('\r'));
-        var objects = WorkspaceFiles.Full(paths[1]);
-        if (!Directory.Exists(objects)) throw new IOException("找不到来源对象库：" + objects);
+        var objects = ObjectDirectory(paths[1]);
         string crlf = "", eol = "";
         var config = await WorkspaceGit.Run(b.GitDirectory, b.Request.Repository,
             ["config", "-z", "--get-regexp", @"^core\.(autocrlf|eol)$"], ct, userConfig: true, missingOk: true);
@@ -33,6 +33,14 @@ public sealed class DevDriveHistory : IWorkspaceForkProvider
             var keyName = sep < 0 ? kv : kv[..sep]; var value = sep < 0 ? "" : kv[(sep + 1)..];
             if (keyName == "core.autocrlf") crlf = value; else if (keyName == "core.eol") eol = value;
         }
+        if (!b.Pool.Support.Supported)
+        {
+            // The service owns this reserved view and retires partial checkouts on failure.
+            await Checkout(b, b.ViewRoot, ct, objects, crlf, eol);
+            await WorkspaceDependencies.Inject(b, b.ViewRoot, b.ViewRoot, ct);
+            return new(Path.Combine(b.ViewRoot, ".git"));
+        }
+
         var hashes = b.Dependencies.Select(d => d.Hash).ToArray();
         var key = WorkspaceFiles.Hash(JsonSerializer.Serialize(new { git = WorkspaceFiles.Key(common), b.Commit, crlf, eol, hashes }));
         var item = Path.Combine(b.Pool.Bases, key[..10]); var meta = Path.Combine(item, "entry.json"); var tree = Path.Combine(item, "tree");
@@ -69,7 +77,7 @@ public sealed class DevDriveHistory : IWorkspaceForkProvider
         }
         var alt = Path.Combine(tree, ".git", "objects", "info", "alternates");
         if (!WorkspaceFiles.Comparer.Equals(WorkspaceFiles.Full(File.ReadAllText(alt).TrimEnd('\n', '\r')), objects))
-            File.WriteAllText(alt, objects.Replace('\\', '/') + "\n");
+            File.WriteAllText(alt, Alternate(objects));
         var start = Stopwatch.GetTimestamp();
         var warm = Directory.EnumerateDirectories(b.Pool.Warm, key[..10] + "-*").FirstOrDefault();
         bool overflow = false;
@@ -81,12 +89,26 @@ public sealed class DevDriveHistory : IWorkspaceForkProvider
         if (k > 0 && entry.Clones > 0 && entry.CloneSeconds > 3) WorkspaceCache.Refill(b.Pool, key, k);
         return new(Path.Combine(b.ViewRoot, ".git"), key);
     }
+
+    private static string ObjectDirectory(string path)
+    {
+        // Git alternates has one path per line. A Unix path must not add another entry.
+        if (path.IndexOfAny(['\r', '\n']) >= 0 || !Path.IsPathFullyQualified(path))
+            throw new InvalidDataException("来源对象库路径无效。");
+        var objects = WorkspaceFiles.Full(path);
+        return Directory.Exists(objects) ? objects : throw new IOException("找不到来源对象库：" + objects);
+    }
+
+    private static string Alternate(string objects) => objects.Replace(Path.DirectorySeparatorChar, '/') + "\n";
+
     internal static async Task Checkout(WorkspaceBuild b, string work, CancellationToken ct, string? objects = null, string? crlf = null, string? eol = null)
     {
+        WorkspaceFiles.NoLinks(work);
+        if (Path.Exists(work)) throw new IOException("工作区检出目录已存在：" + work);
         Directory.CreateDirectory(work); var git = Path.Combine(work, ".git");
         await WorkspaceGit.Run(git, work, ["init", "--template=", "--object-format=" + (b.Commit.Length == 64 ? "sha256" : "sha1")], ct);
-        objects ??= await WorkspaceGit.Text(b.GitDirectory, b.Request.Repository, ["rev-parse", "--path-format=absolute", "--git-path", "objects"], ct);
-        await File.WriteAllTextAsync(Path.Combine(git, "objects", "info", "alternates"), WorkspaceFiles.Full(objects).Replace('\\', '/') + "\n", ct);
+        objects ??= ObjectDirectory(await WorkspaceGit.Text(b.GitDirectory, b.Request.Repository, ["rev-parse", "--path-format=absolute", "--git-path", "objects"], ct));
+        await File.WriteAllTextAsync(Path.Combine(git, "objects", "info", "alternates"), Alternate(objects), ct);
         foreach (var (name, value) in new[] { ("core.autocrlf", crlf), ("core.eol", eol) })
         { var v = value ?? Encoding.UTF8.GetString(await WorkspaceGit.Run(b.GitDirectory, b.Request.Repository, ["config", "--get", name], ct, userConfig: true, missingOk: true)).Trim(); if (v.Length != 0) await WorkspaceGit.Run(git, work, ["config", name, v], ct); }
         await WorkspaceGit.Run(git, work, ["config", "core.longpaths", "true"], ct);

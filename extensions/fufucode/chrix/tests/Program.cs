@@ -41,6 +41,8 @@ internal static partial class Program
         var workspaceProvider = new ChrixWorkspaceProvider(new WorkspaceJournal(AppContext.BaseDirectory));
         var record = new WorkspaceRecord(new("project", null, null, null, "view"), "chat", "chrix", "repository", "git",
             new("git"), [], true) { ExecutionProviderId = "chrix", ExecutionBinding = Binding.Value };
+        Check(!WorkspaceService.IsBuiltinProviderName("chrix") && !WorkspaceService.IsReservedProviderName("chrix"),
+            "external chrix provider remains outside the built-in and reserved workspace providers");
         Check(workspaceProvider.GetExecutionPermissionBinding(record) == new WorkspacePermissionBinding("chrix", Machine.InstanceId),
             "settings and audit use the pinned instance, not the name");
         Refused(() => workspaceProvider.GetExecutionPermissionBinding(record with { ExecutionProviderId = "other" }), "bindingInvalid");

@@ -67,11 +67,11 @@ internal static class ProjectionPoolTests
             "the replaced projection directory cannot fall back to local execution");
 
         Directory.CreateDirectory(unregistered);
-        var local = new WorkspaceRecord(new(fixture.ProjectDirectory, null, null, null, unregistered), "chat", "git", fixture.ProjectDirectory,
+        var local = new WorkspaceRecord(new(fixture.ProjectDirectory, null, null, null, unregistered), "chat", "starry", fixture.ProjectDirectory,
             Path.Combine(fixture.Root, "git"), new("git"), [], true);
         File.WriteAllText(unregistered + ".json", JsonSerializer.Serialize(local, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
         checks.Throws<SessionExecutionException>(() => service.PinExecution(unregistered).VerifyLocal(),
-            "a normal Git record cannot turn the projection pool into a local execution route");
+            "a normal Starry record cannot turn the projection pool into a local execution route");
         File.Delete(unregistered + ".json");
         Directory.Delete(unregistered);
         return pool;

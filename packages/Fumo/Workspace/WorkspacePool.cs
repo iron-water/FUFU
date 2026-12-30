@@ -15,19 +15,15 @@ public sealed partial class WorkspacePool
     private readonly Lazy<string?> symbolicLinkIssue;
     public string? SymbolicLinkIssue => symbolicLinkIssue.Value;
     public string Status => IsProjection ? "NTFS 投影工作区池" :
-        Support.Supported ? "Dev Drive 已启用" : "退回 git worktree：" + Support.Reason;
+        Support.Supported ? Support.Reason :
+        Support.FileSystem is null ? "无法确认当前卷是否支持写时复制，将完整检出" : "当前卷不支持写时复制，将完整检出";
     public long BudgetBytes => Options.BudgetBytes ?? Math.Min(ResolveMountTotalSize(Root) / 2, 25L << 30);
 
     private static long ResolveMountTotalSize(string path)
     {
         if (OperatingSystem.IsWindows())
             return new DriveInfo(Path.GetPathRoot(path)!).TotalSize;
-        for (var dir = Path.GetFullPath(path); !string.IsNullOrEmpty(dir); dir = Path.GetDirectoryName(dir))
-        {
-            if (Directory.Exists(dir))
-                return new DriveInfo(dir).TotalSize;
-        }
-        return new DriveInfo(Path.GetPathRoot(path)!).TotalSize;
+        return new DriveInfo(DevDriveSupport.ExistingDirectory(path)).TotalSize;
     }
     public string Bases => Path.Combine(Root, "b"); public string Dependencies => Path.Combine(Root, "d");
     public string Views => Path.Combine(Root, "v"); public string Trash => Path.Combine(Root, "t");
@@ -44,17 +40,43 @@ public sealed partial class WorkspacePool
         var key = WorkspaceFiles.Hash(WorkspaceFiles.Key(data))[..10];
         if (Options.Root is { } explicitRoot)
         {
-            Root = WorkspaceFiles.Full(explicitRoot); Support = DevDriveSupport.Probe(Root);
-            if (Support.Supported) ValidateRoot(Root, data, Support); else Root = Fallback(key, data);
+            Root = WorkspaceFiles.Full(explicitRoot);
+            ValidateRoot(Root, data);
+            Support = DevDriveSupport.Probe(Root);
+        }
+        else if (FindDevDriveRoot(key) is { } dev)
+        {
+            Root = dev.Root;
+            Support = dev.Support;
         }
         else
         {
-            var drives = OperatingSystem.IsWindows() ? DriveInfo.GetDrives().Where(d => d.DriveType == DriveType.Fixed && d.IsReady) : [];
-            var dev = drives.Select(d => (d, caps: DevDriveSupport.Probe(d.RootDirectory.FullName))).FirstOrDefault(p => p.caps.Supported);
-            Root = dev.d is null ? Fallback(key, data) : Path.Combine(dev.d.RootDirectory.FullName, "Fumo", key); Support = dev.caps ?? DevDriveSupport.Probe(Path.GetDirectoryName(Path.GetDirectoryName(Root)!)!);
+            // The default directory may be a separate mount from its parent or data root.
+            Root = Fallback(key, data);
+            Support = DevDriveSupport.Probe(Root);
         }
         symbolicLinkIssue = new Lazy<string?>(() => ProbeLinks());
         WorkspaceFiles.NoLinks(Root);
+    }
+    private static (string Root, DevDriveSupport Support)? FindDevDriveRoot(string key)
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+        DriveInfo[] drives;
+        try { drives = DriveInfo.GetDrives(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+        foreach (var drive in drives)
+        {
+            try
+            {
+                if (drive.DriveType != DriveType.Fixed || !drive.IsReady) continue;
+                var path = Path.Combine(drive.RootDirectory.FullName, "Fumo", key);
+                WorkspaceFiles.NoLinks(path);
+                if (DevDriveSupport.Probe(path) is { Supported: true, IsDevDrive: true } support)
+                    return (path, support);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { continue; }
+        }
+        return null;
     }
     private static string Fallback(string key, string dataRoot) => OperatingSystem.IsWindows()
         ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonDocuments), "Fumo", key)
@@ -66,7 +88,7 @@ public sealed partial class WorkspacePool
         using var settingsLease = WorkspaceFiles.LockAsync(Path.Combine(data, ProjectionConfigLock), default).GetAwaiter().GetResult();
         if (options.Root is { } root)
         {
-            root = WorkspaceFiles.Full(root); ValidateRoot(root, data, DevDriveSupport.Probe(root));
+            root = WorkspaceFiles.Full(root); ValidateRoot(root, data);
             if (GetProjection(data) is { } projected && Overlaps(root, projected.Root))
                 throw new ArgumentException("The ordinary workspace pool overlaps the configured projection pool.");
             if (Directory.Exists(root) && Directory.EnumerateFileSystemEntries(root).Any() && (!File.Exists(Path.Combine(root, "store.json")) || !WorkspaceFiles.Comparer.Equals(WorkspaceFiles.Read<string>(Path.Combine(root, "store.json")), data))) throw new IOException("工作区根必须为空或已归本数据根所有。");
@@ -93,11 +115,14 @@ public sealed partial class WorkspacePool
         foreach (var warm in Directory.EnumerateDirectories(Warm).Where(p=>System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(p),"^[a-f0-9]{10}-[a-f0-9]{10}$")))
         {var stage=Path.Combine(Staging,WorkspaceFiles.Id());WorkspaceFiles.NoLinks(warm);Directory.Move(warm,stage);Retire(stage,Staging);}
     }
-    private static void ValidateRoot(string root, string data, DevDriveSupport caps)
+    private static void ValidateRoot(string root, string data)
     {
-        if (!caps.Supported) throw new ArgumentException(caps.Reason);
-        if (WorkspaceFiles.Comparer.Equals(root, Path.GetPathRoot(root)) || new[] { data, Path.GetTempPath(), Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) }.Any(p => WorkspaceFiles.Within(root, p)) || WorkspaceFiles.Within(data, root)) throw new ArgumentException("工作区根不能是盘根、用户目录、TEMP 或与数据根重叠。");
+        if (WorkspaceFiles.Comparer.Equals(root, Path.GetPathRoot(root)) || Overlaps(root, data) ||
+            WorkspaceFiles.Within(root, Path.GetTempPath()) ||
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) is { Length: > 0 } home && WorkspaceFiles.Within(root, home))
+            throw new ArgumentException("工作区根不能是盘根、用户目录、TEMP 或与数据根重叠。");
         WorkspaceFiles.NoLinks(root);
+        if (File.Exists(root)) throw new ArgumentException("工作区根必须是目录。");
     }
     internal async Task<IDisposable> Enter(CancellationToken ct)
     {

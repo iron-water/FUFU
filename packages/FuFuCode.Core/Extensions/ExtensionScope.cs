@@ -23,7 +23,7 @@ internal sealed class ExtensionScope(ExtensionContext context, ServiceLifetime l
             !SessionExecutionProviderIds.IsValid(exec.ProviderId))
             throw new ArgumentException("Invalid session execution provider id.");
         if (typeof(T) == typeof(IWorkspaceForkProvider) && value is IWorkspaceForkProvider fork &&
-            (!SessionExecutionProviderIds.IsValid(fork.Name) || WorkspaceService.IsBuiltinProviderName(fork.Name) || fork.Name == "snapshot"))
+            (!SessionExecutionProviderIds.IsValid(fork.Name) || WorkspaceService.IsReservedProviderName(fork.Name)))
             throw new ArgumentException("Invalid or reserved workspace materializer name.");
         if (typeof(T) == typeof(IExtensionPermissionHandler) && value is IExtensionPermissionHandler handler &&
             !string.Equals(handler.ExtensionId, Context.Id, StringComparison.Ordinal))

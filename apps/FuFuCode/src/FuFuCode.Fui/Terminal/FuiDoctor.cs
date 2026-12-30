@@ -399,7 +399,8 @@ internal static class FuiDoctor
             var pool = WorkspacePool.For(dataRoot);
             var configured = TryLoadProjectProvider(projectPath);
             var drive = Path.GetPathRoot(pool.Root)?.TrimEnd('\\', '/');
-            var refsShort = string.IsNullOrEmpty(drive) ? "ReFS Dev Drive" : $"ReFS ({drive})";
+            var fs = pool.Support.FileSystem ?? "Starry";
+            var refsShort = string.IsNullOrEmpty(drive) ? fs : $"{fs} ({drive})";
             return FormatWorkspaceStatus(pool, configured, refsShort);
         }
         catch (Exception exception)
@@ -415,16 +416,11 @@ internal static class FuiDoctor
     internal static FuiWorkspaceStatus FormatWorkspaceStatus(bool supported, string reason, string poolStatus,
         string poolRoot, string? projectProvider, string refsShort)
     {
-        if (string.Equals(projectProvider, "git", StringComparison.Ordinal))
-            return new($"git worktree（项目指定） · {poolRoot}", "git worktree（项目指定）", false);
-        if (string.Equals(projectProvider, "refs", StringComparison.Ordinal) && !supported)
-            return new($"ReFS 不可用（项目指定） · {reason}", "ReFS 不可用", false);
-        if (!string.IsNullOrWhiteSpace(projectProvider) &&
-            !string.Equals(projectProvider, "refs", StringComparison.Ordinal))
+        WorkspaceService.ThrowIfRemovedProvider(projectProvider);
+        if (!string.IsNullOrWhiteSpace(projectProvider) && !WorkspaceService.IsBuiltinProviderName(projectProvider))
             return new($"{projectProvider} · {poolRoot}", projectProvider, false);
-        if (supported)
-            return new($"ReFS Dev Drive · {poolRoot}", refsShort, true);
-        return new($"{poolStatus} · {poolRoot}", "git worktree", false);
+        return new($"Starry · {poolStatus} · {poolRoot}", supported ? refsShort : "完整检出",
+            supported && refsShort.StartsWith("ReFS", StringComparison.OrdinalIgnoreCase));
     }
 
     private static string CollectProcessSummary()

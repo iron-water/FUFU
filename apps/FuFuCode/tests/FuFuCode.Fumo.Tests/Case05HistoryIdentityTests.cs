@@ -18,6 +18,7 @@ internal static class Case05HistoryIdentityTests
         await CheckpointBackendTests.RunAsync(check);
         var temp = TestTemp.Create("dual-log");
         var previous = Environment.GetEnvironmentVariable(CheckpointBackends.EnvironmentVariable);
+        string? manualPool = null;
         try
         {
             // 下方专测 Git 忽略规则、嵌套仓库降级和 Git 还原，不依赖新会话的默认后端。
@@ -28,8 +29,15 @@ internal static class Case05HistoryIdentityTests
             if (OperatingSystem.IsWindows() && new DriveInfo(Path.GetPathRoot(root)!).DriveFormat != "ReFS")
             {
                 var support = DevDriveSupport.Probe(root);
-                check.Check(!support.Supported && support.Reason.Contains("ReFS"), "Windows 卷探测：" + support.Reason);
-                await check.ThrowsAsync<ArgumentException>(() => Task.Run(() => WorkspacePool.Configure(data.Root,new(Root:Path.Combine(temp,"views")))), "显式 Dev Drive 根拒绝 NTFS");
+                check.Check(!support.Supported && support.Reason.Contains("未检测到", StringComparison.Ordinal), "Windows 卷探测：" + support.Reason);
+                var repoRoot = FindRepoRoot() ?? throw new InvalidOperationException("找不到仓库根以放置 NTFS 手动池夹具");
+                manualPool = Path.Combine(repoRoot, "tmp", "fumo-ntfs-pool-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(manualPool);
+                WorkspacePool.Configure(data.Root, new(Root: manualPool));
+                var manual = WorkspacePool.For(data.Root);
+                check.Check(string.Equals(manual.Root, Path.GetFullPath(manualPool), StringComparison.OrdinalIgnoreCase) &&
+                    !manual.Support.Supported && !manual.Support.IsDevDrive,
+                    "NTFS 手动池有效但无法克隆");
             }
             await Git(root, "init", "-q");
             await File.WriteAllTextAsync(Path.Combine(root, ".gitignore"), "ignored.txt\n");
@@ -70,6 +78,16 @@ internal static class Case05HistoryIdentityTests
             var fork = await manager.ForkAsync(session, "event:" + after.Sequence);
             await using var child = fork.Session;
             check.Check(child.Project.Path != root && File.Exists(Path.Combine(child.Project.Path, "created.txt")), "从所选事件分叉独立工作区和对话");
+            if (manualPool is not null)
+            {
+                var childGit = Path.Combine(child.Project.Path, ".git");
+                var childRecord = new WorkspaceService(data.Root).Lookup(child.Project.Path);
+                check.Check(child.Project.Path.StartsWith(Path.GetFullPath(manualPool) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) &&
+                    Directory.Exists(childGit) && File.Exists(Path.Combine(childGit, "HEAD")) &&
+                    File.Exists(Path.Combine(childGit, "objects", "info", "alternates")) &&
+                    childRecord is { Provider: "starry" },
+                    "NTFS 手动池无法克隆时由 starry 直接检出完整 .git 目录");
+            }
             await chat.ReplayAsync(before.Sequence, default);
             check.Check(!File.Exists(Path.Combine(root, "created.txt")) && await File.ReadAllTextAsync(Path.Combine(root, "removed.txt")) == "restore me" && await File.ReadAllTextAsync(Path.Combine(root, "source.txt")) == "before\r\n" &&
                 await File.ReadAllTextAsync(Path.Combine(root, "ignored.txt")) == "keep" && File.Exists(Path.Combine(child.Project.Path, "created.txt")),
@@ -88,8 +106,24 @@ internal static class Case05HistoryIdentityTests
         finally
         {
             Environment.SetEnvironmentVariable(CheckpointBackends.EnvironmentVariable, previous);
+            if (manualPool is not null)
+            {
+                for (var attempt = 0; attempt < 10 && Directory.Exists(manualPool); attempt++)
+                {
+                    try { Directory.Delete(manualPool, recursive: true); }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException) { Thread.Sleep(50); }
+                }
+            }
             TestTemp.Delete(temp);
         }
+    }
+
+    private static string? FindRepoRoot()
+    {
+        foreach (var start in new[] { AppContext.BaseDirectory, Environment.CurrentDirectory })
+            for (var dir = new DirectoryInfo(start); dir is not null; dir = dir.Parent)
+                if (File.Exists(Path.Combine(dir.FullName, "Fufu.slnx"))) return dir.FullName;
+        return null;
     }
 
     private static async Task SlimEventPayloadsAndPrunedGenerationViewsAsync(Checks check, string temp)

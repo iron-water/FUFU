@@ -150,6 +150,7 @@ internal static class WorkspaceScenarios
             var index = File.ReadAllBytes(Path.Combine(repo, ".git", "index"));
             var views = await Task.WhenAll(commits.Select((sha, i) => ws.ForkAsync(request with { TaskId = "t" + i }, sha)));
             Check(views.Select(v => v.Root).Distinct().Count() == 8 && views.Select(v => v.BaseCommit).SequenceEqual(commits), "8 个并发请求按指定 commit 隔离");
+            Check(views.All(v => v.Record.Provider == "starry"), "默认托管视图使用内置 starry 提供者");
             Check(File.ReadAllLines(counter).Length == 1 && Directory.GetDirectories(ws.Pool.Dependencies).Length == 1, "8 个基线仅安装一次依赖");
             using (var viewGate = new SemaphoreSlim(4, 4))
             {
@@ -207,7 +208,8 @@ internal static class WorkspaceScenarios
                 while (Directory.Exists(shadow.Repository)) await Task.Delay(25, wait.Token);
                 Check(!Directory.Exists(shadow.Repository), "新宿主根据持久凭证回收原进程未能改名的影子仓库");
             }
-            Configure("v2", "git"); await using (var git = await ws.ForkAsync(request, "HEAD")) { Check(git.Record.Provider == "git" && File.ReadAllLines(counter).Length == 2, "强制 worktree 回退、工具版本变化重新安装"); }
+            Configure("v2", "starry"); await using (var starry = await ws.ForkAsync(request, "HEAD")) { Check(starry.Record.Provider == "starry" && File.ReadAllLines(counter).Length == 2, "显式 starry 提供者、工具版本变化重新安装"); }
+            await CheckProviderKeysAsync(ws, repo, commits[^1]);
         }
         finally
         {
@@ -269,7 +271,7 @@ internal static class WorkspaceScenarios
         string? owned = null;
         if (drive >= 0)
         {
-            var root = Path.GetFullPath(args[drive + 1]); if (!DevDriveSupport.Probe(root).Supported) throw new IOException("--dev-drive 必须是实际 Dev Drive");
+            var root = Path.GetFullPath(args[drive + 1]); var support = DevDriveSupport.Probe(root); if (!support.Supported || !support.IsDevDrive) throw new IOException("--dev-drive 必须是实际 Dev Drive");
             owned = Path.Combine(root, "ff-dev-" + Guid.NewGuid().ToString("N")); WorkspacePool.Configure(layout.Root, new(Root: owned, RotationLimit: 4));
         }
         var ws = new WorkspaceService(layout.Root); owned ??= ws.Pool.Root;
@@ -309,10 +311,11 @@ internal static class WorkspaceScenarios
             var index = File.ReadAllBytes(Path.Combine(repo, ".git", "index"));
             var views = await Task.WhenAll(commits.Select((sha, i) => ws.ForkAsync(request with { TaskId = "t" + i }, sha)));
             Check(views.Select(v => v.Root).Distinct().Count() == 8 && views.Select(v => v.BaseCommit).SequenceEqual(commits), "8 个并发请求按指定 commit 隔离");
+            Check(views.All(v => v.Record.Provider == "starry"), "默认托管视图使用内置 starry 提供者");
             Check(File.ReadAllLines(counter).Length == 1 && Directory.GetDirectories(ws.Pool.Dependencies).Length == 1, "8 个基线仅安装一次依赖");
             if (drive >= 0)
             {
-                Check(views.All(v => v.Record.Provider == "refs"), "真实 ReFS provider（不允许回退）");
+                Check(views.All(v => v.Record.Provider == "starry"), "真实 ReFS provider（starry，不允许回退）");
                 var tree = Path.Combine(ws.Pool.Bases, views[0].Record.Materialization.BaseKey![..10], "tree");
                 Check(new[] {"base.txt", "large.bin"}.All(name => File.GetLastWriteTimeUtc(Path.Combine(tree, name)) == File.GetLastWriteTimeUtc(Path.Combine(views[0].Root, name))),
                     "小文件实写和区块克隆都保留基线修改时间");
@@ -379,7 +382,8 @@ internal static class WorkspaceScenarios
                 while(Directory.Exists(shadow.Repository)) await Task.Delay(25, wait.Token);
                 Check(!Directory.Exists(shadow.Repository), "新宿主根据持久凭证回收原进程未能改名的影子仓库");
             }
-            Configure("v2", "git"); await using (var git = await ws.ForkAsync(request, "HEAD")) { Check(git.Record.Provider == "git" && File.ReadAllLines(counter).Length == 2, "强制 worktree 回退、工具版本变化重新安装"); }
+            Configure("v2", "starry"); await using (var starry = await ws.ForkAsync(request, "HEAD")) { Check(starry.Record.Provider == "starry" && File.ReadAllLines(counter).Length == 2, "显式 starry 提供者、工具版本变化重新安装"); }
+            await CheckProviderKeysAsync(ws, repo, commits[^1]);
             File.Delete(cfg);
             if (drive >= 0)
             {
@@ -418,12 +422,23 @@ internal static class WorkspaceScenarios
         var metadata = new DesktopMetadataStore(layout); var src = metadata.GetOrCreateProject(repo); var parent = metadata.CreateSession(src); var old = Path.Combine(layout.Root, "workspace-views", Guid.NewGuid().ToString("N"));
         await Git(repo, "worktree", "add", "--detach", old, "HEAD"); var record = metadata.GetOrCreateProject(old); var child = metadata.CreateForkSession(record, parent.Id, "event:1");
         File.WriteAllText(Path.Combine(old, "scratch"), "dirty"); await Git(old, "add", "scratch"); File.WriteAllText(Path.Combine(old, "scratch"), "unstaged"); var staged = await Git(old, "diff", "--cached");
-        var checkpoint = await new ShadowGitHistory(old, layout.Root).CheckpointAsync(default);
-        var manager = new PersistentSessionManager(layout); var path = metadata.GetProject(record.Id).Path;
-        Check(!Directory.Exists(old) && Path.GetDirectoryName(path) == service.Pool.Views && File.ReadAllText(Path.Combine(path, "scratch")) == "unstaged" && await Git(path, "diff", "--cached") == staged, "旧 Chat 视图直接迁移，保留已暂存和未暂存内容");
-        Check(metadata.ListProjects().All(p => p.Id != record.Id) && metadata.ListSessions(src.Id).Any(s => s.Id == child.Id), "Chat 分叉归到来源项目");
-        var history = new ShadowGitHistory(path, layout.Root); await history.RestoreAsync(checkpoint, default); Check(service.Lookup(path)?.Identity.ProjectId == src.Id, "迁移保留来源身份与检查点");
-        await service.Open(path).DisposeAsync();
+        await new ShadowGitHistory(old, layout.Root).CheckpointAsync(default);
+        string[] viewsBefore = Directory.Exists(service.Pool.Views)
+            ? Directory.GetFileSystemEntries(service.Pool.Views).OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToArray()
+            : [];
+        var manager = new PersistentSessionManager(layout);
+        string[] viewsAfter = Directory.Exists(service.Pool.Views)
+            ? Directory.GetFileSystemEntries(service.Pool.Views).OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToArray()
+            : [];
+        Check(Directory.Exists(old) && File.Exists(Path.Combine(old, ".git")) && File.ReadAllText(Path.Combine(old, "scratch")) == "unstaged" && await Git(old, "diff", "--cached") == staged,
+            "旧 Chat 视图原地保留，暂存和未暂存内容不变");
+        Check(viewsBefore.SequenceEqual(viewsAfter) && service.Lookup(old) is null, "旧 Chat 启动不新建托管视图、不注册旧视图");
+        Check(manager.Metadata.GetProject(record.Id).Path == old && manager.Metadata.ListSessions(record.Id).Any(s => s.Id == child.Id) &&
+            manager.Metadata.ListSessions(src.Id).All(s => s.Id != child.Id),
+            "旧 Chat 项目与会话保持原位，不迁移到来源项目");
+        Check(!File.Exists(Path.Combine(layout.Root, "workspace-views", Path.GetFileName(old) + ".migration.json")) &&
+            Directory.Exists(ShadowGitHistory.RepositoryPath(old, layout.Root)),
+            "旧 Chat 不产生迁移日志且原检查点仓库保留");
     }
     internal static async Task<string> Git(string root, params string[] args)
     {
@@ -607,6 +622,60 @@ internal static class WorkspaceScenarios
         finally
         {
             CleanAndVerifyRemoved(sandbox);
+        }
+    }
+
+    private static async Task CheckProviderKeysAsync(WorkspaceService ws, string repo, string commit)
+    {
+        Check(WorkspaceService.IsBuiltinProviderName("starry"), "starry 是内置工作区提供者名");
+        Check(!WorkspaceService.IsBuiltinProviderName("git") && !WorkspaceService.IsBuiltinProviderName("refs"), "git/refs 已从内置提供者名移除");
+        Check(WorkspaceService.IsReservedProviderName("starry") && WorkspaceService.IsReservedProviderName("git") &&
+              WorkspaceService.IsReservedProviderName("refs") && WorkspaceService.IsReservedProviderName("snapshot"),
+            "starry/git/refs/snapshot 保留为保留提供者名");
+        Check(!WorkspaceService.IsBuiltinProviderName("chrix") && !WorkspaceService.IsReservedProviderName("chrix"), "外部 chrix 不是内置或保留提供者名");
+        foreach (var removed in new[] { "git", "refs" })
+        {
+            var rejected = false;
+            try { WorkspaceService.ThrowIfRemovedProvider(removed); }
+            catch (SessionExecutionException error)
+            {
+                rejected = error.Reason == "providerUnavailable" && error.Message.Contains("已移除", StringComparison.Ordinal) &&
+                    error.Message.Contains("starry", StringComparison.Ordinal);
+            }
+            Check(rejected, $"已移除的 {removed} 提供者名明确拒绝并指向 starry");
+            rejected = false;
+            try { await using var view = await ws.ForkAsync(new(repo, repo, Host: FixtureHost, Trusted: () => true) { Materializer = removed }, commit); }
+            catch (SessionExecutionException error)
+            {
+                rejected = error.Reason == "providerUnavailable" && error.Message.Contains("已移除", StringComparison.Ordinal);
+            }
+            Check(rejected, $"已移除的 {removed} 提供者不可再选择");
+        }
+        foreach (var legacy in new[] { "git", "refs" })
+        {
+            var id = legacy == "git" ? "a1b2c3d4e5" : "a1b2c3d4e6";
+            var view = Path.Combine(ws.Pool.Views, id);
+            var meta = view + ".json";
+            Directory.CreateDirectory(ws.Pool.Views);
+            Directory.CreateDirectory(view);
+            var keep = Path.Combine(view, "keep.txt");
+            File.WriteAllText(keep, "keep");
+            var identity = new WorkspaceIdentity(repo, "provider-key-project", commit, null, view);
+            var record = new WorkspaceRecord(identity, "chat", legacy, repo, Path.Combine(repo, ".git"),
+                new(Path.Combine(view, ".git")), [], Ready: true);
+            var json = JsonSerializer.Serialize(record, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            File.WriteAllText(meta, json);
+            var rejected = false;
+            try { _ = ws.Open(view); }
+            catch (SessionExecutionException error)
+            {
+                rejected = error.Reason == "providerUnavailable" && error.Message.Contains("已移除", StringComparison.Ordinal) &&
+                    error.Message.Contains("starry", StringComparison.Ordinal);
+            }
+            Check(rejected && Directory.Exists(view) && File.Exists(meta) && File.ReadAllText(keep) == "keep" && File.ReadAllText(meta) == json,
+                $"旧 {legacy} 视图报错且不删除原文件");
+            Directory.Delete(view, recursive: true);
+            File.Delete(meta);
         }
     }
 
