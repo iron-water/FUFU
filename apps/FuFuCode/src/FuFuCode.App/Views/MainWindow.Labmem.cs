@@ -18,6 +18,8 @@ public partial class MainWindow
     private const string LabmemCommandBarKey = "labmem:command-bar:v1";
     private RemoteTeamClient? _teams;
     private Task? _teamWatch;
+    private CancellationTokenSource? _labmemFullWatchCts;
+    private Task? _labmemFullWatch;
     private TeamSnapshot[]? _teamSnapshots;
     private LabmemView? _labmem;
     private LabmemCommandBarSettings? _labmemCommandBar;
@@ -103,13 +105,15 @@ public partial class MainWindow
     {
         try
         {
-            await foreach (var frame in client.WatchAsync(token).ConfigureAwait(false))
+            // 窗口后台默认按轻量化 Alerts 模式订阅（零活动抖动）；仅在打开 LabmemPage 时由 SetLabmemFullWatch 升级至 Full。
+            await foreach (var frame in client.WatchAsync(TeamWatchMode.Alerts, token).ConfigureAwait(false))
             {
                 await Dispatcher.UIThread.InvokeAsync(() =>
                 {
                     if (_closed || token.IsCancellationRequested) return;
-                    AcceptTeams(frame.Teams);
-                    _labmem?.ReceiveSnapshot(frame.Teams);
+                    if (!frame.IsActivityOnly) AcceptTeams(frame.Teams);
+                    if (_labmemFullWatchCts is null)
+                        _labmem?.ReceiveSnapshot(frame.Teams, frame.IsActivityOnly);
                 });
             }
         }
@@ -121,6 +125,45 @@ public partial class MainWindow
             {
                 if (!_closed) _vm?.Timeline.AddNotification("协作收件箱订阅失败，请打开协作拓扑刷新：" + error.Message);
             });
+        }
+    }
+
+    private void SetLabmemFullWatch(bool active)
+    {
+        if (_closed) active = false;
+        if (!active)
+        {
+            var prev = Interlocked.Exchange(ref _labmemFullWatchCts, null);
+            prev?.Cancel();
+            prev?.Dispose();
+            return;
+        }
+        if (_labmemFullWatchCts is not null) return;
+        if (_teams is null) StartLabmemClient();
+        if (_teams is not { } client) return;
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(_bootstrapCts.Token);
+        _labmemFullWatchCts = cts;
+        _labmemFullWatch = WatchLabmemFullAsync(client, cts.Token);
+    }
+
+    private async Task WatchLabmemFullAsync(RemoteTeamClient client, CancellationToken token)
+    {
+        try
+        {
+            await foreach (var frame in client.WatchAsync(TeamWatchMode.Full, token).ConfigureAwait(false))
+            {
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (_closed || token.IsCancellationRequested) return;
+                    if (!frame.IsActivityOnly) AcceptTeams(frame.Teams);
+                    _labmem?.ReceiveSnapshot(frame.Teams, frame.IsActivityOnly);
+                });
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception error)
+        {
+            Trace.TraceWarning("Labmem 拓扑全量订阅失败：" + error.Message);
         }
     }
 
@@ -184,11 +227,13 @@ public partial class MainWindow
 
     private async Task StopLabmemClientAsync()
     {
+        SetLabmemFullWatch(false);
         if (_teams is not { } client) return;
         _teams = null;
         try
         {
             await client.DisposeAsync();
+            if (_labmemFullWatch is not null) await _labmemFullWatch;
             if (_teamWatch is not null) await _teamWatch;
         }
         catch (Exception error) { Trace.TraceWarning("Labmem 连接释放失败：" + error.Message); }
@@ -199,7 +244,7 @@ public partial class MainWindow
         if (id is null) { await Commands.NewChatAsync(); return; }
         if (id != CurrentSessionId) await SwitchSessionAsync(id);
         if (id == CurrentSessionId) await NavigateWorkspaceAsync(AppPage.Chat);
-    }, () => NavigateWorkspaceAsync(AppPage.Chat), AcceptTeams, OpenSidebarInboxAsync, LabmemCommandBar);
+    }, () => NavigateWorkspaceAsync(AppPage.Chat), AcceptTeams, OpenSidebarInboxAsync, LabmemCommandBar, SetLabmemFullWatch);
 
     internal async Task OpenTeamInboxAsync(string teamId, string memberId)
     {

@@ -10,18 +10,16 @@ internal sealed partial class TeamRuntime
     // proves that a session belongs to this team; an attach (or an old, ambiguous record) does not.
     private async Task<TeamResult> DeleteAsync(string id, CancellationToken token)
     {
-        await _creation.WaitAsync(token).ConfigureAwait(false);
-        try
+        using (await AcquireTeamScopeAsync("team:" + id, token).ConfigureAwait(false))
         {
-            await _handoff.WaitAsync(token).ConfigureAwait(false);
-            try
+            var ids = Get(id).Members.Select(m => m.Id).ToArray();
+            using (await AcquireHandoffsAsync(ids, token).ConfigureAwait(false))
             {
-                var ids = Get(id).Members.Select(m => m.Id).ToArray();
                 TeamSnapshot Ready()
                 {
                     var team = Get(id);
                     if (team.Members.Any(m => Unsettled(m) || m.WaitCall != null || m.WaitingFor != null) ||
-                        team.Inbox.Any(n => n.Delivery is "ask" or "approval") || _scribes.Contains(id) || _publishing.ContainsKey(id))
+                        team.Inbox.Any(n => n.Delivery is "ask" or "approval") || _scribes.Contains(id) || HasAnyPublishingLocked(id))
                         throw new InvalidOperationException("请先停止或完成成员、未决提问和发布，再删除团队。");
                     return team;
                 }
@@ -51,14 +49,12 @@ internal sealed partial class TeamRuntime
                         DisarmRoutesLocked(id);
                         foreach (var member in team.Members) DisarmWaitLocked(member.Id);
                         foreach (var key in _routeTimes.Keys.Where(k => k.Team == id).ToArray()) _routeTimes.Remove(key);
-                        NotifyJournalChanged();
+                        NotifyJournalChanged(id, removed: true);
                         QueueWorkspaceCollection(team, retire: true);
                     }
                 }).ConfigureAwait(false);
             }
-            finally { _handoff.Release(); }
         }
-        finally { _creation.Release(); }
     }
 
     private static HashSet<string> CollectSubtree(TeamSnapshot team, string rootId)
@@ -75,35 +71,35 @@ internal sealed partial class TeamRuntime
 
     private async Task<TeamResult> RetireAsync(string id, string memberId, string? actor, CancellationToken token)
     {
-        await _creation.WaitAsync(token).ConfigureAwait(false);
-        try
+        using (await AcquireTeamScopeAsync("team:" + id, token).ConfigureAwait(false))
         {
-            await _handoff.WaitAsync(token).ConfigureAwait(false);
-            try
+            string[] subtreeIds;
+            lock (_gate)
             {
-                string[] subtreeIds;
-                lock (_gate)
+                var probe = Get(id);
+                var target = Member(probe, memberId);
+                if (IsRoot(target))
+                    throw new InvalidOperationException("不能退役团队根会话，如需清理整队请使用 delete。");
+                if (actor != null)
                 {
-                    var probe = Get(id);
-                    var target = Member(probe, memberId);
-                    if (IsRoot(target))
-                        throw new InvalidOperationException("不能退役团队根会话，如需清理整队请使用 delete。");
-                    if (actor != null)
-                    {
-                        var caller = Member(probe, actor);
-                        if (IsTerminated(caller) || !Allowed(caller, Fumo.Kernel.AgentGrants.StopDescendants) ||
-                            target.OperatorId != actor && target.Identity?.OperatorChain.Contains(actor) != true)
-                            throw new UnauthorizedAccessException("只能退役已获授权的下属子树。");
-                    }
-                    subtreeIds = CollectSubtree(probe, memberId).ToArray();
+                    if (target.IsPeer && target.OperatorId == actor)
+                        throw new UnauthorizedAccessException("平级协作者（peer）不能被发起者单方面退役，请通过 msg 协商或由人类介入。");
+                    var caller = Member(probe, actor);
+                    if (IsTerminated(caller) || !Allowed(caller, Fumo.Kernel.AgentGrants.StopDescendants) ||
+                        target.OperatorId != actor && target.Identity?.OperatorChain.Contains(actor) != true)
+                        throw new UnauthorizedAccessException("只能退役已获授权的下属子树。");
                 }
+                subtreeIds = CollectSubtree(probe, memberId).ToArray();
+            }
 
+            using (await AcquireHandoffsAsync(subtreeIds, token).ConfigureAwait(false))
+            {
                 TeamMember[] forksToCollect = [];
                 TeamSnapshot? afterRetire = null;
                 var wakeups = new List<TeamNotice>();
                 void ValidateRetireLocked(TeamSnapshot team, HashSet<string> subtree)
                 {
-                    if (_publishing.ContainsKey(id) || _scribes.Contains(id) && subtree.Any(k => Member(team, k).IsScribe))
+                    if (HasPublishingForSubtreeLocked(id, subtree) || _scribes.Contains(id) && subtree.Any(k => Member(team, k).IsScribe))
                         throw new InvalidOperationException("成员正在发布、同步或写入摘要，请稍后再退役。");
                     var subMembers = team.Members.Where(m => subtree.Contains(m.Id)).ToArray();
                     if (subMembers.Any(m => Unsettled(m) || m.WaitCall != null || m.WaitingFor != null) ||
@@ -138,6 +134,7 @@ internal sealed partial class TeamRuntime
                                 State = "ended",
                                 WaitingFor = null,
                                 WaitCall = null,
+                                WaitScope = null,
                                 WaitDeadline = null,
                                 ActiveTurnOrigin = null,
                                 HumanIntervened = false,
@@ -164,20 +161,28 @@ internal sealed partial class TeamRuntime
                     : $"已退役 {subtreeIds.Length} 名成员（账单与事实板引用已保留）。";
                 return new([View(latest, actor)], summary);
             }
-            finally { _handoff.Release(); }
         }
-        finally { _creation.Release(); }
     }
 
-    // A per-team reference count prevents retirement during a publish/export/sync without serializing
-    // independent publishers. The provider, not this bookkeeping, implements compare-and-swap.
-    private readonly Dictionary<string, int> _publishing = new(StringComparer.Ordinal);
+    // 按 (teamId, scope) 细粒度计数，避免无关分支的 publish/sync 阻塞其他子树退役；删除整队仍检查全部 scope。
+    private readonly Dictionary<(string TeamId, string Scope), int> _publishing = new();
+    private bool HasAnyPublishingLocked(string teamId) => _publishing.Keys.Any(k => k.TeamId == teamId);
+    private bool HasPublishingForSubtreeLocked(string teamId, HashSet<string> subtree) =>
+        _publishing.ContainsKey((teamId, "*")) || subtree.Any(memberId => _publishing.ContainsKey((teamId, memberId)));
+
     private async Task<TeamResult> PublishOrExportAsync(TeamSnapshot team, TeamCommand command, string? actor, CancellationToken token)
     {
+        var scope = command.Action switch
+        {
+            "sync" => command.MemberId ?? actor ?? "*",
+            "publish" => command.MemberId ?? "*",
+            _ => command.MemberId ?? "*",
+        };
+        var publishKey = (team.Id, scope);
         lock (_gate)
         {
             team = Get(team.Id);
-            _publishing[team.Id] = _publishing.GetValueOrDefault(team.Id) + 1;
+            _publishing[publishKey] = _publishing.GetValueOrDefault(publishKey) + 1;
         }
         try
         {
@@ -190,7 +195,7 @@ internal sealed partial class TeamRuntime
         }
         finally
         {
-            lock (_gate) if (--_publishing[team.Id] == 0) _publishing.Remove(team.Id);
+            lock (_gate) if (--_publishing[publishKey] == 0) _publishing.Remove(publishKey);
         }
     }
 }

@@ -106,6 +106,19 @@ internal static class WorkspaceCache
         if (updates.Length != 0) await WorkspaceGit.Run(git, repository, ["update-ref", "--stdin"], default,
             input: System.Text.Encoding.ASCII.GetBytes(updates));
     }
+    internal static async Task EvictBaselineAsync(WorkspacePool p, WorkspaceBase e)
+    {
+        // Persist the pending unpin before removing the cached baseline. If the process dies
+        // while UnpinIfUnused waits for the cross-pool lock (or during Git), the next pool
+        // lease replays pin.json and releases an otherwise orphaned source pin. If death
+        // happens before the baseline is retired, the normal Bases check makes recovery a
+        // no-op so the cache entry keeps its valid pin.
+        var release = p.Stage();
+        WorkspaceFiles.Save(Path.Combine(release, "pin.json"), new PendingPin(e.Git, e.Repository, e.Commit));
+        p.Retire(Path.Combine(p.Bases, e.Key[..10]), p.Bases);
+        await UnpinIfUnused(p, e.Git, e.Repository, e.Commit);
+        p.Retire(release, p.Staging);
+    }
     internal static async Task Trim(WorkspacePool p, CancellationToken ct)
     {
         var records = Directory.GetFiles(p.Views, "*.json").Where(f => WorkspaceFiles.ShortId(Path.GetFileNameWithoutExtension(f))).Select(WorkspaceFiles.Read<WorkspaceRecord>).ToArray();
@@ -118,8 +131,8 @@ internal static class WorkspaceCache
         {
             if (bb + db <= budget || bb < budget / 2) break; ct.ThrowIfCancellationRequested();
             foreach (var warm in Directory.EnumerateDirectories(p.Warm, e.Key[..10] + "-*")) Directory.Move(warm, Path.Combine(p.Staging, WorkspaceFiles.Id()));
-            p.Retire(Path.Combine(p.Bases, e.Key[..10]), p.Bases); bb -= e.Bytes; await UnpinIfUnused(p, e.Git, e.Repository, e.Commit);
-            retainedBases.Remove(e);
+            await EvictBaselineAsync(p, e);
+            bb -= e.Bytes; retainedBases.Remove(e);
         }
         // Cached and prewarmed baselines may contain junctions even while no view is leased.
         foreach (var hash in retainedBases.SelectMany(b => b.Dependencies))

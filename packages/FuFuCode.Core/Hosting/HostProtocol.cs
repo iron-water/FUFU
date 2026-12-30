@@ -130,6 +130,10 @@ public static class HostProtocol
     {
         /// <summary>完整的可见 <see cref="TeamResult"/>。不占会话帧序号，也不挂钩对话。</summary>
         public const string Team = "team";
+        /// <summary>单团队增量更新帧（<see cref="TeamDeltaPayload"/>）。</summary>
+        public const string TeamDelta = "teamDelta";
+        /// <summary>瞬态成员活动微帧（<see cref="TeamActivityPayload"/>）。</summary>
+        public const string TeamActivity = "teamActivity";
         /// <summary>完整的可见 <see cref="HostSurfaceStateSnapshot"/>（元侧栏/灵动岛跨端同步）。</summary>
         public const string Surface = "surface";
         /// <summary>载荷是 <see cref="SessionEvent"/>。</summary>
@@ -219,6 +223,28 @@ public static class HostProtocol
     {
         using var stream = new ChunkedWriteStream(initialCapacity: 4096);
         var message = new TeamFrameMessage(HostMessage.FrameKind, new(string.Empty, epoch, seq, Frames.Team, payload));
+        JsonSerializer.Serialize(stream, message, Json);
+        return stream.ToChunks();
+    }
+
+    private sealed record TeamDeltaFrameMessage(string T, TeamDeltaFrame Frame);
+    private sealed record TeamDeltaFrame(string Session, string Epoch, long Seq, string Type, TeamDeltaPayload Payload);
+
+    public static ReadOnlyMemory<byte>[] SerializeTeamDeltaFrameChunks(string epoch, long seq, TeamDeltaPayload payload)
+    {
+        using var stream = new ChunkedWriteStream(initialCapacity: 2048);
+        var message = new TeamDeltaFrameMessage(HostMessage.FrameKind, new(string.Empty, epoch, seq, Frames.TeamDelta, payload));
+        JsonSerializer.Serialize(stream, message, Json);
+        return stream.ToChunks();
+    }
+
+    private sealed record TeamActivityFrameMessage(string T, TeamActivityFrame Frame);
+    private sealed record TeamActivityFrame(string Session, string Epoch, long Seq, string Type, TeamActivityPayload Payload);
+
+    public static ReadOnlyMemory<byte>[] SerializeTeamActivityFrameChunks(string epoch, long seq, TeamActivityPayload payload)
+    {
+        using var stream = new ChunkedWriteStream(initialCapacity: 512);
+        var message = new TeamActivityFrameMessage(HostMessage.FrameKind, new(string.Empty, epoch, seq, Frames.TeamActivity, payload));
         JsonSerializer.Serialize(stream, message, Json);
         return stream.ToChunks();
     }
@@ -539,6 +565,8 @@ public static class HostProtocol
         Frames.ToolCall => typeof(HostToolCallRequest),
         Frames.Checkpoint => typeof(HostCheckpointNotice),
         Frames.Team => typeof(TeamResult),
+        Frames.TeamDelta => typeof(TeamDeltaPayload),
+        Frames.TeamActivity => typeof(TeamActivityPayload),
         Frames.Surface => typeof(HostSurfaceStateSnapshot),
         _ => null,
     };
@@ -550,6 +578,7 @@ public static class HostProtocol
         Ops.ToolResult => typeof(HostToolCallResultArgs),
         Ops.Create => typeof(HostCreateArgs),
         Ops.Team or Ops.TeamExternal => typeof(TeamCommand),
+        Ops.TeamSubscribe => typeof(HostTeamSubscribeArgs),
         _ => null,
     };
 

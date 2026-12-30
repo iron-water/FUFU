@@ -95,12 +95,19 @@ public sealed partial class KernelEventLog : IKernelEventLog
         }
     }
     public IReadOnlyList<KernelEvent> Read(long after = 0)
-    { lock (_gate) return after < _base ? ReadDisk(after) : _events.Skip((int)Math.Clamp(after - _base, 0, _events.Count)).ToArray(); }
+    {
+        lock (_gate)
+        {
+            if (after >= _base + _events.Count) return [];
+            return after < _base ? ReadDisk(after) : _events.Skip((int)Math.Clamp(after - _base, 0, _events.Count)).ToArray();
+        }
+    }
     /// <summary>无分配逆序统计 <paramref name="afterSequence"/> 之后尚未结算的可计费 token 用量，与 TeamRuntime.ChargeUsage 口径严格一致。</summary>
     public (long Tokens, int UnknownMessages) CountBillableUsageAfter(long afterSequence)
     {
         lock (_gate)
         {
+            if (afterSequence >= _base + _events.Count) return (0, 0);
             long tokens = 0;
             var unknown = 0;
             var source = afterSequence < _base ? Read(afterSequence) : _events;
@@ -120,6 +127,7 @@ public sealed partial class KernelEventLog : IKernelEventLog
     {
         lock (_gate)
         {
+            if (after >= _base + _events.Count) return [];
             if (!_hasPrunedEntries || _file is null || !File.Exists(_file))
                 return _events.Skip((int)Math.Clamp(after - _base, 0, _events.Count)).ToArray();
             return ReadDisk(after);

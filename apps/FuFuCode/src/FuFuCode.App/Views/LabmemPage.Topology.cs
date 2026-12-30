@@ -52,6 +52,7 @@ internal sealed partial class LabmemView
         VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
     };
     private readonly Dictionary<string, Button> _nodes = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, TextBlock> _nodeActivityTexts = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _waitTexts = new(StringComparer.Ordinal);
     private readonly HashSet<string> _attention = new(StringComparer.Ordinal);
     private Dictionary<string, Point> _points = [];
@@ -178,11 +179,38 @@ internal sealed partial class LabmemView
         _map.Children.Clear();
         _map.Width = _map.Height = 0;
         _nodes.Clear();
+        _nodeActivityTexts.Clear();
         _points.Clear();
         _waitTexts.Clear();
         _attention.Clear();
         _legend.IsVisible = false;
         _overview.Update();
+    }
+
+    /// <summary>纯瞬态活动更新原地刷新节点活动标签与顶部汇总，避免每 200ms ClearGraph() 重建整张 Avalonia 拓扑图。</summary>
+    private bool TryApplyActivityInPlace(TeamSnapshot[] teams)
+    {
+        if (_visible is null || _busy || _team is null || _graph is null || _deferred is not null)
+            return false;
+        var updated = Array.Find(teams, t => t.Id == _team.Id);
+        if (updated is null || updated.Members.Length != _team.Members.Length)
+            return false;
+        _snapshots = teams;
+        _team = updated;
+        var summary = $"{TeamPresentation.State(updated)} · {LifetimeSummary(updated)} · 运行 {updated.ActiveSlots}/{updated.Members.Length} · 节点 {_graph.Nodes.Length} · {updated.Bill.TokenDisplay} tok";
+        _status.Text = summary;
+        foreach (var m in updated.Members)
+        {
+            if (_nodeActivityTexts.TryGetValue(m.Id, out var label))
+            {
+                var nextText = TeamPresentation.Activity(m);
+                if (!string.Equals(label.Text, nextText, StringComparison.Ordinal))
+                    label.Text = nextText;
+            }
+            if (_member?.Id == m.Id) _member = m;
+        }
+        if (_statsCard.IsVisible) RenderStats(updated);
+        return true;
     }
 
     private void ShowGraph(TeamSnapshot team, string? focusId, bool reveal, string? folding = null, bool? openInspector = null)
@@ -309,6 +337,7 @@ internal sealed partial class LabmemView
             FontSize = 12,
         };
         activity.Classes.Add("caption");
+        _nodeActivityTexts[m.Id] = activity;
         var textStack = new StackPanel
         {
             Spacing = 2,

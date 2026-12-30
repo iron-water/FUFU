@@ -152,6 +152,11 @@ internal static class HumanInteractionTests
     private static async Task OperatorAsync(Checks checks)
     {
         await using var fixture = await Fixture.CreateAsync();
+        // 显式收回 Escalate 权限，验证无升级权的子成员 ask_user 自动路由给直属操作者而非直接弹给人类。
+        new Fumo.Security.SecurityPolicyStore(fixture.Layout.Root).Update(s => s with
+        {
+            MemberDefaults = s.MemberDefaults with { Grants = AgentGrants.All & ~AgentGrants.Escalate },
+        });
         await using var client = await fixture.ConnectAsync("operator");
         var root = await fixture.CreateSessionAsync(client);
         fixture.Model.ToolCalls.Enqueue(("ask_user", Question));

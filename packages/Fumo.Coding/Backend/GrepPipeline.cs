@@ -49,10 +49,11 @@ internal static class GrepPipeline
     public static void Run(CodingToolSet dispatcher, SearchScope scope, CandidateFilter filter,
         bool includeIgnored, GrepSearchPage page, GrepMatcher matcher, TraversalNotes notes, CancellationToken ct)
     {
+        var readFilter = dispatcher.CreateTraversalReadFilter();
         if (!page.CursorNotReached)
         {
             var rootNode = new DirNode(scope.Root, scope.RootPath, scope.Ignore, depth: 0);
-            RunParallelFromRoots([rootNode], [], dispatcher, scope, filter, includeIgnored, page, matcher, notes, ct);
+            RunParallelFromRoots([rootNode], [], dispatcher, scope, filter, includeIgnored, readFilter, page, matcher, notes, ct);
             return;
         }
 
@@ -64,7 +65,7 @@ internal static class GrepPipeline
             ct.ThrowIfCancellationRequested();
             var cur = stack.Pop();
             var snapshot = dispatcher.EnumerateDirectorySinglePass(
-                cur.Full, cur.NormWithSlash, cur.Ignore, scope, filter, includeIgnored, ct);
+                cur.Full, cur.NormWithSlash, cur.Ignore, scope, filter, includeIgnored, ct, readFilter);
             notes.Add(snapshot.ExcludedDirectories, snapshot.LinkedDirectories);
 
             for (var i = 0; i < snapshot.Files.Length; i++)
@@ -100,7 +101,7 @@ internal static class GrepPipeline
                     pendingNodes.Add(new DirNode(ancestorSibling.Full, ancestorSibling.NormWithSlash, ancestorSibling.Ignore, depth: 1));
                 }
 
-                RunParallelFromRoots(pendingNodes, tailFiles ?? [], dispatcher, scope, filter, includeIgnored, page, matcher, notes, ct);
+                RunParallelFromRoots(pendingNodes, tailFiles ?? [], dispatcher, scope, filter, includeIgnored, readFilter, page, matcher, notes, ct);
                 return;
             }
 
@@ -111,12 +112,12 @@ internal static class GrepPipeline
 
     private static void RunParallelFromRoots(IReadOnlyList<DirNode> rootNodes, CandidateFile[] immediateFiles,
         CodingToolSet dispatcher, SearchScope scope, CandidateFilter filter, bool includeIgnored,
-        GrepSearchPage page, GrepMatcher matcher, TraversalNotes notes, CancellationToken ct)
+        Func<string, bool> readFilter, GrepSearchPage page, GrepMatcher matcher, TraversalNotes notes, CancellationToken ct)
     {
         if (rootNodes.Count == 0 && immediateFiles.Length == 0) return;
 
         using var coordinator = new ParallelCoordinator(
-            rootNodes, immediateFiles, dispatcher, scope, filter, includeIgnored, page, matcher, notes, ct);
+            rootNodes, immediateFiles, dispatcher, scope, filter, includeIgnored, readFilter, page, matcher, notes, ct);
         coordinator.Execute();
     }
 
@@ -163,6 +164,7 @@ internal static class GrepPipeline
         private readonly SearchScope _scope;
         private readonly CandidateFilter _filter;
         private readonly bool _includeIgnored;
+        private readonly Func<string, bool> _readFilter;
         private readonly GrepSearchPage _page;
         private readonly GrepMatcher _matcher;
         private readonly TraversalNotes _notes;
@@ -188,7 +190,7 @@ internal static class GrepPipeline
 
         public ParallelCoordinator(IReadOnlyList<DirNode> rootNodes, CandidateFile[] immediateFiles,
             CodingToolSet dispatcher, SearchScope scope, CandidateFilter filter, bool includeIgnored,
-            GrepSearchPage page, GrepMatcher matcher, TraversalNotes notes, CancellationToken ct)
+            Func<string, bool> readFilter, GrepSearchPage page, GrepMatcher matcher, TraversalNotes notes, CancellationToken ct)
         {
             _topNodes = rootNodes;
             _immediateFiles = immediateFiles;
@@ -196,6 +198,7 @@ internal static class GrepPipeline
             _scope = scope;
             _filter = filter;
             _includeIgnored = includeIgnored;
+            _readFilter = readFilter;
             _page = page;
             _matcher = matcher;
             _notes = notes;
@@ -637,7 +640,7 @@ internal static class GrepPipeline
         private void PopulateNode(DirNode node, GrepFileScanner.Scratch _)
         {
             var snapshot = _dispatcher.EnumerateDirectorySinglePass(
-                node.Full, node.NormWithSlash, node.Ignore, _scope, _filter, _includeIgnored, _stop.Token);
+                node.Full, node.NormWithSlash, node.Ignore, _scope, _filter, _includeIgnored, _stop.Token, _readFilter);
             node.ExcludedDirectories = snapshot.ExcludedDirectories;
             node.LinkedDirectories = snapshot.LinkedDirectories;
             node.Files = snapshot.Files;

@@ -755,7 +755,7 @@ public static partial class CapabilityRegistry
         AddDispatch(SecurityPolicyKeys.DispatchEnabled, "允许调集团队成员", "是否允许创建或调集团队成员",
             EntrySchema.Bool(), dispatchDefaults.Enabled, AgentPolicyField.Enabled, PolicyAdvisory.Risky, true, 50, "true / false");
         AddDispatch(SecurityPolicyKeys.DispatchWorkspaces, "成员允许的工作区形态", "团队成员可用工作区形态掩码",
-            EntrySchema.Text(), SecurityPolicyKeys.FormatWorkspaces(dispatchDefaults.AllowedWorkspaces), AgentPolicyField.None, PolicyAdvisory.Risky, true, 51, "all, none, shared_ro, shared_rw, worktree");
+            EntrySchema.Text(), SecurityPolicyKeys.FormatWorkspaces(dispatchDefaults.AllowedWorkspaces), AgentPolicyField.None, PolicyAdvisory.Risky, true, 51, "all, none, shared_ro, shared_rw, fork");
         AddDispatch(SecurityPolicyKeys.DispatchEffects, "成员工具效应上限", "团队成员允许使用的工具效应掩码",
             EntrySchema.Text(), SecurityPolicyKeys.FormatEffects(dispatchDefaults.AllowedEffects), AgentPolicyField.None, PolicyAdvisory.Risky, true, 52, "all, none, read, write, execute, network, device, session, unknown");
         AddDispatch(SecurityPolicyKeys.DispatchMaxConcurrency, "成员最大并发数", "同一操作者同时活跃子成员上限（null 表示无限制）",

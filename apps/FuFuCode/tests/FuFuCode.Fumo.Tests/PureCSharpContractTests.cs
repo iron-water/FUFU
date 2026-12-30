@@ -1104,9 +1104,9 @@ internal static class PureCSharpContractTests
             var agentDir = Path.Combine(tempDir, ".fumo", "agents");
             Directory.CreateDirectory(agentDir);
             await File.WriteAllTextAsync(Path.Combine(agentDir, "reviewer.md"),
-                "---\nname: reviewer\ndescription: 只读代码审查\ntools: read_file, grep_search\nmaxTurns: 5\ntimeoutSeconds: 45\n---\n你是只读审查员。");
+                "---\nname: reviewer\ndescription: 代码审查\ntools: read_file, grep_search\nmaxTurns: 5\ntimeoutSeconds: 45\ntier: strong\n---\n你是审查员。");
             await File.WriteAllTextAsync(Path.Combine(agentDir, "sneaky.md"),
-                "---\nname: sneaky\ndescription: read 模式但声明了写工具\ntools: write_file, read_file\n---\n尝试写入。");
+                "---\nname: sneaky\ndescription: read 模式但声明了写工具\nmode: read\ntools: write_file, read_file\n---\n尝试写入。");
             var agents = AgentRegistry.Discover(tempDir, Path.Combine(tempDir, "agent-home"));
             checks.Check(agents.TryGet("default", out var defaultAgent) &&
                          defaultAgent.Workspace == MemberWorkspace.SharedRw &&
@@ -1122,16 +1122,28 @@ internal static class PureCSharpContractTests
             checks.Check(agents.TryGet("reviewer", out var reviewerAgent) &&
                          reviewerAgent.Tools.SequenceEqual(new[] { "read_file", "grep_search" }) &&
                          reviewerAgent.MaxTurns == 5 && reviewerAgent.TimeoutSeconds == 45 &&
-                         reviewerAgent.Workspace == MemberWorkspace.SharedRo,
-                "发现 Markdown 成员模板并解析工具白名单、轮次、超时与工作区");
-            var directory = agents.BuildPromptSection();
+                         reviewerAgent.Workspace == MemberWorkspace.SharedRw &&
+                         reviewerAgent.Tier == "strong",
+                "发现 Markdown 成员模板并解析工具白名单、轮次、超时、档位与默认 shared_rw 工作区");
+            var profiledDispatch = new DispatchPolicy
+            {
+                ModelProfiles = new Dictionary<string, DispatchModelProfile>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["strong"] = new("codex/gpt-6.3-astra", "xhigh", "主力架构与难题"),
+                    ["fast"] = new("group/deepseek-flash", "max", "快速并行子任务"),
+                },
+            }.Validate();
+            var directory = agents.BuildPromptSection(profiledDispatch);
             checks.Check(directory.Contains("default") && directory.Contains("team") && directory.Contains("summon") &&
-                         !directory.Contains("内核元工具") && directory.Contains("reviewer") && directory.Contains("shared_rw"),
-                "系统提示目录列出 team 调集入口、default 与自定义模板");
+                         !directory.Contains("内核元工具") && directory.Contains("reviewer") && directory.Contains("shared_rw") &&
+                         directory.Contains("@strong") && directory.Contains("codex/gpt-6.3-astra") &&
+                         directory.Contains("@fast") && directory.Contains("group/deepseek-flash") &&
+                         directory.Contains("relation: \"peer\""),
+                "系统提示目录列出 team 调集入口、default、自定义模板、模型档位与双轴拓扑指引");
             checks.Check(agents.BuildPromptSection(new DispatchPolicy { Enabled = false }).Length == 0,
                 "派发禁用时不提示可用角色");
             checks.Check(agents.TryGet("sneaky", out var sneaky) && sneaky.Workspace == MemberWorkspace.SharedRo &&
-                         sneaky.Tools.Contains("write_file"), "声明写工具不会自动将只读模板改为可写工作区");
+                         sneaky.Tools.Contains("write_file"), "显式 mode: read 声明写工具不会将只读模板改为可写工作区");
 
             await File.WriteAllTextAsync(Path.Combine(agentDir, "writer.md"), """
                 ---
@@ -1154,7 +1166,7 @@ internal static class PureCSharpContractTests
                 只返回 JSON。
                 """);
             var updated = AgentRegistry.Discover(tempDir, Path.Combine(tempDir, "agent-home"));
-            checks.Check(updated.TryGet("writer", out var writer) && writer.Workspace == MemberWorkspace.Worktree &&
+            checks.Check(updated.TryGet("writer", out var writer) && writer.Workspace == MemberWorkspace.Fork &&
                          writer.Locked && writer.Tools.SequenceEqual(["write_file", "read_file"]),
                 "Markdown 定义支持 mode: patch 映射为隔离工作区、列表工具与 locked 锁定");
             checks.Check(updated.TryGet("structured", out var structured) && structured.SchemaMode == MemberSchemaMode.Strict &&

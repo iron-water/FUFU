@@ -10,7 +10,8 @@ internal sealed partial class TeamRuntime
     // one conversation must not acquire two competing operator identities or inboxes.
     internal async Task<string> HumanTeamAsync(HostSessionInfo info, KernelHost host, long usageThrough, CancellationToken token)
     {
-        await _creation.WaitAsync(token).ConfigureAwait(false);
+        using var originGate = await AcquireTeamScopeAsync("origin:" + info.Id, token).ConfigureAwait(false);
+        await _hookSync.WaitAsync(token).ConfigureAwait(false);
         try
         {
             lock (_gate)
@@ -40,7 +41,7 @@ internal sealed partial class TeamRuntime
                     Headless: !Hooks.HasInteractiveSubscriber(info.Id)), "created").Id;
             }
         }
-        finally { _creation.Release(); }
+        finally { _hookSync.Release(); }
     }
 
     internal async Task<ToolSuspension> AskHumanAsync(string teamId, string session, string callId,

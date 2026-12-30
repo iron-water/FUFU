@@ -381,7 +381,7 @@ public sealed partial class WorkspaceService
     {
         ThrowIfRemovedProvider(r.Provider);
         if (r.HistoryStoreKey != null) throw new NotSupportedException("分代会话没有 Git 候选补丁。请通过分代分支发布。");
-        if (HasExecutionIntent(r)) throw new NotSupportedException("A bound worktree must publish through its verified provider; local Git is not a fallback.");
+        if (HasExecutionIntent(r)) throw new NotSupportedException("A bound workspace must publish through its verified provider; local Git is not a fallback.");
         _ = Lookup(r.Identity.ViewRoot); WorkspaceFiles.NoLinks(r.Materialization.GitDirectory);
         var git = IsBuiltinProviderName(r.Provider) ? r.SourceGit : r.Materialization.GitDirectory;
         return WorkspaceGit.Candidate(git, r.Identity.ViewRoot, r.Identity.BaseCommit!, r.Dependencies.SelectMany(d => d.Share).ToArray(), Path.Combine(Pool.Root, WorkspaceFiles.Id() + ".index"), ct);

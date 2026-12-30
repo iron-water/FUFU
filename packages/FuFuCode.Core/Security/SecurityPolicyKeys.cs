@@ -407,7 +407,7 @@ public static class SecurityPolicyKeys
                 flags |= parsed.ToFlag();
                 continue;
             }
-            throw new ArgumentException($"未知团队成员工作区形态：{token}。可选：all、none、shared_ro、shared_rw、worktree。");
+            throw new ArgumentException($"未知团队成员工作区形态：{token}。可选：all、none、shared_ro、shared_rw、fork。");
         }
         return flags;
     }

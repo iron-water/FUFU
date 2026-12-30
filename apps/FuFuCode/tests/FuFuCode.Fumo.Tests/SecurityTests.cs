@@ -538,6 +538,30 @@ internal static class SecurityTests
                 "dispatch policy accepts the extended ultra effort");
             checks.Throws<ArgumentException>(() => (defaults with { DefaultEffort = "invalid effort!" }).Validate(),
                 "malformed dispatch effort rejected");
+            var withProfiles = store.Update(s => s with
+            {
+                Dispatch = s.Dispatch with
+                {
+                    ModelProfiles = new Dictionary<string, DispatchModelProfile>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        ["strong"] = new("codex/gpt-6.3-astra", "xhigh", "主力架构"),
+                        ["fast"] = new("group/deepseek-flash", "max", "快速并行"),
+                    },
+                },
+            }).Dispatch;
+            var reloadedProfiles = new SecurityPolicyStore(data).Current.Dispatch;
+            checks.Check(reloadedProfiles.TryResolveModelProfile("@strong", out var strongProf) &&
+                         strongProf is { Model: "codex/gpt-6.3-astra", Effort: "xhigh" } &&
+                         reloadedProfiles.TryResolveModelProfile("FAST", out var fastProf) &&
+                         fastProf is { Model: "group/deepseek-flash", Effort: "max" },
+                "DispatchPolicy.ModelProfiles round-trips through SecurityPolicyStore and resolves @tier case-insensitively");
+            var narrowedProfiles = reloadedProfiles.Intersect(new DispatchPolicy { AllowedModels = ["group/*"] });
+            checks.Check(!narrowedProfiles.TryResolveModelProfile("strong", out _) &&
+                         narrowedProfiles.TryResolveModelProfile("fast", out _),
+                "DispatchPolicy.Intersect filters out ModelProfiles outside AllowedModels ceiling");
+            checks.Check(new DispatchPolicy() == new DispatchPolicy(),
+                "empty DispatchPolicy retains value equality with singleton EmptyProfiles");
+            store.Update(s => s with { Dispatch = defaults });
             // BrowserRelaySessionService never auto-trusts a protected project
             var relayRoot = Path.Combine(root, "relay-trust-data");
             var untrustedProj = Path.Combine(root, "relay-untrusted-proj");
@@ -573,13 +597,19 @@ internal static class SecurityTests
     private static void CheckLegacyDispatch(Checks checks, string data)
     {
         var path = Path.Combine(Directory.CreateDirectory(data).FullName, "security.json");
+        checks.Throws<ArgumentException>(() => SecurityPolicyKeys.ParseWorkspaces("worktree"),
+            "retired worktree workspace token is rejected");
+        checks.Check(SecurityPolicyKeys.ParseWorkspaces("fork") == MemberWorkspaceFlags.Fork &&
+                     SecurityPolicyKeys.ParseWorkspaces("isolated") == MemberWorkspaceFlags.Fork &&
+                     SecurityPolicyKeys.FormatWorkspaces(MemberWorkspaceFlags.Fork) == "fork",
+            "fork is the canonical workspace token and keeps its unrelated aliases");
         const string legacy = """
             "Subagents": { "MaxConcurrency": 2, "MaxDepth": 5, "AllowFork": false, "AllowScripts": false,
                 "AllowedEffects": "Read, Write", "AllowedWorkspaces": "SharedRo, SharedRw", "AllowedModels": ["lab-*", "old"] }
             """;
         const string current = """
             "Dispatch": { "MaxConcurrency": 6, "MaxDepth": 1, "AllowAttach": false, "AllowMcp": false,
-                "AllowedEffects": "Read, Execute", "AllowedWorkspaces": "SharedRo, Worktree", "AllowedModels": ["lab-small", "new"] }
+                "AllowedEffects": "Read, Execute", "AllowedWorkspaces": "SharedRo, Fork", "AllowedModels": ["lab-small", "new"] }
             """;
         static bool HasLegacyLimits(DispatchPolicy d) =>
             d is { Enabled: true, MaxConcurrency: 2, MaxDepth: 5, AllowFork: false, AllowScripts: false } &&

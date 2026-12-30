@@ -76,7 +76,7 @@ internal static class WorkspaceScenarios
         {
             ("core-fork-publish", () => RunCoreForkPublishAsync(id + "-core")),
             ("crash-recovery", () => RunIsolatedCrashAsync(id + "-crash")),
-            ("migration", () => RunIsolatedMigrationAsync(id + "-mig")),
+            ("legacy-chat-protection", () => RunIsolatedLegacyChatProtectionAsync(id + "-legacy")),
             ("kept-workspace-commits", KeptWorkspaceCommitTests.RunAsync),
         };
         var results = await Task.WhenAll(tasks.Select(async t =>
@@ -109,6 +109,8 @@ internal static class WorkspaceScenarios
                 new WorkspaceOptions(Root: pool.FullName), JsonSerializerOptions.Web));
             var ws = new WorkspaceService(data);
             Check(ws.Pool.Root == pool.FullName, "Starry isolated contract pool");
+            if (!ws.Pool.Support.Supported && ws.Pool.Support.FileSystem is not null)
+                Check(ws.Pool.Status == "当前卷不支持写时复制，将完整检出", "Starry 非写时复制卷状态说明将完整检出");
             await StarryCheckoutTests.RunAsync(home.CreateSubdirectory("co").FullName, ws);
             await StarryLifecycleTests.RunAsync(home.CreateSubdirectory("gc").FullName, ws);
             await StarryCrashTests.RunAsync(home.CreateSubdirectory("crash").FullName, ws);
@@ -275,9 +277,9 @@ internal static class WorkspaceScenarios
         }
     }
 
-    private static async Task RunIsolatedMigrationAsync(string id)
+    private static async Task RunIsolatedLegacyChatProtectionAsync(string id)
     {
-        var home = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "fumo-workspace-mig-" + id)).FullName;
+        var home = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "fumo-workspace-legacy-" + id)).FullName;
         var layout = new AppDataLayout(Path.Combine(home, "data"));
         var repo = Directory.CreateDirectory(Path.Combine(home, "repo")).FullName;
         var ws = new WorkspaceService(layout.Root);
@@ -285,7 +287,7 @@ internal static class WorkspaceScenarios
         try
         {
             await InitBasicRepoAsync(repo, 1);
-            await Migration(layout, repo, ws);
+            await LegacyChatProtection(layout, repo, ws);
         }
         finally
         {
@@ -432,7 +434,7 @@ internal static class WorkspaceScenarios
                 Check(JsonDocument.Parse(File.ReadAllBytes(meta)).RootElement.GetProperty("rotations").GetInt32() > 0, "同 commit 并发分叉、降低阈值触发实体换源");
             }
             ws = await Crash(layout, repo, ws);
-            await Migration(layout, repo, ws);
+            await LegacyChatProtection(layout, repo, ws);
             if (drive >= 0 && OperatingSystem.IsWindows())
                 await VerifyRefsV3DaemonAndBatchAsync(Path.GetFullPath(args[drive + 1]));
 
@@ -449,7 +451,8 @@ internal static class WorkspaceScenarios
             Clean(new DirectoryInfo(home));
         }
     }
-    private static async Task Migration(AppDataLayout layout, string repo, WorkspaceService service)
+    // Old workspace-views stay untouched: no automatic migration, registration or cleanup on startup.
+    private static async Task LegacyChatProtection(AppDataLayout layout, string repo, WorkspaceService service)
     {
         var metadata = new DesktopMetadataStore(layout); var src = metadata.GetOrCreateProject(repo); var parent = metadata.CreateSession(src); var old = Path.Combine(layout.Root, "workspace-views", Guid.NewGuid().ToString("N"));
         await Git(repo, "worktree", "add", "--detach", old, "HEAD"); var record = metadata.GetOrCreateProject(old); var child = metadata.CreateForkSession(record, parent.Id, "event:1");
@@ -674,7 +677,8 @@ internal static class WorkspaceScenarios
             catch (SessionExecutionException error)
             {
                 rejected = error.Reason == "providerUnavailable" && error.Message.Contains("已移除", StringComparison.Ordinal) &&
-                    error.Message.Contains("starry", StringComparison.Ordinal);
+                    error.Message.Contains("starry", StringComparison.Ordinal) &&
+                    error.Message.Contains("旧视图不会自动迁移或清理", StringComparison.Ordinal);
             }
             Check(rejected, $"已移除的 {removed} 提供者名明确拒绝并指向 starry");
             rejected = false;
@@ -708,8 +712,33 @@ internal static class WorkspaceScenarios
             }
             Check(rejected && Directory.Exists(view) && File.Exists(meta) && File.ReadAllText(keep) == "keep" && File.ReadAllText(meta) == json,
                 $"旧 {legacy} 视图报错且不删除原文件");
+            rejected = false;
+            try { await new WorkspaceView(ws, record).DisposeAsync(); }
+            catch (SessionExecutionException error)
+            {
+                rejected = error.Reason == "providerUnavailable" && error.Message.Contains("已移除", StringComparison.Ordinal) &&
+                    error.Message.Contains("starry", StringComparison.Ordinal);
+            }
+            Check(rejected && Directory.Exists(view) && File.Exists(meta) && File.ReadAllText(keep) == "keep" && File.ReadAllText(meta) == json,
+                $"旧 {legacy} 视图不可退休且保留原文件");
             Directory.Delete(view, recursive: true);
             File.Delete(meta);
+        }
+        var legacyConfig = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(repo)!, "legacy-provider-config-" + Guid.NewGuid().ToString("N")[..8])).FullName;
+        Directory.CreateDirectory(Path.Combine(legacyConfig, ".fumo"));
+        var legacyConfigFile = Path.Combine(legacyConfig, ".fumo", "workspace.json");
+        foreach (var removed in new[] { "git", "refs" })
+        {
+            var json = "{\"provider\":\"" + removed + "\"}";
+            File.WriteAllText(legacyConfigFile, json);
+            var rejected = false;
+            try { _ = WorkspaceConfiguration.Load(legacyConfig); }
+            catch (SessionExecutionException error)
+            {
+                rejected = error.Reason == "providerUnavailable" && error.Message.Contains("已移除", StringComparison.Ordinal) &&
+                    error.Message.Contains("starry", StringComparison.Ordinal);
+            }
+            Check(rejected && File.ReadAllText(legacyConfigFile) == json, $"旧 provider 配置 {removed} 明确报错且保留原文件");
         }
     }
 

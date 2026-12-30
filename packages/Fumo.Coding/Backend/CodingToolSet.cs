@@ -34,6 +34,8 @@ public abstract partial class CodingToolSet
     public string WorkspaceRoot => _workspaceRoot;
 
     internal abstract bool SecurityReadable(string path);
+    /// <summary>为一次目录遍历或列目录构造策略快照谓词，避免并行热循环逐文件重算动态安全策略。</summary>
+    internal virtual Func<string, bool> CreateTraversalReadFilter() => SecurityReadable;
     internal abstract bool DeniesWrite(string target, string writeTarget, bool committing = false);
     internal abstract string? ResolveWritablePath(string path, out string error);
     internal abstract string? ResolveReadablePath(string path, string root, out bool transformed, out string error);

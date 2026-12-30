@@ -587,7 +587,7 @@ if ($isWindowsTarget -and -not $FrameworkDependent -and (Test-Path -LiteralPath 
     $updateManifest = [ordered]@{
         version = $AppVersion
         releaseDate = (Get-Date).ToUniversalTime().ToString("o")
-        releaseNotes = "FuFuCode v$AppVersion。升级前请备份数据目录；2.x/3.x 不读取旧 1.x FUMO 会话快照。Linux 3.0 交付 CLI + FUI + FumoHost（不含桌面端/Starry/WriteIsolation）。变更详见 GitHub Release。"
+        releaseNotes = "FuFuCode v$AppVersion。升级前请备份数据目录；2.x/3.x 不读取旧 1.x FUMO 会话快照。工作区视图使用独立 .git，未配置默认推送远程、不继承用户 hooks；NTFS/无克隆卷完整检出；旧提供者 git/refs 已移除（旧视图不自动迁移或清理，请改用 starry 重建）；视图退役后保留的提交引用留存 30 天，仅后续分叉时清理，诊断只读不清理。Linux 3.0 检查点后端仅 shadow-git。变更详见 GitHub Release。"
         packageUrl = "$OutName.exe"
         sha256 = $setupSha256
         packageSizeBytes = $setupBytes

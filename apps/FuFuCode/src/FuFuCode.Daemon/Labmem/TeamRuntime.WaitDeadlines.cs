@@ -132,19 +132,20 @@ internal sealed partial class TeamRuntime
         bool deferAdmission, out TeamNotice? dispatch)
     {
         dispatch = null;
-        var targets = WaitTargets(team, waiter.Id, waiter.WaitingFor);
+        var targets = WaitTargets(team, waiter.Id, waiter.WaitingFor, waiter.WaitScope);
         var now = DateTimeOffset.UtcNow;
-        var pending = targets.Any(Unsettled);
+        var pending = targets.Any(t => UnsettledForWait(t, waiter.WaitingFor));
         if (pending && (waiter.WaitDeadline == null || waiter.WaitDeadline > now)) return team;
+        var label = waiter.WaitingFor ?? (string.Equals(waiter.WaitScope, "subtree", StringComparison.OrdinalIgnoreCase) ? "整棵子树" : "所有下属");
         var body = pending
-            ? $"等待 {waiter.WaitingFor ?? "所有下属"} 超时 (timeout)，未取消目标成员。"
+            ? $"等待 {label} 超时 (timeout)，未取消目标成员。"
             : string.Join("\n", targets.Select(m => CanRoute(team, waiter, m)
                 ? $"{m.Name} ({m.Id}) · {m.State}：{m.Result}" : $"{m.Id}：连接已失效。"));
         var from = pending ? "host" : sourceId ?? waiter.WaitingFor ?? "host";
         var reply = new TeamNotice(Key(), from, waiter.Id, body, "reply", now, waiter.WaitCall);
         deferAdmission |= _pausedWaitTeams.Contains(team.Id);
         var resolved = waiter with { State = deferAdmission ? "suspended" : "running",
-            WaitingFor = null, WaitCall = null, WaitDeadline = null };
+            WaitingFor = null, WaitCall = null, WaitScope = null, WaitDeadline = null };
         var updated = Replace(team, resolved);
         if (!pending)
             (updated, _) = MarkResultsSeen(updated, waiter.Id, targets.Select(t => t.Id).ToHashSet(StringComparer.Ordinal));

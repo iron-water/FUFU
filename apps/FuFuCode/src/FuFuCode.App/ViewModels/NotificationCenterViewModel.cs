@@ -236,11 +236,14 @@ public sealed partial class NotificationCenterViewModel : ViewModelBase, IDispos
         return team.Members.FirstOrDefault(m => m.OperatorId is null) ?? team.Members.FirstOrDefault();
     }
 
-    /// <summary>首包是历史基线，仅未决人工请求（包括有效发布核验）可主动提示。后续按投递 ID 去重。</summary>
+    /// <summary>首包是历史基线，仅未决人工请求（包括有效发布核验）可主动提示。后续按投递 ID O(1) 增量去重。</summary>
     internal void SyncTeamInbox(TeamSnapshot[] teams)
     {
         if (_disposed) return;
         _latestTeams = teams;
+        var existingByKey = new Dictionary<string, int>(Items.Count, StringComparer.Ordinal);
+        for (var i = 0; i < Items.Count; i++)
+            existingByKey.TryAdd(Items[i].Key, i);
         var current = new Dictionary<string, string>(StringComparer.Ordinal);
         var arrivals = new List<NotificationItemViewModel>();
         foreach (var team in teams)
@@ -255,8 +258,9 @@ public sealed partial class NotificationCenterViewModel : ViewModelBase, IDispos
             var previous = _inboxDeliveries?.GetValueOrDefault(key);
             if (previous == notice.Delivery)
             {
-                if (Items.FirstOrDefault(i => i.Key == key) is { } unchanged)
+                if (existingByKey.TryGetValue(key, out var unchangedIdx))
                 {
+                    var unchanged = Items[unchangedIdx];
                     unchanged.PublishCommand = publish;
                     unchanged.ConflictCommand = conflict;
                     if (hostFact && unchanged.RequiresAction != (publish is not null))
@@ -290,19 +294,20 @@ public sealed partial class NotificationCenterViewModel : ViewModelBase, IDispos
                 ReceivedAt = notice.Time.ToLocalTime(),
             };
             if (previous is null) arrivals.Add(row);
-            else if (Items.FirstOrDefault(i => i.Key == key) is { } old)
+            else if (existingByKey.TryGetValue(key, out var oldIdx))
             {
+                var old = Items[oldIdx];
                 // 监测中断沿用原冲突 ID。就地更新，不重复弹窗，也不复活已清除的记录。
                 row.IsRead = old.IsRead;
                 row.ReplyDraft = old.ReplyDraft;
-                Items[Items.IndexOf(old)] = row;
+                Items[oldIdx] = row;
                 if (ReferenceEquals(LatestPrompt, old)) LatestPrompt = null;
             }
         }
         _inboxDeliveries = current;
-        foreach (var row in Items.Where(i => i.TeamId is not null))
+        foreach (var row in Items)
         {
-            if (current.ContainsKey(row.Key)) continue;
+            if (row.TeamId is null || current.ContainsKey(row.Key)) continue;
             row.PublishCommand = null;
             row.ConflictCommand = null;
             if (!row.RequiresAction) continue;

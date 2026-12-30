@@ -78,6 +78,22 @@ internal static class TeamClientTests
         await teams.SetConversationHookAsync(null, token);
         checks.Check(!fixture.Runtime.Hub.Teams.Hooks.HasInteractiveSubscriber(second),
             "the projection remains subscribed without keeping the conversation alive");
+
+        // Alerts-only watch mode receives durable team changes but skips transient activity ticks (L1/L8).
+        await using var alertClient = new RemoteTeamClient(fixture.RemoteOptions("alerts-only-window"));
+        using var alertCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        await using var alertFeed = alertClient.WatchAsync(TeamWatchMode.Alerts, alertCts.Token).GetAsyncEnumerator();
+        checks.Check(await alertFeed.MoveNextAsync() && alertFeed.Current.Teams.Any(t => t.Id == teamId),
+            "alerts watch receives lean initial team catalog");
+        checks.Check(!alertFeed.Current.IsActivityOnly && alertFeed.Current.Teams.Single(t => t.Id == teamId).Edges.Length == 0,
+            "alerts mode strips heavy topology edges and board payloads");
+        fixture.Runtime.Hub.Teams.NotifyTeamWatch();
+        var nextAlert = alertFeed.MoveNextAsync().AsTask();
+        await Task.Delay(250, token);
+        checks.Check(!nextAlert.IsCompleted, "alerts-only watcher is NOT woken by transient activity ticks");
+        alertCts.Cancel();
+        try { await nextAlert; }
+        catch (OperationCanceledException) { }
     }
 
     private static async Task StaleTransportsAsync(Fixture fixture, Checks checks, string first, string second, CancellationToken token)

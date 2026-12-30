@@ -66,6 +66,9 @@ public sealed partial class ProductionToolDispatcher : CodingToolSet, IPureToolD
         return false;
     }
 
+    internal override Func<string, bool> CreateTraversalReadFilter() =>
+        SecurityEvaluator is { } evaluator ? evaluator.ReadablePathsForListing() : static _ => true;
+
     internal override bool DeniesWrite(string target, string writeTarget, bool committing = false)
     {
         if (SessionDirectories is { } boundDirs &&

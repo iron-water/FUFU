@@ -11,12 +11,12 @@ using FuFuCode.Core.Hosting;
 
 namespace FuFuCode.App.Views;
 
-/// <summary>分叉会话：从某条消息分叉，或分叉到新的 Git worktree。</summary>
+/// <summary>分叉会话：从某条消息分叉，或分叉到新的工作区。</summary>
 internal sealed class SessionFork(IMainWindowShell shell)
 {
     private readonly IMainWindowShell _shell = shell;
 
-    internal async Task ForkIntoWorktreeAsync()
+    internal async Task ForkIntoWorkspaceAsync()
     {
         if (_shell.IdleReal() is { } reason) throw new InvalidOperationException(reason);
         var host = _shell.Host!;

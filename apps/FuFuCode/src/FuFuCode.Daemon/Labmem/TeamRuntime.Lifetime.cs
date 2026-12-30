@@ -34,8 +34,7 @@ internal sealed partial class TeamRuntime
 
         // Establish the window barrier before loading any sessions. A queued callback or K1
         // handoff can only win before this point, never halfway through suspending the team.
-        await _handoff.WaitAsync(token).ConfigureAwait(false);
-        try
+        using (await AcquireHandoffsAsync(team.Members.Select(m => m.Id), token).ConfigureAwait(false))
         {
             lock (_gate)
             {
@@ -57,7 +56,6 @@ internal sealed partial class TeamRuntime
                 }
             }
         }
-        finally { _handoff.Release(); }
         foreach (var candidate in team.Members)
         {
             if (action == "suspend" ? candidate.State != "running" : candidate.State != "suspended") continue;

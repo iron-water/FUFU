@@ -41,6 +41,7 @@ internal static class LabmemUpgradesTests
         var checks = new Checks();
         await EventWakeupsCronHeartbeatAndTokenBudgetAsync(checks);
         await MidTurnToolsLiveTokensAndCompactListAsync(checks);
+        await MultiLevelPeerAndModelProfilesAsync(checks);
     }
 
     private static async Task UntilAsync(Func<bool> condition, CancellationToken token)
@@ -601,6 +602,195 @@ internal static class LabmemUpgradesTests
         checks.Equal("main-chat-model", afterRestartRoot.Model, "root Model persists across host restart even before live session reload");
         checks.Equal("backup-fast-model", afterRestartWorker.Model, "worker Model persists across host restart even before live session reload");
         checks.Equal("high", afterRestartWorker.Effort, "worker Effort persists across host restart even before live session reload");
+    }
+
+    private static async Task MultiLevelPeerAndModelProfilesAsync(Checks checks)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var token = deadline.Token;
+        // 配置 ModelProfiles（strong / fast）与事实板唤醒标签，验证 Turn 1 提示词自动注入、@tier 解析、peer 优选 strong 与非根唤醒。
+        new Fumo.Security.SecurityPolicyStore(fixture.Layout.Root).Update(s => s with
+        {
+            Dispatch = s.Dispatch with
+            {
+                ModelProfiles = new Dictionary<string, DispatchModelProfile>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["strong"] = new("strong-architect-model", "xhigh", "核心架构与平级协作者"),
+                    ["fast"] = new("fast-worker-model", "max", "并行调研与轻量分片"),
+                },
+            },
+        });
+        fixture.Model.ModelsJsonOverride = """{"data":[{"id":"main-chat-model"},{"id":"strong-architect-model"},{"id":"fast-worker-model"}]}""";
+        var hub = fixture.Runtime.Hub;
+        hub.Manager.Settings.Update(s => s with
+        {
+            TeamReports = new TeamReportSettings
+            {
+                BoardWakeTags = ["urgent"],
+                BoardWakeCooldownSeconds = 60,
+            },
+        });
+        await using var client = await fixture.ConnectAsync("multilevel-peer-test");
+        var root = (await CreateAsync(fixture, client, token)).Id;
+
+        // 1. Turn 1 prompt section automatically renders configured @strong / @fast profiles via HostRuntime.ResolveDispatch.
+        await client.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(root, "check turn-1 profiles"), token);
+        await UntilAsync(() => !hub.AnyBusy, token);
+        var rootTurn1 = fixture.Model.Requests.Last();
+        checks.Check(rootTurn1.Contains("@strong", StringComparison.Ordinal) &&
+                     rootTurn1.Contains("strong-architect-model", StringComparison.Ordinal) &&
+                     rootTurn1.Contains("@fast", StringComparison.Ordinal) &&
+                     rootTurn1.Contains("fast-worker-model", StringComparison.Ordinal),
+            "Turn 1 prompt automatically injects Dispatch.ModelProfiles via HostRuntime.ResolveDispatch");
+
+        // 2. Multi-level hierarchy (root -> mid -> leafA & leafB) + tier/@profile model resolution.
+        var team = (await hub.Teams.ExecuteAsync(new("summon", Goal: "root-goal",
+            Tasks:
+            [
+                new("manage sub-workers", Name: "mid", Workspace: "shared_rw") { Tier = "fast" },
+                new("peer architect review", Name: "peer-arch", Workspace: "shared_rw") { Relation = "peer" },
+            ]), root, token)).Teams.Single();
+        var teamId = team.Id;
+        var mid = team.Members.Single(m => m.Name == "mid").Id;
+        var peerArch = team.Members.Single(m => m.Name == "peer-arch").Id;
+        await client.TeamAsync(new("lifetime", teamId, Body: "finish"), token);
+        await client.TeamAsync(new("wait", teamId, mid), token);
+        await client.TeamAsync(new("wait", teamId, peerArch), token);
+        await UntilAsync(() => !hub.AnyBusy, token);
+
+        var afterFirst = (await client.TeamAsync(new("status", teamId), token)).Teams.Single();
+        var midSnap = afterFirst.Members.Single(m => m.Id == mid);
+        var peerSnap = afterFirst.Members.Single(m => m.Id == peerArch);
+        checks.Equal("fast-worker-model", midSnap.Model, "tasks[].tier resolves fast profile model");
+        checks.Equal("max", midSnap.Effort, "tasks[].tier resolves fast profile effort");
+        checks.Check(peerSnap.IsPeer && peerSnap.IdleWake == false && peerSnap.Model == "strong-architect-model" && peerSnap.Effort == "xhigh",
+            "relation=peer sets IsPeer, defaults IdleWake=false, and auto-prefers configured @strong tier");
+        checks.Check(afterFirst.Edges.Any(e => e.Kind == "peer" && (e.From == root && e.To == peerArch || e.From == peerArch && e.To == root)),
+            "relation=peer materializes initiator<->peer edge");
+
+        // Initiator model cannot unilaterally stop or retire a peer, whereas human retains supreme authority.
+        await checks.ThrowsAsync<UnauthorizedAccessException>(() =>
+            hub.Teams.ExecuteAsync(new("stop", teamId, peerArch), root, token),
+            "initiator model cannot unilaterally stop a peer");
+        await checks.ThrowsAsync<UnauthorizedAccessException>(() =>
+            hub.Teams.ExecuteAsync(new("retire", teamId, peerArch), root, token),
+            "initiator model cannot unilaterally retire a peer");
+
+        // Default team(wait) without memberId does NOT block on an active peer.
+        var peerHold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Model.ResetFirstChunk();
+        fixture.Model.Hold = peerHold.Task;
+        try
+        {
+            await client.TeamAsync(new("send", teamId, peerArch, Body: "peer busy work"), token);
+            await fixture.Model.FirstChunkSent.Task.WaitAsync(token);
+            var waitPeerSkipped = await hub.Teams.ExecuteAsync(new("wait", teamId), root, token);
+            checks.Check(waitPeerSkipped.Message != "suspended",
+                "default wait without memberId does not block on a running peer collaborator");
+        }
+        finally
+        {
+            fixture.Model.Hold = null;
+            peerHold.TrySetResult();
+        }
+        await UntilAsync(() => !hub.AnyBusy, token);
+
+        // Summon 2 grandchildren (leafA, leafB) under mid using @fast alias syntax.
+        fixture.Model.Chunks = ["grandchild-secret-deliverable"];
+        var withLeaves = (await hub.Teams.ExecuteAsync(new("summon", teamId, Goal: "sub-work",
+            Tasks:
+            [
+                new("leaf A work", Name: "leafA", Workspace: "shared_rw", Model: "@fast"),
+                new("leaf B work", Name: "leafB", Workspace: "shared_rw", Model: "@fast"),
+            ]), mid, token)).Teams.Single();
+        var leafA = withLeaves.Members.Single(m => m.Name == "leafA").Id;
+        var leafB = withLeaves.Members.Single(m => m.Name == "leafB").Id;
+        await client.TeamAsync(new("wait", teamId, leafA), token);
+        await client.TeamAsync(new("wait", teamId, leafB), token);
+        await UntilAsync(() => !hub.AnyBusy, token);
+
+        // 3. Ancestor (root) can read grandchild Result, send directly to grandchild, and connect two grandchildren!
+        var rootView = (await hub.Teams.ExecuteAsync(new("read_result", teamId, leafA), root, token)).Teams.Single();
+        checks.Check(rootView.Members.Single(m => m.Id == leafA).Result?.Contains("grandchild-secret-deliverable", StringComparison.Ordinal) == true,
+            "root ancestor can read grandchild Result directly across multiple levels");
+        await hub.Teams.ExecuteAsync(new("connect", teamId, leafA, OtherId: leafB), root, token);
+        checks.Check((await client.TeamAsync(new("status", teamId), token)).Teams.Single().Edges
+                .Any(e => e.Kind == "introduction" && (e.From == leafA && e.To == leafB || e.From == leafB && e.To == leafA)),
+            "root ancestor can connect two grandchildren directly");
+        await hub.Teams.ExecuteAsync(new("send", teamId, leafA, Body: "direct guidance from root"), root, token);
+        await client.TeamAsync(new("wait", teamId, leafA), token);
+        await UntilAsync(() => !hub.AnyBusy, token);
+
+        // 4. wait(scope: "subtree") via real K1 tool call waits for unsettled grandchild even when direct child mid is already idle!
+        var leafHold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Model.ResetFirstChunk();
+        fixture.Model.Hold = leafHold.Task;
+        try
+        {
+            await hub.Teams.ExecuteAsync(new("send", teamId, leafB, Body: "grandchild still working"), mid, token);
+            await fixture.Model.FirstChunkSent.Task.WaitAsync(token);
+            var directWait = await hub.Teams.ExecuteAsync(new("wait", teamId) { Scope = "direct" }, root, token);
+            checks.Check(directWait.Message != "suspended", "wait(scope=direct) returns immediately when direct child mid is idle");
+            fixture.Model.ToolCalls.Enqueue(("team", """{"action":"wait","scope":"subtree"}"""));
+            fixture.Model.Hold = null;
+            await client.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(root, "wait on whole subtree"), token);
+            await UntilAsync(() => hub.Teams.List().Single(t => t.Id == teamId).Members.Single(m => m.Id == root) is
+                { State: "suspended", WaitScope: "subtree", WaitCall: not null } && !hub.FindLive(root)!.State.Busy, token);
+            checks.Check(true, "wait(scope=subtree) suspends root while grandchild leafB is running");
+            // While root is suspended in wait, verify team(model) can switch a suspended member's model via tier!
+            var switched = await client.TeamAsync(new("model", teamId, root) { Tier = "strong" }, token);
+            checks.Equal("strong-architect-model", switched.Teams.Single().Members.Single(m => m.Id == root).Model,
+                "team(model) supports switching model via tier even while member is suspended");
+        }
+        finally
+        {
+            fixture.Model.Hold = null;
+            leafHold.TrySetResult();
+        }
+        await client.TeamAsync(new("wait", teamId, leafB), token);
+        await client.TeamAsync(new("wait", teamId, root), token);
+        await UntilAsync(() => !hub.AnyBusy, token);
+        checks.Equal("idle", (await client.TeamAsync(new("status", teamId), token)).Teams.Single().Members.Single(m => m.Id == root).State,
+            "root resumes cleanly after subtree grandchild settles");
+
+        // 5. Non-root board wake: posting a board entry with tag "urgent" wakes idle peer collaborator (not just root!).
+        var beforePeerReqCount = fixture.Model.Requests.Count;
+        await hub.Teams.ExecuteAsync(new("post", teamId, Title: "紧急接口变更", Body: "需要平级架构师同步复核", Tags: ["urgent"]), mid, token);
+        await client.TeamAsync(new("wait", teamId, peerArch), token);
+        await client.TeamAsync(new("wait", teamId, root), token);
+        await UntilAsync(() => fixture.Model.Requests.Count > beforePeerReqCount && !hub.AnyBusy, token);
+        checks.Check(LogOf(fixture, peerArch).Read().Any(e => e.Inbound?.Body.Contains("紧急接口变更", StringComparison.Ordinal) == true),
+            "board wake tags wake idle peer collaborator in addition to root");
+
+        // 6. Active compact watch view ALWAYS truncates Member.Result to <= 1501 chars (L2 fix).
+        var longHold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Model.Chunks = [new string('Z', 4000)];
+        await client.TeamAsync(new("send", teamId, leafA, Body: "produce huge result"), token);
+        await client.TeamAsync(new("wait", teamId, leafA), token);
+        await UntilAsync(() => !hub.AnyBusy, token);
+        fixture.Model.ResetFirstChunk();
+        fixture.Model.Hold = longHold.Task;
+        try
+        {
+            await client.TeamAsync(new("send", teamId, leafB, Body: "keep team active"), token);
+            await fixture.Model.FirstChunkSent.Task.WaitAsync(token);
+            var compactWatch = hub.Teams.CaptureTeamWatch().Snapshot.Teams.Single(t => t.Id == teamId);
+            var compactLeafA = compactWatch.Members.Single(m => m.Id == leafA);
+            checks.Check(compactLeafA.Result is { Length: <= 1501 },
+                $"compact watch truncates Member.Result even while team is active (len={compactLeafA.Result?.Length})");
+        }
+        finally
+        {
+            fixture.Model.Hold = null;
+            longHold.TrySetResult();
+        }
+        await UntilAsync(() => !hub.AnyBusy, token);
+
+        // 7. Human CAN retire peer cleanly.
+        await client.TeamAsync(new("retire", teamId, peerArch), token);
+        checks.Equal("ended", (await client.TeamAsync(new("status", teamId), token)).Teams.Single().Members.Single(m => m.Id == peerArch).State,
+            "human retains supreme authority to retire a peer");
     }
 
     private static async Task GitAsync(string workingDirectory, params string[] args)

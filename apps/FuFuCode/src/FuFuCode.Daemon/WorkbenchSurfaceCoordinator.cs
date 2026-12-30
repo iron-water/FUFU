@@ -198,8 +198,8 @@ internal sealed class WorkbenchSurfaceCoordinator : ISurfaceController, IDisposa
             "project.trusted" => IsProjectTrusted(projectRoot) ? "true" : "false",
             "session.model" => live?.Session.Chat.CurrentModel,
             "session.activity" => live?.Session.Chat.Activity.ToString().ToLowerInvariant(),
-            "team.summary" => _teamsAccessor()?.CaptureTeamWatch().Snapshot is { } teamSnap
-                ? JsonSerializer.Serialize(new { teams = teamSnap.Teams.Length }, HostProtocol.Json)
+            "team.summary" => _teamsAccessor() is { } teams
+                ? JsonSerializer.Serialize(new { teams = teams.TeamCount }, HostProtocol.Json)
                 : null,
             "hub.sessions" => hub is null ? "0" : hub.Live().Count.ToString(),
             _ => null,
@@ -360,13 +360,11 @@ internal sealed class WorkbenchSurfaceCoordinator : ISurfaceController, IDisposa
             else
             {
                 var baseDir = AppContext.BaseDirectory;
-                var abstractionsDll = Path.Combine(baseDir, "FuFuCode.App.Abstractions.dll");
-                var coreDll = Path.Combine(baseDir, "FuFuCode.Core.dll");
                 var kernelDll = Path.Combine(baseDir, "Fumo.Kernel.dll");
                 var extensionsSdkDll = Path.Combine(baseDir, "FuFuCode.Extensions.Sdk.dll");
                 var contractsDll = Path.Combine(baseDir, "Fumo.Extensions.dll");
-                if (!File.Exists(coreDll))
-                    return (false, $"缺少核心程序集参考 '{coreDll}'，无法执行内联 C# 原生编译。");
+                if (!File.Exists(contractsDll) || !File.Exists(kernelDll) || !File.Exists(extensionsSdkDll))
+                    return (false, $"缺少扩展契约程序集参考（{baseDir}），无法执行内联 C# 原生编译。");
 
                 var csproj = $"""
                     <Project Sdk="Microsoft.NET.Sdk">
@@ -377,8 +375,6 @@ internal sealed class WorkbenchSurfaceCoordinator : ISurfaceController, IDisposa
                         <AssemblyName>{asmName}</AssemblyName>
                       </PropertyGroup>
                       <ItemGroup>
-                        <Reference Include="FuFuCode.App.Abstractions"><HintPath>{abstractionsDll}</HintPath></Reference>
-                        <Reference Include="FuFuCode.Core"><HintPath>{coreDll}</HintPath></Reference>
                         <Reference Include="Fumo.Kernel"><HintPath>{kernelDll}</HintPath></Reference>
                         <Reference Include="Fumo.Extensions"><HintPath>{contractsDll}</HintPath></Reference>
                         <Reference Include="FuFuCode.Extensions.Sdk"><HintPath>{extensionsSdkDll}</HintPath></Reference>
@@ -399,8 +395,8 @@ internal sealed class WorkbenchSurfaceCoordinator : ISurfaceController, IDisposa
                     id = "native." + normId,
                     version = "1.0.0",
                     name = "Native Surface: " + normId,
-                    description = "由 ui.surface.native-compile 编译挂载的原生扩展。",
-                    enabledByDefault = true,
+                    description = "由 ui.surface.native-compile 编译挂载的原生扩展（需人工启用）。",
+                    enabledByDefault = false,
                     fumo = asmName + ".dll",
                 }, HostProtocol.Json);
                 await File.WriteAllTextAsync(manifestPath, manifestJson, _disposeCts.Token).ConfigureAwait(false);

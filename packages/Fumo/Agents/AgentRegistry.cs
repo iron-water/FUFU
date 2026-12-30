@@ -60,9 +60,11 @@ public sealed record AgentDefinition(
     string? Effort = null,
     string? OutputSchema = null,
     bool Fork = false,
-    MemberWorkspace Workspace = MemberWorkspace.SharedRo,
+    MemberWorkspace Workspace = MemberWorkspace.SharedRw,
     int? TimeoutSeconds = null)
 {
+    /// <summary>可选模型档位别名（如 strong / fast），从 DispatchPolicy.ModelProfiles 解析。</summary>
+    public string? Tier { get; init; }
     public IReadOnlyList<string> ExcludeTools { get; init; } = [];
     /// <summary>职责提示，不是文件访问边界。未指定 boardPaths 时也是提醒所关注的路径。</summary>
     public IReadOnlyList<string> Scope { get; init; } = [];
@@ -217,7 +219,7 @@ public sealed class AgentRegistry
                               ?? string.Empty;
             var workspace = MemberWorkspaceExtensions.TryParse(Read(frontmatter, "workspace"), acceptModeAliases: true)
                             ?? MemberWorkspaceExtensions.TryParse(Read(frontmatter, "mode"), acceptModeAliases: true)
-                            ?? MemberWorkspace.SharedRo;
+                            ?? MemberWorkspace.SharedRw;
 
             var declaredTools = ReadList(frontmatter, lists, "tools");
             var unrestrictedTools = declaredTools is null;
@@ -254,6 +256,7 @@ public sealed class AgentRegistry
                 workspace,
                 timeout)
             {
+                Tier = Read(frontmatter, "tier"),
                 ExcludeTools = excludeTools,
                 Scope = scope,
                 BoardRelations = relations,
@@ -419,7 +422,21 @@ public sealed class AgentRegistry
         builder.AppendLine("# 可用角色模板（team summon）");
         builder.AppendLine("适用于互不阻塞的多路调研、不重叠文件分片修改或后台长任务：多任务用 `team` 的 `summon` 动作配 `tasks[]` 一次派发；紧耦合小改动直接当前会话完成。");
         builder.AppendLine("默认即用 `default`（`shared_rw` + 全工具含 `run_command`，并行修改须分配不重叠文件）；仅需只读或零文件隔离时显式传 `workspace: \"shared_ro\"` 或 `\"none\"`。");
-        builder.AppendLine("高级参数保持预设默认（尤其 `maxTurns`/`timeoutSeconds`/`maxDepth` 极难准确估算，非必要省略）；团队成员只做秒级定向校验，全仓构建/测试由主代理统一运行。");
+        builder.AppendLine("高级参数保持预设默认（尤其 `maxTurns`/`timeoutSeconds`/`maxDepth` 极难准确估算，非必要省略）；等待成员时请省略 `timeoutSeconds` 阻塞等待或继续推进其他独立工作，切忌反复短超时轮询 `team(wait)`；团队成员只做秒级定向校验，全仓构建/测试由主代理统一运行。");
+        builder.AppendLine("协作拓扑：默认 `relation: \"subordinate\"`（树状下属，上级可跨层查看/通信/等待整个后代子树，`wait` 可用 `scope: \"subtree\"`）；需平级协作者时显式传 `relation: \"peer\"`（全额对等权限，不阻塞发起者默认 `wait`）。");
+        if (policy.AllowModelOverride && policy.ModelProfiles is { Count: > 0 })
+        {
+            builder.AppendLine("可用模型档位（在 `tasks[].tier` 或 `tasks[].model` 填 `@档位名` 即可选用，无需背诵完整模型 ID）：");
+            foreach (var (tierName, profile) in policy.ModelProfiles.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
+            {
+                builder.Append("- `@").Append(tierName).Append("` -> `").Append(profile.Model).Append('`');
+                if (!string.IsNullOrWhiteSpace(profile.Effort))
+                    builder.Append(" (effort: `").Append(profile.Effort).Append("`)");
+                if (!string.IsNullOrWhiteSpace(profile.Note))
+                    builder.Append(" — ").Append(profile.Note);
+                builder.AppendLine();
+            }
+        }
         if (policy.AllowModelOverride && (!string.IsNullOrWhiteSpace(policy.DefaultModel) || !string.IsNullOrWhiteSpace(policy.DefaultEffort) || policy.AllowedModels.Count > 0))
         {
             var parts = new List<string>(3);

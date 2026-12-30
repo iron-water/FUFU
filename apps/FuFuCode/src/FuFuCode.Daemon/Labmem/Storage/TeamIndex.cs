@@ -4,60 +4,302 @@ using Microsoft.Data.Sqlite;
 
 namespace FuFuCode.Daemon;
 
-// A disposable, queryable projection. The host owns the data-root lock. Recreate on startup
-// so stale schemas, missing rows and the log-flush/index-commit crash window have one recovery path.
+/// <summary>轻量化团队冷目录摘要（可随时由 team.jsonl 完整重建；冷团队无需常驻完整成员/收件箱/事实板投影）。</summary>
+internal sealed record TeamCatalogEntry(
+    string Id,
+    DateTimeOffset Updated,
+    string Goal,
+    TeamBill Bill,
+    long LogBytes,
+    long LogMtimeUtcTicks,
+    int MemberCount,
+    int ActiveCount,
+    int AlertCount,
+    bool HasPending,
+    bool HasForks,
+    bool HasCanceledRoot,
+    bool Headless,
+    string KeepAlive,
+    string? DoneWhen,
+    long? TokenBudget,
+    string[] MemberIds)
+{
+    internal bool IsHot => ActiveCount > 0 || AlertCount > 0 || HasPending || HasCanceledRoot;
+    internal bool RunsWithoutWindow => Headless || KeepAlive == "finish";
+
+    internal static TeamCatalogEntry FromProjection(TeamProjection projection, long logBytes, long logMtimeUtcTicks)
+    {
+        var s = projection.Current ?? throw new InvalidOperationException("Team projection is empty.");
+        var active = 0;
+        var hasForks = false;
+        var hasCanceledRoot = false;
+        var memberIds = new string[s.Members.Length];
+        for (var i = 0; i < s.Members.Length; i++)
+        {
+            var m = s.Members[i];
+            memberIds[i] = m.Id;
+            if (m.State is "running" or "suspended") active++;
+            if (m.Workspace == "fork" && !string.IsNullOrEmpty(m.ForkKey) && m.State is "running" or "waiting" or "suspended" or "idle")
+                hasForks = true;
+            if (m.OperatorId == null && m.State == "canceled")
+                hasCanceledRoot = true;
+        }
+        var alerts = 0;
+        for (var i = 0; i < s.Inbox.Length; i++)
+        {
+            var n = s.Inbox[i];
+            if (n.To == "human" && n.Delivery is "ask" or "approval" or "publish_check" or "conflict" or "budget")
+                alerts++;
+        }
+        return new(
+            s.Id, s.Updated, s.Goal, s.Bill, logBytes, logMtimeUtcTicks,
+            s.Members.Length, active, alerts, projection.HasPending, hasForks, hasCanceledRoot,
+            s.Headless, s.KeepAlive, s.DoneWhen, s.TokenBudget, memberIds);
+    }
+}
+
+/// <summary>
+/// 增量校验的极薄冷目录索引（Schema v2）：仅存团队摘要与 member→team 映射，
+/// 不再复制成员/边/收件箱整条 JSON，也不再每次启动删库重建。
+/// 任意异常、损坏或与 team.jsonl 长度/mtime 不一致时，一律回退以 team.jsonl 为唯一事实源重放修复。
+/// </summary>
 internal sealed class TeamIndex : IDisposable
 {
-    internal const int SchemaVersion = 1;
+    internal const int SchemaVersion = 2;
     private readonly SqliteConnection _db;
 
-    public TeamIndex(string path, IEnumerable<TeamSnapshot> snapshots)
+    private TeamIndex(SqliteConnection db) => _db = db;
+
+    public static TeamIndex OpenOrCreate(string path, out Dictionary<string, TeamCatalogEntry> cached)
     {
-        File.Delete(path);
-        _db = new SqliteConnection(new SqliteConnectionStringBuilder
-        {
-            // A busy cache must not hold the journal lock indefinitely (zero means no timeout).
-            DataSource = path, Pooling = false, DefaultTimeout = 1
-        }.ToString());
+        cached = new(StringComparer.Ordinal);
         try
         {
-            _db.Open();
-            using var init = _db.CreateCommand();
-            init.CommandText = $"""
-                PRAGMA user_version={SchemaVersion};
-                PRAGMA journal_mode=MEMORY;
-                PRAGMA synchronous=OFF;
-                CREATE TABLE teams(id TEXT PRIMARY KEY, updated INTEGER NOT NULL, goal TEXT NOT NULL, bill TEXT NOT NULL);
-                CREATE INDEX recent ON teams(updated DESC,id);
-                CREATE TABLE items(team TEXT, kind TEXT, position INTEGER, data TEXT NOT NULL,
-                    PRIMARY KEY(team,kind,position)) WITHOUT ROWID;
-                CREATE VIEW members AS SELECT team,json_extract(data,'$.Id') id,json_extract(data,'$.WaitingFor') waiting_for,data FROM items WHERE kind='member';
-                CREATE VIEW edges AS SELECT team,data FROM items WHERE kind='edge';
-                CREATE VIEW inbox AS SELECT team,data FROM items WHERE kind='notice';
-                CREATE VIEW board AS SELECT team,json_extract(data,'$.Id') id,json_extract(data,'$.Title') title FROM items WHERE kind='board';
-                """;
-            init.ExecuteNonQuery();
-            foreach (var snapshot in snapshots) Update(snapshot, null, null);
+            var existing = OpenConnection(path);
+            try
+            {
+                if (ReadUserVersion(existing) == SchemaVersion && TryLoadCatalog(existing, cached))
+                    return new TeamIndex(existing);
+            }
+            catch (Exception ex) when (ex is SqliteException or JsonException or InvalidDataException)
+            {
+                cached.Clear();
+            }
+            existing.Dispose();
         }
-        catch { _db.Dispose(); throw; }
+        catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
+        {
+            cached.Clear();
+        }
+
+        // 版本变更或库损坏时才重建空表（正常重启复用现有索引，仅按 (log_bytes, log_mtime) 增量校验）。
+        TryDeleteFile(path);
+        TryDeleteFile(path + "-wal");
+        TryDeleteFile(path + "-shm");
+        var fresh = OpenConnection(path);
+        try
+        {
+            InitializeSchema(fresh);
+            return new TeamIndex(fresh);
+        }
+        catch
+        {
+            fresh.Dispose();
+            throw;
+        }
     }
 
-    public TeamSnapshot[] List(IReadOnlyDictionary<string, TeamProjection> teams)
+    private static SqliteConnection OpenConnection(string path)
     {
-        using var cmd = _db.CreateCommand();
-        cmd.CommandText = "SELECT id,updated FROM teams ORDER BY updated DESC,id";
-        using var reader = cmd.ExecuteReader();
-        var ordered = new TeamSnapshot[teams.Count];
-        int count = 0;
-        while (reader.Read())
+        var db = new SqliteConnection(new SqliteConnectionStringBuilder
         {
-            if (count == ordered.Length || reader.IsDBNull(0) || !teams.TryGetValue(reader.GetString(0), out var team) ||
-                team.Current is not { } snapshot || snapshot.Updated.UtcTicks != reader.GetInt64(1))
-                throw new InvalidDataException("Stale Labmem index row.");
-            ordered[count++] = snapshot;
+            DataSource = path,
+            Pooling = false,
+            DefaultTimeout = 1
+        }.ToString());
+        db.Open();
+        return db;
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try { if (File.Exists(path)) File.Delete(path); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    private static int ReadUserVersion(SqliteConnection db)
+    {
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "PRAGMA user_version";
+        return Convert.ToInt32(cmd.ExecuteScalar());
+    }
+
+    private static void InitializeSchema(SqliteConnection db)
+    {
+        using var init = db.CreateCommand();
+        init.CommandText = $"""
+            PRAGMA journal_mode=WAL;
+            PRAGMA synchronous=NORMAL;
+            CREATE TABLE teams(
+                id TEXT PRIMARY KEY,
+                updated INTEGER NOT NULL,
+                goal TEXT NOT NULL,
+                bill TEXT NOT NULL,
+                log_bytes INTEGER NOT NULL,
+                log_mtime INTEGER NOT NULL,
+                member_count INTEGER NOT NULL,
+                active_count INTEGER NOT NULL,
+                alert_count INTEGER NOT NULL,
+                has_pending INTEGER NOT NULL,
+                has_forks INTEGER NOT NULL,
+                has_canceled_root INTEGER NOT NULL,
+                headless INTEGER NOT NULL,
+                keep_alive TEXT NOT NULL,
+                done_when TEXT,
+                token_budget INTEGER
+            );
+            CREATE INDEX recent ON teams(updated DESC, id);
+            CREATE TABLE member_teams(
+                member_id TEXT PRIMARY KEY,
+                team_id TEXT NOT NULL,
+                position INTEGER NOT NULL
+            ) WITHOUT ROWID;
+            CREATE INDEX member_teams_by_team ON member_teams(team_id, position);
+            PRAGMA user_version={SchemaVersion};
+            """;
+        init.ExecuteNonQuery();
+    }
+
+    private static bool TryLoadCatalog(SqliteConnection db, Dictionary<string, TeamCatalogEntry> target)
+    {
+        var membersByTeam = new Dictionary<string, List<(int Pos, string MemberId)>>(StringComparer.Ordinal);
+        using (var mCmd = db.CreateCommand())
+        {
+            mCmd.CommandText = "SELECT team_id, position, member_id FROM member_teams ORDER BY team_id, position";
+            using var reader = mCmd.ExecuteReader();
+            while (reader.Read())
+            {
+                var teamId = reader.GetString(0);
+                var pos = reader.GetInt32(1);
+                var memberId = reader.GetString(2);
+                if (!membersByTeam.TryGetValue(teamId, out var list))
+                    membersByTeam[teamId] = list = [];
+                list.Add((pos, memberId));
+            }
         }
-        if (count != ordered.Length) throw new InvalidDataException("Missing Labmem index row.");
-        return ordered;
+
+        using (var tCmd = db.CreateCommand())
+        {
+            tCmd.CommandText = """
+                SELECT id, updated, goal, bill, log_bytes, log_mtime, member_count, active_count, alert_count,
+                       has_pending, has_forks, has_canceled_root, headless, keep_alive, done_when, token_budget
+                FROM teams
+                """;
+            using var reader = tCmd.ExecuteReader();
+            while (reader.Read())
+            {
+                var id = reader.GetString(0);
+                var updated = new DateTimeOffset(reader.GetInt64(1), TimeSpan.Zero);
+                var goal = reader.GetString(2);
+                var bill = JsonSerializer.Deserialize<TeamBill>(reader.GetString(3))
+                    ?? throw new InvalidDataException("Corrupt bill in TeamIndex.");
+                var logBytes = reader.GetInt64(4);
+                var logMtime = reader.GetInt64(5);
+                var memberCount = reader.GetInt32(6);
+                var activeCount = reader.GetInt32(7);
+                var alertCount = reader.GetInt32(8);
+                var hasPending = reader.GetInt32(9) != 0;
+                var hasForks = reader.GetInt32(10) != 0;
+                var hasCanceledRoot = reader.GetInt32(11) != 0;
+                var headless = reader.GetInt32(12) != 0;
+                var keepAlive = reader.GetString(13);
+                var doneWhen = reader.IsDBNull(14) ? null : reader.GetString(14);
+                long? tokenBudget = reader.IsDBNull(15) ? null : reader.GetInt64(15);
+
+                string[] memberIds;
+                if (membersByTeam.TryGetValue(id, out var list))
+                {
+                    if (list.Count != memberCount) return false;
+                    memberIds = new string[list.Count];
+                    for (var i = 0; i < list.Count; i++)
+                    {
+                        if (list[i].Pos != i) return false;
+                        memberIds[i] = list[i].MemberId;
+                    }
+                }
+                else if (memberCount == 0)
+                {
+                    memberIds = [];
+                }
+                else
+                {
+                    return false;
+                }
+
+                target[id] = new TeamCatalogEntry(
+                    id, updated, goal, bill, logBytes, logMtime,
+                    memberCount, activeCount, alertCount, hasPending, hasForks, hasCanceledRoot,
+                    headless, keepAlive, doneWhen, tokenBudget, memberIds);
+            }
+        }
+        return true;
+    }
+
+    public void Upsert(TeamCatalogEntry entry, bool membersChanged = true)
+    {
+        using var tx = _db.BeginTransaction();
+        using var cmd = _db.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            INSERT OR REPLACE INTO teams(
+                id, updated, goal, bill, log_bytes, log_mtime, member_count, active_count, alert_count,
+                has_pending, has_forks, has_canceled_root, headless, keep_alive, done_when, token_budget)
+            VALUES (
+                $id, $updated, $goal, $bill, $log_bytes, $log_mtime, $member_count, $active_count, $alert_count,
+                $has_pending, $has_forks, $has_canceled_root, $headless, $keep_alive, $done_when, $token_budget)
+            """;
+        cmd.Parameters.AddWithValue("$id", entry.Id);
+        cmd.Parameters.AddWithValue("$updated", entry.Updated.UtcTicks);
+        cmd.Parameters.AddWithValue("$goal", entry.Goal);
+        cmd.Parameters.AddWithValue("$bill", JsonSerializer.Serialize(entry.Bill));
+        cmd.Parameters.AddWithValue("$log_bytes", entry.LogBytes);
+        cmd.Parameters.AddWithValue("$log_mtime", entry.LogMtimeUtcTicks);
+        cmd.Parameters.AddWithValue("$member_count", entry.MemberCount);
+        cmd.Parameters.AddWithValue("$active_count", entry.ActiveCount);
+        cmd.Parameters.AddWithValue("$alert_count", entry.AlertCount);
+        cmd.Parameters.AddWithValue("$has_pending", entry.HasPending ? 1 : 0);
+        cmd.Parameters.AddWithValue("$has_forks", entry.HasForks ? 1 : 0);
+        cmd.Parameters.AddWithValue("$has_canceled_root", entry.HasCanceledRoot ? 1 : 0);
+        cmd.Parameters.AddWithValue("$headless", entry.Headless ? 1 : 0);
+        cmd.Parameters.AddWithValue("$keep_alive", entry.KeepAlive);
+        cmd.Parameters.AddWithValue("$done_when", (object?)entry.DoneWhen ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$token_budget", (object?)entry.TokenBudget ?? DBNull.Value);
+        cmd.ExecuteNonQuery();
+
+        if (membersChanged)
+        {
+            cmd.Parameters.Clear();
+            cmd.CommandText = "DELETE FROM member_teams WHERE team_id=$id";
+            cmd.Parameters.AddWithValue("$id", entry.Id);
+            cmd.ExecuteNonQuery();
+
+            if (entry.MemberIds.Length > 0)
+            {
+                cmd.Parameters.Clear();
+                cmd.CommandText = "INSERT OR REPLACE INTO member_teams(member_id, team_id, position) VALUES ($mid, $tid, $pos)";
+                var pMid = cmd.Parameters.Add("$mid", SqliteType.Text);
+                cmd.Parameters.AddWithValue("$tid", entry.Id);
+                var pPos = cmd.Parameters.Add("$pos", SqliteType.Integer);
+                for (var i = 0; i < entry.MemberIds.Length; i++)
+                {
+                    pMid.Value = entry.MemberIds[i];
+                    pPos.Value = i;
+                    cmd.ExecuteNonQuery();
+                }
+            }
+        }
+        tx.Commit();
     }
 
     public void Remove(string id)
@@ -65,55 +307,10 @@ internal sealed class TeamIndex : IDisposable
         using var tx = _db.BeginTransaction();
         using var cmd = _db.CreateCommand();
         cmd.Transaction = tx;
-        cmd.CommandText = "DELETE FROM items WHERE team=$id; DELETE FROM teams WHERE id=$id";
+        cmd.CommandText = "DELETE FROM member_teams WHERE team_id=$id; DELETE FROM teams WHERE id=$id";
         cmd.Parameters.AddWithValue("$id", id);
         cmd.ExecuteNonQuery();
         tx.Commit();
-    }
-
-    public void Update(TeamSnapshot s, TeamEvent? delta, TeamSnapshot? previous)
-    {
-        using var tx = _db.BeginTransaction();
-        using var cmd = _db.CreateCommand();
-        cmd.Transaction = tx;
-        if (previous is null || delta?.Goal != null)
-        {
-            cmd.CommandText = "INSERT OR REPLACE INTO teams VALUES ($id,$updated,$goal,$bill)";
-            cmd.Parameters.AddWithValue("$goal", s.Goal);
-        }
-        else cmd.CommandText = "UPDATE teams SET updated=$updated,bill=$bill WHERE id=$id";
-        cmd.Parameters.AddWithValue("$id", s.Id);
-        cmd.Parameters.AddWithValue("$updated", s.Updated.UtcTicks);
-        cmd.Parameters.AddWithValue("$bill", JsonSerializer.Serialize(s.Bill));
-        if (cmd.ExecuteNonQuery() != 1) throw new InvalidDataException("Missing Labmem index row.");
-        UpdateRows("member", s.Members, delta?.Members, previous?.Members.Length);
-        UpdateRows("edge", s.Edges, delta?.Edges, previous?.Edges.Length);
-        UpdateRows("notice", s.Inbox, delta?.Inbox, previous?.Inbox.Length);
-        UpdateRows("board", s.Board, delta?.Board, previous?.Board.Length);
-        tx.Commit();
-
-        void UpdateRows<T>(string kind, T[] values, TeamChanges<T>? changes, int? oldLength)
-        {
-            if (delta != null && changes is null) return;
-            cmd.Parameters.Clear();
-            cmd.Parameters.AddWithValue("$id", s.Id);
-            cmd.Parameters.AddWithValue("$kind", kind);
-            cmd.Parameters.AddWithValue("$position", values.Length);
-            if (oldLength > values.Length)
-            {
-                cmd.CommandText = "DELETE FROM items WHERE team=$id AND kind=$kind AND position >= $position";
-                cmd.ExecuteNonQuery();
-            }
-            cmd.CommandText = "INSERT OR REPLACE INTO items VALUES ($id,$kind,$position,$data)";
-            var data = cmd.Parameters.Add("$data", SqliteType.Text);
-            IEnumerable<int> indices = changes is null ? Enumerable.Range(0, values.Length) : changes.Items.Keys;
-            foreach (int i in indices)
-            {
-                cmd.Parameters["$position"].Value = i;
-                data.Value = values[i] is BoardEntry entry ? JsonSerializer.Serialize(new { entry.Id, entry.Title }) : JsonSerializer.Serialize(values[i]);
-                cmd.ExecuteNonQuery();
-            }
-        }
     }
 
     public void Dispose() => _db.Dispose();

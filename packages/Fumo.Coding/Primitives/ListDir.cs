@@ -233,13 +233,14 @@ public abstract partial class CodingToolSet
         }
 
         // 先过安全策略再计数，截断提示只在确有未显示的可读条目时出现。
+        var readFilter = CreateTraversalReadFilter();
         var lines = new List<string>(Math.Min(entries.Length, limit + 1));
         var skipped = 0;
         var hasMore = false;
         foreach (var entry in entries)
         {
             ct.ThrowIfCancellationRequested();
-            if (!SecurityReadable(entry.FullName)) continue;
+            if (!readFilter(entry.FullName)) continue;
             if (skipped < offset) { skipped++; continue; }
             if (lines.Count == limit) { hasMore = true; break; }
             lines.Add((entry is DirectoryInfo ? "[DIR]  " : "[FILE] ") + entry.Name);

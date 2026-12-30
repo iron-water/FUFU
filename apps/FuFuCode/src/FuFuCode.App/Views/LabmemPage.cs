@@ -26,6 +26,7 @@ internal sealed partial class LabmemView : Grid
     private readonly Func<string?, Task> _open;
     private readonly Func<Task>? _openInbox;
     private readonly Action<TeamSnapshot[]>? _accept;
+    private readonly Action<bool>? _onFullWatchChanged;
     private readonly LabmemCommandBarSettings _barSettings;
     private readonly LabmemToolbar _toolbar;
     private readonly ComboBox _teams = new() { MinWidth = 170, MaxWidth = 310, Height = 28, Padding = new(8, 2), PlaceholderText = "选择团队" };
@@ -60,9 +61,11 @@ internal sealed partial class LabmemView : Grid
         Func<Task> back,
         Action<TeamSnapshot[]>? accept = null,
         Func<Task>? openInbox = null,
-        LabmemCommandBarSettings? barSettings = null)
+        LabmemCommandBarSettings? barSettings = null,
+        Action<bool>? onFullWatchChanged = null)
     {
         _accept = accept;
+        _onFullWatchChanged = onFullWatchChanged;
         _openInbox = openInbox;
         _query = query;
         _origin = origin;
@@ -122,12 +125,14 @@ internal sealed partial class LabmemView : Grid
         AttachedToVisualTree += async (_, _) =>
         {
             _visible = new();
+            _onFullWatchChanged?.Invoke(true);
             RefreshTeamActions();
             if (_deferred is not null) ApplyDeferred();
             else await RefreshAsync();
         };
         DetachedFromVisualTree += (_, _) =>
         {
+            _onFullWatchChanged?.Invoke(false);
             CancelConfirmation();
             _summonCard.IsVisible = false;
             _statsCard.IsVisible = false;
@@ -200,10 +205,12 @@ internal sealed partial class LabmemView : Grid
         return button;
     }
 
-    // 推送只保留最新完整快照；编辑消息或选择团队时不拆控件、不抢焦点。
-    internal void ReceiveSnapshot(TeamSnapshot[] teams)
+    // 推送只保留最新完整快照；纯瞬态活动帧原地更新节点文案与状态栏，不重设 ItemsSource 也不重建画布。
+    internal void ReceiveSnapshot(TeamSnapshot[] teams, bool activityOnly = false)
     {
         _revision++;
+        if (activityOnly && TryApplyActivityInPlace(teams))
+            return;
         _deferred = teams;
         ApplyDeferred();
     }

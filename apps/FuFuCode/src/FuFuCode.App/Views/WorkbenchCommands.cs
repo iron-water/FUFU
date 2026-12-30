@@ -73,7 +73,7 @@ internal sealed class WorkbenchCommands(IMainWindowShell shell)
         Action("session.export.docx", "导出为 Word", "会话", () => ExportSessionAsAsync("docx", "导出为 Word"),
             () => (_shell.ExtensionHostState?.Ui ?? AppExtensionHost.CurrentUi).FindSessionExport("docx") is null ? "未启用扩展预览扩展" : _shell.Ready(),
             hideWhenUnavailable: true);
-        Action("session.fork.worktree", "在新工作树中创建分支", "会话", _shell.ForkIntoWorktreeAsync,
+        Action("session.fork.workspace", "在新工作区中创建分支", "会话", _shell.ForkIntoWorkspaceAsync,
             () => _shell.IdleReal() ?? (_shell.Host?.Current.Session.FilePath is null ? "会话尚未落盘" : null));
         Action("copy.id", "复制会话 ID", "会话", () => CopyAsync(_shell.CurrentSessionId ?? "mock-window"), _shell.Ready);
         Action("copy.project", "复制文件夹路径", "会话", () => CopyAsync(_shell.Host?.ProjectPath ?? Environment.CurrentDirectory));

@@ -44,6 +44,8 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
     private readonly Lock _spillGate = new();
     private readonly Queue<string> _allowedSpillOrder = new();
     private readonly HashSet<string> _allowedSpillFiles = new(PlatformFs.PathComparer);
+    private string? _cachedPrivateDataRoot;
+    private string? _cachedPrivateDataPrefix;
 
     /// <summary>
     /// 登记当前会话自身 run_command 产生的只读溢出暂存文件，使其在受管工作树或严格读规则下也可被 read_file / grep_search 回查；
@@ -364,7 +366,10 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
     public Func<string, bool> ReadablePathsForListing()
     {
         var settings = CurrentSettings;
-        var allowAsk = ApprovalLevelProvider?.Invoke() == ApprovalLevel.Full;
+        if (!settings.Enabled && ManagedWorkspaceRoot is null)
+            return static _ => true;
+        var allowAsk = SecurityToolDispatcher.IsAskReadApproved()
+            || ApprovalLevelProvider?.Invoke() == ApprovalLevel.Full;
         return path =>
         {
             try
@@ -398,6 +403,9 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
     }
     private SecurityAction FileAction(string path, string operation, SecuritySettings settings)
     {
+        // 安全中心关闭、非受管工作树且为只读操作时：私有数据目录仅禁止写/删、只读附加目录允许读、无写权限门控，直接 O(1) 放行。
+        if (!settings.Enabled && ManagedWorkspaceRoot is null && string.Equals(operation, "read", StringComparison.Ordinal))
+            return SecurityAction.Allow;
         var full = KernelPathResolver.ResolvePath(path, workspaceRoot);
         var real = RealPath(full);
         var isPrivate = IsPrivateDataPath(path, full, real);
@@ -536,9 +544,10 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
         if (ManagedWorkspaceRoot is not null) return false;
         var full = resolvedFull ?? KernelPathResolver.ResolvePath(path, workspaceRoot);
         var real = resolvedReal ?? RealPath(full);
-        var dataRoot = RealPath(Path.GetDirectoryName(store.FilePath)!);
+        var dataRoot = _cachedPrivateDataRoot ??= RealPath(Path.GetDirectoryName(store.FilePath)!);
+        var dataPrefix = _cachedPrivateDataPrefix ??= Path.TrimEndingDirectorySeparator(dataRoot) + Path.DirectorySeparatorChar;
         bool IsPrivate(string candidate) => string.Equals(candidate, dataRoot, PlatformFs.PathComparison) ||
-            candidate.StartsWith(Path.TrimEndingDirectorySeparator(dataRoot) + Path.DirectorySeparatorChar, PlatformFs.PathComparison);
+            candidate.StartsWith(dataPrefix, PlatformFs.PathComparison);
         return IsPrivate(full) || IsPrivate(real);
     }
 

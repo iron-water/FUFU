@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Fumo.Kernel;
 using FuFuCode.Core.Backend;
 using FuFuCode.Core.Hosting;
@@ -6,23 +7,74 @@ namespace FuFuCode.Daemon;
 
 internal sealed partial class TeamRuntime
 {
-    // Serialize the short receiver handoff with cancellation, never session loading or waiting for K1.
-    private readonly SemaphoreSlim _handoff = new(1, 1);
+    // 按成员分片的短交接锁：跨成员/跨团队投递 100% 并发，多成员操作严格按 Ordinal 字典序加锁零死锁。
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _memberHandoffs = new(StringComparer.Ordinal);
+
+    private async Task<IDisposable> AcquireHandoffAsync(string memberId, CancellationToken ct)
+    {
+        var gate = _memberHandoffs.GetOrAdd(memberId, static _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct).ConfigureAwait(false);
+        return new SemaphoreLease(gate);
+    }
+
+    private async Task<IDisposable> AcquireHandoffsAsync(IEnumerable<string> memberIds, CancellationToken ct)
+    {
+        var ordered = memberIds.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        if (ordered.Length == 0) return EmptyLease.Instance;
+        if (ordered.Length == 1) return await AcquireHandoffAsync(ordered[0], ct).ConfigureAwait(false);
+        var acquired = new List<SemaphoreSlim>(ordered.Length);
+        try
+        {
+            foreach (var id in ordered)
+            {
+                var gate = _memberHandoffs.GetOrAdd(id, static _ => new SemaphoreSlim(1, 1));
+                await gate.WaitAsync(ct).ConfigureAwait(false);
+                acquired.Add(gate);
+            }
+            return new MultiSemaphoreLease(acquired);
+        }
+        catch
+        {
+            for (var i = acquired.Count - 1; i >= 0; i--) acquired[i].Release();
+            throw;
+        }
+    }
+
+    private sealed class EmptyLease : IDisposable
+    {
+        public static readonly EmptyLease Instance = new();
+        public void Dispose() { }
+    }
+
+    private sealed class MultiSemaphoreLease(List<SemaphoreSlim> gates) : IDisposable
+    {
+        private List<SemaphoreSlim>? _gates = gates;
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _gates, null) is not { } list) return;
+            for (var i = list.Count - 1; i >= 0; i--) list[i].Release();
+        }
+    }
 
     internal void Recover()
     {
         _shutdown.Token.Register(StopWaitTimers);
-        var teams = List();
+        var hotTeams = new List<TeamSnapshot>();
+        foreach (var catalog in _store.ListCatalog())
+        {
+            if (!catalog.IsHot) continue;
+            if (_store.Get(catalog.Id) is { } team) hotTeams.Add(team);
+        }
         lock (_gate)
         {
             // Restart never grants a closed team permission to wake the model. Its original
             // absolute deadlines are reconciled on the next interactive resume instead.
-            foreach (var team in teams)
+            foreach (var team in hotTeams)
                 if (!team.RunsWithoutWindow && TeamHooks.HasPendingWork(team))
                     _pausedWaitTeams.Add(team.Id);
             _routesReady = true;
         }
-        foreach (var team in teams) _ = RecoverAsync(team);
+        foreach (var team in hotTeams) _ = RecoverAsync(team);
     }
 
     private async Task RecoverAsync(TeamSnapshot team)
@@ -179,8 +231,7 @@ internal sealed partial class TeamRuntime
                     throw new InvalidOperationException("存在未知外部效应，停止自动唤醒。");
             }
 
-            await _handoff.WaitAsync(token).ConfigureAwait(false);
-            try
+            using (await AcquireHandoffAsync(target.Id, token).ConfigureAwait(false))
             {
                 if (CannotAct(Member(Get(teamId), target.Id)) ||
                     !_store.IsPending(teamId, notice.DeliveryId)) return;
@@ -212,7 +263,6 @@ internal sealed partial class TeamRuntime
                     Save(Replace(team, member), "delivered", notice);
                 }
             }
-            finally { _handoff.Release(); }
         }
         catch (Exception) when (token.IsCancellationRequested || _shutdown.IsCancellationRequested) { throw; }
         catch (Exception ex)
@@ -283,16 +333,23 @@ internal sealed partial class TeamRuntime
         var subtree = new HashSet<string>(StringComparer.Ordinal) { id };
         var suspendedWaitersToUnblock = new List<string>();
         var wakeups = new List<TeamNotice>();
-        await _creation.WaitAsync(token).ConfigureAwait(false);
-        try
+        using (await AcquireTeamScopeAsync("team:" + teamId, token).ConfigureAwait(false))
         {
-            await _handoff.WaitAsync(token).ConfigureAwait(false);
-            try
+            string[] targetIds;
+            lock (_gate)
+            {
+                var probe = Get(teamId);
+                Member(probe, id);
+                targetIds = CollectSubtree(probe, id).ToArray();
+            }
+            using (await AcquireHandoffsAsync(targetIds, token).ConfigureAwait(false))
             {
                 lock (_gate)
                 {
                     var team = Get(teamId);
                     var target = Member(team, id);
+                    if (actor != null && target.IsPeer && target.OperatorId == actor)
+                        throw new UnauthorizedAccessException("平级协作者（peer）不能被发起者单方面强停，请通过 msg 协商或由人类介入。");
                     if (actor != null && (!Allowed(Member(team, actor), AgentGrants.StopDescendants) ||
                         target.OperatorId == null || target.OperatorId != actor && target.Identity?.OperatorChain.Contains(actor) != true))
                         throw new UnauthorizedAccessException("只能停止已获授权的下属子树。");
@@ -315,18 +372,16 @@ internal sealed partial class TeamRuntime
                     {
                         Inbox = team.Inbox.Where(n => !(n.Delivery is "ask" or "approval" && subtree.Contains(n.From))).ToArray(),
                         Members = team.Members.Select(m => !subtree.Contains(m.Id) ? m
-                            : IsRoot(m) ? (m.State == "ended" ? m : m with { State = "idle", WaitingFor = null, WaitCall = null, WaitDeadline = null })
+                            : IsRoot(m) ? (m.State == "ended" ? m : m with { State = "idle", WaitingFor = null, WaitCall = null, WaitScope = null, WaitDeadline = null })
                             : m.State is not ("ended" or "failed")
-                                ? m with { State = "canceled", WaitingFor = null, WaitCall = null, WaitDeadline = null } : m).ToArray(),
+                                ? m with { State = "canceled", WaitingFor = null, WaitCall = null, WaitScope = null, WaitDeadline = null } : m).ToArray(),
                     };
                     team = Save(team, stoppedRoot ? "root-stopped" : "canceled");
                     foreach (var canceled in subtree) DisarmWaitLocked(canceled);
                     WakeWaitersLocked(team, wakeups, id);
                 }
             }
-            finally { _handoff.Release(); }
         }
-        finally { _creation.Release(); }
 
         // Once cancellation is durable, a disconnect must not leave half the subtree running.
         await Task.WhenAll(subtree.Select(async memberId =>
@@ -490,8 +545,7 @@ internal sealed partial class TeamRuntime
         }
 
         string? summary = null;
-        await _handoff.WaitAsync(_shutdown.Token).ConfigureAwait(false);
-        try
+        using (await AcquireHandoffAsync(memberId, _shutdown.Token).ConfigureAwait(false))
         {
             lock (_gate)
             {
@@ -535,6 +589,7 @@ internal sealed partial class TeamRuntime
                         State = nextState,
                         WaitingFor = null,
                         WaitCall = null,
+                        WaitScope = null,
                         WaitDeadline = null
                     };
                     var updatedInbox = team.Inbox.Where(n =>
@@ -563,7 +618,6 @@ internal sealed partial class TeamRuntime
                     : $"协作等待已转入后台{activeSummary}，当前会话可继续接收指令。";
             }
         }
-        finally { _handoff.Release(); }
 
         if (summary != null)
         {
@@ -592,8 +646,7 @@ internal sealed partial class TeamRuntime
         }
         var wakeups = new List<TeamNotice>();
         string? wakeupTeamId = null;
-        await _handoff.WaitAsync(_shutdown.Token).ConfigureAwait(false);
-        try
+        using (await AcquireHandoffAsync(memberId, _shutdown.Token).ConfigureAwait(false))
         {
             lock (_gate)
             {
@@ -619,6 +672,7 @@ internal sealed partial class TeamRuntime
                             State = nextState,
                             WaitingFor = null,
                             WaitCall = null,
+                            WaitScope = null,
                             WaitDeadline = null
                         };
                         var updatedTeam = Replace(team with
@@ -640,7 +694,6 @@ internal sealed partial class TeamRuntime
                 }
             }
         }
-        finally { _handoff.Release(); }
         if (wakeupTeamId != null)
             foreach (var wake in wakeups) Dispatch(wakeupTeamId, wake);
     }

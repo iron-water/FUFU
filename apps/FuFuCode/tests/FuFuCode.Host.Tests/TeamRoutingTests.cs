@@ -120,11 +120,15 @@ internal static class TeamRoutingTests
     public static void Run()
     {
         var checks = new Checks();
-        TeamMember Make(string id, string? parent, string? waitsFor = null, bool waitAll = false, bool peer = false) =>
+        TeamMember Make(string id, string? parent, string? waitsFor = null, bool waitAll = false, bool peer = false, string? relation = null, string? waitScope = null) =>
             new(id, id, "goal", waitsFor != null || waitAll ? "suspended" : "running", parent, "none",
                 WaitingFor: waitsFor, WaitCall: waitsFor != null || waitAll ? "call" : null,
-                Identity: new(id, "routing") { Permissions = new() { Edges = peer ? AgentEdges.All : AgentEdges.Operator } });
-        var root = Make("root", null, waitAll: true);
+                Identity: new(id, "routing") { Permissions = new() { Edges = peer ? AgentEdges.All : AgentEdges.Operator } })
+            {
+                Relation = relation,
+                WaitScope = waitScope,
+            };
+        var root = Make("root", null, waitAll: true, peer: true);
         var a = Make("a", "root", "b");
         var b = Make("b", "root", "human");
         var c = Make("c", "root", "b");
@@ -133,10 +137,19 @@ internal static class TeamRoutingTests
         checks.Check(TeamRuntime.WouldDeadlock(team, "b", ["a"]), "wait detects an explicit reverse dependency");
         checks.Check(!TeamRuntime.WouldDeadlock(team, "outside", ["a", "c"]), "two paths to a common prerequisite are not a cycle");
         checks.Check(!TeamRuntime.WouldDeadlock(team, "a", ["human"]), "human wait is a leaf");
-        checks.Check(TeamRuntime.WithPeerEdges(team).Edges.Length == 1, "peer edges default off");
-        var both = TeamRuntime.WithPeerEdges(team with { Members = [root, Make("a", "root", peer: true), Make("b", "root", peer: true), c] });
-        checks.Check(both.Edges.Count(e => e.Kind == "peer") == 1, "only opted-in siblings can communicate as peers");
-        var revoked = TeamRuntime.WithPeerEdges(both with { Members = [root, both.Members[1], b, c] });
+        // WaitScope="subtree" catches multi-level deadlock from grandchild back to root waiting on subtree.
+        var subtreeRoot = Make("root", null, waitAll: true, waitScope: "subtree");
+        var mid = Make("mid", "root");
+        var leaf = Make("leaf", "mid") with
+        {
+            Identity = new("leaf", "routing") { OperatorChain = ["mid", "root"], Permissions = new() { Edges = AgentEdges.All } },
+        };
+        var subtreeTeam = new TeamSnapshot("routing", "goal", default, [subtreeRoot, mid, leaf], [], [], [], new(0,0,0,0,0,0,0,0,0));
+        checks.Check(TeamRuntime.WouldDeadlock(subtreeTeam, "leaf", ["root"]), "subtree wait detects grandchild-to-root cycle");
+        checks.Check(TeamRuntime.WithPeerEdges(team).Edges.Length == 1, "ordinary subordinates do not materialize O(N^2) peer edges");
+        var both = TeamRuntime.WithPeerEdges(team with { Members = [root, Make("a", "root", peer: true, relation: "peer"), Make("b", "root", peer: true, relation: "peer"), c] });
+        checks.Check(both.Edges.Count(e => e.Kind == "peer") == 3, "explicit relation=peer materializes initiator<->peer and peer<->peer edges");
+        var revoked = TeamRuntime.WithPeerEdges(both with { Members = [root, both.Members[1] with { Identity = new("a", "routing") { Permissions = new() { Edges = AgentEdges.Operator } } }, b, c] });
         checks.Check(revoked.Edges is [{ Kind: "introduction" }], "revocation removes peer authority but retains an independent introduction");
     }
 }

@@ -283,10 +283,12 @@ internal static class TeamGrantTests
             "factory uses current grants after a host-authorized change, not a captured initial decision");
         var team = Call("script", new { action = "mount", scope = "team", tool = new
             { name = "factory_shared", description = "test", language = "json", source = "{\"constant\":1}" } });
-        checks.Check(!(await bus.DispatchAsync(team)).Success, "factory issues no ShareTools grant by default");
-        current = issued with { Permissions = issued.Permissions with { Grants = issued.Permissions.Grants | AgentGrants.ShareTools } };
+        // 默认放宽为 AgentGrants.All（含 ShareTools）；显式收回 ShareTools 仍严格拦截团队级共享脚本。
+        current = issued with { Permissions = issued.Permissions with { Grants = issued.Permissions.Grants & ~AgentGrants.ShareTools } };
+        checks.Check(!(await bus.DispatchAsync(team)).Success, "revoking ShareTools blocks team-scoped script sharing");
+        current = issued;
         checks.Check((await bus.DispatchAsync(team)).Success && bus.Find("factory_shared")?.Origin == "script:team",
-            "factory binds the live host-issued team identity for opted-in sharing");
+            "factory binds the live host-issued team identity with default ShareTools enabled");
         current = current with { TeamId = "elsewhere" };
         checks.Check(bus.Find("factory_shared") is null && bus.Find("factory_test") is not null,
             "changing the host team hides its tools without disturbing session scripts");

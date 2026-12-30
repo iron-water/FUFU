@@ -107,7 +107,9 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
     {
         var sec = _security.Current;
         if (_sessionElevations is null) return sec;
-        foreach (var (key, rec) in _sessionElevations.SnapshotValues())
+        var values = _sessionElevations.SnapshotValues();
+        if (values.Count == 0) return sec;
+        foreach (var (key, rec) in values)
         {
             if (!SecurityPolicyKeys.IsKnown(key) || SecurityPolicyKeys.TryParseModelGrantKey(key, out _))
                 continue;
@@ -122,7 +124,9 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
         _settings.ReloadIfChanged();
         var reports = _settings.Current.EffectiveTeamReports;
         if (_sessionElevations is null) return reports;
-        foreach (var (key, rec) in _sessionElevations.SnapshotValues())
+        var values = _sessionElevations.SnapshotValues();
+        if (values.Count == 0) return reports;
+        foreach (var (key, rec) in values)
         {
             if (key is not (SettingKeys.TeamCompletionDelivery or SettingKeys.TeamBusyOperatorSend or SettingKeys.TeamIdleRootSend))
                 continue;
@@ -136,7 +140,9 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
     {
         var controls = SurfaceControlsFile.Load(_settings.DataRoot);
         if (_sessionElevations is null) return controls;
-        foreach (var (key, rec) in _sessionElevations.SnapshotValues())
+        var values = _sessionElevations.SnapshotValues();
+        if (values.Count == 0) return controls;
+        foreach (var (key, rec) in values)
         {
             if (!key.StartsWith("ui.sidebar.", StringComparison.OrdinalIgnoreCase) &&
                 !key.StartsWith("ui.island.", StringComparison.OrdinalIgnoreCase) &&

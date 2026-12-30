@@ -217,6 +217,12 @@ public sealed class DualCheckpointHistory : IWorkspaceHistory
     }
 
     public WorkspaceCaps Caps => _primary.Caps;
+    internal string? PrimaryRoot => _primary switch
+    {
+        RefsCheckpointHistory r => r.Root,
+        ShadowGitHistory s => s.Root,
+        _ => null
+    };
     public string? LastMirrorCheckpoint => Volatile.Read(ref _lastMirrorCheckpoint);
     public int MirrorCheckpoints => Volatile.Read(ref _mirrorCheckpoints);
     public int MirrorFailures => Volatile.Read(ref _mirrorFailures);

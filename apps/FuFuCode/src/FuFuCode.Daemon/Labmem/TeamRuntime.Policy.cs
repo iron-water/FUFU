@@ -26,7 +26,11 @@ internal sealed partial class TeamRuntime
             m.Tools == null ? null : Array.AsReadOnly(m.Tools.ToArray()), d.AllowMcp, d.AllowSkills, d.AllowScripts, d.AllowExtensions,
             ModelGrants: p.ModelGrants, AllowModelOverride: d.AllowModelOverride, Locks: p.EffectiveLocks,
             DefaultModel: d.DefaultModel, DefaultEffort: d.DefaultEffort, AllowedModels: Array.AsReadOnly(d.AllowedModels.ToArray()),
-            MaxTurnsCeiling: d.MaxTurnsCeiling, Transferable: p.Transferable, NonTransferable: p.NonTransferable);
+            MaxTurnsCeiling: d.MaxTurnsCeiling, Transferable: p.Transferable, NonTransferable: p.NonTransferable)
+        {
+            ReportDelivery = m.ReportDelivery,
+            IdleWake = m.IdleWake,
+        };
     }
 
     private static string[]? LimitTools(IReadOnlyList<string>? requested, IReadOnlyList<string>? allowed) =>
@@ -72,7 +76,7 @@ internal sealed partial class TeamRuntime
             AllowedWorkspaces = dispatch.AllowedWorkspaces & MemberWorkspaceFlags.None },
         "shared_ro" => dispatch with { AllowedEffects = dispatch.AllowedEffects & (ToolEffect.Read | ToolEffect.Session),
             AllowedWorkspaces = dispatch.AllowedWorkspaces & (MemberWorkspaceFlags.None | MemberWorkspaceFlags.SharedRo) },
-        "shared_rw" or "fork" or "worktree" => dispatch,
+        "shared_rw" or "fork" => dispatch,
         _ => throw new UnauthorizedAccessException("未知的成员工作区。"),
     };
 
@@ -333,6 +337,8 @@ internal sealed partial class TeamRuntime
             // 若人类显式放开到全效应或切换至 shared_rw，清除静态 Excluded 封锁以防隐藏墙继续拦截。
             var nextExcluded = (effectivePatch.Effects == ToolEffect.All || patch.Workspace == "shared_rw")
                 ? null : m.Excluded;
+            var nextReportDelivery = patch.Reset ? null : patch.ReportDelivery != null ? NormalizeReportDelivery(patch.ReportDelivery) : m.ReportDelivery;
+            var nextIdleWake = patch.Reset ? (m.IsPeer ? false : (bool?)null) : patch.IdleWake ?? m.IdleWake;
             var overridden = m with
             {
                 Workspace = targetWorkspace,
@@ -340,6 +346,8 @@ internal sealed partial class TeamRuntime
                 Tools = overrideTools?.Distinct().ToArray(),
                 Excluded = nextExcluded,
                 HumanOverridden = true,
+                ReportDelivery = nextReportDelivery,
+                IdleWake = nextIdleWake,
             };
             return overridden with
             {
@@ -391,8 +399,11 @@ internal sealed partial class TeamRuntime
             locks.Validate();
             next = next with { Locks = locks };
         }
+        var updatedReportDelivery = patch.Reset ? null : patch.ReportDelivery != null ? NormalizeReportDelivery(patch.ReportDelivery) : m.ReportDelivery;
+        var updatedIdleWake = patch.Reset ? (m.IsPeer ? false : (bool?)null) : patch.IdleWake ?? m.IdleWake;
         return m with { Identity = identity with { Permissions = next }, Tools = tools?.Distinct().ToArray(),
             PolicyCeiling = original, PolicyPrefill = prefill,
+            ReportDelivery = updatedReportDelivery, IdleWake = updatedIdleWake,
             HumanOverridden = patch.Reset ? false : m.HumanOverridden };
     }
 
@@ -448,25 +459,24 @@ internal sealed partial class TeamRuntime
     internal async Task<TeamResult> SetMemberModelAsync(TeamCommand command, string? actor, CancellationToken token)
     {
         var id = Require(command.MemberId, "memberId");
+        var rawTier = string.IsNullOrWhiteSpace(command.Tier) ? null : command.Tier.Trim();
         var rawModel = string.IsNullOrWhiteSpace(command.Model) ? null : command.Model.Trim();
         var rawEffort = string.IsNullOrWhiteSpace(command.Effort) ? null : command.Effort.Trim();
-        if (rawModel == null && rawEffort == null)
-            throw new ArgumentException("切换模型必须至少指定 model 或 effort。");
+        if (rawTier == null && rawModel == null && rawEffort == null)
+            throw new ArgumentException("切换模型必须至少指定 tier、model 或 effort。");
         if (rawModel != null && (rawModel.Length > 200 || rawModel.Any(char.IsControl)))
             throw new ArgumentException("成员模型标识无效。");
-        var normalizedEffort = rawEffort == null ? null : ThinkingLevels.Normalize(rawEffort);
-        if (normalizedEffort != null && !ThinkingLevels.IsValidToken(normalizedEffort))
-            throw new ArgumentException("成员推理强度无效。");
 
-        await _creation.WaitAsync(token).ConfigureAwait(false);
-        try
+        var resolvedTeam = Resolve(command.TeamId, actor);
+        using (await AcquireTeamScopeAsync("team:" + resolvedTeam.Id, token).ConfigureAwait(false))
         {
             var team = Resolve(command.TeamId, actor);
             var target = Member(team, id);
             if (IsTerminated(target))
                 throw new InvalidOperationException("成员已结束，不能切换模型。");
-            if (target.State is not ("idle" or "failed") || target.WaitCall != null || target.WaitingFor != null)
-                throw new InvalidOperationException("只有空闲或已失败的成员才能切换模型，请等待当前回合结束或先停止。");
+            // 允许对空闲、失败、挂起或等待中的成员切换模型/推理强度（下一唤醒回合生效），仅拒绝正在运行中的活跃回合。
+            if (target.State == "running")
+                throw new InvalidOperationException("成员正在执行回合，请等待当前回合空闲或挂起后再切换模型。");
             if (actor != null)
             {
                 if (CannotAct(Member(team, actor)))
@@ -474,6 +484,13 @@ internal sealed partial class TeamRuntime
                 if (target.OperatorId == null || (target.OperatorId != actor && !MemberIdentity(target).OperatorChain.Contains(actor)))
                     throw new UnauthorizedAccessException("模型只能切换下属成员的模型或推理强度。");
             }
+
+            var settings = new SecurityPolicyStore(_services.Manager.Layout.Root).Current;
+            var profileDispatch = target.Identity?.Permissions.Dispatch.Intersect(settings.Dispatch) ?? settings.Dispatch;
+            (rawModel, rawEffort) = ResolveProfileSelection(profileDispatch, rawTier, rawModel, rawEffort);
+            var normalizedEffort = rawEffort == null ? null : ThinkingLevels.Normalize(rawEffort);
+            if (normalizedEffort != null && !ThinkingLevels.IsValidToken(normalizedEffort))
+                throw new ArgumentException("成员推理强度无效。");
 
             if (IsExternalMember(target))
             {
@@ -492,7 +509,6 @@ internal sealed partial class TeamRuntime
 
             if (actor != null)
             {
-                var settings = new SecurityPolicyStore(_services.Manager.Layout.Root).Current;
                 var effectivePerms = target.HumanOverridden
                     ? MemberIdentity(target).Permissions
                     : MemberIdentity(EffectivePolicy(target,
@@ -531,7 +547,6 @@ internal sealed partial class TeamRuntime
                       "，原有对话历史与上下文已完整保留。";
             return new([View(saved, actor)], msg);
         }
-        finally { _creation.Release(); }
     }
 
     /// <summary>
@@ -646,8 +661,8 @@ internal sealed partial class TeamRuntime
     {
         if (command.Policy is not { } patch || !HasPolicyChanges(patch)) throw new ArgumentException("缺少 policy 字段。");
         var id = Require(command.MemberId);
-        await _creation.WaitAsync(token).ConfigureAwait(false);
-        try
+        var resolvedPolicyTeam = Resolve(command.TeamId, actor);
+        using (await AcquireTeamScopeAsync("team:" + resolvedPolicyTeam.Id, token).ConfigureAwait(false))
         {
             var team = Resolve(command.TeamId, actor);
             var target = Member(team, id);
@@ -736,7 +751,6 @@ internal sealed partial class TeamRuntime
                 }
             }, token).ConfigureAwait(false);
         }
-        finally { _creation.Release(); }
     }
 
     private static KernelHost CollaborationHost(HubSession session)
@@ -751,8 +765,8 @@ internal sealed partial class TeamRuntime
     internal async Task<TeamResult> AttachAsync(TeamCommand command, string? actor, CancellationToken token)
     {
         var id = Require(command.MemberId);
-        await _creation.WaitAsync(token).ConfigureAwait(false);
-        try
+        var resolvedAttachTeam = Resolve(command.TeamId, actor);
+        using (await AcquireTeamScopeAsync("team:" + resolvedAttachTeam.Id, token).ConfigureAwait(false))
         {
             var team = Resolve(command.TeamId, actor);
             if (_store.ForMember(id) != null) throw new UnauthorizedAccessException("该会话已在团队内。");
@@ -782,7 +796,7 @@ internal sealed partial class TeamRuntime
                 var workspace = MemberWorkspaceExtensions.TryParse(mode) ?? throw new ArgumentException("无效的接入工作区。");
                 var readOnly = parent.State.ExecutionMode == "plan" || session.State.ExecutionMode == "plan";
                 var dispatch = policy.Intersect(incoming.Dispatch);
-                if (!dispatch.Enabled || workspace == MemberWorkspace.Worktree || !dispatch.AllowedWorkspaces.Allows(workspace) ||
+                if (!dispatch.Enabled || workspace == MemberWorkspace.Fork || !dispatch.AllowedWorkspaces.Allows(workspace) ||
                     readOnly && workspace == MemberWorkspace.SharedRw)
                     throw new UnauthorizedAccessException("接入工作区未获授权。");
                 var issuer = ownerIdentity with { Permissions = ownerIdentity.Permissions.Intersect(host.Agent!.Permissions) with
@@ -811,6 +825,5 @@ internal sealed partial class TeamRuntime
                 }
             }, token).ConfigureAwait(false);
         }
-        finally { _creation.Release(); }
     }
 }

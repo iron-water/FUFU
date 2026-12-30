@@ -10,20 +10,45 @@ internal sealed partial class TeamRuntime
 {
     private const int MaxStoredResultNotices = 200;
 
-    private static TeamNotice[] AppendResultNoticeBounded(TeamNotice[] inbox, TeamNotice report)
+    private static TeamNotice[] AppendResultNoticeBounded(TeamNotice[] inbox, TeamMember[] members, TeamNotice report)
     {
         var resultCount = inbox.Count(n => n.Delivery == "result");
         if (resultCount < MaxStoredResultNotices) return [.. inbox, report];
-        var drop = resultCount - MaxStoredResultNotices + 1;
-        var kept = new List<TeamNotice>(inbox.Length - drop + 1);
-        foreach (var item in inbox)
+        // 优先淘汰已被上级读取或已被同成员新结果替代的历史回执，保护尚未被读取成员的最新一条回执。
+        var unseenSenders = members
+            .Where(m => m.ResultRevision > m.ResultSeenRevision)
+            .Select(m => m.Id)
+            .ToHashSet(StringComparer.Ordinal);
+        var protectedIndices = new HashSet<int>();
+        if (unseenSenders.Count > 0)
         {
-            if (drop > 0 && item.Delivery == "result")
+            var seenLatest = new HashSet<string>(StringComparer.Ordinal);
+            for (var i = inbox.Length - 1; i >= 0; i--)
             {
-                drop--;
-                continue;
+                var item = inbox[i];
+                if (item.Delivery != "result" || item.From == report.From) continue;
+                if (unseenSenders.Contains(item.From) && seenLatest.Add(item.From))
+                    protectedIndices.Add(i);
             }
-            kept.Add(item);
+        }
+        var drop = resultCount - MaxStoredResultNotices + 1;
+        var dropped = new HashSet<int>();
+        for (var i = 0; i < inbox.Length && drop > 0; i++)
+        {
+            if (inbox[i].Delivery != "result" || protectedIndices.Contains(i)) continue;
+            dropped.Add(i);
+            drop--;
+        }
+        for (var i = 0; i < inbox.Length && drop > 0; i++)
+        {
+            if (inbox[i].Delivery != "result" || dropped.Contains(i)) continue;
+            dropped.Add(i);
+            drop--;
+        }
+        var kept = new List<TeamNotice>(inbox.Length - dropped.Count + 1);
+        for (var i = 0; i < inbox.Length; i++)
+        {
+            if (!dropped.Contains(i)) kept.Add(inbox[i]);
         }
         kept.Add(report);
         return [.. kept];
@@ -44,16 +69,35 @@ internal sealed partial class TeamRuntime
         return new InvalidOperationException(notice.Body);
     }
 
-    private static TeamMember[] WaitTargets(TeamSnapshot team, string? actor, string? target) =>
-        target != null ? [Member(team, target)] : team.Members.Where(m =>
-            actor == null ? m.OperatorId != null : m.OperatorId == actor).ToArray();
+    private static string? NormalizeWaitScope(string? scope)
+    {
+        if (string.IsNullOrWhiteSpace(scope)) return null;
+        return scope.Trim().ToLowerInvariant() switch
+        {
+            "direct" => null,
+            "subtree" => "subtree",
+            _ => throw new ArgumentException("wait 的 scope 仅支持 direct 或 subtree。"),
+        };
+    }
 
-    // A wait without memberId depends on every unsettled direct child. Treat those implicit edges
-    // exactly like an ask, but do not mistake a diamond in the dependency graph for a cycle.
+    private static TeamMember[] WaitTargets(TeamSnapshot team, string? actor, string? target, string? scope = null)
+    {
+        if (target != null) return [Member(team, target)];
+        var subtree = string.Equals(scope, "subtree", StringComparison.OrdinalIgnoreCase);
+        return team.Members.Where(m =>
+        {
+            if (m.IsPeer) return false;
+            if (actor == null) return m.OperatorId != null;
+            return subtree ? IsDescendantOf(m, actor) : m.OperatorId == actor;
+        }).ToArray();
+    }
+
+    // A wait without memberId depends on every unsettled direct (or subtree) non-peer subordinate.
+    // Treat those implicit edges like an ask, without mistaking a diamond for a cycle.
     internal static bool WouldDeadlock(TeamSnapshot team, string waiter, IEnumerable<string> targets)
     {
         var members = team.Members.ToDictionary(m => m.Id, StringComparer.Ordinal);
-        var children = team.Members.Where(Unsettled).ToLookup(m => m.OperatorId);
+        var children = team.Members.Where(m => Unsettled(m) && !m.IsPeer).ToLookup(m => m.OperatorId);
         var visited = new HashSet<string>(StringComparer.Ordinal);
         var pending = new Stack<string>(targets);
         while (pending.TryPop(out var id))
@@ -62,13 +106,24 @@ internal sealed partial class TeamRuntime
             if (!visited.Add(id) || !members.TryGetValue(id, out var next)) continue;
             if (next.WaitingFor != null) pending.Push(next.WaitingFor);
             else if (next.WaitCall != null)
-                foreach (var child in children[id]) pending.Push(child.Id);
+            {
+                if (string.Equals(next.WaitScope, "subtree", StringComparison.OrdinalIgnoreCase))
+                {
+                    foreach (var desc in team.Members)
+                        if (Unsettled(desc) && !desc.IsPeer && IsDescendantOf(desc, id)) pending.Push(desc.Id);
+                }
+                else
+                {
+                    foreach (var child in children[id]) pending.Push(child.Id);
+                }
+            }
         }
         return false;
     }
 
     private async Task<TeamResult> WaitAsync(string id, TeamCommand command, string? actor, CancellationToken token)
     {
+        var waitScope = NormalizeWaitScope(command.Scope);
         var start = Stopwatch.GetTimestamp();
         while (true)
         {
@@ -77,7 +132,7 @@ internal sealed partial class TeamRuntime
             {
                 token.ThrowIfCancellationRequested();
                 var team = Get(id);
-                var targets = WaitTargets(team, actor, command.MemberId);
+                var targets = WaitTargets(team, actor, command.MemberId, waitScope);
                 var waiter = actor == null ? null : Member(team, actor);
                 if (waiter != null && targets.Any(m => !CanRoute(team, waiter, m)))
                     throw new UnauthorizedAccessException("只能等待已连接的成员。");
@@ -96,11 +151,17 @@ internal sealed partial class TeamRuntime
                     if (waiter.WaitCall != null || waiter.WaitingFor != null || IsTerminated(waiter))
                         throw new InvalidOperationException("成员已结束或已有等待中的调用。");
                     if (WouldDeadlock(team, waiter.Id, targets.Where(t => UnsettledForWait(t, command.MemberId)).Select(t => t.Id)))
-                        throw Deadlock(team.Id, waiter.Id, command.MemberId ?? "所有下属");
+                        throw Deadlock(team.Id, waiter.Id, command.MemberId ?? (waitScope == "subtree" ? "整棵子树" : "所有下属"));
                     // K1 records the suspension after this tool returns. Delivery waits for that record.
-                    waiter = waiter with { State = "suspended", WaitCall = Require(command.Id),
-                        WaitingFor = command.MemberId, WaitDeadline = command.TimeoutSeconds is { } timeout
-                            ? DateTimeOffset.UtcNow.AddSeconds(timeout) : null };
+                    waiter = waiter with
+                    {
+                        State = "suspended",
+                        WaitCall = Require(command.Id),
+                        WaitingFor = command.MemberId,
+                        WaitScope = command.MemberId == null ? waitScope : null,
+                        WaitDeadline = command.TimeoutSeconds is { } timeout
+                            ? DateTimeOffset.UtcNow.AddSeconds(timeout) : null
+                    };
                     Save(Replace(team, waiter), "wait");
                     ArmWaitLocked(id, waiter);
                     return new([], "suspended");
@@ -244,6 +305,7 @@ internal sealed partial class TeamRuntime
                     OutputWarning = keepPreviousResult ? member.OutputWarning : outputWarning,
                     WaitingFor = null,
                     WaitCall = null,
+                    WaitScope = null,
                     WaitDeadline = null,
                     ActiveTurnOrigin = null,
                     HumanIntervened = false,
@@ -272,6 +334,7 @@ internal sealed partial class TeamRuntime
                     ResultRevision = nextRevision,
                     WaitingFor = null,
                     WaitCall = null,
+                    WaitScope = null,
                     WaitDeadline = null,
                     ActiveTurnOrigin = null,
                     HumanIntervened = false,
@@ -285,14 +348,15 @@ internal sealed partial class TeamRuntime
                     var report = new TeamNotice(Key(), id, parent, summary,
                         "result", DateTimeOffset.UtcNow);
                     var inboxReport = report with { Body = TrimTextPreview(report.Body, 400) };
-                    team = team with { Inbox = AppendResultNoticeBounded(team.Inbox, inboxReport) };
+                    team = team with { Inbox = AppendResultNoticeBounded(team.Inbox, team.Members, inboxReport) };
                     var owner = Member(team, parent);
                     if (!CannotAct(owner) && owner.WaitCall == null && !wasCanceled && !member.IsScribe)
                     {
-                        var deliveryMode = reportSettings.EffectiveCompletionDelivery;
+                        var deliveryMode = member.ReportDelivery ?? reportSettings.EffectiveCompletionDelivery;
+                        var ownerSuppressesIdleWake = owner.IdleWake == false;
                         var wantFollowup = hasWakeScript
                             ? wake
-                            : deliveryMode == FuFuCode.Core.TeamReportSettings.DeliveryFollowup ||
+                            : (!ownerSuppressesIdleWake && deliveryMode == FuFuCode.Core.TeamReportSettings.DeliveryFollowup) ||
                               allowFailureWake && status == "failed";
                         var followup = wantFollowup && MayWake(team, member, owner, allowFailed: allowFailureWake);
                         if (followup)

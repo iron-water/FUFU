@@ -40,10 +40,17 @@ internal sealed partial class TeamRuntime
     private Task _conflictLoop = Task.CompletedTask;
     internal Func<WorkspaceBranch.IConflictWatch?> ConflictSourceFactory { get; set; } = () => WorkspaceBranch.OpenConflictWatch();
 
+    private static readonly TimeSpan ActiveConflictPollInterval = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan IdleConflictPollInterval = TimeSpan.FromSeconds(5);
+
     private void StartConflictWatch()
     {
-        foreach (var team in List())
+        foreach (var catalog in _store.ListCatalog())
         {
+            // 冷历史团队既无 fork 也无待处理冲突告警时，启动期跳过回放。
+            if (!catalog.HasForks && catalog.AlertCount == 0) continue;
+            var team = _store.Get(catalog.Id);
+            if (team == null) continue;
             // Journal facts survive a restart. The temporary authority that depended on the old
             // live observation does not. A new baseline must never silently renew it.
             if (team.Edges.Any(e => e.Kind == "conflict") || team.Inbox.Any(IsConflict))
@@ -69,6 +76,7 @@ internal sealed partial class TeamRuntime
     private async Task MonitorConflictsAsync(CancellationToken token)
     {
         var groups = new Dictionary<WatchScope, ConflictGroup>();
+        var nextIdlePoll = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
         var reader = _watchRequests.Reader;
         void Scan(string teamId)
         {
@@ -78,6 +86,7 @@ internal sealed partial class TeamRuntime
                 token.ThrowIfCancellationRequested();
                 _services.Log.Write($"Conflict watch {teamId}: {ex.GetType().Name}");
             }
+            nextIdlePoll[teamId] = DateTimeOffset.UtcNow + IdleConflictPollInterval;
         }
         try
         {
@@ -86,17 +95,40 @@ internal sealed partial class TeamRuntime
             while (!token.IsCancellationRequested)
             {
                 if (groups.Count == 0) await request.ConfigureAwait(false);
-                else await Task.WhenAny(request, poll ??= Task.Delay(TimeSpan.FromSeconds(2), token)).ConfigureAwait(false);
+                else
+                {
+                    var anyActive = groups.Keys.Select(s => s.Team).Distinct()
+                        .Any(tid => _store.GetCatalog(tid) is { ActiveCount: > 0 });
+                    var delay = anyActive ? ActiveConflictPollInterval : IdleConflictPollInterval;
+                    await Task.WhenAny(request, poll ??= Task.Delay(delay, token)).ConfigureAwait(false);
+                }
                 if (reader.TryRead(out var work))
                 {
                     try { Scan(work.Team); }
                     finally { work.Ready?.TrySetResult(); }
                     request = reader.WaitToReadAsync(token).AsTask();
+                    // 有新的显式同步/激活事件时重置空闲长退避计时器，立即按活跃节奏恢复响应。
+                    poll = null;
                 }
                 if (poll?.IsCompleted == true)
                 {
                     poll = null;
-                    foreach (var team in groups.Keys.Select(s => s.Team).Distinct().ToArray()) Scan(team);
+                    var now = DateTimeOffset.UtcNow;
+                    foreach (var teamId in groups.Keys.Select(s => s.Team).Distinct().ToArray())
+                    {
+                        var catalog = _store.GetCatalog(teamId);
+                        if (catalog is { ActiveCount: 0 } &&
+                            nextIdlePoll.TryGetValue(teamId, out var due) && now < due)
+                            continue;
+                        Scan(teamId);
+                    }
+                    // 清理已移出监测集合的退避表项。
+                    if (nextIdlePoll.Count > groups.Count + 8)
+                    {
+                        var liveTeams = groups.Keys.Select(s => s.Team).ToHashSet(StringComparer.Ordinal);
+                        foreach (var k in nextIdlePoll.Keys.Where(k => !liveTeams.Contains(k)).ToArray())
+                            nextIdlePoll.Remove(k);
+                    }
                 }
             }
         }

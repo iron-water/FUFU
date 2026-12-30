@@ -18,6 +18,15 @@ public sealed record TeamCommand(string Action, string? TeamId = null, string? M
     /// <summary>仅 model 动作使用：目标推理强度。</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? Effort { get; init; }
+    /// <summary>可选模型档位别名（如 strong / fast），从 DispatchPolicy.ModelProfiles 解析。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Tier { get; init; }
+    /// <summary>仅 wait 动作使用：direct（默认，仅直属下属）或 subtree（整棵后代子树）。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Scope { get; init; }
+    /// <summary>仅 summon 动作使用：subordinate（默认，树状下属）或 peer（平级协作者）。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Relation { get; init; }
 }
 // Null leaves a field unchanged. An empty list means no tools. Only humans may change transferability, replace locks or reset to the prefill.
 public sealed record TeamPolicy(Fumo.Kernel.ApprovalLevel? Approval = null, Fumo.Kernel.ToolEffect? Effects = null,
@@ -39,6 +48,12 @@ public sealed record TeamPolicy(Fumo.Kernel.ApprovalLevel? Approval = null, Fumo
     /// <summary>仅人类可用：团队自主调度 token 预算上限（大于 0 生效，小于等于 0 清除）。</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public long? TokenBudget { get; init; }
+    /// <summary>单成员汇报方式覆写（pull / passive / followup）。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReportDelivery { get; init; }
+    /// <summary>单成员空闲时是否允许被下属汇报唤醒（false 表示免打扰被动投递）。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? IdleWake { get; init; }
 }
 public sealed record TeamTask(string Prompt, string? Name = null, string? Workspace = null, string? Template = null,
     string? OutputSchema = null, Fumo.Kernel.MemberSchemaMode? SchemaMode = null, string? Model = null, string? Effort = null)
@@ -46,6 +61,18 @@ public sealed record TeamTask(string Prompt, string? Name = null, string? Worksp
     /// <summary>可选执行后端标识（null 或 "fumo" 表示默认原生内核）。</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? Backend { get; init; }
+    /// <summary>成员关系：subordinate（默认下属）或 peer（平级协作者，全额对等权限且不绑死发起者默认 wait）。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Relation { get; init; }
+    /// <summary>可选模型档位别名（如 strong / fast），从 DispatchPolicy.ModelProfiles 解析。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Tier { get; init; }
+    /// <summary>单成员完成汇报方式覆写（pull / passive / followup）。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReportDelivery { get; init; }
+    /// <summary>该成员空闲时是否允许被其下属汇报唤醒（peer/协调者默认 false 免打扰）。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? IdleWake { get; init; }
 }
 public sealed record TeamMember(string Id, string Name, string Goal, string State, string? OperatorId,
     string Workspace, string? Result = null, long Tokens = 0, string? WaitingFor = null,
@@ -92,6 +119,20 @@ public sealed record TeamMember(string Id, string Name, string Goal, string Stat
     /// <summary>外部代理权限粒度标记（如 "CliSandbox"），供 UI 如实展示。</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? ApprovalGranularity { get; init; }
+    /// <summary>当前挂起 wait 的范围：null / "direct"（仅直属）或 "subtree"（整棵后代子树）。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? WaitScope { get; init; }
+    /// <summary>成员与派发者的关系：null / "subordinate"（下属）或 "peer"（平级协作者）。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Relation { get; init; }
+    /// <summary>单成员完成汇报方式覆写（pull / passive / followup）。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReportDelivery { get; init; }
+    /// <summary>该成员空闲时是否允许被下属汇报唤醒（null 表示沿用角色/全局默认）。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? IdleWake { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsPeer => string.Equals(Relation, "peer", StringComparison.OrdinalIgnoreCase);
     [System.Text.Json.Serialization.JsonIgnore]
     public string TokenDisplay => TeamBill.FormatTokens(Tokens, UnknownTokenMessages);
 }
@@ -156,4 +197,26 @@ public sealed record TeamSnapshot(string Id, string Goal, DateTimeOffset Updated
 // A command receipt, not a property of the team: concurrent batches may have identical task names.
 public sealed record TeamResult(TeamSnapshot[] Teams, string? Message = null, BoardEntry? Entry = null, TeamPolicy? Policy = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    string[]? CreatedMemberIds = null);
+    string[]? CreatedMemberIds = null)
+{
+    /// <summary>客户端本地标记：本帧是否仅由瞬态活动微帧合成（收件箱/通知中心可直接跳过重扫）。</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsActivityOnly { get; init; }
+}
+
+/// <summary>团队订阅模式：Alerts 仅推送人工待办与目录变更（零活动抖动），Full 推送完整拓扑与瞬态活动微帧。</summary>
+public enum TeamWatchMode
+{
+    Full,
+    Alerts
+}
+
+public sealed record HostTeamSubscribeArgs(string? Mode = null);
+
+/// <summary>单团队增量推送帧：仅携带发生持久变化的团队与已删除团队 ID，不再每次重推全部历史团队。</summary>
+public sealed record TeamDeltaPayload(TeamSnapshot[] Upserted, string[] Removed, bool AlertsOnly = false);
+
+/// <summary>单成员瞬态活动微帧：仅几十字节，不触发整队快照序列化。</summary>
+public sealed record TeamActivityTick(string TeamId, string MemberId, string? Activity, long? MemberTokens = null, long? TeamTokens = null);
+
+public sealed record TeamActivityPayload(TeamActivityTick[] Updates);

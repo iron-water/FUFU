@@ -29,7 +29,7 @@ internal static class Case18MemberEvidenceTests
             var roles = Directory.CreateDirectory(Path.Combine(project, ".fumo", "agents"));
             await File.WriteAllTextAsync(Path.Combine(roles.FullName, "author.md"), """
                 ---
-                workspace: worktree
+                workspace: fork
                 ---
                 Edit and recheck the candidate.
                 """);
@@ -45,7 +45,7 @@ internal static class Case18MemberEvidenceTests
             checks.Check(before.Stamp != rolesNow.Stamp && rolesNow.Stamp == AgentRegistry.ComputeStamp(project, home) &&
                          !before.TryGet("author", out _) && rolesNow.TryGet("author", out _),
                 "new Markdown templates invalidate the stamp once without changing earlier registry snapshots");
-            checks.Check(rolesNow.TryGet("author", out var author) && author.UnrestrictedTools,
+            checks.Check(rolesNow.TryGet("author", out var author) && author.Workspace == MemberWorkspace.Fork && author.UnrestrictedTools,
                 "custom role without a tool list inherits all host-authorized tools");
             checks.Check(rolesNow.TryGet("review", out var review) && review.Tools.Contains("write_file"),
                 "the read-only fixture explicitly requests a mutating tool");

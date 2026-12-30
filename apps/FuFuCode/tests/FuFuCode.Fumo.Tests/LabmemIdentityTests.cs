@@ -34,10 +34,13 @@ internal static class LabmemIdentityTests
         };
         var member = parent.Delegate("child", "team1", role.Name, role.Permissions);
         var limits = member.Permissions.Dispatch;
-        checks.Check(member.OperatorChain.SequenceEqual(["root"]) && member.Permissions.Edges == AgentEdges.Operator &&
+        checks.Check(member.OperatorChain.SequenceEqual(["root"]) && member.Permissions.Edges == (AgentEdges.Operator | AgentEdges.Peer) &&
             member.Permissions.Grants == (AgentGrants.Introduce | AgentGrants.DynamicTools) &&
             member.Permissions.Approval == ApprovalLevel.Rules && !limits.AllowAttach && limits.MaxConcurrency == 2 &&
-            limits.AllowedEffects == (ToolEffect.Read | ToolEffect.Session), "模板与操作者权限求交，禁止不可传递授权及同侪边");
+            limits.AllowedEffects == (ToolEffect.Read | ToolEffect.Session), "模板与默认宽权限操作者求交，保留同侪边并过滤不可传递授权");
+        var noPeerParent = parent with { Permissions = parent.Permissions with { Edges = AgentEdges.All & ~AgentEdges.Peer } };
+        var noPeerMember = noPeerParent.Delegate("child-no-peer", "team1", role.Name, role.Permissions);
+        checks.Check(noPeerMember.Permissions.Edges == AgentEdges.Operator, "操作者显式不含 Peer 边时模板无法越权获得同侪边");
         checks.Throws<UnauthorizedAccessException>(() => member.Delegate("next", "team2", "review"), "嵌套深度逐层扣减");
         checks.Throws<UnauthorizedAccessException>(() => parent.Delegate("next", "team1", "review", new() { Grants = AgentGrants.None }),
             "模板不能收紧锁定授权");

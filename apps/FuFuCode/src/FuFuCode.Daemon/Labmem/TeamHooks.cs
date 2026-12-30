@@ -5,10 +5,10 @@ namespace FuFuCode.Daemon;
 
 /// <summary>Tracks interactive windows across subscription replay, member changes and transport replacement.</summary>
 internal sealed class TeamHooks(Func<TeamSnapshot[]> list, Func<string, string, Task> setLifetime, TimeProvider clock,
-    SemaphoreSlim? creation = null, Func<string, bool>? isPaused = null)
+    SemaphoreSlim? creation = null, Func<string, bool>? isPaused = null, Func<string, TeamSnapshot?>? forMember = null)
 {
-    internal TeamHooks(TeamRuntime runtime, SemaphoreSlim creationGate)
-        : this(runtime.List, runtime.SetLifetimeAsync, TimeProvider.System, creationGate, runtime.HasWindowBarrier) { }
+    internal TeamHooks(TeamRuntime runtime, SemaphoreSlim hookSyncGate)
+        : this(runtime.List, runtime.SetLifetimeAsync, TimeProvider.System, hookSyncGate, runtime.HasWindowBarrier, runtime.FindTeamForMember) { }
 
     // A transport has a host-issued order before its first request. Keep the high-water mark even
     // after an explicit release, until all transports bound to this window have disconnected.
@@ -118,10 +118,11 @@ internal sealed class TeamHooks(Func<TeamSnapshot[]> list, Func<string, string, 
                 }
             }
 
-            // Summon holds this same gate from the initial Headless decision through the journal
-            // commit. Either it sees this mutation, or we see its team. Never hold it across
-            // setLifetime: cancellation itself needs the creation gate.
-            TeamSnapshot[] teams;
+            // Summon holds this microsecond hookSync gate ONLY at its final journal commit.
+            // Either it sees this mutation, or we see its team. Never hold it across
+            // setLifetime: cancellation itself needs team locks.
+            TeamSnapshot? left;
+            TeamSnapshot? entered;
             if (creation != null) await creation.WaitAsync().ConfigureAwait(false);
             try
             {
@@ -130,16 +131,23 @@ internal sealed class TeamHooks(Func<TeamSnapshot[]> list, Func<string, string, 
                     slot.Latest = order;
                     slot.Session = session;
                 }
-                teams = list();
+                if (forMember != null)
+                {
+                    left = previous == null ? null : forMember(previous);
+                    entered = session == null ? null : forMember(session);
+                }
+                else
+                {
+                    var teams = list();
+                    left = previous == null ? null : teams.FirstOrDefault(t => t.Members.Any(m => m.Id == previous));
+                    entered = session == null ? null : teams.FirstOrDefault(t => t.Members.Any(m => m.Id == session));
+                }
             }
             finally { creation?.Release(); }
 
             foreach (var pair in _closed)
                 if (clock.GetElapsedTime(pair.Value, now) > Lookback) _closed.Remove(pair.Key);
 
-            TeamSnapshot? Find(string? id) => id == null ? null : teams.FirstOrDefault(t => t.Members.Any(m => m.Id == id));
-            var left = Find(previous);
-            var entered = Find(session);
             if (left?.Id == entered?.Id) return;
             // A cross-team switch has two independent obligations, in a fixed order regardless of
             // the team's sort position. A retiring source must not prevent the destination resuming.

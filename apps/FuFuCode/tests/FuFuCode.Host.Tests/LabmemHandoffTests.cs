@@ -61,6 +61,11 @@ internal static class LabmemHandoffTests
     {
         var check = new Checks();
         await using var fixture = await Fixture.CreateAsync();
+        // 显式关闭默认同级 Peer 边，专门隔离验证临时 introduction 边到期后答复路径自动失效与解锁挂起 ask。
+        new Fumo.Security.SecurityPolicyStore(fixture.Layout.Root).Update(s => s with
+        {
+            MemberDefaults = s.MemberDefaults with { Edges = AgentEdges.All & ~AgentEdges.Peer },
+        });
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
         var ct = timeout.Token;
         await using var client = await fixture.ConnectAsync("reply-expiry");

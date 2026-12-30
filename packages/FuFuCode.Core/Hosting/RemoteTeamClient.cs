@@ -4,18 +4,26 @@ using System.Threading.Channels;
 namespace FuFuCode.Core.Hosting;
 
 /// <summary>
-/// 一个窗口共用一条团队连接。命令可并发，断线不重发；重连时只恢复窗口当前对话和完整团队投影。
-/// 观察者不占用会话订阅，也不影响团队寿命。只读或单次命令不需要建立挂钩。
+/// 一个窗口共用一条团队连接。命令可并发，断线不重发；重连时只恢复窗口当前对话和当前所需模式的团队投影。
+/// 观察者不占用会话订阅，也不影响团队寿命；空闲窗口按 Alerts 模式零抖动订阅，打开拓扑/收件箱按需升至 Full 模式。
 /// </summary>
 public sealed class RemoteTeamClient(RemoteSessionOptions options) : IAsyncDisposable
 {
+    private sealed class WatcherEntry(Channel<TeamResult> channel, TeamWatchMode mode)
+    {
+        public Channel<TeamResult> Channel { get; } = channel;
+        public TeamWatchMode Mode { get; set; } = mode;
+    }
+
     private readonly RemoteSessionOptions _options = options ?? throw new ArgumentNullException(nameof(options));
     private readonly Guid _windowId = Guid.NewGuid();
     private readonly CancellationTokenSource _lifetime = new();
     private readonly SemaphoreSlim _gate = new(1, 1);
-    private readonly HashSet<Channel<TeamResult>> _watchers = [];
+    private readonly HashSet<WatcherEntry> _watchers = [];
     private FumoHostClient? _client;
     private HostTeamSubscription? _subscription;
+    private TeamWatchMode? _subscribedMode;
+
     // Publish intent before waiting on connection I/O. A queued, superseded switch must never
     // restore an older conversation after a reconnect. Only the gate holder updates acknowledgments.
     private sealed class HookIntent(string? session)
@@ -112,27 +120,55 @@ public sealed class RemoteTeamClient(RemoteSessionOptions options) : IAsyncDispo
         }
     }
 
+    private TeamWatchMode DesiredModeLocked() =>
+        _watchers.Any(w => w.Mode == TeamWatchMode.Full) ? TeamWatchMode.Full : TeamWatchMode.Alerts;
+
     /// <summary>每个观察者立即收到最新完整投影；慢读者只保留最新一份。最后一个观察者离开后退订。</summary>
-    public async IAsyncEnumerable<TeamResult> WatchAsync([EnumeratorCancellation] CancellationToken ct = default)
+    public IAsyncEnumerable<TeamResult> WatchAsync(CancellationToken ct = default) =>
+        WatchAsync(TeamWatchMode.Full, ct);
+
+    /// <summary>按需指定订阅模式（Alerts 仅收人工待办/目录变更，Full 含拓扑与活动微帧）；多观察者自动取最宽模式。</summary>
+    public async IAsyncEnumerable<TeamResult> WatchAsync(TeamWatchMode mode, [EnumeratorCancellation] CancellationToken ct = default)
     {
         var channel = Channel.CreateBounded<TeamResult>(new BoundedChannelOptions(1)
         {
             SingleReader = true, SingleWriter = true, FullMode = BoundedChannelFullMode.DropOldest,
         });
+        var entry = new WatcherEntry(channel, mode);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetime.Token);
         await _gate.WaitAsync(linked.Token).ConfigureAwait(false);
         try
         {
-            var client = await ConnectLockedAsync(linked.Token).ConfigureAwait(false);
-            try { _subscription ??= await SubscribeLockedAsync(client, linked.Token).ConfigureAwait(false); }
-            catch (OperationCanceledException)
+            _watchers.Add(entry);
+            try
             {
-                // The subscribe request may already have reached the host when its caller stopped watching.
-                await UnsubscribeLockedAsync().ConfigureAwait(false);
+                var client = await ConnectLockedAsync(linked.Token).ConfigureAwait(false);
+                var desired = DesiredModeLocked();
+                if (_subscription is null || _subscribedMode != desired)
+                {
+                    try
+                    {
+                        var sub = await SubscribeLockedAsync(client, desired, linked.Token).ConfigureAwait(false);
+                        PublishLocked(sub, activityOnly: false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        _watchers.Remove(entry);
+                        if (_watchers.Count == 0)
+                            await UnsubscribeLockedAsync().ConfigureAwait(false);
+                        throw;
+                    }
+                }
+                else
+                {
+                    channel.Writer.TryWrite(_subscription.Snapshot);
+                }
+            }
+            catch
+            {
+                _watchers.Remove(entry);
                 throw;
             }
-            _watchers.Add(channel);
-            channel.Writer.TryWrite(_subscription.Snapshot);
         }
         finally { _gate.Release(); }
         try
@@ -144,8 +180,27 @@ public sealed class RemoteTeamClient(RemoteSessionOptions options) : IAsyncDispo
             await _gate.WaitAsync().ConfigureAwait(false);
             try
             {
-                if (_watchers.Remove(channel) && _watchers.Count == 0)
-                    await UnsubscribeLockedAsync().ConfigureAwait(false);
+                if (_watchers.Remove(entry))
+                {
+                    if (_watchers.Count == 0)
+                    {
+                        await UnsubscribeLockedAsync().ConfigureAwait(false);
+                    }
+                    else if (_client is { Completion.IsCompleted: false } liveClient)
+                    {
+                        var desired = DesiredModeLocked();
+                        if (_subscribedMode != desired)
+                        {
+                            try
+                            {
+                                var sub = await SubscribeLockedAsync(liveClient, desired, _lifetime.Token).ConfigureAwait(false);
+                                _subscription = sub;
+                            }
+                            catch (HostUnavailableException) { }
+                            catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+                        }
+                    }
+                }
             }
             finally { _gate.Release(); }
         }
@@ -154,15 +209,18 @@ public sealed class RemoteTeamClient(RemoteSessionOptions options) : IAsyncDispo
     private async Task UnsubscribeLockedAsync()
     {
         _subscription = null;
+        _subscribedMode = null;
         if (_client is not { Completion.IsCompleted: false } client) return;
         try { await client.RequestAsync(HostProtocol.Ops.TeamUnsubscribe, null, _lifetime.Token).ConfigureAwait(false); }
         catch (HostUnavailableException) { /* The connection has already abandoned its subscription. */ }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
     }
 
-    private async Task<HostTeamSubscription> SubscribeLockedAsync(FumoHostClient client, CancellationToken token)
+    private async Task<HostTeamSubscription> SubscribeLockedAsync(FumoHostClient client, TeamWatchMode mode, CancellationToken token)
     {
-        var snapshot = await client.RequestAsync<HostTeamSubscription>(HostProtocol.Ops.TeamSubscribe, null, token).ConfigureAwait(false);
+        var args = mode == TeamWatchMode.Alerts ? new HostTeamSubscribeArgs("alerts") : new HostTeamSubscribeArgs("full");
+        var snapshot = await client.RequestAsync<HostTeamSubscription>(HostProtocol.Ops.TeamSubscribe, args, token).ConfigureAwait(false);
+        _subscribedMode = mode;
         // A switch may have arrived while the initial snapshot was in flight.
         await SyncHookLockedAsync(client).ConfigureAwait(false);
         return snapshot;
@@ -183,7 +241,7 @@ public sealed class RemoteTeamClient(RemoteSessionOptions options) : IAsyncDispo
             LastConnectionError = null;
             await SyncHookLockedAsync(client).ConfigureAwait(false);
             if (_watchers.Count != 0)
-                PublishLocked(await SubscribeLockedAsync(client, _lifetime.Token).ConfigureAwait(false));
+                PublishLocked(await SubscribeLockedAsync(client, DesiredModeLocked(), _lifetime.Token).ConfigureAwait(false), activityOnly: false);
             _client = client;
             _driver ??= Task.Run(DriveAsync);
             return client;
@@ -196,10 +254,69 @@ public sealed class RemoteTeamClient(RemoteSessionOptions options) : IAsyncDispo
         }
     }
 
-    private void PublishLocked(HostTeamSubscription current)
+    private void PublishLocked(HostTeamSubscription current, bool activityOnly)
     {
         _subscription = current;
-        foreach (var watcher in _watchers) watcher.Writer.TryWrite(current.Snapshot);
+        var payload = activityOnly ? current.Snapshot with { IsActivityOnly = true } : current.Snapshot;
+        foreach (var watcher in _watchers)
+        {
+            if (activityOnly && watcher.Mode == TeamWatchMode.Alerts) continue;
+            watcher.Channel.Writer.TryWrite(payload);
+        }
+    }
+
+    private static TeamResult MergeDelta(TeamResult previous, TeamDeltaPayload delta)
+    {
+        var map = new Dictionary<string, TeamSnapshot>(previous.Teams.Length + delta.Upserted.Length, StringComparer.Ordinal);
+        foreach (var t in previous.Teams) map[t.Id] = t;
+        foreach (var id in delta.Removed) map.Remove(id);
+        foreach (var t in delta.Upserted) map[t.Id] = t;
+        var ordered = map.Values
+            .OrderByDescending(t => t.Updated)
+            .ThenBy(t => t.Id, StringComparer.Ordinal)
+            .ToArray();
+        return new TeamResult(ordered);
+    }
+
+    private static TeamResult? ApplyActivity(TeamResult previous, TeamActivityPayload activity)
+    {
+        if (activity.Updates.Length == 0 || previous.Teams.Length == 0) return null;
+        var byTeam = activity.Updates.GroupBy(u => u.TeamId, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.ToArray(), StringComparer.Ordinal);
+        TeamSnapshot[]? updatedTeams = null;
+        for (var t = 0; t < previous.Teams.Length; t++)
+        {
+            var team = previous.Teams[t];
+            if (!byTeam.TryGetValue(team.Id, out var ticks)) continue;
+            TeamMember[]? updatedMembers = null;
+            long? nextTeamTokens = null;
+            foreach (var tick in ticks)
+            {
+                if (tick.TeamTokens is { } tt) nextTeamTokens = tt;
+                for (var m = 0; m < team.Members.Length; m++)
+                {
+                    var cur = (updatedMembers ?? team.Members)[m];
+                    if (cur.Id != tick.MemberId) continue;
+                    var nextTokens = tick.MemberTokens ?? cur.Tokens;
+                    if (string.Equals(cur.Activity, tick.Activity, StringComparison.Ordinal) && cur.Tokens == nextTokens)
+                        break;
+                    updatedMembers ??= team.Members.ToArray();
+                    updatedMembers[m] = cur with { Activity = tick.Activity, Tokens = nextTokens };
+                    break;
+                }
+            }
+            var billChanged = nextTeamTokens is { } nt && nt != team.Bill.Tokens;
+            if (updatedMembers != null || billChanged)
+            {
+                updatedTeams ??= previous.Teams.ToArray();
+                updatedTeams[t] = team with
+                {
+                    Members = updatedMembers ?? team.Members,
+                    Bill = billChanged ? team.Bill with { Tokens = nextTeamTokens!.Value } : team.Bill,
+                };
+            }
+        }
+        return updatedTeams == null ? null : new TeamResult(updatedTeams) { IsActivityOnly = true };
     }
 
     private async Task DriveAsync()
@@ -223,14 +340,30 @@ public sealed class RemoteTeamClient(RemoteSessionOptions options) : IAsyncDispo
                 finally { _gate.Release(); }
                 await foreach (var frame in client.Frames.ReadAllAsync(token).ConfigureAwait(false))
                 {
-                    if (frame.Type != HostProtocol.Frames.Team) continue;
+                    if (frame.Type is not (HostProtocol.Frames.Team or HostProtocol.Frames.TeamDelta or HostProtocol.Frames.TeamActivity))
+                        continue;
                     await _gate.WaitAsync(token).ConfigureAwait(false);
                     try
                     {
                         if (_client != client) break;
                         if (_subscription is not { } current || frame.Epoch != current.Epoch || frame.Seq <= current.Seq) continue;
-                        // Every frame is a complete replacement; a gap does not require replaying earlier commands.
-                        PublishLocked(new(frame.Epoch, frame.Seq, HostProtocol.Read<TeamResult>(frame.Payload)));
+                        if (frame.Type == HostProtocol.Frames.Team)
+                        {
+                            PublishLocked(new(frame.Epoch, frame.Seq, HostProtocol.Read<TeamResult>(frame)), activityOnly: false);
+                        }
+                        else if (frame.Type == HostProtocol.Frames.TeamDelta)
+                        {
+                            var merged = MergeDelta(current.Snapshot, HostProtocol.Read<TeamDeltaPayload>(frame));
+                            PublishLocked(new(frame.Epoch, frame.Seq, merged), activityOnly: false);
+                        }
+                        else
+                        {
+                            var updated = ApplyActivity(current.Snapshot, HostProtocol.Read<TeamActivityPayload>(frame));
+                            if (updated is not null)
+                                PublishLocked(new(frame.Epoch, frame.Seq, updated), activityOnly: true);
+                            else
+                                _subscription = current with { Seq = frame.Seq };
+                        }
                     }
                     finally { _gate.Release(); }
                 }
@@ -255,6 +388,7 @@ public sealed class RemoteTeamClient(RemoteSessionOptions options) : IAsyncDispo
         _client = null;
         _applied = null;
         _subscription = null;
+        _subscribedMode = null;
         if (client != null) await client.DisposeAsync().ConfigureAwait(false);
     }
 
@@ -265,7 +399,7 @@ public sealed class RemoteTeamClient(RemoteSessionOptions options) : IAsyncDispo
         await _gate.WaitAsync().ConfigureAwait(false);
         try
         {
-            foreach (var watcher in _watchers) watcher.Writer.TryComplete();
+            foreach (var watcher in _watchers) watcher.Channel.Writer.TryComplete();
             _watchers.Clear();
             await DisconnectLockedAsync().ConfigureAwait(false);
         }

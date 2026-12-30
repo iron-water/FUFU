@@ -596,20 +596,21 @@ public sealed partial class ProductionToolDispatcher
                 }
             }
 
+            var readFilter = CreateTraversalReadFilter();
             foreach (var file in files)
             {
                 ct.ThrowIfCancellationRequested();
                 if (ignore.IsIgnored(scope.FileKey(file.RelativePath))) continue;
                 var relativeToRoot = scope.RelativeToRoot(file.RelativePath);
                 if (!filter.Accept(relativeToRoot)) continue;
-                if (!SecurityReadable(scope.FullPathOf(file.RelativePath))) continue;
+                if (!readFilter(scope.FullPathOf(file.RelativePath))) continue;
                 result.Add(new(file, scope.Display(file.RelativePath), relativeToRoot));
             }
 
             // 栈后进先出：逆序压栈，保证按序号序深入。
             for (var i = subDirs.Count - 1; i >= 0; i--)
             {
-                if (TryDescendLogical(scope, subDirs[i], ignore, includeIgnored, filter, notes))
+                if (TryDescendLogical(scope, subDirs[i], ignore, includeIgnored, filter, notes, readFilter))
                     pending.Push((subDirs[i].RelativePath, ignore));
             }
         }
@@ -617,7 +618,7 @@ public sealed partial class ProductionToolDispatcher
     }
 
     private bool TryDescendLogical(LogicalSearchScope scope, TreeEntry subDir, IgnoreStack ignore, bool includeIgnored,
-        CandidateFilter filter, TraversalNotes? notes)
+        CandidateFilter filter, TraversalNotes? notes, Func<string, bool> readFilter)
     {
         var name = Path.GetFileName(subDir.RelativePath);
         if (name.Equals(".git", StringComparison.OrdinalIgnoreCase)) return false;
@@ -628,7 +629,7 @@ public sealed partial class ProductionToolDispatcher
             notes?.NoteExcludedDirectory();
             return false;
         }
-        return SecurityReadable(scope.FullPathOf(subDir.RelativePath));
+        return readFilter(scope.FullPathOf(subDir.RelativePath));
     }
 
     // ---------------------------------------------------------------- glob_files

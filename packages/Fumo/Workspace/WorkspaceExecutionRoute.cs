@@ -28,7 +28,7 @@ public sealed partial class WorkspaceService
     private WorkspaceRecord ReadRouteRecord(string path, WorkspacePool? pool = null)
     {
         pool ??= DirectViewPool(path) ?? throw new SessionExecutionException("bindingInvalid", "Not a managed workspace root.");
-        // The record is a host-owned sibling of the projected worktree.
+        // The record is a host-owned sibling of the projected workspace.
         pool.VerifyProjectionOwner();
         WorkspaceFiles.NoLinks(pool.Views);
         var record = WorkspaceFiles.Read<WorkspaceRecord>(Metadata(path));

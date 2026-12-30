@@ -123,30 +123,46 @@ internal sealed partial class TeamRuntime
 
     private readonly Dictionary<string, DateTimeOffset> _boardWakeTimes = new(StringComparer.Ordinal);
 
-    /// <summary>当事实板条目命中配置的唤醒标签时，带冷却地唤醒空闲的团队根协调者（不唤醒发帖者本人）。</summary>
-    private TeamNotice? TryBuildBoardWakeLocked(ref TeamSnapshot team, BoardEntry entry)
+    /// <summary>当事实板条目命中配置的唤醒标签时，带单成员冷却地唤醒空闲的根协调者、平级协作者或已订阅的中层协调者（不唤醒发帖者本人）。</summary>
+    private List<TeamNotice>? TryBuildBoardWakesLocked(ref TeamSnapshot team, BoardEntry entry)
     {
         var reports = CurrentReportSettings();
         if (reports.BoardWakeTags is not { Length: > 0 } wakeTags || entry.Tags is not { Length: > 0 } entryTags)
             return null;
         var matched = entryTags.Where(t => wakeTags.Any(w => string.Equals(w, t, StringComparison.OrdinalIgnoreCase))).ToArray();
         if (matched.Length == 0) return null;
-        var root = team.Members.FirstOrDefault(m => m.OperatorId == null);
-        if (root == null || root.Id == entry.Author || root.State != "idle" || root.WaitCall != null || root.WaitingFor != null)
-            return null;
         if (_pausedWaitTeams.Contains(team.Id) || IsBudgetExceeded(team, out _) ||
-            !(team.RunsWithoutWindow || team.Members.Any(m => Hooks.HasInteractiveSubscriber(m.Id))) ||
-            team.Inbox.Any(n => n.From == root.Id && n.Delivery is "ask" or "approval"))
+            !(team.RunsWithoutWindow || team.Members.Any(m => Hooks.HasInteractiveSubscriber(m.Id))))
             return null;
+
         var now = DateTimeOffset.UtcNow;
         var cooldown = TimeSpan.FromSeconds(reports.BoardWakeCooldownSeconds > 0 ? reports.BoardWakeCooldownSeconds : 30);
-        if (_boardWakeTimes.TryGetValue(team.Id, out var last) && now - last < cooldown)
-            return null;
         var body = $"共享事实板收到高优先级条目（标签：{string.Join(", ", matched)}，id：{entry.Id}，作者：{entry.Author}）：{entry.Title}。请用 board(action=\"read\", id=\"{entry.Id}\") 查阅并统筹处理。";
-        var notice = new TeamNotice(Key(), "host", root.Id, body, "followup", now, Refs: [entry.Id]);
-        _boardWakeTimes[team.Id] = now;
-        team = Save(Replace(team, root with { State = "running", ActiveTurnOrigin = "board", HumanIntervened = false }), "intent", notice);
-        return notice;
+
+        List<TeamNotice>? wakes = null;
+        var updatedTeam = team;
+        foreach (var candidate in team.Members)
+        {
+            if (candidate.Id == entry.Author || candidate.State != "idle" || candidate.WaitCall != null || candidate.WaitingFor != null || candidate.IsScribe)
+                continue;
+            var isRoot = IsRoot(candidate);
+            var isCoordinator = isRoot || candidate.IsPeer || team.Members.Any(c => c.OperatorId == candidate.Id && !IsTerminated(c));
+            if (!isCoordinator) continue;
+            if (!isRoot && !Subscribed(team, candidate, entry)) continue;
+            if (team.Inbox.Any(n => n.From == candidate.Id && n.Delivery is "ask" or "approval")) continue;
+            var wakeKey = $"{team.Id}:{candidate.Id}";
+            if (_boardWakeTimes.TryGetValue(wakeKey, out var last) && now - last < cooldown) continue;
+
+            var notice = new TeamNotice(Key(), "host", candidate.Id, body, "followup", now, Refs: [entry.Id]);
+            _boardWakeTimes[wakeKey] = now;
+            updatedTeam = Replace(updatedTeam, candidate with { State = "running", ActiveTurnOrigin = "board", HumanIntervened = false });
+            (wakes ??= new List<TeamNotice>()).Add(notice);
+        }
+        if (wakes == null) return null;
+        team = wakes.Count == 1
+            ? Save(updatedTeam, "intent", wakes[0])
+            : Save(updatedTeam, "board-wake", intents: wakes.ToArray());
+        return wakes;
     }
 
     // Completion is an observation, not an approval or another turn. Ignore a stale review

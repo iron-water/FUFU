@@ -124,5 +124,17 @@ internal static class TeamToolsTests
             "reject duplicate canonical and snake_case alias");
         checks.Throws<ArgumentException>(() => Parse("team", """{"action":"summon","member_id":"other"}"""),
             "snake_case alias still enforces disallowed field guard");
+
+        // Multi-level topology, peer relation, tier profiles & per-member report policy parsing.
+        var peerSummon = Parse("team", """{"action":"summon","relation":"peer","tier":"strong","tasks":[{"prompt":"arch","relation":"peer","tier":"strong","reportDelivery":"passive","idleWake":false}]}""");
+        checks.Check(peerSummon is { Action: "summon", Relation: "peer", Tier: "strong", Tasks: [{ Relation: "peer", Tier: "strong", ReportDelivery: "passive", IdleWake: false }] },
+            "team(summon) parses relation, tier, reportDelivery and idleWake");
+        var subtreeWait = Parse("team", """{"action":"wait","scope":"subtree"}""");
+        checks.Check(subtreeWait is { Action: "wait", Scope: "subtree" }, "team(wait) parses scope=subtree");
+        var tierModel = Parse("team", """{"action":"model","memberId":"child","tier":"fast"}""");
+        checks.Check(tierModel is { Action: "model", MemberId: "child", Tier: "fast" }, "team(model) accepts tier alias");
+        checks.Throws<ArgumentException>(() => Parse("team", """{"action":"status","scope":"subtree"}"""), "scope rejected outside wait");
+        checks.Throws<ArgumentException>(() => Parse("team", """{"action":"status","relation":"peer"}"""), "relation rejected outside summon");
+        checks.Throws<ArgumentException>(() => Parse("team", """{"action":"status","tier":"strong"}"""), "tier rejected outside summon/model");
     }
 }

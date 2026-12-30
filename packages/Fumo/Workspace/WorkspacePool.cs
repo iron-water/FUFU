@@ -107,10 +107,7 @@ public sealed partial class WorkspacePool
         using var lease = await Enter(default);
         if (Directory.EnumerateFileSystemEntries(Views).Any()) throw new IOException("已有视图使用工作区根。");
         foreach (var entry in WorkspaceCache.Bases(this).ToArray())
-        {
-            Retire(Path.Combine(Bases, entry.Key[..10]), Bases);
-            await WorkspaceCache.UnpinIfUnused(this,entry.Git,entry.Repository,entry.Commit);
-        }
+            await WorkspaceCache.EvictBaselineAsync(this, entry);
         foreach (var item in Directory.EnumerateDirectories(Dependencies).Where(p=>WorkspaceFiles.ShortId(Path.GetFileName(p)))) Retire(item,Dependencies);
         foreach (var warm in Directory.EnumerateDirectories(Warm).Where(p=>System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(p),"^[a-f0-9]{10}-[a-f0-9]{10}$")))
         {var stage=Path.Combine(Staging,WorkspaceFiles.Id());WorkspaceFiles.NoLinks(warm);Directory.Move(warm,stage);Retire(stage,Staging);}

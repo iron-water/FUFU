@@ -47,7 +47,9 @@ internal sealed record TeamEvent(int Version, long Seq, string TeamId, string Ki
 
 internal sealed class TeamProjection
 {
+    private const int MaxCompactedDeliveredIds = 256;
     private readonly HashSet<string> _delivered = new(StringComparer.Ordinal);
+    private readonly Queue<string> _deliveredOrder = new();
     private readonly Dictionary<string, TeamNotice> _pending = new(StringComparer.Ordinal);
     private readonly HashSet<string> _summoned = new(StringComparer.Ordinal);
     public bool WasSummoned(string member) => _summoned.Contains(member);
@@ -58,8 +60,36 @@ internal sealed class TeamProjection
     public long Bytes { get; set; }
     public int EventsSinceCompact { get; set; }
     public bool AfterRestart { get; set; }
+    public bool HasPending => _pending.Count > 0;
     public bool IsPending(string deliveryId) => _pending.ContainsKey(deliveryId);
     public TeamNotice[] Pending() => _pending.Values.Select(CloneNotice).ToArray();
+
+    private bool RecordDelivered(string deliveryId)
+    {
+        if (!_delivered.Add(deliveryId)) return false;
+        _deliveredOrder.Enqueue(deliveryId);
+        return true;
+    }
+
+    private string[] TrimDeliveredForCompaction(TeamSnapshot current)
+    {
+        if (_delivered.Count <= MaxCompactedDeliveredIds)
+            return _delivered.ToArray();
+        var retained = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var n in current.Inbox)
+            if (_delivered.Contains(n.DeliveryId)) retained.Add(n.DeliveryId);
+        var ordered = _deliveredOrder.ToArray();
+        for (var i = ordered.Length - 1; i >= 0 && retained.Count < MaxCompactedDeliveredIds; i--)
+            if (_delivered.Contains(ordered[i])) retained.Add(ordered[i]);
+        _delivered.Clear();
+        _deliveredOrder.Clear();
+        foreach (var id in retained)
+        {
+            _delivered.Add(id);
+            _deliveredOrder.Enqueue(id);
+        }
+        return retained.ToArray();
+    }
 
     public TeamEvent BuildCompactionEvent()
     {
@@ -67,7 +97,7 @@ internal sealed class TeamProjection
         var checkpoint = new TeamCompactionState(
             Copy(current),
             _start,
-            _delivered.ToArray(),
+            TrimDeliveredForCompaction(current),
             _pending.Values.Select(CloneNotice).ToArray(),
             _summoned.ToArray(),
             _activity.ExportState());
@@ -117,7 +147,7 @@ internal sealed class TeamProjection
     {
         // A batch is a single journal commit: no child can outlive the delivery intent that names
         // its actual prompt, even if the daemon loses power while writing the next record.
-        if (intents != null && (kind is not ("summon" or "settled") || notice != null ||
+        if (intents != null && (kind is not ("summon" or "settled" or "board-wake") || notice != null ||
             intents.Select(n => n.DeliveryId).Distinct(StringComparer.Ordinal).Count() != intents.Length ||
             intents.Any(n => string.IsNullOrWhiteSpace(n.DeliveryId) || IsPending(n.DeliveryId) || _delivered.Contains(n.DeliveryId))))
             throw new ArgumentException("Invalid batched delivery intents.", nameof(intents));
@@ -155,8 +185,9 @@ internal sealed class TeamProjection
                 throw new InvalidDataException($"Invalid Labmem compaction checkpoint at {e.TeamId}/{e.Seq}.");
             _start = checkpoint.StartTime;
             _delivered.Clear();
+            _deliveredOrder.Clear();
             if (checkpoint.DeliveredIds != null)
-                foreach (var deliveredId in checkpoint.DeliveredIds) _delivered.Add(deliveredId);
+                foreach (var deliveredId in checkpoint.DeliveredIds) RecordDelivered(deliveredId);
             _pending.Clear();
             if (checkpoint.PendingIntents != null)
                 foreach (var pending in checkpoint.PendingIntents) _pending[pending.DeliveryId] = CloneNotice(pending);
@@ -201,7 +232,7 @@ internal sealed class TeamProjection
         if (e.Notice is { } n)
         {
             if (e.Kind == "intent" && !_delivered.Contains(n.DeliveryId)) _pending.TryAdd(n.DeliveryId, n);
-            if (e.Kind == "delivered" && _delivered.Add(n.DeliveryId))
+            if (e.Kind == "delivered" && RecordDelivered(n.DeliveryId))
             {
                 _pending.Remove(n.DeliveryId);
                 messages++;

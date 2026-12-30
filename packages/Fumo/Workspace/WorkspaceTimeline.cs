@@ -1,5 +1,6 @@
 using Fumo.Coding;
 using Fumo.Kernel;
+using System.Collections.Concurrent;
 using System.Text.Json;
 
 namespace Fumo;
@@ -7,14 +8,22 @@ namespace Fumo;
 /// <summary>在真正派发与返回之间拍照，包括命令写盘后失败或被取消的情况；工作区不支持检查点时诚实降级。</summary>
 public sealed class WorkspaceTimeline : IWorkspaceTimeline
 {
+    private static readonly TimeSpan UnavailableCacheTtl = TimeSpan.FromMinutes(3);
+    private static readonly ConcurrentDictionary<string, (string Reason, DateTimeOffset ExpiresUtc, long RootWriteTicksUtc)> UnavailableCache = new(PlatformFs.PathComparer);
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> BaselineProbeGates = new(PlatformFs.PathComparer);
+
     private readonly IWorkspaceHistory? _history;
     private readonly ShadowGitHistory? _shadow;
     private readonly KernelEventLog _log;
     private readonly bool _perRound;
     private readonly Action<string>? _onRound;
     private readonly SemaphoreSlim _writes = new(1);
+    private readonly string? _workspaceRoot;
+    private readonly string? _unavailableCacheKey;
     private string? _unavailableReason;
     private int _unavailableLogged;
+
+    internal static void ClearUnavailableCache() => UnavailableCache.Clear();
 
     public WorkspaceTimeline(ShadowGitHistory history, KernelEventLog log, bool perRound = false, Action<string>? onRound = null)
         : this(history ?? throw new ArgumentNullException(nameof(history)), history, log, perRound, onRound,
@@ -40,6 +49,49 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
         _onRound = onRound;
         Backend = backend;
         _unavailableReason = unavailableReason;
+        _workspaceRoot = ResolveHistoryRoot(history, shadow);
+        _unavailableCacheKey = _workspaceRoot is null ? null : $"{backend}|{_workspaceRoot}";
+    }
+
+    private static string? ResolveHistoryRoot(IWorkspaceHistory? history, ShadowGitHistory? shadow)
+    {
+        var raw = history switch
+        {
+            RefsCheckpointHistory r => r.Root,
+            ShadowGitHistory s => s.Root,
+            DualCheckpointHistory d => d.PrimaryRoot,
+            _ => shadow?.Root
+        };
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        try { return Path.GetFullPath(raw); }
+        catch { return null; }
+    }
+
+    private static long TryGetRootWriteTicks(string? root)
+    {
+        if (string.IsNullOrWhiteSpace(root)) return 0;
+        try { return Directory.Exists(root) ? Directory.GetLastWriteTimeUtc(root).Ticks : 0; }
+        catch { return 0; }
+    }
+
+    private bool TryGetCachedUnavailable(out string reason)
+    {
+        reason = string.Empty;
+        if (_unavailableCacheKey is null || !UnavailableCache.TryGetValue(_unavailableCacheKey, out var cached))
+            return false;
+        if (DateTimeOffset.UtcNow >= cached.ExpiresUtc)
+        {
+            UnavailableCache.TryRemove(_unavailableCacheKey, out _);
+            return false;
+        }
+        var currentTicks = TryGetRootWriteTicks(_workspaceRoot);
+        if (cached.RootWriteTicksUtc != 0 && currentTicks != 0 && currentTicks != cached.RootWriteTicksUtc)
+        {
+            UnavailableCache.TryRemove(_unavailableCacheKey, out _);
+            return false;
+        }
+        reason = cached.Reason;
+        return true;
     }
 
     public static WorkspaceTimeline Unavailable(KernelEventLog log, string reason, bool perRound = false,
@@ -98,7 +150,14 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
         var normalized = string.IsNullOrWhiteSpace(reason) ? "当前工作区未启用影子检查点。" : reason;
         Interlocked.CompareExchange(ref _unavailableReason, normalized, null);
         if (Interlocked.Exchange(ref _unavailableLogged, 1) == 0)
-            _log.Append(new("history-unavailable", Detail: Volatile.Read(ref _unavailableReason)));
+        {
+            var finalReason = Volatile.Read(ref _unavailableReason);
+            var alreadyRecorded = _log.CurrentCheckpoint is null &&
+                _log.ReadWindow().Any(e => e.Kind == "history-unavailable" &&
+                    string.Equals(e.Detail, finalReason, StringComparison.Ordinal));
+            if (!alreadyRecorded)
+                _log.Append(new("history-unavailable", Detail: finalReason));
+        }
     }
 
     public async Task EnsureBaseline(CancellationToken ct)
@@ -109,22 +168,57 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
             MarkUnavailable(UnavailableReason ?? "当前工作区未启用影子检查点。");
             return;
         }
+        if (TryGetCachedUnavailable(out var cachedReason))
+        {
+            MarkUnavailable(cachedReason);
+            return;
+        }
         await _writes.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             if (_log.CurrentCheckpoint is not null || !IsAvailable) return;
+            if (TryGetCachedUnavailable(out cachedReason))
+            {
+                MarkUnavailable(cachedReason);
+                return;
+            }
+            var probeGate = _unavailableCacheKey is null
+                ? null
+                : BaselineProbeGates.GetOrAdd(_unavailableCacheKey, static _ => new SemaphoreSlim(1, 1));
+            if (probeGate is not null) await probeGate.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                var id = await _history!.CheckpointAsync(ct).ConfigureAwait(false);
-                _log.Append(new("baseline") { Checkpoint = id });
+                if (_log.CurrentCheckpoint is not null || !IsAvailable) return;
+                if (TryGetCachedUnavailable(out cachedReason))
+                {
+                    MarkUnavailable(cachedReason);
+                    return;
+                }
+                try
+                {
+                    var id = await _history!.CheckpointAsync(ct).ConfigureAwait(false);
+                    if (_unavailableCacheKey is not null) UnavailableCache.TryRemove(_unavailableCacheKey, out _);
+                    _log.Append(new("baseline") { Checkpoint = id });
+                }
+                catch (NotSupportedException ex)
+                {
+                    if (_unavailableCacheKey is not null)
+                    {
+                        UnavailableCache[_unavailableCacheKey] = (
+                            ex.Message,
+                            DateTimeOffset.UtcNow + UnavailableCacheTtl,
+                            TryGetRootWriteTicks(_workspaceRoot));
+                    }
+                    MarkUnavailable(ex.Message);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    _log.Append(new("checkpoint-skipped", Detail: ex.Message));
+                }
             }
-            catch (NotSupportedException ex)
+            finally
             {
-                MarkUnavailable(ex.Message);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                _log.Append(new("checkpoint-skipped", Detail: ex.Message));
+                probeGate?.Release();
             }
         }
         finally { _writes.Release(); }

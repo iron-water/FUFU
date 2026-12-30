@@ -33,7 +33,7 @@ internal static class StarryCrashTests
         {
             service = await CheckoutCrashAsync(root, service, "refs-checkout", supported: true);
             service = await InstallCrashAsync(root, service, "refs-install", supported: true);
-            Console.WriteLine("SKIP starry-crash/refs-view-materialized-awaiting-ready: ReFS 视图克隆完成到 Ready 记录之间无夹具可控子进程暂停点（不改生产插后门），该阶段不强测不伪造");
+            await ViewMaterializedCrashAsync(root, service, "refs-ready");
         }
         else
         {
@@ -231,6 +231,136 @@ internal static class StarryCrashTests
         return restarted;
     }
 
+    // ReFS 视图已克隆物化、但记录尚未 Ready 时的最后强杀点：使用真实 Trim 驱逐路径。
+    // 独立数据根 + 嵌套小预算池：先留下 repoA 的缓存基线并销毁其视图，再独占 repoA 的
+    // fumo-base-refs.lock；子进程 fork 完全独立的 repoB，克隆完成后 Trim 驱逐 A 的基线并
+    // 在 UnpinIfUnused 等待 A 的锁，此时强杀。重启回收 B，同时验证 A 的孤儿 pin 被恢复释放。
+    private static async Task ViewMaterializedCrashAsync(string root, WorkspaceService ws, string name)
+    {
+        var phase = Directory.CreateDirectory(Path.Combine(root, name)).FullName;
+        var repoA = Directory.CreateDirectory(Path.Combine(phase, "repo-a")).FullName;
+        var repoB = Directory.CreateDirectory(Path.Combine(phase, "repo-b")).FullName;
+        var commitA = await InitRefsRepoAsync(repoA, "A");
+        var commitB = await InitRefsRepoAsync(repoB, "B");
+        var sandbox = Path.Combine(ws.Pool.Root, "crash-" + Guid.NewGuid().ToString("N")[..10]);
+        if (Path.Exists(sandbox)) throw new IOException("Unexpected refs crash sandbox collision");
+        var sandboxRoot = Directory.CreateDirectory(sandbox);
+        var data = Directory.CreateDirectory(Path.Combine(phase, "data")).FullName;
+        var poolRoot = Path.Combine(sandbox, "pool");
+        var initial = new WorkspaceOptions(Root: poolRoot, BudgetBytes: 256L << 20);
+        File.WriteAllText(Path.Combine(data, "workspace-root.json"), JsonSerializer.Serialize(initial, JsonSerializerOptions.Web));
+        FileStream? blocker = null;
+        try
+        {
+            var isolated = new WorkspaceService(data);
+            Check(isolated.Pool.Support.Supported && SamePath(isolated.Pool.Root, poolRoot),
+                $"Starry crash {name}: 独立数据根的嵌套池位于支持写时复制的卷");
+            await using (var viewA = await isolated.ForkAsync(Request(repoA, "cache-" + name), "HEAD"))
+            {
+                Check(viewA.Record.Ready && viewA.BaseCommit == commitA,
+                    $"Starry crash {name}: repoA 缓存基线视图创建成功");
+            }
+            Check(!RecordFiles(isolated.Pool).Any() && HasBaseEntry(isolated.Pool, commitA),
+                $"Starry crash {name}: repoA 视图销毁后缓存基线保留");
+            CheckPin(await FumoRefsAsync(repoA), isolated.Pool, commitA, true, name + " A cached baseline");
+            var baseDir = Directory.EnumerateDirectories(isolated.Pool.Bases)
+                .Single(dir => JsonString(Path.Combine(dir, "entry.json"), "commit") == commitA);
+            var aBytes = JsonLong(Path.Combine(baseDir, "entry.json"), "bytes");
+            Check(aBytes > 0, $"Starry crash {name}: repoA 基线大小可计量");
+            var options = initial with { BudgetBytes = aBytes + Math.Max(1, aBytes / 2) };
+            WorkspacePool.Configure(data, options);
+            isolated = new WorkspaceService(data);
+            Check(isolated.Pool.BudgetBytes == options.BudgetBytes, $"Starry crash {name}: 预算只容得下一个基线缓存");
+
+            var lockPath = Path.Combine(repoA, ".git", "fumo-base-refs.lock");
+            Directory.CreateDirectory(Path.GetDirectoryName(lockPath)!);
+            blocker = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            const string committedB = "refs crash B\n";
+            bool AtTrimPause()
+            {
+                try
+                {
+                    if (HasBaseEntry(isolated.Pool, commitA) || !HasBaseEntry(isolated.Pool, commitB)) return false;
+                    var records = RecordFiles(isolated.Pool).Select(ReadRecord)
+                        .Where(record => record.Provider == "starry" && !record.Ready && record.Identity.BaseCommit == commitB).ToArray();
+                    if (records.Length != 1) return false;
+                    var view = records[0].Identity.ViewRoot;
+                    if (!File.Exists(Path.Combine(view, "tracked.txt")) || File.ReadAllText(Path.Combine(view, "tracked.txt")) != committedB) return false;
+                    return File.Exists(Path.Combine(view, ".git", "HEAD"));
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { return false; }
+            }
+            await KillForkChildWhenAsync(data, repoB, AtTrimPause, async () =>
+            {
+                var record = RecordFiles(isolated.Pool).Select(ReadRecord)
+                    .Single(item => item.Provider == "starry" && item.Identity.BaseCommit == commitB && !item.Ready);
+                var view = record.Identity.ViewRoot;
+                Check(!record.Ready && File.Exists(Path.Combine(view, ".git", "HEAD")) &&
+                    File.ReadAllText(Path.Combine(view, "tracked.txt")) == committedB,
+                    $"Starry crash {name}: 强杀时 B 视图已克隆物化，预留记录尚未 Ready");
+                Check(HasBaseEntry(isolated.Pool, commitB) && !HasBaseEntry(isolated.Pool, commitA),
+                    $"Starry crash {name}: 强杀时 A 缓存基线已被驱逐、B 基线保留");
+                await Task.Delay(150);
+                Check(RecordFiles(isolated.Pool).Select(ReadRecord).Any(item => item.Identity.BaseCommit == commitB && !item.Ready),
+                    $"Starry crash {name}: Trim 在 UnpinIfUnused 等待 A 锁，B 尚未发布");
+                CheckPin(await FumoRefsAsync(repoA), isolated.Pool, commitA, true, name + " A pin waiting behind lock");
+            }, "视图物化待 Ready");
+
+            var interrupted = RecordFiles(isolated.Pool).Select(ReadRecord)
+                .Single(record => record.Provider == "starry" && record.Identity.BaseCommit == commitB && !record.Ready);
+            var interruptedView = interrupted.Identity.ViewRoot;
+            var interruptedMeta = interruptedView + ".json";
+            Check(!interrupted.Ready && File.Exists(interruptedMeta) && Directory.Exists(interruptedView) &&
+                File.Exists(WorkspaceService.OwnerFile(interruptedView)),
+                $"Starry crash {name}: 强杀后 B 视图/预留记录/owner 并存且未交付");
+            CheckPin(await FumoRefsAsync(repoA), isolated.Pool, commitA, true, name + " A pin orphaned at kill");
+
+            blocker.Dispose(); blocker = null;
+            WorkspacePool.Configure(data, options);
+            var restarted = new WorkspaceService(data);
+            await using (var recovered = await restarted.ForkAsync(Request(repoB, "recover-" + name), "HEAD"))
+            {
+                Check(recovered.Record.Ready && recovered.BaseCommit == commitB &&
+                    File.ReadAllText(Path.Combine(recovered.Root, "tracked.txt")) == committedB,
+                    $"Starry crash {name}: 重启后 B 可重新分叉并完整检出");
+                Check(!SamePath(recovered.Root, interruptedView) &&
+                    !RecordFiles(restarted.Pool).Select(ReadRecord).Any(record => SamePath(record.Identity.ViewRoot, interruptedView)),
+                    $"Starry crash {name}: 中断的 B 预留视图记录已回收");
+                Check(!File.Exists(interruptedMeta) && !Directory.Exists(interruptedView) &&
+                    !File.Exists(WorkspaceService.OwnerFile(interruptedView)),
+                    $"Starry crash {name}: 中断的 B 视图、记录和所有者均已回收");
+                Check(!Directory.EnumerateDirectories(Path.Combine(restarted.Pool.Root, "s")).Any(),
+                    $"Starry crash {name}: 暂存目录（含待释放 pin 日志）已清空");
+                var refsA = await FumoRefsAsync(repoA);
+                CheckPin(refsA, restarted.Pool, commitA, false, name + " orphaned A pin released after recovery");
+                Check(refsA.Count == 0, $"Starry crash {name}: A 仓库无残留 refs/fumo 引用");
+                Check(HasBaseEntry(restarted.Pool, commitB) && !HasBaseEntry(restarted.Pool, commitA),
+                    $"Starry crash {name}: 仅 B 缓存基线保留");
+                CheckPin(await FumoRefsAsync(repoB), restarted.Pool, commitB, true, name + " B cached baseline pin");
+            }
+            var final = await FumoRefsAsync(repoB);
+            CheckPin(final, restarted.Pool, commitB, true, name + " B cache outlives last view");
+            Check(!final.Keys.Any(IsExtraProtection), $"Starry crash {name}: 无 kept/import 额外保护引用");
+            Check(!RecordFiles(restarted.Pool).Any(), $"Starry crash {name}: 无残留视图记录");
+            Check(!Directory.EnumerateDirectories(Path.Combine(restarted.Pool.Root, "s")).Any(),
+                $"Starry crash {name}: 暂存目录已清空");
+        }
+        finally
+        {
+            try { blocker?.Dispose(); } catch { }
+            CleanAndVerifyRemoved(sandboxRoot);
+        }
+    }
+
+    private static async Task<string> InitRefsRepoAsync(string repo, string label)
+    {
+        await InitRepoAsync(repo);
+        File.WriteAllText(Path.Combine(repo, "tracked.txt"), "refs crash " + label + "\n");
+        await Git(repo, "add", "-A");
+        await Git(repo, "commit", "-qm", "refs crash base");
+        return await Git(repo, "rev-parse", "HEAD");
+    }
+
     private static byte[] CheckoutPayload() => Enumerable.Range(0, 257).Select(i => (byte)((i * 37 + 11) % 251)).ToArray();
 
     private static async Task<string> InitCheckoutRepoAsync(string repo)
@@ -347,6 +477,70 @@ internal static class StarryCrashTests
         await Task.Delay(100);
     }
 
+    // 与 KillForkChildAsync 相同地启动真实 --fork-child 子进程，但以状态谓词和核实回调
+    // 代替标记文件：在核实回调通过后强杀，且任何失败都会在 finally 中回收子进程。
+    private static async Task KillForkChildWhenAsync(string dataRoot, string repo, Func<bool> reached, Func<Task> verify, string description)
+    {
+        var start = new ProcessStartInfo(FindDotnet())
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        foreach (var arg in new[] { typeof(WorkspaceScenarios).Assembly.Location, "--fork-child", dataRoot, repo })
+            start.ArgumentList.Add(arg);
+        using var child = Process.Start(start) ?? throw new IOException("无法启动 --fork-child 强杀子进程");
+        var stdout = child.StandardOutput.ReadToEndAsync();
+        var stderr = child.StandardError.ReadToEndAsync();
+        Exception? failure = null;
+        try
+        {
+            var watch = Stopwatch.StartNew();
+            while (!reached())
+            {
+                if (child.HasExited) { failure = new Exception($"子进程在{description}前已退出（{child.ExitCode}）"); break; }
+                if (watch.Elapsed.TotalSeconds >= 30) { failure = new Exception($"未在 30 秒内到达{description}"); break; }
+                await Task.Delay(25);
+            }
+            if (failure is null)
+            {
+                if (child.HasExited) failure = new Exception($"子进程在强杀前已退出（{child.ExitCode}）");
+                else
+                {
+                    try { await verify(); }
+                    catch (Exception error) { failure = error; }
+                }
+            }
+            if (failure is null)
+            {
+                if (child.HasExited) failure = new Exception($"子进程在强杀前已退出（{child.ExitCode}）");
+                else
+                {
+                    child.Kill(entireProcessTree: true);
+                    await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
+                    await Task.Delay(100);
+                }
+            }
+        }
+        finally
+        {
+            if (!child.HasExited)
+            {
+                try { child.Kill(entireProcessTree: true); await child.WaitForExitAsync(); }
+                catch { }
+            }
+            try { await Task.WhenAll(stdout, stderr); } catch { }
+        }
+        if (failure is not null)
+        {
+            string? error = null;
+            try { error = await stderr; } catch { }
+            if (!string.IsNullOrWhiteSpace(error)) throw new Exception(failure.Message + "；stderr=" + error.Trim(), failure);
+            throw new Exception(failure.Message, failure);
+        }
+    }
+
     private static string InterruptedMeta(WorkspacePool pool, string repo, string commit)
     {
         var matches = RecordFiles(pool)
@@ -402,6 +596,17 @@ internal static class StarryCrashTests
             if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase) && property.Value.ValueKind == JsonValueKind.String)
                 return property.Value.GetString();
         return null;
+    }
+
+    private static long JsonLong(string file, string name)
+    {
+        using var document = JsonDocument.Parse(File.ReadAllBytes(file));
+        if (document.RootElement.ValueKind != JsonValueKind.Object) return 0;
+        foreach (var property in document.RootElement.EnumerateObject())
+            if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase) &&
+                property.Value.ValueKind == JsonValueKind.Number && property.Value.TryGetInt64(out var value))
+                return value;
+        return 0;
     }
 
     private static bool HasBaseEntry(WorkspacePool pool, string commit)

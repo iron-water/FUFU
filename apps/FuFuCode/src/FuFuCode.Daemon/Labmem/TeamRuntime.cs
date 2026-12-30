@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Fumo;
 using Fumo.Kernel;
 using FuFuCode.App.Abstractions;
@@ -13,22 +14,45 @@ internal sealed partial class TeamRuntime : IDisposable
     private readonly HostServices _services;
     private readonly TeamStore _store;
     private readonly Lock _gate = new();
-    private readonly SemaphoreSlim _creation = new(1);
+    /// <summary>微秒级窗口钩子同步锁：仅覆盖 TeamHooks 会话切换与新团队最终落盘提交，绝不跨越 I/O 或会话创建。</summary>
+    private readonly SemaphoreSlim _hookSync = new(1, 1);
+    /// <summary>按团队或起源会话分片的结构变更锁：不同团队并发调集/策略/退役/停止完全互不阻塞。</summary>
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _teamGates = new(StringComparer.Ordinal);
     private readonly AsyncLocal<TeamMember?> _creating = new();
     private readonly CancellationTokenSource _shutdown = new();
     private TaskCompletionSource _changed = Signal();
     private static TaskCompletionSource Signal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal TeamHooks Hooks { get; }
+
+    private async Task<IDisposable> AcquireTeamScopeAsync(string scopeKey, CancellationToken ct)
+    {
+        var gate = _teamGates.GetOrAdd(scopeKey, static _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct).ConfigureAwait(false);
+        return new SemaphoreLease(gate);
+    }
+
+    private sealed class SemaphoreLease(SemaphoreSlim gate) : IDisposable
+    {
+        private SemaphoreSlim? _gate = gate;
+        public void Dispose() => Interlocked.Exchange(ref _gate, null)?.Release();
+    }
+
+    internal TeamSnapshot? FindTeamForMember(string sessionId) => _store.ForMember(sessionId);
+    internal int TeamCount => _store.TeamCount;
+    internal TeamCatalogEntry[] ListCatalog() => _store.ListCatalog();
+    internal int EvictColdIdleTeams(TimeSpan maxIdle, int keepHot = 6) => _store.EvictColdIdle(maxIdle, keepHot);
+
     internal TeamRuntime(SessionHub hub, HostServices services)
     {
         _hub = hub;
         _services = services;
         _store = new(services.Manager.Layout.Root);
-        Hooks = new(this, _creation);
+        Hooks = new(this, _hookSync);
         services.Teams = this;
-        foreach (var team in List())
+        foreach (var catalog in _store.ListCatalog())
         {
-            var current = team;
+            if (catalog.ActiveCount == 0 && !catalog.HasCanceledRoot) continue;
+            if (_store.Get(catalog.Id) is not { } current) continue;
             if (current.Members.Any(m => m.State == "running"))
                 current = Save(current with { Members = current.Members.Select(m => m.State == "running" ? m with { State = "suspended" } : m).ToArray() }, "suspended");
             // Older journals could leave the human-owned root conversation stuck in "canceled" after a turn interrupt or team stop.
@@ -71,6 +95,36 @@ internal sealed partial class TeamRuntime : IDisposable
     private static TeamMember Member(TeamSnapshot team, string? id) => team.Members.FirstOrDefault(m => m.Id == id)
         ?? throw new UnauthorizedAccessException("目标不在团队内。");
     private static bool IsRoot(TeamMember member) => member.OperatorId == null;
+    private static bool IsDescendantOf(TeamMember member, string ancestorId) =>
+        member.Id != ancestorId &&
+        (member.OperatorId == ancestorId || member.Identity?.OperatorChain.Contains(ancestorId) == true);
+    private static string? NormalizeRelation(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        return raw.Trim().ToLowerInvariant() switch
+        {
+            "subordinate" => null,
+            "peer" => "peer",
+            _ => throw new ArgumentException("relation 仅支持 subordinate 或 peer。"),
+        };
+    }
+    private static string? NormalizeReportDelivery(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        return raw.Trim().ToLowerInvariant() switch
+        {
+            FuFuCode.Core.TeamReportSettings.DeliveryPull => FuFuCode.Core.TeamReportSettings.DeliveryPull,
+            FuFuCode.Core.TeamReportSettings.DeliveryPassive => FuFuCode.Core.TeamReportSettings.DeliveryPassive,
+            FuFuCode.Core.TeamReportSettings.DeliveryFollowup => FuFuCode.Core.TeamReportSettings.DeliveryFollowup,
+            _ => throw new ArgumentException("reportDelivery 仅支持 pull、passive 或 followup。"),
+        };
+    }
+    private static bool IsIdlePassiveRecipient(TeamSnapshot team, TeamMember target, FuFuCode.Core.TeamReportSettings reports)
+    {
+        if (target.IdleWake.HasValue) return !target.IdleWake.Value;
+        if (reports.EffectiveIdleRootSend != FuFuCode.Core.TeamReportSettings.IdleRootPassive) return false;
+        return IsRoot(target) || target.IsPeer || team.Members.Any(m => m.OperatorId == target.Id && !IsTerminated(m));
+    }
     // The root conversation belongs to the human and stays reusable across turn interrupts and team stops.
     // Non-root members in "failed" state stay recoverable (via send/steer/ask/human chat); only "ended"
     // and non-root "canceled" are permanently terminated.
@@ -111,15 +165,15 @@ internal sealed partial class TeamRuntime : IDisposable
         if (edgeCount != team.Edges.Length || kind is "connect" or "policy" or "canceled" or "root-stopped" ||
             kind == "intent" && notice?.Delivery is "ask" or "reply")
             ArmRoutesLocked(saved);
-        NotifyJournalChanged();
+        NotifyJournalChanged(saved.Id);
         return saved;
     }
 
-    private void NotifyJournalChanged()
+    private void NotifyJournalChanged(string? teamId = null, bool removed = false)
     {
         _changed.TrySetResult();
         _changed = Signal();
-        NotifyJournalWatch();
+        NotifyJournalWatch(teamId, removed);
     }
     private TeamSnapshot Resolve(string? id, string? actor)
     {
@@ -182,7 +236,7 @@ internal sealed partial class TeamRuntime : IDisposable
                 if (!string.IsNullOrWhiteSpace(command.MemberId))
                     return await StopAsync(team.Id, command.MemberId, actor, token);
                 var ownerId = actor ?? team.Members.Single(m => m.OperatorId == null).Id;
-                var targets = team.Members.Where(m => m.OperatorId == ownerId && !IsTerminated(m)).Select(m => m.Id).ToArray();
+                var targets = team.Members.Where(m => m.OperatorId == ownerId && !IsTerminated(m) && (actor == null || !m.IsPeer)).Select(m => m.Id).ToArray();
                 if (targets.Length == 0)
                     return new([View(team, actor)], "当前没有运行中的下属成员需要停止。");
                 TeamResult? stopped = null;
@@ -205,7 +259,7 @@ internal sealed partial class TeamRuntime : IDisposable
             case "retire": return await RetireAsync(team.Id, Require(command.MemberId, "memberId"), actor, token);
             case "batch": return await BatchAsync(team, command, token);
         }
-        TeamNotice? boardWake = null;
+        List<TeamNotice>? boardWakes = null;
         TeamResult boardResult;
         lock (_gate)
         {
@@ -221,7 +275,7 @@ internal sealed partial class TeamRuntime : IDisposable
                 if (command.Supersedes?.Any(id => !team.Board.Any(e => e.Id == id)) == true) throw new ArgumentException("未知的被替代条目。");
                 var entry = new BoardEntry(Key(), actor ?? "human", DateTimeOffset.UtcNow, title, body, command.Refs, command.Tags, command.Supersedes);
                 team = CommitBoardEntry(team, entry);
-                boardWake = TryBuildBoardWakeLocked(ref team, entry);
+                boardWakes = TryBuildBoardWakesLocked(ref team, entry);
                 ScheduleScribe(team);
                 boardResult = new([View(team, actor)], Entry: entry);
             }
@@ -247,7 +301,8 @@ internal sealed partial class TeamRuntime : IDisposable
                 throw new ArgumentException("未知团队命令。");
             }
         }
-        if (boardWake != null) Dispatch(team.Id, boardWake);
+        if (boardWakes != null)
+            foreach (var wake in boardWakes) Dispatch(team.Id, wake);
         return boardResult;
     }
 
@@ -255,19 +310,26 @@ internal sealed partial class TeamRuntime : IDisposable
     private static bool Joins(TeamEdge e, string from, string to, DateTimeOffset now) =>
         (e.From == from && e.To == to || e.From == to && e.To == from) && (e.Expires == null || e.Expires > now);
 
-    // No sibling fanout by default. Only materialize peer edges when BOTH identities opted in;
-    // recompute on membership/policy changes without touching independent host introductions.
+    // 仅对显式 relation="peer" 成员物化 "peer" 边（与发起者及同起源其他 peer 互通），
+    // 普通 subordinate 同级之间走 ReplyRouteUntil 的 AgentEdges.Peer 隐式路由，避免 N 个并行下属产生 O(N^2) 边表膨胀。
     internal static TeamSnapshot WithPeerEdges(TeamSnapshot team)
     {
-        var peers = team.Members.Where(m => m.OperatorId != null && m.Identity?.MemberId == m.Id &&
-            m.Identity.TeamId == team.Id && m.Identity.Permissions.Edges.HasFlag(AgentEdges.Peer)).ToArray();
-        if (peers.Length < 2 && !team.Edges.Any(e => e.Kind == "peer")) return team;
+        var explicitPeers = team.Members.Where(m => m.IsPeer && m.OperatorId != null && !IsTerminated(m) &&
+            m.Identity?.MemberId == m.Id && m.Identity.TeamId == team.Id &&
+            m.Identity.Permissions.Edges.HasFlag(AgentEdges.Peer)).ToArray();
+        if (explicitPeers.Length == 0 && !team.Edges.Any(e => e.Kind == "peer")) return team;
+        var membersById = team.Members.ToDictionary(m => m.Id, StringComparer.Ordinal);
         var edges = team.Edges.Where(e => e.Kind != "peer").ToList();
-        foreach (var siblings in peers.GroupBy(m => m.OperatorId))
+        foreach (var group in explicitPeers.GroupBy(m => m.OperatorId!))
         {
-            var group = siblings.ToArray();
-            for (int i = 0; i < group.Length; i++)
-                for (int j = i + 1; j < group.Length; j++) edges.Add(new(group[i].Id, group[j].Id, "peer"));
+            var peers = group.ToArray();
+            if (membersById.TryGetValue(group.Key, out var owner) && !IsTerminated(owner) &&
+                owner.Identity?.Permissions.Edges.HasFlag(AgentEdges.Peer) == true)
+            {
+                foreach (var p in peers) edges.Add(new(owner.Id, p.Id, "peer"));
+            }
+            for (int i = 0; i < peers.Length; i++)
+                for (int j = i + 1; j < peers.Length; j++) edges.Add(new(peers[i].Id, peers[j].Id, "peer"));
         }
         return team with { Edges = [.. edges] };
     }
@@ -290,6 +352,8 @@ internal sealed partial class TeamRuntime : IDisposable
     private static TeamMember ClearStaleFailureOnResume(TeamMember member) =>
         member.State == "failed" ? member with { Result = null, OutputWarning = null } : member;
 
+    private const int CompactMaxResultNotices = 12;
+
     private TeamSnapshot View(TeamSnapshot t, string? actor, bool compact = false)
     {
         t = WithLiveUsage(t);
@@ -297,9 +361,19 @@ internal sealed partial class TeamRuntime : IDisposable
         var adjacent = actor == null ? null : t.Edges.Where(e => (e.Expires == null || e.Expires > now) &&
             (e.From == actor || e.To == actor)).Select(e => e.From == actor ? e.To : e.From).ToHashSet(StringComparer.Ordinal);
         var hidden = t.Board.SelectMany(e => e.Supersedes ?? []).ToHashSet();
-        var hasActive = compact && t.Members.Any(m => m.State is "running" or "suspended");
-        var inbox = t.Inbox
-            .Where(n => actor == null || n.To == actor || n.From == actor)
+        var filteredInbox = t.Inbox.Where(n => actor == null || n.To == actor || n.From == actor).ToList();
+        if (compact)
+        {
+            // compact 视图保留全部非 result 通知（ask/approval/publish_check/conflict/budget 等），
+            // 仅保留最近 12 条历史 result 回执并截断正文，避免活跃大团队每帧搬运数百条历史结果。
+            var resultSeen = 0;
+            for (var i = filteredInbox.Count - 1; i >= 0; i--)
+            {
+                if (filteredInbox[i].Delivery != "result") continue;
+                if (++resultSeen > CompactMaxResultNotices) filteredInbox.RemoveAt(i);
+            }
+        }
+        var inbox = filteredInbox
             .Select(n => n.Delivery == "result" && n.Body.Length > 400 ? n with { Body = TrimTextPreview(n.Body, 400) } : n)
             .ToArray();
         return t with
@@ -309,8 +383,9 @@ internal sealed partial class TeamRuntime : IDisposable
             Inbox = inbox,
             Members = t.Members.Select(m =>
             {
-                var visibleResult = actor == null || actor == m.Id || adjacent!.Contains(m.Id) ? m.Result : null;
-                if (compact && !hasActive && visibleResult is { Length: > 1500 })
+                var visibleResult = actor == null || actor == m.Id || adjacent!.Contains(m.Id) || IsDescendantOf(m, actor) ? m.Result : null;
+                // compact 模式下无论团队是否活跃一律截断 Result 预览；完整全文走 status / read_result。
+                if (compact && visibleResult is { Length: > 1500 })
                     visibleResult = TrimTextPreview(visibleResult, 1500);
                 var liveState = m.Model == null || m.Effort == null ? _hub.FindLive(m.Id)?.State : null;
                 return m with
@@ -327,6 +402,54 @@ internal sealed partial class TeamRuntime : IDisposable
                     Effort = m.Effort ?? liveState?.ThinkingLevel,
                 };
             }).ToArray()
+        };
+    }
+
+    /// <summary>轻量化 Alerts 订阅视图：只保留成员最小归属头与人工待办/告警收件，剥离 Result/Policy/Board/Edges。</summary>
+    private static TeamSnapshot AlertCompactView(TeamSnapshot t)
+    {
+        var inbox = new List<TeamNotice>();
+        var resultSeen = 0;
+        for (var i = t.Inbox.Length - 1; i >= 0; i--)
+        {
+            var n = t.Inbox[i];
+            if (!TeamPresentation.InInbox(n)) continue;
+            if (n.Delivery == "result")
+            {
+                if (++resultSeen > 4) continue;
+                if (n.Body.Length > 200) n = n with { Body = TrimTextPreview(n.Body, 200) };
+            }
+            inbox.Add(n);
+        }
+        inbox.Reverse();
+        var members = new TeamMember[t.Members.Length];
+        for (var i = 0; i < t.Members.Length; i++)
+        {
+            var m = t.Members[i];
+            members[i] = new TeamMember(
+                m.Id, m.Name, "", m.State, m.OperatorId, m.Workspace,
+                WaitingFor: m.WaitingFor, WaitCall: m.WaitCall, IsScribe: m.IsScribe)
+            {
+                Relation = m.Relation,
+            };
+        }
+        return new TeamSnapshot(t.Id, t.Goal, t.Updated, members, [], inbox.ToArray(), [], t.Bill,
+            t.DoneWhen, t.Headless, t.KeepAlive)
+        {
+            TokenBudget = t.TokenBudget,
+        };
+    }
+
+    /// <summary>冷态团队在 alerts 模式下无需回放 team.jsonl，直接由冷目录构造极薄成员归属壳（满足 SessionModelOnly 检查）。</summary>
+    private static TeamSnapshot AlertStubFromCatalog(TeamCatalogEntry catalog)
+    {
+        var members = new TeamMember[catalog.MemberIds.Length];
+        for (var i = 0; i < catalog.MemberIds.Length; i++)
+            members[i] = new TeamMember(catalog.MemberIds[i], "", "", "idle", i == 0 ? null : catalog.MemberIds[0], "shared_rw");
+        return new TeamSnapshot(catalog.Id, catalog.Goal, catalog.Updated, members, [], [], [], catalog.Bill,
+            catalog.DoneWhen, catalog.Headless, catalog.KeepAlive)
+        {
+            TokenBudget = catalog.TokenBudget,
         };
     }
 }

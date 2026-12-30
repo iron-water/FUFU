@@ -54,13 +54,14 @@ public abstract partial class CodingToolSet
     private IEnumerable<(string Full, string Display)> EnumerateDirectoryCandidates(SearchScope scope,
         CandidateFilter filter, bool includeIgnored, TraversalNotes? notes, CancellationToken ct)
     {
+        var readFilter = CreateTraversalReadFilter();
         var pending = new Stack<(string Directory, string NormWithSlash, IgnoreStack Ignore)>();
         pending.Push((scope.Root, scope.RootPath, scope.Ignore));
         while (pending.Count > 0)
         {
             ct.ThrowIfCancellationRequested();
             var (currentDir, normWithSlash, ignore) = pending.Pop();
-            var snapshot = EnumerateDirectorySinglePass(currentDir, normWithSlash, ignore, scope, filter, includeIgnored, ct);
+            var snapshot = EnumerateDirectorySinglePass(currentDir, normWithSlash, ignore, scope, filter, includeIgnored, ct, readFilter);
             notes?.Add(snapshot.ExcludedDirectories, snapshot.LinkedDirectories);
 
             foreach (var file in snapshot.Files)
@@ -83,8 +84,10 @@ public abstract partial class CodingToolSet
     /// 线程安全（仅内部读 <see cref="_nestedIgnore"/> 缓存与无锁 <see cref="SecurityReadable"/>），可由工作池并发调用。
     /// </summary>
     internal DirectorySnapshot EnumerateDirectorySinglePass(string currentDir, string normWithSlash, IgnoreStack ignore,
-        SearchScope scope, CandidateFilter filter, bool includeIgnored, CancellationToken ct)
+        SearchScope scope, CandidateFilter filter, bool includeIgnored, CancellationToken ct,
+        Func<string, bool>? readFilter = null)
     {
+        readFilter ??= SecurityReadable;
         if (WorkspaceGuard?.Invoke(currentDir) == false) return new DirectorySnapshot([], [], 0, 0);
         var rawFiles = new List<RawDirEntry>(16);
         var rawDirs = new List<RawDirEntry>(8);
@@ -174,7 +177,7 @@ public abstract partial class CodingToolSet
                     continue;
 
                 var fullPath = string.Concat(dirFullWithSep, f.Name);
-                if (!SecurityReadable(fullPath)) continue;
+                if (!readFilter(fullPath)) continue;
 
                 var displayPath = string.Concat(displayPrefix, f.Name);
                 acceptedFiles!.Add(new CandidateFile(fullPath, displayPath, f.Size, f.Attrs.HasFlag(FileAttributes.ReparsePoint)));
@@ -204,7 +207,7 @@ public abstract partial class CodingToolSet
                 }
 
                 var subDirFull = string.Concat(dirFullWithSep, d.Name);
-                if (!SecurityReadable(subDirFull)) continue;
+                if (!readFilter(subDirFull)) continue;
 
                 // 不跟随目录符号链接/联接，避免扫描到检索范围外或形成环（直接复用 FindFirstFile 属性，零 stat 系统调用）。
                 if (d.Attrs.HasFlag(FileAttributes.ReparsePoint))

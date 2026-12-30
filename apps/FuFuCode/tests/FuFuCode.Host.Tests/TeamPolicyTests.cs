@@ -33,7 +33,7 @@ internal static class TeamPolicyTests
                 Locks = new(AgentPolicyField.AllowAttach | AgentPolicyField.AllowFork | AgentPolicyField.Approval |
                     AgentPolicyField.MaxDepth | AgentPolicyField.RequirePublishCheck | AgentPolicyField.Tools,
                     AgentGrants.Publish | AgentGrants.Introduce, AgentEdges.Operator | AgentEdges.Host,
-                    ToolEffect.Read | ToolEffect.Write, MemberWorkspaceFlags.Worktree, ModelGrant.SessionScripts | ModelGrant.Parameters),
+                    ToolEffect.Read | ToolEffect.Write, MemberWorkspaceFlags.Fork, ModelGrant.SessionScripts | ModelGrant.Parameters),
             };
             var projectMask = ModelGrant.Defaults | ModelGrant.Parameters;
             store.Update(s => s with { MemberDefaults = defaults, MemberTools = ["read_file"],
@@ -56,6 +56,13 @@ internal static class TeamPolicyTests
             TeamMember Issue(TeamMember member) => TeamRuntime.InitializeMember(member, parent, root.Permissions.Delegate(), settings);
             TeamMember Patch(TeamMember member, TeamPolicy patch, bool human = false) => TeamRuntime.ApplyPolicy(member, patch, human, parent);
             var child = Issue(raw);
+            checks.Check(MemberWorkspaceExtensions.TryParse("worktree") is null &&
+                         MemberWorkspaceExtensions.TryParse("fork") == MemberWorkspace.Fork &&
+                         MemberWorkspaceExtensions.TryParse("isolated") == MemberWorkspace.Fork &&
+                         MemberWorkspaceExtensions.TryParse("patch", acceptModeAliases: true) == MemberWorkspace.Fork,
+                "retired worktree alias is rejected while fork and its other aliases remain");
+            checks.Throws<UnauthorizedAccessException>(() => Issue(raw with { Workspace = "worktree" }),
+                "retired worktree member workspace is rejected by policy");
             checks.Check(child.PolicyCeiling is { Approval: ApprovalLevel.Full, MaxDepth: 3 } &&
                 child.PolicyPrefill is { Approval: ApprovalLevel.Rules, MaxDepth: 1, AllowAttach: false, AllowFork: true },
                 "dispatch budget deducted once and prefill separated from host ceiling");
@@ -140,7 +147,7 @@ internal static class TeamPolicyTests
             AgentPolicyField.AllowAttach | AgentPolicyField.AllowSkills | AgentPolicyField.AllowMcp | AgentPolicyField.AllowScripts |
             AgentPolicyField.AllowExtensions | AgentPolicyField.AllowApprovalOverride | AgentPolicyField.AllowMaxDepthOverride |
             AgentPolicyField.AllowModelOverride | AgentPolicyField.DefaultModel | AgentPolicyField.DefaultEffort,
-            AgentGrants.Publish, AgentEdges.Host, ToolEffect.Write, MemberWorkspaceFlags.Worktree, ModelGrant.SessionScripts);
+            AgentGrants.Publish, AgentEdges.Host, ToolEffect.Write, MemberWorkspaceFlags.Fork, ModelGrant.SessionScripts);
         var local = new AgentPolicyLocks(AgentPolicyField.AllowFork, Grants: AgentGrants.Introduce);
         var issuer = AgentPermissions.UnrestrictedTemplate with
         {
@@ -225,7 +232,12 @@ internal static class TeamPolicyTests
         var storeInit = new SecurityPolicyStore(data);
         var settings = storeInit.Current with { ModelGrants = ModelGrant.Defaults };
         storeInit.Update(_ => settings);
-        var root = new TeamMember("root", "root", "goal", "idle", null, "shared_rw", Identity: new("root", "team"), Project: data);
+        checks.Check(new AgentPermissions() is { Grants: AgentGrants.All, Edges: AgentEdges.All },
+            "new AgentPermissions defaults to widest trust-the-model Grants.All and Edges.All");
+        // 显式构造含 AgentGrants.Default / 非 Peer 的根身份，验证历史上逐步 opt-in 与回收边界仍严格生效。
+        var root = new TeamMember("root", "root", "goal", "idle", null, "shared_rw",
+            Identity: new("root", "team") { Permissions = new() { Grants = AgentGrants.Default, Edges = AgentEdges.All & ~AgentEdges.Peer } },
+            Project: data);
         TeamMember Issue(TeamMember parent, string id)
         {
             var issuer = parent.Identity!;
@@ -263,14 +275,14 @@ internal static class TeamPolicyTests
         checks.Throws<UnauthorizedAccessException>(() => TeamRuntime.ApplyPolicy(root, new(Tools: ["team"]), true, null, settings,
             new(null, null, Execution: new(BlockAllTools: true))), "a blocked execution cannot re-enable tools");
         var openedRoot = TeamRuntime.ApplyPolicy(root, optIn, true, null, settings);
-        var attached = TeamRuntime.InitializeMember(left, openedRoot, left.Identity!.Permissions, settings, incoming: new());
+        var attached = TeamRuntime.InitializeMember(left, openedRoot, left.Identity!.Permissions, settings, incoming: root.Identity!.Permissions);
         checks.Check(TeamRuntime.ApplyPolicy(attached, optIn, true, openedRoot, settings).Identity!.Permissions.Edges == AgentEdges.All,
             "an attached ordinary identity may opt in under an authorized root");
         var restricted = TeamRuntime.InitializeMember(left, openedRoot,
             left.Identity.Permissions with { Grants = AgentGrants.None, Edges = AgentEdges.Operator }, settings, incoming: new());
         checks.Throws<UnauthorizedAccessException>(() => TeamRuntime.ApplyPolicy(restricted, optIn, true, openedRoot, settings),
             "a separate execution ceiling on an attached identity still wins");
-        var limited = root with { Identity = root.Identity! with { Permissions = new() { Transferable = AgentGrants.Default } } };
+        var limited = root with { Identity = root.Identity! with { Permissions = root.Identity.Permissions with { Transferable = AgentGrants.Default } } };
         var limitedChild = Issue(limited, "limited");
         limited = TeamRuntime.ApplyPolicy(limited, optIn, true, null, settings);
         checks.Throws<UnauthorizedAccessException>(() => TeamRuntime.ApplyPolicy(limitedChild, optIn, true, limited, settings),
@@ -297,9 +309,10 @@ internal static class TeamPolicyTests
             "human reset restores the original transfer prefill without re-locking it");
 
         // Replay an idle tree with no running model or external session. Exercise the same locked
-        // journal transition as a real policy command, including peer materialization and revocation.
+        // journal transition as a real policy command, including explicit peer edge materialization and revocation.
         using (var store = new TeamStore(data))
-            store.Append("team", "created", new("team", "goal", DateTimeOffset.UtcNow, [leaf, left, right, root],
+            store.Append("team", "created", new("team", "goal", DateTimeOffset.UtcNow,
+                [leaf, left with { Relation = "peer" }, right with { Relation = "peer" }, root],
                 [new("root", "left", "operator"), new("root", "right", "operator"), new("left", "leaf", "operator")],
                 [], [], new(0, 0, 0, 0, 0, 0, 0, 0, 0)));
         await using var host = await HostRuntime.StartAsync(new(new(data)) { ExtensionRoots = [], SchedulePollInterval = TimeSpan.Zero });
@@ -317,9 +330,9 @@ internal static class TeamPolicyTests
             "human opt-in changes root authority without implicitly granting existing descendants");
         await checks.ThrowsAsync<UnauthorizedAccessException>(() => Policy("leaf", optIn), "a stricter intermediate operator remains binding");
         var one = (await Policy("left", optIn)).Teams.Single();
-        checks.Check(!one.Edges.Any(e => e.Kind == "peer"), "one sibling opt-in does not create a peer edge");
+        checks.Check(one.Edges.Count(e => e.Kind == "peer") == 1, "one explicit peer opt-in creates root<->peer edge");
         var both = (await Policy("right", optIn)).Teams.Single();
-        checks.Check(both.Edges.Count(e => e.Kind == "peer") == 1, "both sibling opt-ins create one peer edge");
+        checks.Check(both.Edges.Count(e => e.Kind == "peer") == 3, "two explicit peer opt-ins create root<->left, root<->right, and left<->right peer edges");
         var granted = await Policy("leaf", optIn, "left");
         checks.Check(granted.Policy is { Edges: AgentEdges.All } delegated && delegated.Grants == optIn.Grants,
             "unlocked opt-ins propagate when delegated through every issuer");
@@ -422,7 +435,7 @@ internal static class TeamPolicyTests
     {
         var rng = new Random(20261218);
         ApprovalLevel[] approvals = [ApprovalLevel.Full, ApprovalLevel.Automatic, ApprovalLevel.Rules, ApprovalLevel.Human];
-        string[] workspaces = ["shared_rw", "shared_ro", "worktree", "none"];
+        string[] workspaces = ["shared_rw", "shared_ro", "fork", "none"];
         string[][] toolPools = [["read_file"], ["read_file", "write_file"], ["read_file", "write_file", "run_command"]];
         string[][] modelPools = [[], ["fast-*"], ["fast-a", "fast-b"]];
 

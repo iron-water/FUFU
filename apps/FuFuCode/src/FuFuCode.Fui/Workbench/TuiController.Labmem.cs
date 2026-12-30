@@ -118,16 +118,24 @@ internal sealed partial class TuiController
         }
         if (_labmemFeed is not { } feed) return;
         feed.SetConversation(LabmemConversationId);
+        // 仅当 /team 拓扑或收件箱侧栏打开时升级为 Full 订阅，空闲对话窗口保持零活动抖动的 Alerts 模式。
+        var needsFullWatch = _labmem is not null ||
+            (_rightPanelOpen && string.Equals(_rightPanelId, InboxSidebarPanelId, StringComparison.OrdinalIgnoreCase));
+        feed.SetFullWatch(needsFullWatch);
         if (feed.TakeError() is { } error)
         {
             _status = "Labmem · " + TerminalText.SingleLine(error);
             Dirty = true;
         }
         if (feed.TakeSnapshot() is not { } snapshot) return;
-        if (LabmemView.UpdateNotices(snapshot.Teams, ref _labmemNotices))
+        if (!snapshot.IsActivityOnly && LabmemView.UpdateNotices(snapshot.Teams, ref _labmemNotices))
             NotifyEvent(FuiNotificationEventKind.Attention, "Labmem 收件箱有新消息 · /panel r inbox");
         _labmemTeams = snapshot.Teams;
-        if (_labmem is null) return; // 后台推送绝不自行弹出拓扑或打断编辑。
+        if (_labmem is null)
+        {
+            if (needsFullWatch && !snapshot.IsActivityOnly) Dirty = true;
+            return; // 后台推送绝不自行弹出拓扑或打断编辑。
+        }
         _labmem = _labmem.Refresh(snapshot.Teams, _labmem.Team?.Id, LabmemConversationId);
         Dirty = true;
     }

@@ -3,7 +3,10 @@ using FuFuCode.Core.Hosting;
 
 namespace FuFuCode.Fui;
 
-/// <summary>每个窗口只有一个读者。推送只保留最新完整快照，挂钩按序切换；不在网络线程操作终端。</summary>
+/// <summary>
+/// 每个窗口只有一个读者。默认以轻量化 Alerts 模式订阅（无人工待办时零活动唤醒）；
+/// 仅在打开 /team 拓扑或收件箱侧栏时按需升至 Full 模式，离开即降回 Alerts。
+/// </summary>
 internal sealed class FuiLabmemFeed : IAsyncDisposable
 {
     private readonly CancellationTokenSource _lifetime;
@@ -11,6 +14,9 @@ internal sealed class FuiLabmemFeed : IAsyncDisposable
     {
         SingleReader = true, SingleWriter = true, FullMode = BoundedChannelFullMode.DropOldest
     });
+    private readonly Lock _modeGate = new();
+    private CancellationTokenSource? _watchStepCts;
+    private volatile bool _fullWatch;
     private readonly Task _pump;
     private readonly Action? _wake;
     private string? _conversation;
@@ -29,6 +35,18 @@ internal sealed class FuiLabmemFeed : IAsyncDisposable
 
     internal TeamResult? TakeSnapshot() => Interlocked.Exchange(ref _pending, null);
     internal string? TakeError() => Interlocked.Exchange(ref _error, null);
+
+    internal void SetFullWatch(bool full)
+    {
+        CancellationTokenSource? toCancel = null;
+        lock (_modeGate)
+        {
+            if (_fullWatch == full) return;
+            _fullWatch = full;
+            toCancel = _watchStepCts;
+        }
+        try { toCancel?.Cancel(); } catch (ObjectDisposedException) { }
+    }
 
     internal void SetConversation(string? id)
     {
@@ -50,14 +68,28 @@ internal sealed class FuiLabmemFeed : IAsyncDisposable
         {
             while (!ct.IsCancellationRequested)
             {
+                var mode = _fullWatch ? TeamWatchMode.Full : TeamWatchMode.Alerts;
+                using var stepCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                lock (_modeGate)
+                {
+                    if ((_fullWatch ? TeamWatchMode.Full : TeamWatchMode.Alerts) != mode)
+                        continue;
+                    _watchStepCts = stepCts;
+                }
                 try
                 {
-                    await foreach (var result in Client.WatchAsync(ct).ConfigureAwait(false))
+                    await foreach (var result in Client.WatchAsync(mode, stepCts.Token).ConfigureAwait(false))
                     {
+                        reported = false;
                         Interlocked.Exchange(ref _pending, result);
                         _wake?.Invoke();
                     }
-                    return;
+                    if (!ct.IsCancellationRequested && (_fullWatch ? TeamWatchMode.Full : TeamWatchMode.Alerts) == mode)
+                        return;
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested && stepCts.IsCancellationRequested)
+                {
+                    // 模式切换（Alerts <-> Full），立即按新模式无缝续订。
                 }
                 catch (HostUnavailableException ex) when (!ct.IsCancellationRequested)
                 {
@@ -65,6 +97,13 @@ internal sealed class FuiLabmemFeed : IAsyncDisposable
                     if (!reported) Report(ex);
                     reported = true;
                     await Task.Delay(TimeSpan.FromSeconds(1), ct).ConfigureAwait(false);
+                }
+                finally
+                {
+                    lock (_modeGate)
+                    {
+                        if (ReferenceEquals(_watchStepCts, stepCts)) _watchStepCts = null;
+                    }
                 }
             }
         }

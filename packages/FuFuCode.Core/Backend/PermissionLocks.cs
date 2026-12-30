@@ -1162,9 +1162,13 @@ public sealed class SessionLockTracker
         string State,
         JsonElement? Bound = null);
 
+    private static readonly IReadOnlyDictionary<string, PermissionLockRecord> EmptyLocks =
+        new Dictionary<string, PermissionLockRecord>(StringComparer.OrdinalIgnoreCase);
+
     private readonly Lock _gate = new();
     private readonly KernelEventLog _log;
     private readonly Dictionary<string, (PermissionLockRecord Record, long Sequence)> _locks = new(StringComparer.OrdinalIgnoreCase);
+    private IReadOnlyDictionary<string, PermissionLockRecord>? _snapshotCache;
     private long _replayedSequence;
     private long _lockSequence;
     private long _invalidEvent;
@@ -1213,7 +1217,8 @@ public sealed class SessionLockTracker
         lock (_gate)
         {
             ReplayLocked();
-            return _locks.ToDictionary(kv => kv.Key, kv => kv.Value.Record, StringComparer.OrdinalIgnoreCase);
+            if (_locks.Count == 0) return EmptyLocks;
+            return _snapshotCache ??= _locks.ToDictionary(kv => kv.Key, kv => kv.Value.Record, StringComparer.OrdinalIgnoreCase);
         }
     }
 
@@ -1258,10 +1263,11 @@ public sealed class SessionLockTracker
                 DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
             });
             var entry = _log.Append(new KernelEvent(EventKind, Detail: detail));
-            _replayedSequence = Math.Max(_replayedSequence, entry.Sequence);
+            if (entry.Sequence == _replayedSequence + 1) _replayedSequence = entry.Sequence;
             _lockSequence = Math.Max(_lockSequence, entry.Sequence);
             var record = new PermissionLockRecord(state, bound?.Clone(), "session", "model", entry.Timestamp);
             _locks[canonicalKey] = (record, entry.Sequence);
+            _snapshotCache = null;
             return record;
         }
     }
@@ -1274,8 +1280,12 @@ public sealed class SessionLockTracker
             _metadataGeneration = metadataGeneration;
             _replayedSequence = _lockSequence = _invalidEvent = 0;
             _locks.Clear();
+            _snapshotCache = null;
         }
-        foreach (var entry in _log.ReadFull(_replayedSequence))
+        var count = _log.Count;
+        if (_replayedSequence >= count) return;
+        // lock 与 human-elevation-revoke 的 Detail 永不在内存裁剪；按增量序号走内存 Read 避免每步全盘 JSON 反序列化。
+        foreach (var entry in _log.Read(_replayedSequence))
         {
             _replayedSequence = entry.Sequence;
             if (string.Equals(entry.Kind, SessionElevationTracker.RevokeEventKind, StringComparison.Ordinal))
@@ -1292,7 +1302,10 @@ public sealed class SessionLockTracker
                                            ?? CapabilityRegistry.TryCanonicalize(rawKey)
                                            ?? rawKey.Trim().ToLowerInvariant();
                             if (_locks.TryGetValue(revCanon, out var cur) && cur.Sequence < entry.Sequence)
+                            {
                                 _locks.Remove(revCanon);
+                                _snapshotCache = null;
+                            }
                         }
                     }
                     catch (JsonException) { }
@@ -1322,7 +1335,10 @@ public sealed class SessionLockTracker
                 (ext is not null && (state == PermissionLockState.Free || (state == PermissionLockState.Bounded && payload.Bound is null))))
             {
                 if (ext is not null)
+                {
                     _locks[canonical] = (new(PermissionLockState.Locked, null, "session", "invalid-lock-event", entry.Timestamp), entry.Sequence);
+                    _snapshotCache = null;
+                }
                 continue;
             }
             if (state == PermissionLockState.Free)
@@ -1336,6 +1352,7 @@ public sealed class SessionLockTracker
             if (state == PermissionLockState.Locked)
             {
                 _locks[canonical] = (new PermissionLockRecord(PermissionLockState.Locked, null, "session", "model", entry.Timestamp), entry.Sequence);
+                _snapshotCache = null;
             }
             else if (state == PermissionLockState.Bounded && payload.Bound is { } b)
             {
@@ -1348,14 +1365,19 @@ public sealed class SessionLockTracker
                 catch (ArgumentException)
                 {
                     if (ext is not null)
+                    {
                         _locks[canonical] = (new(PermissionLockState.Locked, null, "session", "invalid-lock-event", entry.Timestamp), entry.Sequence);
+                        _snapshotCache = null;
+                    }
                     continue;
                 }
                 _locks[canonical] = narrowed is null
                     ? (new PermissionLockRecord(PermissionLockState.Locked, null, "session", "empty-intersection", entry.Timestamp), entry.Sequence)
                     : (new PermissionLockRecord(PermissionLockState.Bounded, narrowed, "session", "model", entry.Timestamp), entry.Sequence);
+                _snapshotCache = null;
             }
         }
+        _replayedSequence = Math.Max(_replayedSequence, count);
     }
 }
 
@@ -1404,10 +1426,14 @@ public sealed class SessionElevationTracker
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
 
+    private static readonly IReadOnlyDictionary<string, SessionValueRecord> EmptyValues =
+        new Dictionary<string, SessionValueRecord>(StringComparer.OrdinalIgnoreCase);
+
     private readonly Lock _gate = new();
     private readonly KernelEventLog _log;
     private readonly Dictionary<string, (SessionElevationRecord Record, long Sequence)> _entries = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, (SessionValueRecord Record, long Sequence)> _values = new(StringComparer.OrdinalIgnoreCase);
+    private IReadOnlyDictionary<string, SessionValueRecord>? _valuesSnapshot;
     private long _replayedSequence;
 
     public SessionElevationTracker(KernelEventLog log)
@@ -1444,7 +1470,8 @@ public sealed class SessionElevationTracker
         lock (_gate)
         {
             ReplayLocked();
-            return _values.ToDictionary(kv => kv.Key, kv => kv.Value.Record, StringComparer.OrdinalIgnoreCase);
+            if (_values.Count == 0) return EmptyValues;
+            return _valuesSnapshot ??= _values.ToDictionary(kv => kv.Key, kv => kv.Value.Record, StringComparer.OrdinalIgnoreCase);
         }
     }
 
@@ -1538,11 +1565,14 @@ public sealed class SessionElevationTracker
         {
             ReplayLocked();
             var entry = _log.Append(new KernelEvent(EventKind, Detail: detail));
-            _replayedSequence = Math.Max(_replayedSequence, entry.Sequence);
+            if (entry.Sequence == _replayedSequence + 1) _replayedSequence = entry.Sequence;
             var record = new SessionElevationRecord(canonicalKey, normAction, value?.Clone(), bound?.Clone(), entry.Timestamp);
             _entries[canonicalKey] = (record, entry.Sequence);
             if (value is { ValueKind: not JsonValueKind.Undefined } val)
+            {
                 _values[canonicalKey] = (new SessionValueRecord(canonicalKey, val.Clone(), "human", entry.Timestamp), entry.Sequence);
+                _valuesSnapshot = null;
+            }
             return record;
         }
     }
@@ -1555,9 +1585,10 @@ public sealed class SessionElevationTracker
         {
             ReplayLocked();
             var entry = _log.Append(new KernelEvent(ValueEventKind, Detail: detail));
-            _replayedSequence = Math.Max(_replayedSequence, entry.Sequence);
+            if (entry.Sequence == _replayedSequence + 1) _replayedSequence = entry.Sequence;
             var record = new SessionValueRecord(canonicalKey, value.Clone(), payload.SetBy, entry.Timestamp);
             _values[canonicalKey] = (record, entry.Sequence);
+            _valuesSnapshot = null;
             return record;
         }
     }
@@ -1569,15 +1600,18 @@ public sealed class SessionElevationTracker
         {
             ReplayLocked();
             var entry = _log.Append(new KernelEvent(RevokeEventKind, Detail: detail));
-            _replayedSequence = Math.Max(_replayedSequence, entry.Sequence);
+            if (entry.Sequence == _replayedSequence + 1) _replayedSequence = entry.Sequence;
             _entries.Remove(canonicalKey);
-            _values.Remove(canonicalKey);
+            if (_values.Remove(canonicalKey)) _valuesSnapshot = null;
         }
     }
 
     private void ReplayLocked()
     {
-        foreach (var entry in _log.ReadFull(_replayedSequence))
+        var count = _log.Count;
+        if (_replayedSequence >= count) return;
+        // human-elevation / session-value / human-elevation-revoke 的 Detail 永不在内存裁剪；按增量序号走内存 Read。
+        foreach (var entry in _log.Read(_replayedSequence))
         {
             _replayedSequence = entry.Sequence;
             if (string.IsNullOrWhiteSpace(entry.Detail)) continue;
@@ -1600,7 +1634,10 @@ public sealed class SessionElevationTracker
                     new SessionElevationRecord(canonical, action, payload.Value?.Clone(), payload.Bound?.Clone(), entry.Timestamp),
                     entry.Sequence);
                 if (payload.Value is { ValueKind: not JsonValueKind.Undefined } val)
+                {
                     _values[canonical] = (new SessionValueRecord(canonical, val.Clone(), "human", entry.Timestamp), entry.Sequence);
+                    _valuesSnapshot = null;
+                }
             }
             else if (string.Equals(entry.Kind, ValueEventKind, StringComparison.Ordinal))
             {
@@ -1616,6 +1653,7 @@ public sealed class SessionElevationTracker
                 if (payload is null || string.IsNullOrWhiteSpace(payload.Key)) continue;
                 var canonical = CapabilityRegistry.TryCanonicalize(payload.Key) ?? payload.Key.Trim().ToLowerInvariant();
                 _values[canonical] = (new SessionValueRecord(canonical, payload.Value.Clone(), payload.SetBy ?? "model", entry.Timestamp), entry.Sequence);
+                _valuesSnapshot = null;
             }
             else if (string.Equals(entry.Kind, RevokeEventKind, StringComparison.Ordinal))
             {
@@ -1631,8 +1669,9 @@ public sealed class SessionElevationTracker
                 if (payload is null || string.IsNullOrWhiteSpace(payload.Key)) continue;
                 var canonical = CapabilityRegistry.TryCanonicalize(payload.Key) ?? payload.Key.Trim().ToLowerInvariant();
                 _entries.Remove(canonical);
-                _values.Remove(canonical);
+                if (_values.Remove(canonical)) _valuesSnapshot = null;
             }
         }
+        _replayedSequence = Math.Max(_replayedSequence, count);
     }
 }

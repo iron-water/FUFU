@@ -37,6 +37,52 @@ internal sealed partial class TeamRuntime
         return member.Excluded?.Contains(descriptor.Name) != true;
     }
 
+    internal static (string? Model, string? Effort) ResolveProfileSelection(DispatchPolicy policy, string? rawTier,
+        string? rawModel, string? rawEffort, string? templateTier = null, bool preferStrongForPeer = false)
+    {
+        var model = string.IsNullOrWhiteSpace(rawModel) ? null : rawModel.Trim();
+        var effort = string.IsNullOrWhiteSpace(rawEffort) ? null : rawEffort.Trim();
+        var tier = string.IsNullOrWhiteSpace(rawTier) ? null : rawTier.Trim();
+
+        string? lookupKey = null;
+        var explicitLookup = false;
+        if (model != null && model.StartsWith('@'))
+        {
+            lookupKey = model;
+            explicitLookup = true;
+            model = null;
+        }
+        else if (tier != null)
+        {
+            lookupKey = tier;
+            explicitLookup = true;
+        }
+        else if (model == null && !string.IsNullOrWhiteSpace(templateTier))
+        {
+            lookupKey = templateTier.Trim();
+        }
+        else if (preferStrongForPeer && model == null && policy.AllowModelOverride &&
+                 policy.TryResolveModelProfile("strong", out var strong) &&
+                 policy.IsModelAllowed(strong!.Model))
+        {
+            return (strong.Model, effort ?? strong.Effort);
+        }
+
+        if (lookupKey != null)
+        {
+            if (policy.TryResolveModelProfile(lookupKey, out var profile))
+                return (model ?? profile!.Model, effort ?? profile!.Effort);
+            if (explicitLookup)
+            {
+                var available = policy.ModelProfiles.Count == 0
+                    ? "未在 security.json 中配置任何 Dispatch.ModelProfiles"
+                    : "可用档位：" + string.Join(", ", policy.ModelProfiles.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase));
+                throw new ArgumentException($"未知的模型档位 '{lookupKey}'（{available}）。");
+            }
+        }
+        return (model, effort);
+    }
+
     // Resolve before creating any session in the batch. Never silently run an explicitly requested
     // task on another (potentially much more expensive) model. A template can pin either choice.
     internal static (string? Model, string? Effort) SelectMemberModel(AgentPermissions permissions, TeamTask task,
@@ -86,12 +132,18 @@ internal sealed partial class TeamRuntime
     {
         var origin = actor ?? Require(command.MemberId);
         var created = new List<(TeamMember Member, TeamNotice Initial, bool Forked)>();
-        await _creation.WaitAsync(token);
+        var initialTeamId = _store.TeamIdForMember(origin);
+        var scopeKey = initialTeamId != null ? "team:" + initialTeamId : "origin:" + origin;
+        using var scopeGate = await AcquireTeamScopeAsync(scopeKey, token).ConfigureAwait(false);
         TeamSnapshot team;
         TeamSchedule schedule;
-        try
         {
             var current = _store.ForMember(origin);
+            // 若在等待 origin 锁期间该起源会话已被并入团队（例如并发 HumanTeamAsync），切到团队锁保证串行一致。
+            IDisposable? upgradedScope = null;
+            if (initialTeamId == null && current != null)
+                upgradedScope = await AcquireTeamScopeAsync("team:" + current.Id, token).ConfigureAwait(false);
+            using var _ = upgradedScope;
             authorizeOrigin?.Invoke(current);
             if (actor != null || authorizeOrigin != null)
             {
@@ -166,10 +218,13 @@ internal sealed partial class TeamRuntime
             {
                 Require(task.Prompt);
                 if (!registry.TryGet(task.Template ?? "default", out var role)) throw new ArgumentException("未知角色模板。");
+                var relation = NormalizeRelation(string.IsNullOrWhiteSpace(task.Relation) ? command.Relation : task.Relation);
+                var isPeer = relation == "peer";
+                var reportDelivery = NormalizeReportDelivery(task.ReportDelivery);
                 var mode = task.Workspace ?? command.Workspace ?? (task.Template == null && owner.Workspace is "none" or "shared_ro" ? owner.Workspace : role.Workspace.ToWireName());
-                var workspace = mode == "fork" ? MemberWorkspace.Worktree : MemberWorkspaceExtensions.TryParse(mode) ?? throw new ArgumentException("未知工作区。");
+                var workspace = mode == "fork" ? MemberWorkspace.Fork : MemberWorkspaceExtensions.TryParse(mode) ?? throw new ArgumentException("未知工作区。");
                 if (!policy.AllowedWorkspaces.Allows(workspace) || role.Locked && workspace != role.Workspace ||
-                    workspace == MemberWorkspace.Worktree && !policy.AllowFork) throw new UnauthorizedAccessException("工作区未获授权。");
+                    workspace == MemberWorkspace.Fork && !policy.AllowFork) throw new UnauthorizedAccessException("工作区未获授权。");
                 var effects = workspace switch
                 {
                     MemberWorkspace.None => ToolEffect.Session,
@@ -179,6 +234,13 @@ internal sealed partial class TeamRuntime
                 var key = Key();
                 var agent = teamIdentity.Delegate(key, id, role.Name, role.Permissions);
                 var dispatch = agent.Permissions.Dispatch;
+                // 平级协作者（peer）在宿主未锁定/禁止传递 MaxDepth 时与发起者保持同等嵌套深度，不降格。
+                if (isPeer && teamIdentity.Permissions.Dispatch.MaxDepth is { } ownerMaxDepth &&
+                    !teamIdentity.Permissions.NonTransferable.Has(AgentPolicyField.MaxDepth) &&
+                    role.Permissions.Dispatch.MaxDepth is null)
+                {
+                    dispatch = dispatch with { MaxDepth = ownerMaxDepth };
+                }
                 dispatch = dispatch with { AllowedEffects = dispatch.AllowedEffects & effects, AllowedWorkspaces = dispatch.AllowedWorkspaces & (workspace switch
                 {
                     MemberWorkspace.None => MemberWorkspaceFlags.None,
@@ -196,7 +258,7 @@ internal sealed partial class TeamRuntime
                         : role.Tools.Concat(CollaborationTools.Where(t => !excluded.Contains(t)));
                     tools = owner.Tools == null ? roleTools.Distinct(StringComparer.Ordinal).ToArray() : owner.Tools.Intersect(roleTools).ToArray();
                 }
-                var forkBranch = workspace == MemberWorkspace.Worktree
+                var forkBranch = workspace == MemberWorkspace.Fork
                     ? (owner.ForkKey == null ? null : string.IsNullOrEmpty(owner.ForkBranch) ? key : owner.ForkBranch + "/" + key)
                     : owner.ForkBranch;
                 var schema = role.OutputSchema ?? task.OutputSchema;
@@ -206,17 +268,26 @@ internal sealed partial class TeamRuntime
                 if (!Enum.IsDefined(schemaMode)) throw new ArgumentException("无效的结构化输出模式。");
                 TeamOutput.ValidateSchema(schema);
                 var member = new TeamMember(key, task.Name ?? role.Name, task.Prompt, "running", origin,
-                    workspace == MemberWorkspace.Worktree ? "fork" : workspace.ToWireName(), Identity: agent,
-                    ForkKey: workspace == MemberWorkspace.Worktree ? key : owner.ForkKey, Project: parent.Info.ProjectPath,
+                    workspace == MemberWorkspace.Fork ? "fork" : workspace.ToWireName(), Identity: agent,
+                    ForkKey: workspace == MemberWorkspace.Fork ? key : owner.ForkKey, Project: parent.Info.ProjectPath,
                     Tools: tools, Excluded: excluded.Count == 0 ? null : excluded.ToArray(), ForkBranch: forkBranch,
                     OutputSchema: schema, SchemaMode: schemaMode)
                 {
                     BatchDoneWhen = command.DoneWhen == team.DoneWhen || string.IsNullOrWhiteSpace(command.DoneWhen)
                         ? null : command.DoneWhen,
                     ActiveTurnOrigin = "operator",
+                    Relation = relation,
+                    ReportDelivery = reportDelivery,
+                    IdleWake = task.IdleWake ?? (isPeer ? false : null),
                 };
                 member = ApplySubscription(member, role);
-                member = InitializeMember(member, owner, teamIdentity.Permissions.Delegate(), settings, role.Locked);
+                var memberCeiling = teamIdentity.Permissions.Delegate();
+                if (isPeer && teamIdentity.Permissions.Dispatch.MaxDepth is { } peerDepth &&
+                    !teamIdentity.Permissions.NonTransferable.Has(AgentPolicyField.MaxDepth))
+                {
+                    memberCeiling = memberCeiling with { Dispatch = memberCeiling.Dispatch with { MaxDepth = peerDepth } };
+                }
+                member = InitializeMember(member, owner, memberCeiling, settings, role.Locked);
                 if (scribeModel != null)
                 {
                     if (member.Tools != null && !member.Tools.Contains(CapabilityNames.Board) || excluded.Contains(CapabilityNames.Board))
@@ -227,24 +298,49 @@ internal sealed partial class TeamRuntime
                 var childPolicy = agent.Permissions.Dispatch;
                 if (scribeModel != null && !childPolicy.AllowModelOverride)
                     throw new UnauthorizedAccessException("当前策略不允许使用指定书记模型。");
-                var (childModel, effort) = SelectMemberModel(agent.Permissions, task, scribeModel ?? role.ModelId,
+                var effectiveTier = string.IsNullOrWhiteSpace(task.Tier) ? (tasks.Length == 1 ? command.Tier : null) : task.Tier;
+                var (resolvedModel, resolvedEffort) = ResolveProfileSelection(
+                    childPolicy, effectiveTier, task.Model, task.Effort, role.Tier,
+                    preferStrongForPeer: isPeer && scribeModel == null && role.ModelId == null);
+                var effectiveTask = task with { Model = resolvedModel, Effort = resolvedEffort };
+                var (childModel, effort) = SelectMemberModel(agent.Permissions, effectiveTask, scribeModel ?? role.ModelId,
                     role.Effort, parent.State.Model, parent.State.ThinkingLevel);
                 member = member with { Model = childModel, Effort = effort };
                 var childMode = NativeCSharpChatSession.ClampExecutionMode(parent.State.ExecutionMode ?? "manual", agent.Permissions.Approval);
                 var prompt = string.IsNullOrWhiteSpace(role.SystemPrompt) ? task.Prompt : role.SystemPrompt + "\n\n" + task.Prompt;
-                var requireEffort = effort != null && (task.Effort != null || role.Effort != null ||
+                var requireEffort = effort != null && (effectiveTask.Effort != null || role.Effort != null ||
                     agent.Permissions.EffectiveLocks.Has(AgentPolicyField.DefaultEffort) || !childPolicy.AllowModelOverride);
                 specs.Add((member, TeamOutput.Prompt(prompt, schema), childModel, effort, requireEffort, childMode,
-                    role.MaxTurns is { } turns && childPolicy.MaxTurnsCeiling is { } limit ? Math.Min(turns, limit) : role.MaxTurns ?? childPolicy.MaxTurnsCeiling, workspace == MemberWorkspace.Worktree));
+                    role.MaxTurns is { } turns && childPolicy.MaxTurnsCeiling is { } limit ? Math.Min(turns, limit) : role.MaxTurns ?? childPolicy.MaxTurnsCeiling, workspace == MemberWorkspace.Fork));
             }
 
             try
             {
                 var parentAdditionalDirs = parent.State.AdditionalDirectories ?? [];
-                foreach (var spec in specs)
+                // 嵌套/根 fork 准备需顺序封存父分支，避免同分支租约争用；其余会话创建、设置推理强度与继承背景可并发执行。
+                var preparedForks = new List<TeamMember>();
+                try
                 {
+                    foreach (var spec in specs)
+                    {
+                        if (!spec.Forked) continue;
+                        PrepareFork(team, spec.Member, owner, token);
+                        preparedForks.Add(spec.Member);
+                    }
+                }
+                catch
+                {
+                    foreach (var forked in preparedForks) TryDestroyFork(forked);
+                    throw;
+                }
+
+                var slots = new (TeamMember Member, TeamNotice Initial, bool Forked)?[specs.Count];
+                var parentEvents = (KernelEventLog)((NativeCSharpChatSession)parent.Session.Chat).KernelEvents;
+
+                async Task CreateOneAsync(int idx)
+                {
+                    var spec = specs[idx];
                     var member = spec.Member;
-                    if (spec.Forked) PrepareFork(team, member, owner, token);
                     IReadOnlyList<SessionDirectoryBinding>? inheritedDirs = parentAdditionalDirs.Count == 0 || member.Workspace == "none"
                         ? null
                         : member.Workspace == "shared_rw"
@@ -256,16 +352,12 @@ internal sealed partial class TeamRuntime
                         var session = await _hub.CreateAsync(new(parent.Info.ProjectPath, member.Name,
                             ExecutionMode: spec.ExecutionMode, Model: spec.Model, ThinkingLevel: spec.RequireEffort ? null : spec.Thinking,
                             MaxIterations: spec.MaxTurns, CheckpointsMode: member.ForkKey != null ? "off" : null,
-                            AdditionalDirectories: inheritedDirs), token, focus: false);
+                            AdditionalDirectories: inheritedDirs), token, focus: false).ConfigureAwait(false);
                         member = Binding(session.Id)!;
                     }
-                    catch
-                    {
-                        if (spec.Forked) TryDestroyFork(member);
-                        throw;
-                    }
                     finally { _creating.Value = null; }
-                    created.Add((member, new(Key(), origin, member.Id, spec.Prompt, "wake", DateTimeOffset.UtcNow), spec.Forked));
+
+                    slots[idx] = (member, new(Key(), origin, member.Id, spec.Prompt, "wake", DateTimeOffset.UtcNow), spec.Forked);
                     if (spec.Forked || spec.RequireEffort)
                     {
                         var (child, childLease) = await _hub.AcquireAsync(member.Id, token).ConfigureAwait(false);
@@ -273,28 +365,66 @@ internal sealed partial class TeamRuntime
                         if (spec.RequireEffort)
                             await child.SetMemberEffortAsync(spec.Thinking!, token).ConfigureAwait(false);
                         if (spec.Forked)
-                            InheritBackground((KernelEventLog)((NativeCSharpChatSession)parent.Session.Chat).KernelEvents,
+                            InheritBackground(parentEvents,
                                 (KernelEventLog)((NativeCSharpChatSession)child.Session.Chat).KernelEvents, origin);
                     }
                 }
-                // Session preparation can include filesystem work. Recheck the origin before
-                // committing any intent; a revoked or now-busy scheduled origin rolls back as a batch.
-                authorizeOrigin?.Invoke(_store.ForMember(origin));
-                lock (_gate)
+
+                if (specs.Count == 1)
                 {
-                    team = _store.Get(id) ?? team;
-                    if (_pausedWaitTeams.Contains(id))
-                        throw new InvalidOperationException("团队已随窗口挂起，请先重开对话或切换为继续运行。");
-                    var latestOwner = Member(team, origin);
-                    if (CannotAct(latestOwner))
-                        throw new InvalidOperationException("操作者已结束。");
-                    if (latestOwner.State == "failed" || IsRoot(latestOwner) && latestOwner.State == "canceled")
-                        team = Replace(team, latestOwner with { State = parent.State.Busy ? "running" : "idle",
-                            WaitingFor = null, WaitCall = null, WaitDeadline = null });
-                    team = Save(team with { Members = [.. team.Members, .. created.Select(c => c.Member)],
-                        Edges = [.. team.Edges, .. created.Select(c => new TeamEdge(origin, c.Member.Id, "operator"))] },
-                        "summon", intents: created.Select(c => c.Initial).ToArray());
+                    await CreateOneAsync(0).ConfigureAwait(false);
                 }
+                else
+                {
+                    using var batchConcurrency = new SemaphoreSlim(Math.Min(specs.Count, 4));
+                    var createTasks = Enumerable.Range(0, specs.Count).Select(async idx =>
+                    {
+                        await batchConcurrency.WaitAsync(token).ConfigureAwait(false);
+                        try { await CreateOneAsync(idx).ConfigureAwait(false); }
+                        finally { batchConcurrency.Release(); }
+                    }).ToArray();
+                    try { await Task.WhenAll(createTasks).ConfigureAwait(false); }
+                    catch
+                    {
+                        // 收齐已创建成员与未完成分支的孤儿 fork，由外层 catch 统一清理。
+                        for (var i = 0; i < slots.Length; i++)
+                        {
+                            if (slots[i] is { } item) created.Add(item);
+                            else if (specs[i].Forked) TryDestroyFork(specs[i].Member);
+                        }
+                        throw;
+                    }
+                }
+
+                foreach (var item in slots)
+                    if (item is { } ready) created.Add(ready);
+
+                // 仅在最终提交窗口瞬间持 _hookSync，确保与 TeamHooks 的 Headless 判定严格原子且绝不阻塞窗口切换。
+                await _hookSync.WaitAsync(token).ConfigureAwait(false);
+                try
+                {
+                    authorizeOrigin?.Invoke(_store.ForMember(origin));
+                    lock (_gate)
+                    {
+                        var existingTeam = _store.Get(id);
+                        if (existingTeam == null)
+                            team = team with { Headless = !Hooks.HasInteractiveSubscriber(origin) };
+                        else
+                            team = existingTeam;
+                        if (_pausedWaitTeams.Contains(id))
+                            throw new InvalidOperationException("团队已随窗口挂起，请先重开对话或切换为继续运行。");
+                        var latestOwner = Member(team, origin);
+                        if (CannotAct(latestOwner))
+                            throw new InvalidOperationException("操作者已结束。");
+                        if (latestOwner.State == "failed" || IsRoot(latestOwner) && latestOwner.State == "canceled")
+                            team = Replace(team, latestOwner with { State = parent.State.Busy ? "running" : "idle",
+                                WaitingFor = null, WaitCall = null, WaitDeadline = null });
+                        team = Save(team with { Members = [.. team.Members, .. created.Select(c => c.Member)],
+                            Edges = [.. team.Edges, .. created.Select(c => new TeamEdge(origin, c.Member.Id, "operator"))] },
+                            "summon", intents: created.Select(c => c.Initial).ToArray());
+                    }
+                }
+                finally { _hookSync.Release(); }
             }
             catch
             {
@@ -314,7 +444,6 @@ internal sealed partial class TeamRuntime
                 throw;
             }
         }
-        finally { _creation.Release(); }
         if (created.Any(c => c.Forked)) await SyncConflictWatchAsync(team.Id).ConfigureAwait(false);
         if (schedule.Order is { } order)
         {

@@ -6,20 +6,19 @@ internal sealed partial class HubSession
 {
     private readonly HashSet<(string Message, string Call)> _teamTools = [];
     private string? _teamPhase;
-    private bool _activityObserved;
 
     internal string? TeamActivity(bool observe)
     {
         lock (_gate)
         {
             if (_closed) return null;
-            _activityObserved |= observe;
             return _teamPhase;
         }
     }
 
     // The UI gets phase names only, never arguments, status text, assistant text or reasoning.
     // No stream deltas, filesystem I/O, model calls or team journal lock on this path.
+    // 无活跃拓扑/全量订阅观察者时直接短路，彻底避免无人观看时唤醒宿主广播链。
     private void TrackActivityLocked(SessionEvent e)
     {
         string? next;
@@ -58,6 +57,7 @@ internal sealed partial class HubSession
         }
         if (next == _teamPhase) return;
         _teamPhase = next;
-        if (_activityObserved) _services.Teams?.NotifyTeamWatch();
+        if (_services.Teams is { HasActivityWatchers: true } teams)
+            teams.NotifyTeamWatch();
     }
 }

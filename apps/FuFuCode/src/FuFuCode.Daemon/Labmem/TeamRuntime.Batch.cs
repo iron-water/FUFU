@@ -24,8 +24,7 @@ internal sealed partial class TeamRuntime
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, _shutdown.Token);
         var ct = linked.Token;
         TeamMember member;
-        await _creation.WaitAsync(ct).ConfigureAwait(false);
-        try
+        using (await AcquireTeamScopeAsync("team:" + team.Id, ct).ConfigureAwait(false))
         {
             lock (_gate)
             {
@@ -34,7 +33,6 @@ internal sealed partial class TeamRuntime
                     throw new InvalidOperationException("该工作区已有前台批次。");
             }
         }
-        finally { _creation.Release(); }
         try { return await RunBatchAsync(team.Id, member, steps, ct).ConfigureAwait(false); }
         finally { lock (_gate) _batchViews.Remove((team.Id, member.ForkKey!)); }
     }

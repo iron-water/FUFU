@@ -17,6 +17,11 @@ internal static class LabmemConflictTests
         var token = limit.Token;
         await StoreWatchAsync(checks, token);
         await using var fixture = await Fixture.CreateAsync();
+        // 显式关闭默认同级 Peer 边，专门隔离验证冲突监测动态签发与回收临时 conflict 边的机制。
+        new Fumo.Security.SecurityPolicyStore(fixture.Layout.Root).Update(s => s with
+        {
+            MemberDefaults = s.MemberDefaults with { Edges = AgentEdges.All & ~AgentEdges.Peer },
+        });
         await using var client = await fixture.ConnectAsync("labmem-conflicts");
         var runtime = fixture.Runtime.Hub.Teams;
         var watch = new ControlledWatch();

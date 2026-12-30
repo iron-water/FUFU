@@ -29,6 +29,18 @@ internal static class TeamFrameTests
         checks.Equal(team.Goal, HostProtocol.Read<TeamResult>(message!.Frame!.Payload).Teams.Single().Goal,
             "team frame carries a complete typed projection");
 
+        // Incremental delta & tiny activity micro-frames round-trip cleanly via HostProtocol.
+        var deltaChunks = HostProtocol.SerializeTeamDeltaFrameChunks("stream", 8, new TeamDeltaPayload([team], ["deleted-team"], AlertsOnly: true));
+        var deltaMsg = JsonSerializer.Deserialize<HostMessage>(deltaChunks.SelectMany(c => c.ToArray()).ToArray(), HostProtocol.Json)!;
+        checks.Check(deltaMsg.Frame is { Type: HostProtocol.Frames.TeamDelta, Epoch: "stream", Seq: 8 } &&
+            HostProtocol.Read<TeamDeltaPayload>(deltaMsg.Frame) is { Upserted.Length: 1, Removed: ["deleted-team"], AlertsOnly: true },
+            "teamDelta frame carries incremental single-team upserts, removals and alertsOnly marker");
+        var actChunks = HostProtocol.SerializeTeamActivityFrameChunks("stream", 9, new TeamActivityPayload([new("t", "b", "检索代码", 123, 456)]));
+        var actMsg = JsonSerializer.Deserialize<HostMessage>(actChunks.SelectMany(c => c.ToArray()).ToArray(), HostProtocol.Json)!;
+        checks.Check(actMsg.Frame is { Type: HostProtocol.Frames.TeamActivity, Epoch: "stream", Seq: 9 } &&
+            HostProtocol.Read<TeamActivityPayload>(actMsg.Frame).Updates is [{ TeamId: "t", MemberId: "b", Activity: "检索代码", MemberTokens: 123, TeamTokens: 456 }],
+            "teamActivity micro-frame carries compact per-member activity ticks");
+
         var actions = new List<string>();
         var hooks = new TeamHooks(() => [team], (_, action) =>
         {

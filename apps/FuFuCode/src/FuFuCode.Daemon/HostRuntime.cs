@@ -137,6 +137,7 @@ internal sealed class HostRuntime : IAsyncDisposable
             });
             resources = new HostResourcePool(layout.Root, extensions.Services, options.MaxConcurrentTurns, options.TokenBudget);
             var services = new HostServices(manager, extensions, resources, log);
+            var securityStore = new Fumo.Security.SecurityPolicyStore(layout.Root);
             extServiceRef = new HostExtensionService(extensions, () => hubRef, log);
             surfaces = new WorkbenchSurfaceCoordinator(layout.Root, extensions, extServiceRef, manager, () => hubRef, () => services.Teams, log);
             services.Surfaces = surfaces;
@@ -199,6 +200,12 @@ internal sealed class HostRuntime : IAsyncDisposable
                         ? AgentIdentity.Require(now.Identity, session.Id) : baseIdentity,
                     ResolveAllowed = () => baseAllowed &
                         (CurrentMember()?.Identity?.Permissions.Dispatch.AllowedEffects ?? baseIdentity.Permissions.Dispatch.AllowedEffects),
+                    ResolveDispatch = () =>
+                    {
+                        var memberDispatch = CurrentMember()?.Identity?.Permissions.Dispatch ?? baseIdentity.Permissions.Dispatch;
+                        try { return memberDispatch.Intersect(securityStore.Current.Dispatch); }
+                        catch { return memberDispatch; }
+                    },
                     LabmemCapabilities = () => new TeamTools(teams, session.Id,
                             !string.IsNullOrWhiteSpace(CurrentMember()?.Identity?.TeamId)).Capabilities,
                     ProcessEnvironment = launch?.Environment,

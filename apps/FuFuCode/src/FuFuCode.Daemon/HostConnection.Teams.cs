@@ -55,19 +55,50 @@ internal sealed partial class HostConnection
             var subscribed = _teamWatch != null;
             await StopTeamWatchAsync().ConfigureAwait(false);
             if (request.Op == HostProtocol.Ops.TeamUnsubscribe) return subscribed;
-            var (snapshot, changed, journalVersion) = hub.Teams.CaptureTeamWatchWithVersion();
-            var epoch = Guid.NewGuid().ToString("N");
-            Reply(request.Id, new HostTeamSubscription(epoch, 0, snapshot));
-            _teamWatch = CancellationTokenSource.CreateLinkedTokenSource(token);
-            _teamPump = PumpTeamsAsync(epoch, changed, journalVersion, _teamWatch.Token);
-            return Responded;
+
+            var subArgs = request.TypedArgs is HostTeamSubscribeArgs typed
+                ? typed
+                : request.HasRawArgs && request.Args.ValueKind == System.Text.Json.JsonValueKind.Object
+                    ? HostProtocol.Read<HostTeamSubscribeArgs>(request)
+                    : null;
+            var alertsOnly = string.Equals(subArgs?.Mode, "alerts", StringComparison.OrdinalIgnoreCase);
+
+            var seenVersions = new Dictionary<string, long>(StringComparer.Ordinal);
+            var seenActivities = new Dictionary<string, (string? Activity, long Tokens)>(StringComparer.Ordinal);
+            var seenAlertFingerprints = alertsOnly ? new Dictionary<string, string>(StringComparer.Ordinal) : null;
+            var fullRegistration = alertsOnly ? null : hub.Teams.EnterFullWatch();
+            try
+            {
+                var (snapshot, changed, journalVersion) = hub.Teams.CaptureTeamWatchInitial(
+                    alertsOnly, seenVersions, seenActivities, seenAlertFingerprints);
+                var epoch = Guid.NewGuid().ToString("N");
+                Reply(request.Id, new HostTeamSubscription(epoch, 0, snapshot));
+                _teamWatch = CancellationTokenSource.CreateLinkedTokenSource(token);
+                _teamPump = PumpTeamsAsync(epoch, alertsOnly, changed, journalVersion,
+                    seenVersions, seenActivities, seenAlertFingerprints, fullRegistration, _teamWatch.Token);
+                fullRegistration = null;
+                return Responded;
+            }
+            finally
+            {
+                fullRegistration?.Dispose();
+            }
         }
         finally { _subscriptionGate.Release(); }
     }
 
     private static readonly TimeSpan TransientTeamActivityCoalesce = TimeSpan.FromMilliseconds(200);
 
-    private async Task PumpTeamsAsync(string epoch, Task changed, long lastJournalVersion, CancellationToken token)
+    private async Task PumpTeamsAsync(
+        string epoch,
+        bool alertsOnly,
+        Task changed,
+        long lastJournalVersion,
+        Dictionary<string, long> seenVersions,
+        Dictionary<string, (string? Activity, long Tokens)> seenActivities,
+        Dictionary<string, string>? seenAlertFingerprints,
+        IDisposable? fullWatchRegistration,
+        CancellationToken token)
     {
         long seq = 0;
         var lastSentTicks = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -76,9 +107,8 @@ internal sealed partial class HostConnection
             while (!token.IsCancellationRequested)
             {
                 await changed.WaitAsync(token).ConfigureAwait(false);
-                // 持久化日志变化立即推送（0ms）；纯瞬态活动阶段抖动在 200ms 窗口内合并，
-                // 避免 10+ 并发成员高频工具调用把大快照推送撑成广播风暴。
-                if (runtime.Hub.Teams.JournalWatchVersion == lastJournalVersion)
+                // 持久化日志变化立即推送（0ms）；纯瞬态活动阶段抖动在 200ms 窗口内合并，且仅发送几十字节微帧。
+                if (!alertsOnly && runtime.Hub.Teams.JournalWatchVersion == lastJournalVersion)
                 {
                     var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(lastSentTicks);
                     if (elapsed < TransientTeamActivityCoalesce)
@@ -88,11 +118,18 @@ internal sealed partial class HostConnection
                         await Task.WhenAny(delay, journal).WaitAsync(token).ConfigureAwait(false);
                     }
                 }
-                var next = runtime.Hub.Teams.CaptureTeamWatchWithVersion();
-                changed = next.Changed;
-                lastJournalVersion = next.JournalVersion;
-                var chunks = HostProtocol.SerializeTeamFrameChunks(epoch, ++seq, next.Snapshot);
-                // Only one full projection in flight. Changes during the send coalesce into the next one.
+                var (delta, activity, nextChanged, nextVersion) = runtime.Hub.Teams.CaptureTeamWatchDelta(
+                    alertsOnly, lastJournalVersion, seenVersions, seenActivities, seenAlertFingerprints);
+                changed = nextChanged;
+                lastJournalVersion = nextVersion;
+
+                ReadOnlyMemory<byte>[]? chunks = null;
+                if (delta is not null)
+                    chunks = HostProtocol.SerializeTeamDeltaFrameChunks(epoch, ++seq, delta);
+                else if (activity is not null)
+                    chunks = HostProtocol.SerializeTeamActivityFrameChunks(epoch, ++seq, activity);
+
+                if (chunks is null) continue;
                 var flushed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 if (!TryDeliverChunks(chunks, flushed)) { Lagged(); return; }
                 await flushed.Task.WaitAsync(token).ConfigureAwait(false);
@@ -104,6 +141,10 @@ internal sealed partial class HostConnection
         {
             runtime.Log.Write("team stream failed: " + error.Message);
             await _aborted.CancelAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            fullWatchRegistration?.Dispose();
         }
     }
 

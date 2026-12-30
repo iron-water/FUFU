@@ -18,8 +18,8 @@ public sealed record AgentPermissions
     public static AgentPermissions UnrestrictedTemplate { get; } = new() { Grants = AgentGrants.All, Edges = AgentEdges.All };
     public DispatchPolicy Dispatch { get; init; } = DispatchPolicy.Default;
     public ApprovalLevel Approval { get; init; }
-    public AgentEdges Edges { get; init; } = AgentEdges.All & ~AgentEdges.Peer;
-    public AgentGrants Grants { get; init; } = AgentGrants.Default;
+    public AgentEdges Edges { get; init; } = AgentEdges.All;
+    public AgentGrants Grants { get; init; } = AgentGrants.All;
     public AgentGrants Transferable { get; init; } = AgentGrants.All;
     /// <summary>只限制向下签发，不改变本人的权限。拒绝位沿操作者链取并集，并优先于 Transferable。</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]

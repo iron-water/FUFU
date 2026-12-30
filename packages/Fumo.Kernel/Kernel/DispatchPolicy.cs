@@ -8,7 +8,7 @@ public enum MemberWorkspace
     None,
     SharedRo,
     SharedRw,
-    Worktree,
+    Fork,
 }
 
 [Flags]
@@ -18,8 +18,8 @@ public enum MemberWorkspaceFlags
     None = 1,
     SharedRo = 2,
     SharedRw = 4,
-    Worktree = 8,
-    All = None | SharedRo | SharedRw | Worktree,
+    Fork = 8,
+    All = None | SharedRo | SharedRw | Fork,
 }
 
 /// <summary>结构化输出校验严格度：permissive 保留原文并附警告（默认），strict 校验失败即判失败。</summary>
@@ -36,7 +36,7 @@ public static class MemberWorkspaceExtensions
         MemberWorkspace.None => "none",
         MemberWorkspace.SharedRo => "shared_ro",
         MemberWorkspace.SharedRw => "shared_rw",
-        MemberWorkspace.Worktree => "fork",
+        MemberWorkspace.Fork => "fork",
         _ => "shared_ro",
     };
 
@@ -45,7 +45,7 @@ public static class MemberWorkspaceExtensions
         MemberWorkspace.None => MemberWorkspaceFlags.None,
         MemberWorkspace.SharedRo => MemberWorkspaceFlags.SharedRo,
         MemberWorkspace.SharedRw => MemberWorkspaceFlags.SharedRw,
-        MemberWorkspace.Worktree => MemberWorkspaceFlags.Worktree,
+        MemberWorkspace.Fork => MemberWorkspaceFlags.Fork,
         _ => MemberWorkspaceFlags.Empty,
     };
 
@@ -61,9 +61,9 @@ public static class MemberWorkspaceExtensions
             "none" => MemberWorkspace.None,
             "shared_ro" or "ro" or "readonly" => MemberWorkspace.SharedRo,
             "shared_rw" or "rw" => MemberWorkspace.SharedRw,
-            "fork" or "worktree" or "isolated" => MemberWorkspace.Worktree,
+            "fork" or "isolated" => MemberWorkspace.Fork,
             "read" when acceptModeAliases => MemberWorkspace.SharedRo,
-            "patch" when acceptModeAliases => MemberWorkspace.Worktree,
+            "patch" when acceptModeAliases => MemberWorkspace.Fork,
             _ => null,
         };
     }
@@ -74,10 +74,13 @@ public static class MemberWorkspaceExtensions
         if (flags.HasFlag(MemberWorkspaceFlags.None)) list.Add("none");
         if (flags.HasFlag(MemberWorkspaceFlags.SharedRo)) list.Add("shared_ro");
         if (flags.HasFlag(MemberWorkspaceFlags.SharedRw)) list.Add("shared_rw");
-        if (flags.HasFlag(MemberWorkspaceFlags.Worktree)) list.Add("fork");
+        if (flags.HasFlag(MemberWorkspaceFlags.Fork)) list.Add("fork");
         return list;
     }
 }
+
+/// <summary>具名模型档位（如 strong / fast），供团队派发与提示词直接按档位选用模型与推理强度。</summary>
+public sealed record DispatchModelProfile(string Model, string? Effort = null, string? Note = null);
 
 /// <summary>
 /// 宿主签发的派发边界和成员预填值共用此结构。未锁项可在授权范围内双向调整。
@@ -86,6 +89,8 @@ public static class MemberWorkspaceExtensions
 public sealed record DispatchPolicy
 {
     public static readonly IReadOnlyList<string> ValidEfforts = Fumo.Kernel.ThinkingLevels.KnownOrder;
+    private static readonly IReadOnlyDictionary<string, DispatchModelProfile> EmptyProfiles =
+        new Dictionary<string, DispatchModelProfile>(StringComparer.OrdinalIgnoreCase).AsReadOnly();
 
     public static DispatchPolicy Default { get; } = new();
 
@@ -111,6 +116,9 @@ public sealed record DispatchPolicy
     public string? DefaultEffort { get; init; }
     /// <summary>非空时仅允许匹配这些精确 ID 或 * 通配符的模型；不可用时直接拒绝，不静默替换。</summary>
     public IReadOnlyList<string> AllowedModels { get; init; } = [];
+    /// <summary>具名模型档位表（如 strong / fast），供模型通过 tier 或 @档位名 直接选用，无需每轮口述模型 ID。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyDictionary<string, DispatchModelProfile> ModelProfiles { get; init; } = EmptyProfiles;
     public bool AllowSkills { get; init; } = true;
     public bool AllowMcp { get; init; } = true;
     public bool AllowScripts { get; init; } = true;
@@ -139,11 +147,35 @@ public sealed record DispatchPolicy
         var defaultEffort = string.IsNullOrWhiteSpace(DefaultEffort) ? null : Fumo.Kernel.ThinkingLevels.Normalize(DefaultEffort);
         if (defaultEffort is not null && !Fumo.Kernel.ThinkingLevels.IsValidToken(defaultEffort))
             throw new ArgumentException($"默认团队成员推理强度 '{DefaultEffort}' 格式无效（支持 {string.Join(" / ", ValidEfforts)} 或自定义 ASCII 档位）。");
+        var validatedProfiles = EmptyProfiles;
+        if (ModelProfiles is { Count: > 0 })
+        {
+            if (ModelProfiles.Count > 32)
+                throw new ArgumentException("团队成员模型档位最多 32 项。");
+            var map = new Dictionary<string, DispatchModelProfile>(ModelProfiles.Count, StringComparer.OrdinalIgnoreCase);
+            foreach (var (rawKey, profile) in ModelProfiles)
+            {
+                var key = rawKey?.Trim().TrimStart('@') ?? "";
+                if (key.Length == 0 || key.Length > 64 || key.Any(c => char.IsWhiteSpace(c) || char.IsControl(c) || c == '@'))
+                    throw new ArgumentException($"模型档位名 '{rawKey}' 无效。");
+                if (profile is null || string.IsNullOrWhiteSpace(profile.Model) || profile.Model.Length > 200 || profile.Model.Any(char.IsControl))
+                    throw new ArgumentException($"模型档位 '{key}' 的模型 ID 无效。");
+                var pEffort = string.IsNullOrWhiteSpace(profile.Effort) ? null : Fumo.Kernel.ThinkingLevels.Normalize(profile.Effort);
+                if (pEffort is not null && !Fumo.Kernel.ThinkingLevels.IsValidToken(pEffort))
+                    throw new ArgumentException($"模型档位 '{key}' 的推理强度 '{profile.Effort}' 无效。");
+                var pNote = string.IsNullOrWhiteSpace(profile.Note) ? null : profile.Note.Trim();
+                if (pNote is { Length: > 200 })
+                    throw new ArgumentException($"模型档位 '{key}' 的备注过长（最多 200 字符）。");
+                map[key] = new DispatchModelProfile(profile.Model.Trim(), pEffort, pNote);
+            }
+            validatedProfiles = map.AsReadOnly();
+        }
         return this with
         {
             DefaultModel = defaultModel,
             DefaultEffort = defaultEffort,
             AllowedModels = Array.AsReadOnly(AllowedModels.Select(m => m.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray()),
+            ModelProfiles = validatedProfiles,
         };
     }
 
@@ -163,6 +195,21 @@ public sealed record DispatchPolicy
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         }
 
+        IReadOnlyDictionary<string, DispatchModelProfile> mergedProfiles = EmptyProfiles;
+        var hasSelfProfiles = ModelProfiles is { Count: > 0 };
+        var hasCeilingProfiles = ceiling.ModelProfiles is { Count: > 0 };
+        if (hasSelfProfiles || hasCeilingProfiles)
+        {
+            var map = new Dictionary<string, DispatchModelProfile>(StringComparer.OrdinalIgnoreCase);
+            if (hasCeilingProfiles)
+                foreach (var (k, v) in ceiling.ModelProfiles)
+                    if (models.Count == 0 || models.Any(p => MatchesGlob(v.Model, p))) map[k] = v;
+            if (hasSelfProfiles)
+                foreach (var (k, v) in ModelProfiles)
+                    if (models.Count == 0 || models.Any(p => MatchesGlob(v.Model, p))) map[k] = v;
+            if (map.Count > 0) mergedProfiles = map.AsReadOnly();
+        }
+
         return new DispatchPolicy
         {
             Enabled = Enabled && ceiling.Enabled && (AllowedWorkspaces & ceiling.AllowedWorkspaces) != MemberWorkspaceFlags.Empty &&
@@ -180,12 +227,24 @@ public sealed record DispatchPolicy
             DefaultModel = DefaultModel ?? ceiling.DefaultModel,
             DefaultEffort = DefaultEffort ?? ceiling.DefaultEffort,
             AllowedModels = models,
+            ModelProfiles = mergedProfiles,
             AllowSkills = AllowSkills && ceiling.AllowSkills,
             AllowMcp = AllowMcp && ceiling.AllowMcp,
             AllowScripts = AllowScripts && ceiling.AllowScripts,
             AllowExtensions = AllowExtensions && ceiling.AllowExtensions,
             MaxTurnsCeiling = MinNullable(MaxTurnsCeiling, ceiling.MaxTurnsCeiling),
         };
+    }
+
+    public bool TryResolveModelProfile(string? tierOrAlias, out DispatchModelProfile? profile)
+    {
+        profile = null;
+        if (string.IsNullOrWhiteSpace(tierOrAlias) || ModelProfiles is null || ModelProfiles.Count == 0)
+            return false;
+        var key = tierOrAlias.Trim();
+        if (key.StartsWith('@')) key = key[1..].Trim();
+        if (key.Length == 0) return false;
+        return ModelProfiles.TryGetValue(key, out profile);
     }
 
     public bool IsModelAllowed(string modelId)

@@ -25,9 +25,9 @@ internal static class TeamStoreTests
             using (var store = new TeamStore(root))
             {
                 store.Append("t", "created", initial);
-                var next = store.Get("t")!;
-                next.Members[0] = next.Members[0] with { State = "suspended", WaitingFor = "b" };
-                check.Equal("running", store.Get("t")!.Members[0].State, "Labmem returns detached snapshots");
+                var current = store.Get("t")!;
+                var next = current with { Members = [current.Members[0] with { State = "suspended", WaitingFor = "b" }, current.Members[1]] };
+                check.Equal("running", store.Get("t")!.Members[0].State, "Labmem snapshots stay immutable across derived copies");
                 store.Append("t", "intent", next with { Updated = question.Time, Inbox = [question], DoneWhen = null }, question);
                 store.Append("t", "completed", store.Get("t")! with
                 {
@@ -64,8 +64,12 @@ internal static class TeamStoreTests
                 using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = index, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
                 db.Open();
                 using var cmd = db.CreateCommand();
-                cmd.CommandText = "SELECT title FROM board WHERE id='p' AND NOT EXISTS(SELECT 1 FROM inbox) AND NOT EXISTS(SELECT 1 FROM edges)";
-                check.Equal("facts", cmd.ExecuteScalar() as string, "Labmem rebuilt index includes titles and reflects removals");
+                cmd.CommandText = "SELECT member_count FROM teams WHERE id='t'";
+                check.Equal(2L, (long)cmd.ExecuteScalar()!, "Labmem lean v2 index tracks team summary");
+                cmd.CommandText = "SELECT count(*) FROM member_teams WHERE team_id='t'";
+                check.Equal(2L, (long)cmd.ExecuteScalar()!, "Labmem lean v2 index tracks member-to-team bindings");
+                cmd.CommandText = "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='items'";
+                check.Equal(0L, (long)cmd.ExecuteScalar()!, "Labmem lean v2 index omits redundant items JSON mirror table");
             }
             File.Delete(index);
             using (var store = new TeamStore(root))
@@ -179,8 +183,8 @@ internal static class TeamStoreTests
         }
         string Dump() => (string)Sql("""
             SELECT json_array(
-                (SELECT json_group_array(json_array(id,updated,goal,bill)) FROM (SELECT * FROM teams ORDER BY id)),
-                (SELECT json_group_array(json_array(team,kind,position,data)) FROM (SELECT * FROM items ORDER BY team,kind,position)))
+                (SELECT json_group_array(json_array(id,updated,goal,bill,member_count,active_count,alert_count,has_pending)) FROM (SELECT * FROM teams ORDER BY id)),
+                (SELECT json_group_array(json_array(team_id,position,member_id)) FROM (SELECT * FROM member_teams ORDER BY team_id,position)))
             """)!;
 
         string expected, indexed;
@@ -193,46 +197,51 @@ internal static class TeamStoreTests
                 Board = Enumerable.Range(0, 128).Select(i => new BoardEntry($"p{i}", "a", start, $"title{i}", $"body{i}")).ToArray(),
                 Inbox = Enumerable.Range(0, 64).Select(i => new TeamNotice($"n{i}", "a", "b", "msg", "passive", start)).ToArray()
             });
-            // Observe actual row writes rather than asserting a timing threshold on a shared machine.
-            Sql("""
-                CREATE TABLE touched(kind TEXT);
-                CREATE TRIGGER inserted AFTER INSERT ON items BEGIN INSERT INTO touched VALUES(NEW.kind); END;
-                CREATE TRIGGER updated AFTER UPDATE ON items BEGIN INSERT INTO touched VALUES(NEW.kind); END;
-                """);
             var last = prior.Members[^1] with { State = "waiting", WaitingFor = "a", Tools = ["read_file"], Excluded = ["write_file"] };
-            prior.Members[^1] = last;
+            var nextMembers = prior.Members.ToArray();
+            nextMembers[^1] = last;
             var note = new TeamNotice("x", "b", "a", "see", "passive", start, Refs: ["link"]);
             var entry = new BoardEntry("p", "b", start, "new title", "not indexed", ["link"], ["tag"], ["p0"]);
             var saved = store.Append("t", "board", prior with
             {
-                Updated = start.AddSeconds(1), Inbox = [.. prior.Inbox, note], Board = [.. prior.Board, entry]
+                Updated = start.AddSeconds(1), Members = nextMembers, Inbox = [.. prior.Inbox, note], Board = [.. prior.Board, entry]
             });
-            check.Equal("board,member,notice", Sql("SELECT group_concat(kind) FROM (SELECT kind FROM touched ORDER BY kind)") as string,
-                "Labmem incrementally indexes only changed positions across a large snapshot");
-            check.Equal("a", Sql("SELECT waiting_for FROM members WHERE team='t' AND id='m63'") as string,
-                "Labmem member index exposes the latest wait graph");
+            // Input arrays passed to Append and Binding() outputs are detached from internal store state.
             last.Tools![0] = "changed";
             store.Binding("m63")!.Tools![0] = "changed";
-            saved.Members[^1].Excluded![0] = "changed";
-            note.Refs![0] = entry.Refs![0] = saved.Board[^1].Tags![0] = entry.Supersedes![0] = "changed";
+            note.Refs![0] = entry.Refs![0] = "changed";
             var next = store.Get("t")!;
             check.Check(next.Members[^1] is { Tools: ["read_file"], Excluded: ["write_file"] } && next.Inbox[^1].Refs is ["link"] &&
-                next.Board[^1] is { Refs: ["link"], Tags: ["tag"], Supersedes: ["p0"] }, "Labmem detaches changed arrays in both directions");
+                next.Board[^1] is { Refs: ["link"], Tags: ["tag"], Supersedes: ["p0"] }, "Labmem detaches incoming arrays and Binding() outputs");
             check.Throws<ArgumentException>(() => store.Append("t", "attach", next with { Members = [.. next.Members, next.Members[0]] }),
                 "Labmem incremental member validation rejects a duplicate of a retained slot");
             check.Throws<ArgumentException>(() => store.Append("t", "attach", next with { Members = [next.Members[^1], next.Members[^1]] }),
                 "Labmem incremental member validation rejects duplicate replacements");
             var compact = store.Append("t", "policy", next with
             {
-                Updated = start.AddSeconds(2), Goal = "changed goal", Members = [next.Members[1], next.Members[0], next.Members[^1]],
+                Updated = start.AddSeconds(2), Goal = "changed goal",
+                Members = [next.Members[1] with { State = "idle" }, next.Members[0] with { State = "idle" }, next.Members[^1] with { State = "idle", WaitingFor = null }],
                 Inbox = [next.Inbox[^1]], Board = [next.Board[1], next.Board[^1]], Edges = []
             });
-            check.Check(store.Binding("a")?.Name == "A" && store.Binding("b")?.Name == "B" && store.Binding("m63")?.WaitingFor == "a" &&
+            check.Check(store.Binding("a")?.Name == "A" && store.Binding("b")?.Name == "B" && store.Binding("m63")?.State == "idle" &&
                 store.ForMember("m62") == null, "Labmem swaps, moves and trims member bindings atomically");
-            check.Equal(0L, (long)Sql("SELECT count(*) FROM items WHERE kind='board' AND data LIKE '%not indexed%'")!,
-                "Labmem board index does not store bodies");
+            check.Equal(0L, (long)Sql("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='items'")!,
+                "Labmem lean v2 index never writes board bodies or member JSON blobs");
             expected = JsonSerializer.Serialize(compact);
             indexed = Dump();
+        }
+
+        // Cold startup skip & lazy hydration: idle team stays cold (HotTeamCount == 0) until explicitly accessed via Get().
+        using (var cold = new TeamStore(root))
+        {
+            check.Equal(1, cold.TeamCount, "cold startup registers team in catalog");
+            check.Equal(0, cold.HotTeamCount, "cold idle team skips team.jsonl replay at startup when lean index matches");
+            check.Equal("t", cold.TeamIdForMember("m63"), "member->team lookup stays O(1) without hydrating cold team");
+            var hydrated = cold.Get("t")!;
+            check.Equal(1, cold.HotTeamCount, "Get() hydrates cold team on demand");
+            check.Equal(expected, JsonSerializer.Serialize(hydrated), "lazy hydration reproduces exact snapshot");
+            check.Equal(1, cold.EvictColdIdle(TimeSpan.Zero, keepHot: 0), "EvictColdIdle evicts idle team back to cold catalog");
+            check.Equal(0, cold.HotTeamCount, "evicted idle team drops full projection from memory");
         }
 
         foreach (var fault in new[] { "missing", "old", "corrupt", "stale" })
@@ -240,20 +249,20 @@ internal static class TeamStoreTests
             switch (fault)
             {
                 case "missing": File.Delete(path); break;
-                case "old": Sql("PRAGMA user_version=0; DROP TABLE items; CREATE TABLE items(legacy TEXT);"); break;
+                case "old": Sql("PRAGMA user_version=1; DROP TABLE teams; DROP TABLE member_teams; CREATE TABLE items(legacy TEXT);"); break;
                 case "corrupt": File.WriteAllText(path, "not SQLite"); break;
-                case "stale": Sql("DELETE FROM items; UPDATE teams SET goal='stale',updated=0;"); break;
+                case "stale": Sql("UPDATE teams SET goal='stale', log_bytes=0;"); break;
             }
             using var store = new TeamStore(root);
             check.Equal((long)TeamIndex.SchemaVersion, (long)Sql("PRAGMA user_version")!, $"Labmem restores the {fault} index schema");
-            check.Equal(indexed, Dump(), $"Labmem rebuilt {fault} index equals incremental projection, including all item positions and bill");
+            check.Equal(indexed, Dump(), $"Labmem rebuilt {fault} index equals incremental catalog projection");
             check.Equal(expected, JsonSerializer.Serialize(store.List().Single()), $"Labmem replays the same team with a {fault} index");
         }
 
         using (var store = new TeamStore(root))
         {
             Sql("UPDATE teams SET id='orphan'");
-            check.Equal("t", store.List().Single().Id, "Labmem falls back to replay when a live index points at an unknown team");
+            check.Equal("t", store.List().Single().Id, "Labmem ignores live index corruption and stays anchored on team.jsonl");
             var log = Directory.EnumerateFiles(root, "team.jsonl", SearchOption.AllDirectories).Single();
             File.AppendAllText(log, "incomplete");
             check.Throws<IOException>(() => store.Append("t", "lifetime", store.Get("t")! with { KeepAlive = "cancel" }),

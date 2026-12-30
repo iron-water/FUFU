@@ -109,10 +109,11 @@ internal sealed partial class TeamRuntime
                 throw new UnauthorizedAccessException("外部操作者未获当前团队或目标的授权。");
             var delivery = effectiveAction;
             var passiveSend = false;
-            if (effectiveAction == "send" && sender != null && target != null && sender.OperatorId == target.Id && IsRoot(target))
+            if (effectiveAction == "send" && sender != null && target != null &&
+                (sender.OperatorId == target.Id || IsDescendantOf(sender, target.Id)))
             {
                 var reports = CurrentReportSettings();
-                if (reports.EffectiveIdleRootSend == FuFuCode.Core.TeamReportSettings.IdleRootPassive)
+                if (IsIdlePassiveRecipient(team, target, reports))
                 {
                     passiveSend = true;
                     delivery = reports.EffectiveBusyOperatorSend == FuFuCode.Core.TeamReportSettings.SendInTurn
@@ -164,7 +165,7 @@ internal sealed partial class TeamRuntime
             var now = TimeProvider.System.GetTimestamp();
             while (times.TryPeek(out var first) && TimeProvider.System.GetElapsedTime(first, now) >= TimeSpan.FromMinutes(1))
                 times.Dequeue();
-            if (times.Count >= 30) throw new InvalidOperationException("消息过于频繁，请稍后重试。");
+            if (times.Count >= 120) throw new InvalidOperationException("消息过于频繁，请稍后重试。");
             team = Save(team, "intent", notice);
             times.Enqueue(now);
             // For a human the durable inbox itself is the receiver; no session can acknowledge it.
@@ -197,6 +198,19 @@ internal sealed partial class TeamRuntime
     private static DateTimeOffset ReplyRouteUntil(TeamSnapshot team, TeamMember sender, string target, DateTimeOffset now)
     {
         var edges = sender.Identity?.Permissions.Edges ?? AgentEdges.None;
+        var targetMember = team.Members.FirstOrDefault(m => m.Id == target);
+        if (targetMember != null)
+        {
+            // 多级树状协同：只要保留 Operator 边权限，祖先与任意后代之间均可跨层路由/等待/答复，消除单跳分裂。
+            if (edges.HasFlag(AgentEdges.Operator) &&
+                (IsDescendantOf(targetMember, sender.Id) || IsDescendantOf(sender, targetMember.Id)))
+                return DateTimeOffset.MaxValue;
+            // 同级隐式 peer 路由：双方均拥有 AgentEdges.Peer 且共享同一操作者时可直接通信，无需 O(N^2) 物化边。
+            if (edges.HasFlag(AgentEdges.Peer) &&
+                sender.OperatorId != null && sender.OperatorId == targetMember.OperatorId &&
+                targetMember.Identity?.Permissions.Edges.HasFlag(AgentEdges.Peer) == true)
+                return DateTimeOffset.MaxValue;
+        }
         var until = DateTimeOffset.MinValue;
         foreach (var edge in team.Edges)
         {

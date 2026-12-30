@@ -52,7 +52,11 @@ internal static class LabmemRetirementTests
             id = team.Id;
             shared = team.Members.Single(m => m.OperatorId == root).Id;
             await client.TeamAsync(new("wait", id), token);
-            checks.Check(!HasWorkspace(fixture.Model.Requests.Last()), "shared member has no implicit shared rollback grant");
+            checks.Check(HasWorkspace(fixture.Model.Requests.Last()), "shared member receives default SharedRollback grant (AgentGrants.All)");
+            await client.TeamAsync(new("policy", id, shared, Policy: new TeamPolicy(Grants: AgentGrants.All & ~AgentGrants.SharedRollback)), token);
+            await client.TeamAsync(new("send", id, shared, Body: "recheck without rollback"), token);
+            await client.TeamAsync(new("wait", id, shared), token);
+            checks.Check(!HasWorkspace(fixture.Model.Requests.Last()), "explicitly revoking SharedRollback hides workspace tool from shared member");
 
             // Put an attach between two summons: replay must not attribute all children to the last summon.
             await client.TeamAsync(new("attach", id, attached), token);

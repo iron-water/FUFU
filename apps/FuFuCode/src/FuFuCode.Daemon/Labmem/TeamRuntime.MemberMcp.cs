@@ -275,6 +275,7 @@ internal sealed partial class TeamRuntime
         TeamCommand command,
         CancellationToken cancellationToken)
     {
+        var waitScope = NormalizeWaitScope(command.Scope);
         var start = Stopwatch.GetTimestamp();
         while (true)
         {
@@ -286,7 +287,7 @@ internal sealed partial class TeamRuntime
                 var waiter = Member(team, actor);
                 if (CannotAct(waiter))
                     throw new UnauthorizedAccessException("成员已结束。");
-                var targets = WaitTargets(team, actor, command.MemberId);
+                var targets = WaitTargets(team, actor, command.MemberId, waitScope);
                 if (targets.Any(m => !CanRoute(team, waiter, m)))
                     throw new UnauthorizedAccessException("只能等待已连接的成员。");
                 if (!targets.Any(t => UnsettledForWait(t, command.MemberId)))
@@ -297,7 +298,7 @@ internal sealed partial class TeamRuntime
                     return new([View(team, actor)]);
                 }
                 if (WouldDeadlock(team, actor, targets.Where(t => UnsettledForWait(t, command.MemberId)).Select(t => t.Id)))
-                    throw Deadlock(team.Id, actor, command.MemberId ?? "所有下属");
+                    throw Deadlock(team.Id, actor, command.MemberId ?? (waitScope == "subtree" ? "整棵子树" : "所有下属"));
                 changed = _changed.Task;
             }
             await AwaitChangedWithTimeoutAsync(changed, start, command.TimeoutSeconds, "等待团队超时。", cancellationToken)

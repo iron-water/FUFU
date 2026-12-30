@@ -89,7 +89,17 @@ internal sealed partial class TeamRuntime
         if (_externalSlots.TryGetValue(member.Id, out var existing)) return existing;
         if (!IsExternalMember(member))
             throw new InvalidOperationException("目标成员不是外部代理成员。");
-        if (!_externalAdapterFactories.TryGetValue(member.Backend!, out var factory))
+        Func<IExternalAgentAdapter>? factory = null;
+        if (_externalAdapterFactories.TryGetValue(member.Backend!, out var direct))
+        {
+            factory = direct;
+        }
+        else if (_services.Extensions.Services.All<IExternalAgentAdapterFactory>()
+                     .LastOrDefault(f => string.Equals(f.BackendId, member.Backend, StringComparison.OrdinalIgnoreCase)) is { } extFactory)
+        {
+            factory = extFactory.Create;
+        }
+        if (factory is null)
             throw new NotSupportedException($"未注册外部代理后端：'{member.Backend}'。");
         var slot = new ExternalMemberSlot(team.Id, member.Id, factory());
         if (!_externalSlots.TryAdd(member.Id, slot))
@@ -335,6 +345,7 @@ internal sealed partial class TeamRuntime
                 ResultRevision = nextRevision,
                 WaitingFor = null,
                 WaitCall = null,
+                WaitScope = null,
                 WaitDeadline = null,
                 ActiveTurnOrigin = null,
                 HumanIntervened = false,
@@ -346,12 +357,12 @@ internal sealed partial class TeamRuntime
                 var summary = string.IsNullOrWhiteSpace(body) ? status : body;
                 if (outputWarning != null) summary = $"{outputWarning}\n{summary}";
                 var report = new TeamNotice(Key(), memberId, parent, summary, "result", DateTimeOffset.UtcNow);
-                team = team with { Inbox = AppendResultNoticeBounded(team.Inbox, report with { Body = TrimTextPreview(report.Body, 400) }) };
+                team = team with { Inbox = AppendResultNoticeBounded(team.Inbox, team.Members, report with { Body = TrimTextPreview(report.Body, 400) }) };
                 var owner = Member(team, parent);
                 if (!CannotAct(owner) && owner.WaitCall == null)
                 {
-                    var deliveryMode = reportSettings.EffectiveCompletionDelivery;
-                    var wantFollowup = deliveryMode == FuFuCode.Core.TeamReportSettings.DeliveryFollowup ||
+                    var deliveryMode = updated.ReportDelivery ?? reportSettings.EffectiveCompletionDelivery;
+                    var wantFollowup = (owner.IdleWake != false && deliveryMode == FuFuCode.Core.TeamReportSettings.DeliveryFollowup) ||
                         reportSettings.WakeOnFailure && status == "failed";
                     if (wantFollowup && MayWake(team, updated, owner, allowFailed: reportSettings.WakeOnFailure))
                     {

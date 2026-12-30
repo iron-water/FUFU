@@ -710,7 +710,7 @@ internal static class PermissionLocksTests
                     (AgentGrants)(rng.Next(2) == 0 ? 0 : (int)AgentGrants.Publish),
                     (AgentEdges)(rng.Next(2) == 0 ? 0 : (int)AgentEdges.Host),
                     (ToolEffect)(rng.Next(2) == 0 ? 0 : (int)ToolEffect.Write),
-                    (MemberWorkspaceFlags)(rng.Next(2) == 0 ? 0 : (int)MemberWorkspaceFlags.Worktree),
+                    (MemberWorkspaceFlags)(rng.Next(2) == 0 ? 0 : (int)MemberWorkspaceFlags.Fork),
                     (ModelGrant)(rng.Next(2) == 0 ? 0 : (int)ModelGrant.SessionScripts)),
                 Dispatch = new()
                 {
