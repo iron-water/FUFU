@@ -7,7 +7,7 @@ namespace Fumo.Kernel;
 [Flags]
 public enum ToolEffect { None = 0, Read = 1, Write = 2, Execute = 4, Network = 8, Device = 16, Session = 32, Unknown = 64, All = 127 }
 public enum TrustTier { Kernel, External }
-public enum ToolSource { Meta, Primitive, Script, Extension }
+public enum ToolSource { Meta, Primitive, Script, Extension, Delegated }
 public enum ResourceAccess { Read, Write, Exclusive, Barrier }
 public sealed record ResourceClaim(string Key, ResourceAccess Access);
 

@@ -15,7 +15,10 @@ internal sealed partial class HubSession
 {
     internal const string BrowserExtensionClient = "browser-extension";
 
-    private sealed record PendingDialog(ExtensionUiRequest Request, HostDialog Dialog);
+    private sealed record PendingDialog(
+        ExtensionUiRequest? Request,
+        HostDialog Dialog,
+        TaskCompletionSource<PiExtensionUiResponse>? Completion = null);
 
     private sealed record Origin(string Client, string Text, HostDelivery Delivery);
 
@@ -69,7 +72,7 @@ internal sealed partial class HubSession
             if (_closed) return [];
             var requests = live.Where(r => r.Method == "confirm" && _approvals.ContainsKey(DialogId(r))).ToList();
             requests.AddRange(_humanWaits.Values.Where(w => w.Approval && _approvals.ContainsKey(w.Id)).Select(w => w.Ticket.Request));
-            requests.AddRange(_dialogs.Values.Select(d => d.Request));
+            requests.AddRange(_dialogs.Values.Where(d => d.Request is not null).Select(d => d.Request!));
             return requests.OrderBy(r => r.ReceivedAt).ToArray();
         }
     }
@@ -106,35 +109,48 @@ internal sealed partial class HubSession
             _ui.ExtensionUiRequestClosed -= OnUiClosed;
         }
         TaskCompletionSource<bool>[] pendingRelays;
+        TaskCompletionSource<PiExtensionUiResponse>[] pendingExtDialogs;
         lock (_gate)
         {
             pendingRelays = [.. _relayApprovals.Values];
             _relayApprovals.Clear();
+            pendingExtDialogs = _dialogs.Values.Where(d => d.Completion is not null).Select(d => d.Completion!).ToArray();
+            foreach (var id in _dialogs.Where(kv => kv.Value.Completion is not null).Select(kv => kv.Key).ToArray())
+                _dialogs.Remove(id);
         }
         foreach (var tcs in pendingRelays)
             tcs.TrySetResult(false);
+        foreach (var tcs in pendingExtDialogs)
+            tcs.TrySetResult(PiExtensionUiResponse.Cancel());
     }
 
     public string? TurnOwner { get { lock (_gate) return _turnOwner; } }
 
     public string? OnlineTurnOwner { get { lock (_gate) return TargetLocked(); } }
 
-    public async Task<bool> RequestRelayConfirmAsync(string title, string message, CancellationToken cancellationToken)
+    public Task<bool> RequestRelayConfirmAsync(string title, string message, CancellationToken cancellationToken) =>
+        RequestConfirmCoreAsync("relay:", "external_browser_action", title, message, cancellationToken);
+
+    public Task<bool> RequestExtensionConfirmAsync(string title, string message, CancellationToken cancellationToken) =>
+        RequestConfirmCoreAsync("ext:", "extension", title, message, cancellationToken);
+
+    private async Task<bool> RequestConfirmCoreAsync(string idPrefix, string toolName, string title, string message,
+        CancellationToken cancellationToken)
     {
-        var id = "relay:" + Guid.NewGuid().ToString("N");
+        var id = idPrefix + Guid.NewGuid().ToString("N");
         var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var argsJson = JsonSerializer.Serialize(new
         {
             title,
             message,
-            toolName = "external_browser_action",
+            toolName,
             allowSession = false,
         });
         lock (_gate)
         {
             if (_closed || _activity == SessionActivity.Cancelling || cancellationToken.IsCancellationRequested)
                 return false;
-            var approval = new HostApproval(id, id, "external_browser_action", argsJson, title, AllowSession: false, TargetLocked());
+            var approval = new HostApproval(id, id, toolName, argsJson, title, AllowSession: false, TargetLocked());
             _approvals[id] = approval;
             _relayApprovals[id] = tcs;
             Emit(HostProtocol.Frames.Approval, HostProtocol.ToElement(approval));
@@ -153,6 +169,41 @@ internal sealed partial class HubSession
                 _relayApprovals.Remove(id);
                 if (_approvals.Remove(id))
                     Emit(HostProtocol.Frames.ApprovalClosed, HostProtocol.ToElement(new HostApprovalClosed(id, false, false, "cancelled", "审批已取消。")));
+            }
+            _maybeIdle(this);
+        }
+    }
+
+    public async Task<PiExtensionUiResponse> RequestExtensionDialogAsync(string method, JsonElement payload,
+        TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        if (method is not ("select" or "input" or "editor"))
+            return PiExtensionUiResponse.Cancel();
+        var id = "ext:" + Guid.NewGuid().ToString("N");
+        var tcs = new TaskCompletionSource<PiExtensionUiResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_gate)
+        {
+            if (_closed || cancellationToken.IsCancellationRequested)
+                return PiExtensionUiResponse.Cancel();
+            var dialog = new HostDialog(id, method, payload.Clone(), DateTimeOffset.UtcNow, timeout, TargetLocked());
+            _dialogs[id] = new PendingDialog(null, dialog, tcs);
+            Emit(HostProtocol.Frames.Dialog, HostProtocol.ToElement(dialog));
+        }
+
+        try
+        {
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
+            if (timeout > TimeSpan.Zero && timeout != Timeout.InfiniteTimeSpan)
+                linked.CancelAfter(timeout);
+            using var reg = linked.Token.Register(() => tcs.TrySetResult(PiExtensionUiResponse.Cancel()));
+            return await tcs.Task.ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                if (_dialogs.Remove(id))
+                    Emit(HostProtocol.Frames.DialogClosed, HostProtocol.ToElement(new HostDialogClosed(id)));
             }
             _maybeIdle(this);
         }
@@ -201,7 +252,7 @@ internal sealed partial class HubSession
         }
         foreach (var (id, pending) in _dialogs.ToArray())
         {
-            if (TryTransferLocked(pending.Request.Id, question: pending.Request.Method == "ask_user")) continue;
+            if (pending.Request is { } req && TryTransferLocked(req.Id, question: req.Method == "ask_user")) continue;
             if (pending.Dialog.Target is not { } target || IsOwnerOnlineLocked(target)) continue;
             var open = pending with { Dialog = pending.Dialog with { Target = null } };
             _dialogs[id] = open;
@@ -329,24 +380,32 @@ internal sealed partial class HubSession
             await RespondHumanDialogAsync(wait, args, cancellationToken).ConfigureAwait(false);
             return;
         }
-        ExtensionUiRequest request;
+        ExtensionUiRequest? request;
+        TaskCompletionSource<PiExtensionUiResponse>? completion;
         lock (_gate)
         {
             if (!_dialogs.Remove(args.DialogId, out var pending)) throw new InvalidOperationException("交互请求不存在或已失效。");
             request = pending.Request;
+            completion = pending.Completion;
             Emit(HostProtocol.Frames.DialogClosed, HostProtocol.ToElement(new HostDialogClosed(
                 args.DialogId, Answered: true, Cancelled: args.Kind == PiExtensionUiResponseKind.Cancelled)));
         }
+        if (completion is not null)
+        {
+            completion.TrySetResult(args.ToResponse());
+            _maybeIdle(this);
+            return;
+        }
         // The winner already consumed the dialog under the lock. A socket closing now must not orphan the waiter.
-        await _ui!.RespondToExtensionUiAsync(request, args.ToResponse(), CancellationToken.None).ConfigureAwait(false);
+        await _ui!.RespondToExtensionUiAsync(request!, args.ToResponse(), CancellationToken.None).ConfigureAwait(false);
     }
 
     /// <summary>持锁调用：停止或回合落定时，剩下的待答交互一律失效（审批由审批通道自己关闭）。</summary>
     private void CloseDialogsLocked()
     {
-        foreach (var id in _dialogs.Keys.ToArray())
+        foreach (var (id, pending) in _dialogs.ToArray())
         {
-            if (_humanWaits.ContainsKey(id)) continue;
+            if (_humanWaits.ContainsKey(id) || pending.Completion is not null) continue;
             _dialogs.Remove(id);
             Emit(HostProtocol.Frames.DialogClosed, HostProtocol.ToElement(new HostDialogClosed(id)));
         }

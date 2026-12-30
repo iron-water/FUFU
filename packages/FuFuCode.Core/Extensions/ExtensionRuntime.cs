@@ -57,11 +57,12 @@ public sealed record ExtensionStatus(
 /// </summary>
 public sealed class ExtensionRuntime : IAsyncDisposable
 {
-    private sealed class Active(ExtensionPackage package, IAsyncDisposable registration, ExtensionLoadContext? context)
+    private sealed class Active(ExtensionPackage package, IAsyncDisposable registration, ExtensionLoadContext? context, string payloadStamp)
     {
         public ExtensionPackage Package { get; } = package;
         public IAsyncDisposable Registration { get; } = registration;
         public ExtensionLoadContext? LoadContext { get; } = context;
+        public string PayloadStamp { get; } = payloadStamp;
     }
 
     private readonly ExtensionRuntimeOptions _options;
@@ -190,7 +191,8 @@ public sealed class ExtensionRuntime : IAsyncDisposable
             {
                 var current = _catalog.Find(id);
                 if (current is null || current.Manifest.Version != active.Package.Manifest.Version ||
-                    !string.Equals(current.Directory, active.Package.Directory, StringComparison.OrdinalIgnoreCase))
+                    !string.Equals(current.Directory, active.Package.Directory, StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(ComputePayloadStamp(current), active.PayloadStamp, StringComparison.Ordinal))
                     await StopLockedAsync(id).ConfigureAwait(false);
             }
         }
@@ -356,6 +358,29 @@ public sealed class ExtensionRuntime : IAsyncDisposable
     private IEnumerable<string> StopOrder(IReadOnlyList<string> ids) =>
         StartOrder(ids.Select(id => _active[id].Package)).Reverse().Select(p => p.Id).ToArray();
 
+    private static string ComputePayloadStamp(ExtensionPackage package)
+    {
+        var files = new List<string> { "manifest.json" };
+        if (!string.IsNullOrWhiteSpace(package.Manifest.Fumo)) files.Add(package.Manifest.Fumo!);
+        foreach (var faceDll in package.Manifest.Faces.Values)
+            if (!string.IsNullOrWhiteSpace(faceDll)) files.Add(faceDll);
+        var parts = new List<string>(files.Count);
+        foreach (var name in files.Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase))
+        {
+            var path = Path.Combine(package.Directory, name);
+            try
+            {
+                var info = new FileInfo(path);
+                parts.Add(info.Exists ? $"{name}:{info.Length}:{info.LastWriteTimeUtc.Ticks}" : $"{name}:missing");
+            }
+            catch
+            {
+                parts.Add($"{name}:error");
+            }
+        }
+        return string.Join('|', parts);
+    }
+
     private static string ModuleId(string id) => "ext:" + id;
 
     private async Task StartLockedAsync(ExtensionPackage package, CancellationToken cancellationToken)
@@ -398,7 +423,7 @@ public sealed class ExtensionRuntime : IAsyncDisposable
                 await registration.DisposeAsync().ConfigureAwait(false);
                 throw new InvalidOperationException(failure);
             }
-            _active[package.Id] = new Active(package, registration, loadContext);
+            _active[package.Id] = new Active(package, registration, loadContext, ComputePayloadStamp(package));
             lock (_errors) _errors.Remove(package.Id);
         }
         catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested)

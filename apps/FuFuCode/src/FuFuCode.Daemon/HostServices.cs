@@ -144,7 +144,7 @@ internal sealed class SessionBridges
             var readOnly = (spec.Effects & ~ToolEffect.Read) == 0;
             var descriptor = new CapabilityDescriptor(definition, spec.Effects, TrustTier.Kernel)
             {
-                Source = ToolSource.Extension,
+                Source = ToolSource.Delegated,
                 Origin = "host:delegated",
                 TracksOwnCheckpoints = spec.TracksOwnCheckpoints,
                 Resources = [new("delegated:" + sessionId, readOnly ? ResourceAccess.Read : ResourceAccess.Exclusive)]

@@ -2,9 +2,10 @@
   <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.targets', '$(MSBuildThisFileDirectory)../'))" />
 
   <!--
-    主线插件构建分区：只有 extensions/fufucode/<id> 是 FuFuCode 产品扩展。
-    构建后把载荷连同清单放进 <仓库>/out/ext/<扩展目录名>，开发态的 App / FUI / CLI 与测试按 ExtensionCatalog 默认根找到它们；
-    部署时同一布局装进 <安装根>/ext。
+    主线插件构建分区：只有 extensions/fufucode/<slug> 是 FuFuCode 产品扩展。
+    构建后把载荷连同清单放进 <仓库>/out/ext/<manifest.id>，与安装布局 <安装根>/ext/<id> 严格一致，
+    避免目录 slug 与 manifest.id 双份并存引起 ExtensionCatalog 字典序影子覆盖。
+    宿主剥离规则的唯一事实源为 eng/packaging/host-strip-patterns.txt。
     extensions/shared、extensions/jiii 等其它产品分区不默认登记 FuFuCode，不继承产品属性，也不投递到 FuFuCode 的 out/ext。
     extensions/future/ 原地冷封存：只读求值可用，执行任何构建目标前先报 FUFU001。
   -->
@@ -16,10 +17,13 @@
     <_IsArchivedExtension>$(_ExtensionProjectDirectory.StartsWith('$(_ArchivedExtensionsRoot)', System.StringComparison.OrdinalIgnoreCase))</_IsArchivedExtension>
     <_IsFuFuCodeExtension>$(_ExtensionProjectDirectory.StartsWith('$(_FuFuCodeExtensionsRoot)', System.StringComparison.OrdinalIgnoreCase))</_IsFuFuCodeExtension>
     <ExtensionManifestDirectory Condition="'$(_IsFuFuCodeExtension)' == 'true' and '$(_IsArchivedExtension)' != 'true'">$([MSBuild]::GetDirectoryNameOfFileAbove('$(MSBuildProjectDirectory)', 'manifest.json'))</ExtensionManifestDirectory>
+    <_HostStripPatternsFile>$(MSBuildThisFileDirectory)../eng/packaging/host-strip-patterns.txt</_HostStripPatternsFile>
   </PropertyGroup>
   <PropertyGroup Condition="'$(ExtensionManifestDirectory)' != ''">
     <ExtensionSlug>$([System.IO.Path]::GetFileName('$(ExtensionManifestDirectory)'))</ExtensionSlug>
-    <ExtensionStageDirectory>$(MSBuildThisFileDirectory)../out/ext/$(ExtensionSlug)/</ExtensionStageDirectory>
+    <ExtensionId>$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(ExtensionManifestDirectory)/manifest.json')), '"id"\s*:\s*"([^"]+)"').Groups[1].Value)</ExtensionId>
+    <ExtensionStageDirectory Condition="'$(ExtensionId)' != ''">$(MSBuildThisFileDirectory)../out/ext/$(ExtensionId)/</ExtensionStageDirectory>
+    <ExtensionStageDirectory Condition="'$(ExtensionId)' == ''">$(MSBuildThisFileDirectory)../out/ext/$(ExtensionSlug)/</ExtensionStageDirectory>
   </PropertyGroup>
 
   <Target Name="RejectArchivedExtension" Condition="'$(_IsArchivedExtension)' == 'true'">
@@ -27,16 +31,18 @@
   </Target>
 
   <Target Name="StageExtensionPayload" AfterTargets="Build" Condition="'$(_IsArchivedExtension)' != 'true' and '$(_IsFuFuCodeExtension)' == 'true' and '$(ExtensionManifestDirectory)' != '' and '$(DesignTimeBuild)' != 'true'">
+    <Error Condition="'$(ExtensionId)' == ''" Text="Could not parse manifest.json id under $(ExtensionManifestDirectory)." />
+    <Error Condition="!Exists('$(_HostStripPatternsFile)')" Text="Missing host strip pattern file: $(_HostStripPatternsFile)" />
+    <ReadLinesFromFile File="$(_HostStripPatternsFile)">
+      <Output TaskParameter="Lines" ItemName="_RawHostStripPattern" />
+    </ReadLinesFromFile>
+    <ItemGroup>
+      <_HostStripExclude Include="@(_RawHostStripPattern->'$(OutDir)%(Identity)')"
+                         Condition="'%(Identity)' != '' and !$([System.String]::Copy('%(Identity)').TrimStart().StartsWith('#'))" />
+    </ItemGroup>
     <ItemGroup Condition="'$(ExtensionHostProgram)' != 'true'">
-      <!--
-        宿主提供的程序集不随插件载荷复制（运行期由宿主默认加载上下文解析，保证类型同一）：
-          · Fumo.*（Fumo.dll / Fumo.Kernel / Fumo.Protocols / Fumo.Coding / Fumo.Scripting / Fumo.Extensions）。
-          · 扩展契约 FuFuCode.Extensions.Sdk*；
-          · FuFuCode.Core* / FuFuCode.App* / FuFuCode.Imaging* / Starry* 与 Starry 许可文本、宿主技能目录。
-        插件自身程序集与私有依赖（如 Chrix.Sdk、第三方库、runtimes 原生库）原样保留。
-      -->
       <_ExtensionPayload Include="$(OutDir)**/*"
-                         Exclude="$(OutDir)**/*.pdb;$(OutDir)**/*.deps.json;$(OutDir)**/*.runtimeconfig.json;$(OutDir)Fumo.dll;$(OutDir)Fumo.*.dll;$(OutDir)FuFuCode.BrowserRelay.dll;$(OutDir)FuFuCode.Updates.dll;$(OutDir)FuFuCode.Imports.dll;$(OutDir)FuFuCode.Rendering.dll;$(OutDir)FuFuCode.Extensions.Sdk*.dll;$(OutDir)FuFuCode.Core*.dll;$(OutDir)FuFuCode.App*.dll;$(OutDir)FuFuCode.Imaging*.dll;$(OutDir)Starry*.dll;$(OutDir)licenses/Starry-LICENSE.txt;$(OutDir)skills/**" />
+                         Exclude="$(OutDir)**/*.pdb;$(OutDir)**/*.deps.json;$(OutDir)**/*.runtimeconfig.json;@(_HostStripExclude);$(OutDir)licenses/Starry-LICENSE.txt;$(OutDir)skills/**" />
     </ItemGroup>
     <ItemGroup Condition="'$(ExtensionHostProgram)' == 'true'">
       <!-- 独立宿主程序（清单 bin）：只带程序本身、runtimeconfig 与桌面端不提供的依赖（ExtensionHostDependency）；

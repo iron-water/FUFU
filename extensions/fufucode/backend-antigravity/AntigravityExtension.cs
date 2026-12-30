@@ -1,18 +1,22 @@
 using FuFuCode.Extensions.Sdk;
+using Fumo.Acp;
 using Fumo.Extensions;
+using Fumo.Kernel.Services;
 
 namespace FuFuCode.Extensions.Antigravity;
 
 /// <summary>
 /// Antigravity CLI（`agy acp --stdio`）后端扩展（SDK v2）。
-/// 激活时不启动子进程、不读取 OAuth 凭据、不做账号切换；仅注册状态面板与适配器探测。
+/// 激活时不启动子进程、不读取 OAuth 凭据、不做账号切换；向 Collection 槽登记 <see cref="IExternalAgentAdapterFactory"/> 与状态面板。
 /// </summary>
 public sealed class AntigravityExtension : IExtension
 {
+    public IReadOnlyList<ServiceSlot> ProvidedSlots =>
+        [new(typeof(IExternalAgentAdapterFactory), ServiceCardinality.Collection)];
+
     public Task ActivateAsync(IExtensionScope scope, CancellationToken cancellationToken)
     {
-        var adapter = new AntigravityAcpAdapter();
-        scope.Add(adapter);
+        scope.Provide<IExternalAgentAdapterFactory>(new AntigravityAdapterFactory());
 
         scope.AddPanel(new ExtensionPanel(
             PanelId: "backend-antigravity",
@@ -20,6 +24,13 @@ public sealed class AntigravityExtension : IExtension
             BuildSnapshot: BuildSnapshot,
             Sidebar: new SidebarPanelOptions(ShowInSidebar: false, Order: 96)));
         return Task.CompletedTask;
+    }
+
+    private sealed class AntigravityAdapterFactory : IExternalAgentAdapterFactory
+    {
+        public string BackendId => AntigravityAcpAdapter.Id;
+        public string DisplayName => "Antigravity CLI (ACP)";
+        public IExternalAgentAdapter Create() => new AntigravityAcpAdapter();
     }
 
     private static ExtensionPanelSnapshot BuildSnapshot()

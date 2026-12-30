@@ -42,7 +42,11 @@ $hostPatterns = @()
 $catalogPath = Join-Path $PSScriptRoot 'plugins-catalog.psd1'
 if (Test-Path -LiteralPath $catalogPath -PathType Leaf) {
     $catalog = Import-PowerShellDataFile -LiteralPath $catalogPath
-    $hostPatterns = @($catalog.HostStripPatterns)
+    $stripFileName = if ($catalog.HostStripPatternsFile) { [string]$catalog.HostStripPatternsFile } else { 'host-strip-patterns.txt' }
+    $stripFilePath = Join-Path $PSScriptRoot $stripFileName
+    if (Test-Path -LiteralPath $stripFilePath -PathType Leaf) {
+        $hostPatterns = @(Get-Content -LiteralPath $stripFilePath | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('#') })
+    }
     $catalogEntry = @($catalog.Plugins | Where-Object { $_.Id -eq $id }) | Select-Object -First 1
     if ($null -ne $catalogEntry -and $catalogEntry.ContainsKey('Keep')) {
         foreach ($k in @($catalogEntry.Keep)) {
@@ -51,7 +55,7 @@ if (Test-Path -LiteralPath $catalogPath -PathType Leaf) {
     }
 }
 if ($hostPatterns.Count -eq 0) {
-    throw "plugins-catalog.psd1 缺少 HostStripPatterns：$catalogPath"
+    throw "host-strip-patterns.txt 缺少有效剥离规则：$catalogPath"
 }
 
 function Get-ManifestAssemblies {

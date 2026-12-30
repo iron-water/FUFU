@@ -13,13 +13,31 @@ namespace FuFuCode.Core.Extensions;
 /// </summary>
 internal sealed class ExtensionLoadContext(string id, string directory) : AssemblyLoadContext("ext:" + id, isCollectible: true)
 {
-    // 契约可能尚未在默认上下文中加载。即使扩展携带副本，也必须与宿主共用类型。
+    // 宿主提供的共享程序集始终从默认加载上下文解析（即使扩展误带副本也绝不产生双份类型身份）。
     private static readonly Dictionary<string, Assembly> SharedContracts = new[]
     {
         typeof(IExtension).Assembly,
         typeof(ExtensionPanel).Assembly,
         typeof(ServiceSlot).Assembly,
+        typeof(ExtensionRuntime).Assembly,
     }.ToDictionary(assembly => assembly.GetName().Name!, StringComparer.OrdinalIgnoreCase);
+
+    private static bool IsHostOwnedAssembly(string name)
+    {
+        if (name.StartsWith("FuFuCode.Extensions.", StringComparison.OrdinalIgnoreCase))
+            return string.Equals(name, "FuFuCode.Extensions.Sdk", StringComparison.OrdinalIgnoreCase);
+        return string.Equals(name, "Fumo", StringComparison.OrdinalIgnoreCase) ||
+               name.StartsWith("Fumo.", StringComparison.OrdinalIgnoreCase) ||
+               name.StartsWith("FuFuCode.Core", StringComparison.OrdinalIgnoreCase) ||
+               name.StartsWith("FuFuCode.App", StringComparison.OrdinalIgnoreCase) ||
+               name.StartsWith("FuFuCode.BrowserRelay", StringComparison.OrdinalIgnoreCase) ||
+               name.StartsWith("FuFuCode.Updates", StringComparison.OrdinalIgnoreCase) ||
+               name.StartsWith("FuFuCode.Imports", StringComparison.OrdinalIgnoreCase) ||
+               name.StartsWith("FuFuCode.Rendering", StringComparison.OrdinalIgnoreCase) ||
+               name.StartsWith("FuFuCode.Imaging", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(name, "Starry", StringComparison.OrdinalIgnoreCase) ||
+               name.StartsWith("Starry.", StringComparison.OrdinalIgnoreCase);
+    }
 
     public Assembly LoadFile(string fileName)
     {
@@ -41,6 +59,11 @@ internal sealed class ExtensionLoadContext(string id, string directory) : Assemb
             return own;
         if (Default.Assemblies.FirstOrDefault(a => string.Equals(a.GetName().Name, name.Name, StringComparison.OrdinalIgnoreCase)) is { } host)
             return host;
+        if (IsHostOwnedAssembly(name.Name))
+        {
+            var hostPath = Path.Combine(AppContext.BaseDirectory, name.Name + ".dll");
+            if (File.Exists(hostPath)) return Default.LoadFromAssemblyPath(hostPath);
+        }
         var local = Path.Combine(directory, name.Name + ".dll");
         if (File.Exists(local))
         {

@@ -49,6 +49,12 @@ public sealed record ExtensionManifest
     /// <summary>该扩展在某一端是否有内容：有无头部件或有该端的部件。</summary>
     public bool IsOfferedOn(string? face) => Fumo is not null || face is not null && Faces.ContainsKey(face);
 
+    /// <summary>仅声明 <c>bin</c> 的伴随 CLI 工具（不进 ALC，不参与端内激活）。</summary>
+    public bool IsCommandTool => Bin is not null && Fumo is null && Faces.Count == 0;
+
+    /// <summary>清单分类标签：<c>command-tool</c>（独立 CLI 程序）或 <c>extension</c>（进程内扩展）。</summary>
+    public string Kind => IsCommandTool ? "command-tool" : "extension";
+
     public string? FaceAssembly(string? face) => face is not null && Faces.TryGetValue(face, out var dll) ? dll : null;
 
     public static ExtensionManifest Load(string path)

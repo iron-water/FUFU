@@ -654,6 +654,7 @@ public static class PromptSectionEngine
                 ToolSource.Primitive => ("primitives", "内置原语", 25),
                 ToolSource.Meta => ("meta", "内核与元工具", 30),
                 ToolSource.Script => ("scripts", "已挂载脚本", 65),
+                ToolSource.Delegated => ("delegated", "托管委派工具", 68),
                 _ => ("extensions", "扩展工具", 75),
             };
         }

@@ -146,6 +146,14 @@ public interface IExternalAgentAdapter : IAsyncDisposable
     Task CloseSessionAsync(string externalSessionId, CancellationToken cancellationToken = default);
 }
 
+/// <summary>外部代理后端扩展向宿主服务表（Collection 槽）登记的适配器工厂。</summary>
+public interface IExternalAgentAdapterFactory
+{
+    string BackendId { get; }
+    string DisplayName { get; }
+    IExternalAgentAdapter Create();
+}
+
 /// <summary>
 /// 外部代理错误诚实分类器：区分认证失效、配额耗尽（429/RESOURCE_EXHAUSTED）、
 /// 无头模式静默软拒绝（退出码仍可能为 0）与普通瞬态网络故障（503 No capacity/EOF/TLS 超时）。

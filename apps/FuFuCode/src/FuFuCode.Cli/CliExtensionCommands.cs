@@ -27,10 +27,12 @@ internal static class CliExtensionCommands
             var rows = catalog.All.Select(package => new
             {
                 package.Id,
+                package.Manifest.Kind,
                 package.Manifest.Name,
                 package.Manifest.Version,
                 package.Manifest.Category,
-                Enabled = state.IsEnabled(package.Manifest),
+                package.Manifest.Command,
+                Enabled = !package.Manifest.IsCommandTool && state.IsEnabled(package.Manifest),
                 Locked = state.IsLocked(package.Id),
                 Explicit = state.Explicit(package.Id),
                 Cli = package.Manifest.IsOfferedOn(ExtensionFaces.Cli),
@@ -42,7 +44,10 @@ internal static class CliExtensionCommands
                 return 0;
             }
             foreach (var row in rows)
-                await output.WriteLineAsync($"{row.Id,-30} {row.Name,-24} {row.Version,-8} {(row.Enabled ? "on" : "off"),-3}{(row.Explicit is null ? "" : " (explicit)")}{(row.Locked ? " [locked]" : "")}");
+            {
+                var status = row.Kind == "command-tool" ? "cmd" : (row.Enabled ? "on" : "off");
+                await output.WriteLineAsync($"{row.Id,-30} {row.Name,-24} {row.Version,-8} {status,-3}{(row.Explicit is null ? "" : " (explicit)")}{(row.Locked ? " [locked]" : "")}");
+            }
             foreach (var error in catalog.Errors)
                 await output.WriteLineAsync($"! {error.Directory}: {error.Error}");
             return 0;

@@ -1,4 +1,5 @@
 using Fumo.Extensions;
+using Fumo.Kernel;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -148,6 +149,29 @@ internal static class PluginDistributionInstallTests
         checks.Equal(1, disposals, "版本变化后旧实例被回收");
         checks.Equal(2, activations, "版本变化后新实例重新激活");
         checks.Equal("1.1.0", runtime.Status("test.reloadable")?.Manifest.Version, "目录元数据刷新为新版本");
+
+        var dllPath = Path.Combine(dir, "R.dll");
+        File.WriteAllBytes(dllPath, [1, 2, 3, 4]);
+        await runtime.RescanAsync();
+        checks.Equal(2, disposals, "同版本载荷变更后旧实例被回收");
+        checks.Equal(3, activations, "同版本载荷变更后新实例重新激活");
+
+        var cmdManifest = ExtensionManifest.Parse("""{"sdk":2,"id":"test.cli","version":"1.0.0","name":"CLI","bin":"Tool","command":"tool"}""");
+        checks.Check(cmdManifest.IsCommandTool && cmdManifest.Kind == "command-tool", "仅声明 bin 的清单识别为 command-tool");
+        var extManifest = ExtensionManifest.Parse("""{"sdk":2,"id":"test.ext","version":"1.0.0","name":"Ext","fumo":"Ext.dll"}""");
+        checks.Check(!extManifest.IsCommandTool && extManifest.Kind == "extension", "含 fumo/faces 的清单识别为 extension");
+
+        var delegated = new CapabilityDescriptor(new PureToolDefinition("client_tool", "Delegated tool", """{"type":"object"}"""), ToolEffect.Read)
+        {
+            Source = ToolSource.Delegated,
+            Origin = "host:delegated",
+            CustomClaim = (_, _) => new ResourceClaim("delegated:test", ResourceAccess.Read),
+        };
+        var (_, deferred) = PromptSectionEngine.PartitionTools(
+            Enumerable.Range(0, 6).Select(i => delegated with { Definition = delegated.Definition with { Name = $"d_{i}" } }).ToArray());
+        checks.Equal(0, deferred.Count, "ToolSource.Delegated 不按扩展组阈值压入 ext 门面");
+        checks.Equal("delegated:test", delegated.Claim(new PureToolCall("c1", "client_tool", "{}"), root).Key,
+            "ToolSource.Delegated 保留 CustomClaim");
     }
 
     private sealed class VersionProbeExtension(Action onStart, Action onStop) : IExtension

@@ -76,8 +76,8 @@ public sealed partial class NativeCSharpChatSession
                     list.Add(CapabilityDescriptor.External(SkillRegistry.Definition, ToolSource.Meta, "gateway:skill") with { Prompt = SkillRegistry.PromptMetadata });
             }
 
-            if (!planOnly && _extensionTools is { } extensions)
-                list.AddRange(extensions().Select(c => c.Descriptor));
+            if (_extensionTools is { } extensions)
+                list.AddRange(extensions().Select(c => c.Descriptor).Where(d => !planOnly || d.PlanSafe || d.IsReadOnlyCall is not null));
             activeCatalog = list;
         }
 

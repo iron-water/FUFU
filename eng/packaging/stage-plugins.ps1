@@ -25,7 +25,15 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $catalog = Import-PowerShellDataFile -LiteralPath (Join-Path $PSScriptRoot 'plugins-catalog.psd1')
-$hostPatterns = @($catalog.HostStripPatterns)
+$stripFileName = if ($catalog.HostStripPatternsFile) { [string]$catalog.HostStripPatternsFile } else { 'host-strip-patterns.txt' }
+$stripFilePath = Join-Path $PSScriptRoot $stripFileName
+if (!(Test-Path -LiteralPath $stripFilePath -PathType Leaf)) {
+    throw "Missing host strip pattern file: $stripFilePath"
+}
+$hostPatterns = @(Get-Content -LiteralPath $stripFilePath | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('#') })
+if ($hostPatterns.Count -eq 0) {
+    throw "Empty host strip pattern file: $stripFilePath"
+}
 foreach ($entry in $catalog.Plugins) {
     foreach ($project in @($entry.Project) + @($entry.ExtraProjects)) {
         if (!$project) { continue }

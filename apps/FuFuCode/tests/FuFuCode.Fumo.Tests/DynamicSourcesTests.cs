@@ -89,8 +89,8 @@ internal static class DynamicSourcesTests
     {
         checks.Check(Enum.GetNames<TrustTier>().SequenceEqual(["Kernel", "External"]),
             "TrustTier 仅保留 Kernel 与 External（已移除 Host）");
-        checks.Check(Enum.GetNames<ToolSource>().SequenceEqual(["Meta", "Primitive", "Script", "Extension"]),
-            "ToolSource 定义为 Meta / Primitive / Script / Extension 四类");
+        checks.Check(Enum.GetNames<ToolSource>().SequenceEqual(["Meta", "Primitive", "Script", "Extension", "Delegated"]),
+            "ToolSource 定义为 Meta / Primitive / Script / Extension / Delegated 五类");
         checks.Check(typeof(KernelHost).GetProperty("Tools") is null,
             "KernelHost.Tools 已移除");
 

@@ -1,3 +1,6 @@
+using System.Text.Json;
+using FuFuCode.App.Abstractions;
+using FuFuCode.Core;
 using FuFuCode.Extensions.Sdk;
 using Fumo.Extensions;
 using FuFuCode.Core.Extensions;
@@ -259,21 +262,45 @@ internal sealed class HostExtensionService(
         catch (Exception ex) { return "读取失败：" + ex.GetBaseException().Message; }
     }
 
-    /// <summary>无头宿主交互实现：通知投递给最近聚焦的活跃订阅会话；无在线客户端时快速 fail-closed。</summary>
+    /// <summary>无头宿主交互实现：优先转发给当前聚焦的在线订阅会话；无在线客户端时快速 fail-closed。</summary>
     private sealed class HostExtensionInteraction(Func<SessionHub?> hubAccessor, HostLog log) : IExtensionInteraction
     {
-        public Task<string?> SelectAsync(string title, IReadOnlyList<string> options, CancellationToken ct = default) =>
-            Task.FromResult<string?>(null);
+        private static readonly TimeSpan DefaultDialogTimeout = TimeSpan.FromMinutes(5);
 
-        public Task<bool> ConfirmAsync(string title, string message, CancellationToken ct = default) =>
-            Task.FromResult(false);
+        public async Task<string?> SelectAsync(string title, IReadOnlyList<string> options, CancellationToken ct = default)
+        {
+            var target = hubAccessor()?.FindFocusedInteractiveSession();
+            if (target is null) return null;
+            var payload = JsonSerializer.SerializeToElement(new { title, options });
+            var response = await target.RequestExtensionDialogAsync("select", payload, DefaultDialogTimeout, ct).ConfigureAwait(false);
+            return response.Kind == PiExtensionUiResponseKind.Value ? response.Value : null;
+        }
 
-        public Task<string?> InputAsync(string title, string? placeholder = null, string? initialValue = null,
-            CancellationToken ct = default) =>
-            Task.FromResult<string?>(null);
+        public async Task<bool> ConfirmAsync(string title, string message, CancellationToken ct = default)
+        {
+            var target = hubAccessor()?.FindFocusedInteractiveSession();
+            if (target is null) return false;
+            return await target.RequestExtensionConfirmAsync(title, message, ct).ConfigureAwait(false);
+        }
 
-        public Task<string?> EditAsync(string title, string? prefill = null, CancellationToken ct = default) =>
-            Task.FromResult<string?>(null);
+        public async Task<string?> InputAsync(string title, string? placeholder = null, string? initialValue = null,
+            CancellationToken ct = default)
+        {
+            var target = hubAccessor()?.FindFocusedInteractiveSession();
+            if (target is null) return null;
+            var payload = JsonSerializer.SerializeToElement(new { title, placeholder, prefill = initialValue });
+            var response = await target.RequestExtensionDialogAsync("input", payload, DefaultDialogTimeout, ct).ConfigureAwait(false);
+            return response.Kind == PiExtensionUiResponseKind.Value ? response.Value : null;
+        }
+
+        public async Task<string?> EditAsync(string title, string? prefill = null, CancellationToken ct = default)
+        {
+            var target = hubAccessor()?.FindFocusedInteractiveSession();
+            if (target is null) return null;
+            var payload = JsonSerializer.SerializeToElement(new { title, prefill });
+            var response = await target.RequestExtensionDialogAsync("editor", payload, DefaultDialogTimeout, ct).ConfigureAwait(false);
+            return response.Kind == PiExtensionUiResponseKind.Value ? response.Value : null;
+        }
 
         public void Notify(string message, NoticeLevel level = NoticeLevel.Info)
         {

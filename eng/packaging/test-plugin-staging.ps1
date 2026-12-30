@@ -67,6 +67,8 @@ try {
     Copy-Item -LiteralPath (Join-Path $root 'Directory.Build.props') -Destination $tmp
     Copy-Item -LiteralPath (Join-Path $root 'extensions/Directory.Build.targets') -Destination $extensions
     $fixtureBuild = [IO.Directory]::CreateDirectory((Join-Path $tmp 'build')).FullName
+    $fixtureEngPackaging = [IO.Directory]::CreateDirectory((Join-Path $tmp 'eng/packaging')).FullName
+    Copy-Item -LiteralPath (Join-Path $root 'eng/packaging/host-strip-patterns.txt') -Destination $fixtureEngPackaging
     foreach ($name in 'FuFuCode.props', 'Version.props') {
         Copy-Item -LiteralPath (Join-Path $root "build/$name") -Destination $fixtureBuild
     }
@@ -202,7 +204,7 @@ try {
 </Project>
 '@
     $stageSample = Join-Path $extensions 'fufucode/sample'
-    [IO.File]::WriteAllText((Join-Path $stageSample 'manifest.json'), '{"id":"sample.plugin","version":"1.0.0"}')
+    [IO.File]::WriteAllText((Join-Path $stageSample 'manifest.json'), '{"id":"sample.plugin","version":"1.0.0","description":"it''s; (safe)"}')
     [IO.File]::WriteAllText((Join-Path $stageSample 'stage.proj'), $stageProj)
     $fakeOut = Join-Path $stageSample 'fake-out'
     $hostOwned = @('Fumo.dll', 'Fumo.Kernel.dll', 'Fumo.Extensions.dll', 'Fumo.Acp.dll', 'Fumo.Protocols.dll',
@@ -221,7 +223,7 @@ try {
     $outArg = ($fakeOut -replace '\\', '/') + '/'
     $r = Invoke-DotnetMSBuild -project (Join-Path $stageSample 'stage.proj') -arguments @('-t:StageExtensionPayload', "-p:OutDir=$outArg") -environment $cliEnv -logPath (Join-Path $tmp 'stage-fufucode.log')
     if ($r.ExitCode -ne 0) { throw "StageExtensionPayload failed for extensions/fufucode: $($r.Output)" }
-    $staged = Join-Path $tmp 'out/ext/sample'
+    $staged = Join-Path $tmp 'out/ext/sample.plugin'
     if (!(Test-Path -LiteralPath $staged -PathType Container)) { throw "Missing staged payload: $staged" }
     $stagedFiles = @(Get-ChildItem -LiteralPath $staged -Recurse -File | ForEach-Object {
         $_.FullName.Substring($staged.Length + 1).Replace('\', '/')

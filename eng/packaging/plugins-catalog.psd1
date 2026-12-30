@@ -1,32 +1,6 @@
 ﻿@{
     Schema = 1
-    HostStripPatterns = @(
-        'FuFuCode.Core.*'
-        'FuFuCode.AutoDev.*'
-        'FuFuCode.Store.*'
-        'Fumo.*'
-        'FuFuCode.Extensions.Sdk.*'
-        'FuFuCode.BrowserRelay.*'
-        'FuFuCode.Updates.*'
-        'FuFuCode.Imports.*'
-        'FuFuCode.Rendering.*'
-        'FuFuCode.Imaging.*'
-        'Starry.*'
-        'Jint.*'
-        'Acornima.*'
-        'Lua.dll'
-        'Microsoft.CodeAnalysis.*'
-        'FuFuCode.App.*'
-        'FuFuCode.App.Abstractions.*'
-        'FuFuCode.App.ExtensionUi.*'
-        'FuFuCode.Cli.*'
-        'Avalonia.*'
-        'CommunityToolkit.Mvvm.*'
-        'Microsoft.Data.Sqlite.*'
-        'Microsoft.Web.WebView2.*'
-        'WebView2Loader.dll'
-        'SQLitePCLRaw.*'
-    )
+    HostStripPatternsFile = 'host-strip-patterns.txt'
     Plugins = @(
         @{
             Id = 'agent.browser-use'

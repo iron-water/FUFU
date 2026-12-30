@@ -60,12 +60,17 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
         services.Surfaces?.NotifyChanged();
     }
 
-    public bool TryNotifyFocused(string kind, string text)
+    internal HubSession? FindFocusedInteractiveSession()
     {
         var focused = _focusedSessionId;
         var sessions = SnapshotLive();
-        var target = sessions.FirstOrDefault(s => s.Info.Id == focused && s.SubscriberCount > 0)
+        return sessions.FirstOrDefault(s => s.Info.Id == focused && s.SubscriberCount > 0)
             ?? sessions.FirstOrDefault(s => s.SubscriberCount > 0);
+    }
+
+    public bool TryNotifyFocused(string kind, string text)
+    {
+        var target = FindFocusedInteractiveSession();
         if (target is null) return false;
         target.EmitNotice(kind, text);
         return true;
