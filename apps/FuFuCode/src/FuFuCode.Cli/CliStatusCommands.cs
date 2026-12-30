@@ -37,6 +37,7 @@ internal static class CliStatusCommands
 
         var projectPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(options.ProjectPath));
         var projectExists = Directory.Exists(projectPath);
+        var kept = KeptWorkspaceCommits.Count(layout.Root, projectPath, cancellationToken);
         var metadata = new DesktopMetadataStore(layout);
         var project = projectExists ? metadata.TryGetProject(projectPath) : null;
         var sessions = project is null ? [] : metadata.ListSessions(project.Id);
@@ -56,6 +57,7 @@ internal static class CliStatusCommands
                 schemaVersion = 1,
                 project = projectPath,
                 projectExists,
+                keptWorkspaceCommits = new { count = kept, retentionDays = KeptWorkspaceCommits.RetentionDays },
                 model = settings.Current.SelectedModel,
                 thinkingLevel = settings.Current.ThinkingLevel,
                 endpoint = endpoint is null ? null : new
@@ -100,6 +102,7 @@ internal static class CliStatusCommands
         }
 
         await output.WriteLineAsync($"project    : {projectPath} ({(projectExists ? "exists" : "missing")})");
+        await output.WriteLineAsync($"kept       : 工作区保留提交 {KeptWorkspaceCommits.Describe(kept)}");
         await output.WriteLineAsync($"model      : {settings.Current.SelectedModel ?? "unset"}");
         await output.WriteLineAsync($"thinking   : {settings.Current.ThinkingLevel ?? "unset"}");
         await output.WriteLineAsync(endpoint is null

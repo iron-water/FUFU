@@ -21,6 +21,10 @@ internal static class WorkspaceScenarios
             await new WorkspaceService(dataRoot).ForkAsync(
                 new(project, project, "P", "crash", FixtureHost, Trusted: () => true), "HEAD");
         }
+        else if (args is ["--starry-contract", var volume])
+        {
+            await StarryContract(volume);
+        }
         else if (args is ["--retire-child", var retireData, var retireView])
         {
             await new WorkspaceService(retireData).Open(retireView).DisposeAsync();
@@ -62,6 +66,7 @@ internal static class WorkspaceScenarios
         if (drive >= 0 || args.Contains("--refs-bench"))
         {
             await RunSingleFixture(args, id, drive);
+            if (drive >= 0 && !args.Contains("--refs-bench")) await StarryContract(args[drive + 1]);
             return;
         }
 
@@ -72,6 +77,7 @@ internal static class WorkspaceScenarios
             ("core-fork-publish", () => RunCoreForkPublishAsync(id + "-core")),
             ("crash-recovery", () => RunIsolatedCrashAsync(id + "-crash")),
             ("migration", () => RunIsolatedMigrationAsync(id + "-mig")),
+            ("kept-workspace-commits", KeptWorkspaceCommitTests.RunAsync),
         };
         var results = await Task.WhenAll(tasks.Select(async t =>
         {
@@ -88,6 +94,32 @@ internal static class WorkspaceScenarios
         }));
         var errors = results.OfType<Exception>().ToArray();
         if (errors.Length > 0) throw new AggregateException("Workspace scenarios failed", errors);
+        if (OperatingSystem.IsWindows()) await StarryContract(Path.Combine(Directory.GetCurrentDirectory(), "tmp"));
+    }
+
+    private static async Task StarryContract(string volume)
+    {
+        var home = Directory.CreateTempSubdirectory("stw-");
+        var pool = new DirectoryInfo(Path.Combine(Path.GetFullPath(volume), "sw-" + Guid.NewGuid().ToString("N")[..12]));
+        if (pool.Exists || File.Exists(pool.FullName)) throw new IOException("Fixture collision");
+        try
+        {
+            var data = home.CreateSubdirectory("data").FullName;
+            File.WriteAllText(Path.Combine(data, "workspace-root.json"), JsonSerializer.Serialize(
+                new WorkspaceOptions(Root: pool.FullName), JsonSerializerOptions.Web));
+            var ws = new WorkspaceService(data);
+            Check(ws.Pool.Root == pool.FullName, "Starry isolated contract pool");
+            await StarryCheckoutTests.RunAsync(home.CreateSubdirectory("co").FullName, ws);
+            await StarryLifecycleTests.RunAsync(home.CreateSubdirectory("gc").FullName, ws);
+            await StarryCrashTests.RunAsync(home.CreateSubdirectory("crash").FullName, ws);
+        }
+        finally
+        {
+            if (File.Exists(Path.Combine(pool.FullName, "store.json")) && JsonSerializer.Deserialize<string>(
+                File.ReadAllText(Path.Combine(pool.FullName, "store.json"))) == Path.Combine(home.FullName, "data"))
+                CleanAndVerifyRemoved(pool);
+            CleanAndVerifyRemoved(home);
+        }
     }
 
     private static async Task<string> InitBasicRepoAsync(string repo, int commitCount)
@@ -461,7 +493,7 @@ internal static class WorkspaceScenarios
         if (git.ExitCode != 0) throw new IOException(await error);
         return (await output).TrimEnd();
     }
-    private static string FindDotnet() => Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? Path.Combine(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(typeof(object).Assembly.Location)!, "..", "..", "..")), OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet");
+    internal static string FindDotnet() => Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? Path.Combine(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(typeof(object).Assembly.Location)!, "..", "..", "..")), OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet");
     private static async Task Sandbox(string path, string data)
     {
         if (!OperatingSystem.IsWindows()) return;
@@ -490,6 +522,8 @@ internal static class WorkspaceScenarios
             throw new Exception("Interrupted workspace was reopened as ready");
         }
         catch (IOException) { Check(true, "重启后不能打开中断的半成品视图"); }
+        Check(!File.Exists(interrupted) && !Directory.Exists(Path.ChangeExtension(interrupted, null)) &&
+            !File.Exists(WorkspaceService.OwnerFile(Path.ChangeExtension(interrupted, null)!)), "中断的创建已回收视图、记录和所有者");
         Check(restarted.Lookup(retry.Root)?.Ready == true &&
             !Directory.EnumerateDirectories(Path.Combine(restarted.Pool.Root, "s")).Any() &&
             Directory.EnumerateDirectories(restarted.Pool.Dependencies).All(d => File.Exists(Path.Combine(d, "entry.json"))),

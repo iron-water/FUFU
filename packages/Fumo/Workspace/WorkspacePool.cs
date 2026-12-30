@@ -138,6 +138,8 @@ public sealed partial class WorkspacePool
             // Only the pool lease holder can have an active staging directory.
             foreach (var path in Directory.EnumerateDirectories(Staging).Where(p => WorkspaceFiles.ShortId(Path.GetFileName(p))))
             {
+                WorkspaceFiles.Direct(path, Staging);
+                await StarryViewJournal.RecoverAsync(this, path);
                 var journal = Path.Combine(path, "rotate.json"); if (File.Exists(journal)) { var id = WorkspaceFiles.Read<string>(journal); if (!WorkspaceFiles.ShortId(id)) throw new InvalidDataException(journal); var tree = Path.Combine(Bases, id, "tree"); WorkspaceFiles.NoLinks(tree); if (!Directory.Exists(tree) && Directory.Exists(Path.Combine(path, "old"))) Directory.Move(Path.Combine(path, "old"), tree); }
                 var pending = Path.Combine(path, "pin.json"); if (File.Exists(pending)) { var pin = WorkspaceFiles.Read<PendingPin>(pending); await WorkspaceCache.UnpinIfUnused(this, pin.Git, pin.Repository, WorkspaceGit.Oid(pin.Commit)); }
                 Retire(path, Staging);

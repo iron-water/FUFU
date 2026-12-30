@@ -42,22 +42,69 @@ internal static class WorkspaceCache
     });
     private static void Background(Func<Task> f) => _ = Task.Run(async () => { try { await f(); } catch (Exception e) { System.Diagnostics.Trace.TraceWarning("工作区维护：" + e.Message); } });
     private static string Pin(WorkspacePool p, string commit) => "refs/fumo/pins/" + commit + "/" + WorkspaceFiles.Hash(WorkspaceFiles.Key(p.Root));
+    // Views are writable by the agent/user: Git loads config (includes, hooks, commands)
+    // from the Git directory or its commondir, so neither may resolve into pool.Views.
+    private static bool InViews(WorkspacePool p, string path) =>
+        WorkspaceFiles.Within(path, p.Views) ||
+        WorkspaceFiles.Within(PlatformFs.ResolveRealPath(path), PlatformFs.ResolveRealPath(p.Views));
+    private static bool TryCommonDirectory(WorkspacePool p, string git, out string common)
+    {
+        common = "";
+        try
+        {
+            if (string.IsNullOrWhiteSpace(git)) return false;
+            var full = WorkspaceFiles.Full(git);
+            if (InViews(p, full)) return false;
+            var marker = Path.Combine(full, "commondir");
+            if (!File.Exists(marker)) { common = full; return true; }
+            WorkspaceFiles.NoLinks(marker);
+            var resolved = WorkspaceFiles.Full(Path.Combine(full, File.ReadAllText(marker).TrimEnd('\r', '\n')));
+            if (InViews(p, resolved)) return false;
+            common = resolved;
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return false; }
+    }
+    internal static string CommonDirectory(WorkspacePool p, string git) => TryCommonDirectory(p, git, out var common)
+        ? common : throw new IOException("拒绝使用视图目录内或不可信的 Git 元数据：" + git);
+
     internal static async Task PinAsync(WorkspacePool p, string git, string repository, string commit, CancellationToken ct)
     {
-        var common = await WorkspaceGit.Text(git, repository, ["rev-parse", "--path-format=absolute", "--git-common-dir"], ct);
+        WorkspaceGit.Oid(commit);
+        var common = CommonDirectory(p, git);
         using var lease = await WorkspaceFiles.LockAsync(Path.Combine(common, "fumo-base-refs.lock"), ct);
-        await WorkspaceGit.Run(git, repository, ["update-ref", Pin(p, commit), commit], ct);
-        await WorkspaceGit.Run(git, repository, ["update-ref", "refs/fumo/bases/" + commit, commit], ct);
+        var updates = $"update {Pin(p, commit)} {commit}\nupdate refs/fumo/bases/{commit} {commit}\n";
+        await WorkspaceGit.Run(git, repository, ["update-ref", "--stdin"], ct,
+            input: System.Text.Encoding.ASCII.GetBytes(updates));
     }
     internal static async Task UnpinIfUnused(WorkspacePool p, string git, string repository, string commit)
     {
-        if (!Directory.Exists(git) || Bases(p).Any(e => WorkspaceFiles.Comparer.Equals(e.Git, git) && e.Commit == commit)) return;
+        if (!Directory.Exists(git)) return;
+        WorkspaceGit.Oid(commit);
+        // An old pin.json or cache entry may name view-writable Git metadata: never lock or run Git there.
+        if (!TryCommonDirectory(p, git, out var common)) return;
+        bool SameRoot(string other) => TryCommonDirectory(p, other, out var otherCommon) && WorkspaceFiles.Comparer.Equals(common, otherCommon);
+        // The caller holds this pool's lease. Check both pin owners before taking the cross-pool lock.
+        if (Bases(p).Any(e => e.Commit == commit && SameRoot(e.Git))) return;
+        foreach (var path in Directory.EnumerateFiles(p.Views, "*.json"))
+        {
+            if (!WorkspaceFiles.ShortId(Path.GetFileNameWithoutExtension(path))) continue;
+            var record = WorkspaceFiles.Read<WorkspaceRecord>(path);
+            if (WorkspaceService.IsBuiltinProviderName(record.Provider) && record.Identity.BaseCommit == commit &&
+                !record.Retired && SameRoot(record.SourceGit)) return;
+        }
         if (!Directory.Exists(repository)) repository = git;
-        var common = await WorkspaceGit.Text(git, repository, ["rev-parse", "--path-format=absolute", "--git-common-dir"], default);
         using var lease = await WorkspaceFiles.LockAsync(Path.Combine(common, "fumo-base-refs.lock"), default);
-        await WorkspaceGit.Run(git, repository, ["update-ref", "-d", Pin(p, commit)], default);
-        if ((await WorkspaceGit.Text(git, repository, ["for-each-ref", "--count=1", "--format=%(objectname)", "refs/fumo/pins/" + commit + "/"], default)).Length == 0)
-            await WorkspaceGit.Run(git, repository, ["update-ref", "-d", "refs/fumo/bases/" + commit], default);
+        var pin = Pin(p, commit);
+        var prefix = "refs/fumo/pins/" + commit + "/";
+        var alias = "refs/fumo/bases/" + commit;
+        var refs = (await WorkspaceGit.Text(git, repository,
+            ["for-each-ref", "--format=%(refname)", prefix, alias], default)).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        var updates = refs.Contains(pin) ? $"delete {pin} {commit}\n" : "";
+        if (refs.Contains(alias) && !refs.Any(name => name.StartsWith(prefix, StringComparison.Ordinal) && name != pin))
+            updates += $"delete {alias} {commit}\n";
+        if (updates.Length != 0) await WorkspaceGit.Run(git, repository, ["update-ref", "--stdin"], default,
+            input: System.Text.Encoding.ASCII.GetBytes(updates));
     }
     internal static async Task Trim(WorkspacePool p, CancellationToken ct)
     {

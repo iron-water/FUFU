@@ -164,6 +164,7 @@ internal static class FuiDoctor
         if (live is not null)
             Row("Git 状态", live.GitStatus);
         Row("工作区", workspace.DoctorValue);
+        Row("工作区保留提交", KeptWorkspaceCommits.Describe(KeptWorkspaceCommits.Count(runtime.DataRoot, projectPath)));
         Row("shell", shell);
         Row("data root", runtime.DataRoot);
         Row("当前版本", currentVersionLine);
