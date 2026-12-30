@@ -200,6 +200,8 @@ internal sealed partial class TuiController
         _indices = tab.Indices;
         _deltas = tab.Deltas;
         _toolOverrides = tab.ToolOverrides;
+        _toolOverridesSnapshot = null;
+        _transcriptGeneration++;
         _approvals = tab.Approvals;
         _pendingExtensionDialogs = tab.PendingExtensionDialogs;
         _paintedApproval = tab.PaintedApproval;

@@ -55,6 +55,8 @@ public sealed record CapabilityDescriptor(PureToolDefinition Definition, ToolEff
     public bool Suspendable { get; init; }
     /// <summary>有实时插话时把在途任务作为非阻塞挂起，最终结果由同批次的 resumed 事件交付。</summary>
     public ToolSuspension? SuspendOnSteer { get; init; }
+    /// <summary>纯只读检索工具在人类实时插话时立刻取消，避免大目录扫描无限阻塞插话生效。</summary>
+    public bool CancelOnSteer { get; init; }
     public string Name => Definition.Name;
     public ToolSource Source { get; init; } = ToolSource.Primitive;
     public string? Origin { get; init; }

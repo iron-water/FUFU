@@ -315,15 +315,15 @@ internal sealed partial class TuiController
                 ToggleSetting("expand-tools");
                 return;
             case "collapsed" or "collapse":
-                _toolOverrides.Clear();
+                ClearToolOverrides();
                 SetSetting("expand-tools", "collapsed", announce: true, preserveScroll: true);
                 return;
             case "compact":
-                _toolOverrides.Clear();
+                ClearToolOverrides();
                 SetSetting("expand-tools", "compact", announce: true, preserveScroll: true);
                 return;
             case "detailed" or "expand":
-                _toolOverrides.Clear();
+                ClearToolOverrides();
                 SetSetting("expand-tools", "detailed", announce: true, preserveScroll: true);
                 return;
             default:

@@ -148,7 +148,8 @@ internal sealed partial class TeamRuntime
         lock (_gate)
         {
             if (_shutdown.IsCancellationRequested || _store.ForMember(session.Info.Id) is not { } team) return;
-            var member = Member(team, session.Info.Id);
+            var before = Member(team, session.Info.Id);
+            var member = before;
             if (!IsTerminated(member) && member.WaitCall == null &&
                 session.Session.Chat is NativeCSharpChatSession { KernelEvents: KernelEventLog { IsBlocked: false } })
             {
@@ -176,6 +177,9 @@ internal sealed partial class TeamRuntime
                 }
             }
             member = WithSessionModel(member, session.State);
+            // 运行中插话/排队若成员状态、归属、模型与推理强度均未发生任何变化，跳过冗余 team.jsonl 落盘，
+            // 避免抢占磁盘 I/O 与索引写入锁拖慢 FUI 回车响应。
+            if (!isDirectImmediate && member == before) return;
             Save(Replace(team, member), "human-input");
         }
     }

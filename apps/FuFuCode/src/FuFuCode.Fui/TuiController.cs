@@ -283,7 +283,7 @@ internal sealed partial class TuiController
         statusProvider?.ContextTokens ?? _sidebarContextInfo?.Round?.PromptTokens, _busySince, _lastTurnDuration,
         _detailedTools, _settings.EnterScheme, _unseenLines, BuildSidePanelView(), CurrentSessionTitle,
         Volatile.Read(ref _imageGeneration),
-        _toolOverrides.Count == 0 ? null : new Dictionary<int, string>(_toolOverrides),
+        _toolOverrides.Count == 0 ? null : CachedToolOverridesSnapshot(),
         BuildRightPanelView(), _transcriptSelection, _liveThinkingLine, _liveWorkingLabel,
         planSnapshot.HasItems ? planSnapshot : null, _planDockMode, shellDock,
         _backgroundCommands.Count == 0 ? null : [.. _backgroundCommands],
@@ -316,7 +316,8 @@ internal sealed partial class TuiController
         TerminalProgress: _settings.TerminalProgress,
         KeyboardProtocol: _settings.KeyboardProtocol,
         AdditionalDirectories: CurrentAdditionalDirectories is { Count: > 0 } extraDirs ? extraDirs : null,
-        ComposerScroll: _composerScroll);
+        ComposerScroll: _composerScroll,
+        TranscriptGeneration: _transcriptGeneration);
     }
 
     private double NowSeconds() => _clock() / 1000.0;
@@ -416,11 +417,13 @@ internal sealed partial class TuiController
         if (_observedDiagramGeneration != diagrams)
         {
             _observedDiagramGeneration = diagrams;
+            _transcriptGeneration++;
             Dirty = true;
         }
         if (_remoteImageDirty)
         {
             _remoteImageDirty = false;
+            _transcriptGeneration++;
             Dirty = true;
         }
         if (_shellDockDirty)

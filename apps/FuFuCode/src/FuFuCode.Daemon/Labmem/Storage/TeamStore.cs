@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using FuFuCode.Core.Hosting;
@@ -26,7 +27,11 @@ internal sealed class TeamStore : IDisposable
         public bool Deleted { get; set; }
     }
 
-    private static readonly JsonSerializerOptions Json = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
     private readonly Lock _gate = new();
     private readonly Dictionary<string, TeamSlot> _slots = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (TeamSlot Slot, int Position)> _membership = new(StringComparer.Ordinal);

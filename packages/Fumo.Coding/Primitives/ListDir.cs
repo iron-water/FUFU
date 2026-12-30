@@ -33,6 +33,8 @@ public abstract partial class CodingToolSet
             }
             """), ToolEffect.Read, PathArgument: "path")
     {
+        CancelOnSteer = true,
+        DefaultTimeout = static _ => TimeSpan.FromSeconds(30),
         CustomClaims = BuildListDirClaims,
         Prompt = new CapabilityPromptMetadata(
             Group: "files",

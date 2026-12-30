@@ -138,7 +138,13 @@ internal sealed partial class TerminalLayout
         // Cards need enough room for a header, content, and a closing rail. Narrow or tiny terminals
         // keep the same wrapped text with a compact role rail so a resize never makes rows disappear.
         var cardLayout = view.CompactCards && columns >= 24 && bodyRows >= 4;
-        var palette = TuiTheme.FromEnvironment(view.Theme).Palette;
+        var themeKey = view.Theme ?? "auto";
+        if (!string.Equals(_cachedPaletteTheme, themeKey, StringComparison.Ordinal))
+        {
+            _cachedPalette = TuiTheme.FromEnvironment(themeKey).Palette;
+            _cachedPaletteTheme = themeKey;
+        }
+        var palette = _cachedPalette;
         var isDark = palette switch
         {
             TuiPalette.Light => false,
@@ -151,9 +157,9 @@ internal sealed partial class TerminalLayout
             IsDark = isDark,
             ColorMode = palette == TuiPalette.Mono ? "mono" : baseMath.ColorMode
         };
-        FuiDiagramHost.Default.BeginLayout();
         var total = UpdateTranscript(view.Lines, columns, view.ExpandTools, view.DetailedTools, view.ShowThinking, view.Busy, view.Approval,
-            view.Project, cell, cardLayout, view.ResolveImage, view.ImageGeneration, view.ToolOverrides, markdownOptions, mathOptions, additionalRoots);
+            view.Project, cell, cardLayout, view.ResolveImage, view.ImageGeneration, view.ToolOverrides, markdownOptions, mathOptions, additionalRoots,
+            view.TranscriptGeneration);
 
         var allowScrollChrome = overlay is null && view.Approval is null && bodyRows >= 6;
         var selectionCoversTop = view.TranscriptSelection is { } selTop &&

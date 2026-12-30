@@ -694,6 +694,55 @@ internal static class KernelEventLifecycleTests
         reopenedInterrupt.Bind(interruptPath);
         checks.Check(reopenedInterrupt.Read().Any(e => e.Message is { Role: PureAgentRole.Assistant, Content: "取消前已说出", Interrupted: true }),
             "RunTurnAsync 取消时也捕获并持久化已说出口的半句与 Interrupted 标记");
+
+        // 4. CancelOnSteer：纯只读检索工具在实时插话时立刻取消，不阻塞插话生效；内置只读文件工具均带 CancelOnSteer 与默认超时。
+        foreach (var toolName in new[] { "glob_files", "grep_search", "list_dir", "read_file" })
+        {
+            var desc = global::Fumo.ProductionToolDispatcher.Describe(toolName);
+            checks.Check(desc.CancelOnSteer && desc.DefaultTimeout is not null,
+                $"只读原语 {toolName} 默认启用 CancelOnSteer 与 DefaultTimeout");
+        }
+        var searchStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var searchCanceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var steerReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var searchTool = new Capability(new(new("slow_glob", "slow read-only search", "{}"), ToolEffect.Read)
+            { CancelOnSteer = true, DefaultTimeout = static _ => TimeSpan.FromSeconds(30) },
+            async (_, ct) =>
+            {
+                searchStarted.TrySetResult();
+                try { await Task.Delay(TimeSpan.FromSeconds(30), ct); }
+                catch (OperationCanceledException) { searchCanceled.TrySetResult(); throw; }
+                return new PureToolResult("slow-1", true, "too late");
+            });
+        var searchHost = new KernelHost("test", dir);
+        var searchLog = new KernelEventLog();
+        searchLog.Bind(Path.Combine(dir, "cancel-on-steer.jsonl"));
+        var searchBus = new CapabilityBus(() => [searchTool], searchHost) { Observe = e => searchLog.Append(e) };
+        var searchModelCalls = 0;
+        KernelInbound? searchSteer = null;
+        var searchModel = new ScriptedStreamingModel((req, _, _) =>
+        {
+            var round = Interlocked.Increment(ref searchModelCalls);
+            if (round == 1)
+                return Task.FromResult(new PureModelResponse(null, [new PureToolCall("slow-1", "slow_glob", "{}")]));
+            var sawSteer = req.Messages.Any(m => m.Role == PureAgentRole.User && m.Content.Contains("立刻停止搜索"));
+            return Task.FromResult(PureModelResponse.FromText(sawSteer ? "已立刻响应插话" : "未见到插话"));
+        });
+        var searchEngine = new PureCSharpAgentEngine(searchBus, searchModel)
+        {
+            Events = searchLog,
+            PollInbound = () => Interlocked.Exchange(ref searchSteer, null),
+            WaitForSteeringAsync = ct => steerReady.Task.WaitAsync(ct),
+        };
+        var searchTurnTask = searchEngine.RunTurnAsync(new([new(PureAgentRole.User, "帮我全盘搜索")], ["slow_glob"], "m1"));
+        await searchStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        searchSteer = new("steer-cancel-search", "human", "立刻停止搜索，改看 A 文件", InboundAuthority.Human);
+        steerReady.TrySetResult();
+        await searchCanceled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var searchTurn = await searchTurnTask.WaitAsync(TimeSpan.FromSeconds(5));
+        checks.Check(searchTurn.Status == PureAgentTurnStatus.Completed && searchTurn.Response.Text == "已立刻响应插话" &&
+            searchTurn.ToolResults.Any(r => r.Id == "slow-1" && r.Cancelled),
+            "CancelOnSteer 只读检索工具在插话到达后毫秒级取消，主循环立刻进入下一轮消费插话");
     }
 
     private sealed class UpgradeRenderer : IContextRenderer

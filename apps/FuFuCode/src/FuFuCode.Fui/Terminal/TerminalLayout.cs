@@ -40,6 +40,21 @@ internal sealed partial class TerminalLayout
     private MarkdownRenderOptions _markdownOptions = MarkdownRenderOptions.Default;
     private FormulaRenderOptions _mathOptions = FormulaRenderOptions.Default;
     private int _total, _bodyRows, _transcriptTopRow, _viewportFirst;
+    private string? _cachedPaletteTheme;
+    private TuiPalette _cachedPalette;
+    private long _cachedTranscriptGeneration = -1;
+    private IReadOnlyList<TuiLine>? _cachedLinesRef;
+    private int _cachedLineCount = -1;
+    private bool _cachedExpandTools;
+    private bool _cachedDetailedTools;
+    private bool _cachedShowThinking;
+    private bool _cachedBusy;
+    private string? _cachedApprovalText;
+    private long _cachedImageGeneration = -1;
+    private long _cachedDiagramGeneration = -1;
+    private int _cachedHotBlockCount = -1;
+    private int _cachedTranscriptTotal;
+    internal long TranscriptFullPassCountForTesting { get; private set; }
     private const long MaxCardThumbCacheBytes = 4L * 1024 * 1024;
     private sealed record CardThumbCacheEntry(string Key, string Row0, string Row1, long EstimatedBytes);
     private readonly Dictionary<string, LinkedListNode<CardThumbCacheEntry>> _cardThumbCache = new(StringComparer.Ordinal);

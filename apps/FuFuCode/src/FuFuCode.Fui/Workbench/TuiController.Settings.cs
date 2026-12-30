@@ -310,7 +310,7 @@ internal sealed partial class TuiController
         _rightPanelTimeline = _settings.RightPanelTimeline;
         if (!_sidePanelOpen) _sidePanelFocused = false;
         if (!_rightPanelOpen) _rightPanelFocused = false;
-        if (toolGlobalChanged) _toolOverrides.Clear();
+        if (toolGlobalChanged) ClearToolOverrides();
         if (vimChanged)
         {
             _composer.SetVimEnabled(_settings.VimMode);

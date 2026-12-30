@@ -2,30 +2,103 @@ using FuFuCode.Core.Hosting;
 
 namespace FuFuCode.Daemon;
 
-// Preserve array order, including deletions and replacements. A normal append stores only the new item.
-internal sealed record TeamChanges<T>(int Length, Dictionary<int, T> Items)
+// Preserve array order, including deletions and replacements. A normal append stores only the new item;
+// bounded front/middle evictions (e.g. Inbox cap at 200) emit Removed indices instead of re-serializing shifted elements.
+internal sealed record TeamChanges<T>(int Length, Dictionary<int, T> Items, int[]? Removed = null)
 {
     public static TeamChanges<T>? Diff(T[] before, T[] after, Func<T, T, bool>? equal = null)
     {
+        bool Eq(T a, T b) => equal?.Invoke(a, b) ?? EqualityComparer<T>.Default.Equals(a, b);
         Dictionary<int, T>? items = null;
         for (int i = 0; i < after.Length; i++)
-            if (i >= before.Length || !(equal?.Invoke(before[i], after[i]) ?? EqualityComparer<T>.Default.Equals(before[i], after[i])))
+            if (i >= before.Length || !Eq(before[i], after[i]))
                 (items ??= [])[i] = after[i];
-        return items is null && before.Length == after.Length ? null : new(after.Length, items ?? []);
+        if (items is null && before.Length == after.Length) return null;
+        if (items is null || items.Count <= 2 || before.Length < 4 || after.Length == 0)
+            return new(after.Length, items ?? []);
+
+        // 当头部或中部删除少量元素导致后续元素整体前移时，用 Removed 记录被删下标，
+        // 避免如 200 条 Inbox 淘汰 1 条旧回执却整表重序列化 ~238 KB。
+        var removed = new List<int>();
+        var shiftedItems = new Dictionary<int, T>();
+        int bi = 0, ai = 0;
+        while (bi < before.Length && ai < after.Length)
+        {
+            if (Eq(before[bi], after[ai]))
+            {
+                bi++;
+                ai++;
+                continue;
+            }
+            var foundSkip = -1;
+            var maxLookahead = Math.Min(16, before.Length - bi - 1);
+            for (var skip = 1; skip <= maxLookahead; skip++)
+            {
+                if (Eq(before[bi + skip], after[ai]))
+                {
+                    foundSkip = skip;
+                    break;
+                }
+            }
+            if (foundSkip > 0)
+            {
+                for (var s = 0; s < foundSkip; s++) removed.Add(bi + s);
+                bi += foundSkip;
+                continue;
+            }
+            shiftedItems[ai] = after[ai];
+            bi++;
+            ai++;
+        }
+        while (ai < after.Length)
+        {
+            shiftedItems[ai] = after[ai];
+            ai++;
+        }
+        if (removed.Count > 0 && shiftedItems.Count + removed.Count < items.Count)
+            return new(after.Length, shiftedItems, removed.ToArray());
+        return new(after.Length, items);
     }
 
     public T[] Apply(T[] previous)
     {
-        if (Length < 0 || Length > (long)previous.Length + Items.Count)
+        T[] baseline;
+        if (Removed is { Length: > 0 })
+        {
+            var prevIndex = -1;
+            foreach (var r in Removed)
+            {
+                if ((uint)r >= (uint)previous.Length || r <= prevIndex)
+                    throw new InvalidDataException("Invalid Labmem removal index.");
+                prevIndex = r;
+            }
+            baseline = new T[previous.Length - Removed.Length];
+            int dst = 0, remCursor = 0;
+            for (var i = 0; i < previous.Length; i++)
+            {
+                if (remCursor < Removed.Length && Removed[remCursor] == i)
+                {
+                    remCursor++;
+                    continue;
+                }
+                baseline[dst++] = previous[i];
+            }
+        }
+        else
+        {
+            baseline = previous;
+        }
+
+        if (Length < 0 || Length > (long)baseline.Length + Items.Count)
             throw new InvalidDataException("Invalid Labmem collection length.");
         var result = new T[Length];
-        Array.Copy(previous, result, Math.Min(previous.Length, Length));
+        Array.Copy(baseline, result, Math.Min(baseline.Length, Length));
         foreach (var (index, value) in Items)
         {
             if ((uint)index >= Length || value is null) throw new InvalidDataException("Invalid Labmem item.");
             result[index] = value;
         }
-        for (var i = previous.Length; i < Length; i++)
+        for (var i = baseline.Length; i < Length; i++)
             if (result[i] is null) throw new InvalidDataException("Missing Labmem item.");
         return result;
     }

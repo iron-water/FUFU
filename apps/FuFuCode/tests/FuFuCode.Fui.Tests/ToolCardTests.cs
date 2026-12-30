@@ -927,7 +927,7 @@ internal static class ToolCardTests
 
         var layout = new TerminalLayout { HotBlockCountOverrideForTesting = 10 };
         var view = new TuiView("C:/项目", "S-mem", "model", "运行中", lines, "", 0, 0, null,
-            Busy: true, ExpandTools: false);
+            Busy: true, ExpandTools: false, TranscriptGeneration: 1);
 
         var firstFrame = layout.Arrange(view, 100, 30);
         var stats = layout.CacheStatsForTesting();
@@ -935,16 +935,22 @@ internal static class ToolCardTests
         Eq(0, stats.BlocksWithMarkdown, "cold assistant markdown blocks outside hot tail release _markdown cache");
         Eq(0, stats.BlocksWithRich, "no rich caches retained on cold blocks");
         Check(stats.ScratchCapacity <= 512, "shared scratch buffer stays bounded");
+        Eq(1L, layout.TranscriptFullPassCountForTesting, "initial render performs exactly one transcript layout pass");
 
-        // 连续模拟 20 帧 80ms 动画重排：历史 1000 工具组命中块级摘要缓存，无需重复解析 JSON。
+        // 连续模拟 20 帧 80ms 动画重排与输入框敲字：TranscriptGeneration 未变时直接 O(1) 命中布局缓存，零次全量重扫。
         var sw = Stopwatch.StartNew();
         TerminalFrame lastFrame = firstFrame;
         for (var tick = 0; tick < 20; tick++)
-            lastFrame = layout.Arrange(view, 100, 30);
+            lastFrame = layout.Arrange(view with { Draft = $"插话草稿 {tick}", Cursor = 5 }, 100, 30);
         sw.Stop();
+        Eq(1L, layout.TranscriptFullPassCountForTesting, "20 animation/typing frames with unchanged TranscriptGeneration skip full transcript rescan");
         Check(sw.ElapsedMilliseconds < 1500,
-            $"20 animated frames across 1000 collapsed tools should stay fast via summary cache (took {sw.ElapsedMilliseconds} ms)");
+            $"20 animated frames across 1000 collapsed tools should stay fast via O(1) transcript cache (took {sw.ElapsedMilliseconds} ms)");
         Eq(firstFrame.MaxScroll, lastFrame.MaxScroll, "repeated frames keep identical layout height");
+
+        // TranscriptGeneration 递增后立刻执行新一轮转录布局。
+        _ = layout.Arrange(view with { TranscriptGeneration = 2 }, 100, 30);
+        Eq(2L, layout.TranscriptFullPassCountForTesting, "incrementing TranscriptGeneration invalidates O(1) transcript layout cache");
 
         // 滚动到顶部查看冷块（第 0 节 Markdown）与折叠工具组头：渲染行完好保留。
         var topFrame = layout.Arrange(view with { Scroll = firstFrame.MaxScroll }, 100, 30);

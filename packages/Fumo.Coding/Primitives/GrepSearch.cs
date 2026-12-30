@@ -40,6 +40,8 @@ public abstract partial class CodingToolSet
             }
             """), ToolEffect.Read, PathArgument: "path")
     {
+        CancelOnSteer = true,
+        DefaultTimeout = static _ => TimeSpan.FromSeconds(45),
         Prompt = new CapabilityPromptMetadata(
             Group: "files",
             GroupTitle: "文件与检索",

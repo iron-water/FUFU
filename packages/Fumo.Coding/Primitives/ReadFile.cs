@@ -51,6 +51,8 @@ public abstract partial class CodingToolSet
             }
             """), ToolEffect.Read, PathArgument: "path", LineSelector: true)
     {
+        CancelOnSteer = true,
+        DefaultTimeout = static _ => TimeSpan.FromSeconds(30),
         MaxResultChars = ReadFileMaxResultChars,
         CustomClaims = BuildReadFileClaims,
         Prompt = new CapabilityPromptMetadata(

@@ -376,13 +376,29 @@ internal sealed partial class HubSession
         _services.Teams?.HumanInputAccepted(this,
             isDirectImmediate: effectiveDelivery == HostDelivery.Immediate && !string.Equals(client, "cron", StringComparison.Ordinal),
             isCron: string.Equals(client, "cron", StringComparison.Ordinal));
+        if (effectiveDelivery == HostDelivery.Immediate)
+        {
+            TouchSessionMetadata();
+        }
+        else
+        {
+            // 插话/排队仅更新会话排序时间戳，异步脱钩 desktop.db 写入以免阻塞 FUI 回车响应。
+            _ = Task.Run(TouchSessionMetadata);
+        }
+        Publish(HostProtocol.Frames.Sent, HostProtocol.ToElement(new HostSent(client, args.Text, effectiveDelivery, images.Count)));
+    }
+
+    private void TouchSessionMetadata()
+    {
         try
         {
             var metadata = _services.Manager.Metadata;
             metadata.TouchSession(Info.Id);
         }
-        catch (Exception e) when (e is IOException or InvalidOperationException) { _services.Log.Write($"Touch {Info.Id}: {e.Message}"); }
-        Publish(HostProtocol.Frames.Sent, HostProtocol.ToElement(new HostSent(client, args.Text, effectiveDelivery, images.Count)));
+        catch (Exception e) when (e is IOException or InvalidOperationException or ObjectDisposedException)
+        {
+            _services.Log.Write($"Touch {Info.Id}: {e.Message}");
+        }
     }
 
     /// <summary>

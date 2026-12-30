@@ -16,7 +16,8 @@ internal sealed partial class TerminalLayout
         IReadOnlyDictionary<int, string>? toolOverrides = null,
         MarkdownRenderOptions? markdownOptions = null,
         FormulaRenderOptions? mathOptions = null,
-        IReadOnlyList<string>? additionalRoots = null)
+        IReadOnlyList<string>? additionalRoots = null,
+        long transcriptGeneration = -1)
     {
         var mdOpts = markdownOptions ?? MarkdownRenderOptions.Default;
         var fmOpts = mathOptions ?? FormulaRenderOptions.Default;
@@ -26,6 +27,7 @@ internal sealed partial class TerminalLayout
             mdOpts != _markdownOptions || fmOpts != _mathOptions)
         {
             _blocks.Clear();
+            _cachedTranscriptGeneration = -1;
             _columns = columns;
             _cell = cell;
             _cards = cards;
@@ -34,11 +36,31 @@ internal sealed partial class TerminalLayout
             _markdownOptions = mdOpts;
             _mathOptions = fmOpts;
         }
+        var approvalText = approval is null ? "" : TerminalText.Clean(approval).Trim();
+        var hotTailCount = Math.Max(1, HotBlockCountOverrideForTesting ?? AdaptiveResourceProfile.FuiHotMessageBlockCount());
+        var diagramGen = FuiDiagramHost.Default.Generation;
+        if (transcriptGeneration >= 0 &&
+            transcriptGeneration == _cachedTranscriptGeneration &&
+            ReferenceEquals(lines, _cachedLinesRef) &&
+            lines.Count == _cachedLineCount &&
+            _blocks.Count == lines.Count &&
+            expandTools == _cachedExpandTools &&
+            detailedTools == _cachedDetailedTools &&
+            showThinking == _cachedShowThinking &&
+            busy == _cachedBusy &&
+            imageGeneration == _cachedImageGeneration &&
+            diagramGen == _cachedDiagramGeneration &&
+            hotTailCount == _cachedHotBlockCount &&
+            string.Equals(approvalText, _cachedApprovalText, StringComparison.Ordinal))
+        {
+            return _cachedTranscriptTotal;
+        }
+        FuiDiagramHost.Default.BeginLayout();
+        TranscriptFullPassCountForTesting++;
         if (_blocks.Count > lines.Count) _blocks.RemoveRange(lines.Count, _blocks.Count - lines.Count);
         var row = 0;
         string? previousVisibleKind = null;
         var assistantHeaderShownInTurn = false;
-        var approvalText = approval is null ? "" : TerminalText.Clean(approval).Trim();
         var projectPrefix = string.IsNullOrWhiteSpace(project) ? "" : project.Trim().TrimEnd('/', '\\');
         // Intermediate ("中途") assistant replies followed by more turn activity (tool, visible thinking,
         // or another assistant reply before the next user message) keep the left vertical rail;
@@ -88,7 +110,6 @@ internal sealed partial class TerminalLayout
                 exp = ov != "collapsed";
             return !exp;
         }
-        var hotTailCount = Math.Max(1, HotBlockCountOverrideForTesting ?? AdaptiveResourceProfile.FuiHotMessageBlockCount());
         var coldCutoff = Math.Max(0, lines.Count - hotTailCount);
         var activeRunLastTool = -1;
         var activeRunHasDuration = false;
@@ -193,6 +214,18 @@ internal sealed partial class TerminalLayout
         }
         _blockScratchRows.Clear();
         if (_blockScratchRows.Capacity > 512) _blockScratchRows.TrimExcess();
+        _cachedTranscriptGeneration = transcriptGeneration;
+        _cachedLinesRef = lines;
+        _cachedLineCount = lines.Count;
+        _cachedExpandTools = expandTools;
+        _cachedDetailedTools = detailedTools;
+        _cachedShowThinking = showThinking;
+        _cachedBusy = busy;
+        _cachedApprovalText = approvalText;
+        _cachedImageGeneration = imageGeneration;
+        _cachedDiagramGeneration = diagramGen;
+        _cachedHotBlockCount = hotTailCount;
+        _cachedTranscriptTotal = row;
         return row;
     }
 

@@ -386,6 +386,54 @@ internal static class TeamStoreTests
                 check.Equal(beforeJson, JsonSerializer.Serialize(startupCompacted.Get("t-compact")),
                     "startup auto-compaction preserves exact TeamSnapshot and Bill");
             }
+
+            InboxFrontEvictionDiffStaysTiny(check);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static void InboxFrontEvictionDiffStaysTiny(Checks check)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "labmem-evict-diff-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var t0 = DateTimeOffset.UtcNow;
+            var rootId = new AgentIdentity("root", "t-evict");
+            var initialInbox = Enumerable.Range(0, 200)
+                .Select(i => new TeamNotice($"r-{i}", $"m-{i}", "root", $"成员 {i} 已完成中文验收报告：" + new string('测', 160), "result", t0.AddSeconds(i)))
+                .ToArray();
+            var snap = new TeamSnapshot("t-evict", "200 条收件箱滚动淘汰测试", t0,
+                [new("root", "Root", "goal", "running", null, "shared_rw", Identity: rootId)],
+                [], initialInbox, [], new(0, 0, 0, 0, 0, 0, 0, 0, 0));
+
+            string expectedJson;
+            string deltaLine;
+            using (var store = new TeamStore(root, autoCompactBytes: 0, autoCompactEvents: 0))
+            {
+                var cur = store.Append("t-evict", "created", snap);
+                // 淘汰最旧 1 条（index 0），在末尾追加第 201 条：TeamChanges 应生成 Removed=[0] + 1 条新项而非整表重序列化。
+                var nextNotice = new TeamNotice("r-200", "m-200", "root", "成员 200 新回执中文内容", "result", t0.AddSeconds(200));
+                var nextInbox = cur.Inbox.Skip(1).Append(nextNotice).ToArray();
+                var saved = store.Append("t-evict", "settled", cur with { Inbox = nextInbox, Updated = t0.AddSeconds(201) });
+                expectedJson = JsonSerializer.Serialize(saved);
+                var logFile = Directory.EnumerateFiles(root, "team.jsonl", SearchOption.AllDirectories).Single();
+                var lines = File.ReadAllLines(logFile);
+                deltaLine = lines[^1];
+            }
+
+            check.Check(deltaLine.Contains("\"Removed\":[0]", StringComparison.Ordinal),
+                "200 条 Inbox 头部淘汰应输出 Removed:[0] 而非 200 条全量下标重排");
+            check.Check(deltaLine.Length < 2048,
+                $"头部淘汰增量日志应保持极薄（实测 {deltaLine.Length} 字节，避免 ~238 KB 写放大）");
+            check.Check(deltaLine.Contains("成员 200 新回执中文内容", StringComparison.Ordinal),
+                "team.jsonl 使用直出 UTF-8 中文编码，避免 \\uXXXX 体积翻倍");
+
+            using var reopened = new TeamStore(root, autoCompactBytes: 0, autoCompactEvents: 0);
+            check.Equal(expectedJson, JsonSerializer.Serialize(reopened.Get("t-evict")),
+                "含 Removed 下标的 team.jsonl 重放后与内存快照逐字节一致");
         }
         finally
         {

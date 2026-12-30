@@ -116,7 +116,9 @@ internal sealed partial class TuiController
                 if (mapped >= 0) remappedOverrides[mapped] = state;
             }
             _toolOverrides = remappedOverrides;
+            _toolOverridesSnapshot = null;
         }
+        _transcriptGeneration++;
 
         if (_scrollTarget is { } st)
         {

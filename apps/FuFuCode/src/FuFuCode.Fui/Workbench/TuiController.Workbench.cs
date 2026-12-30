@@ -25,7 +25,19 @@ internal sealed partial class TuiController
     private bool _expandTools;
     private bool _detailedTools;
     private Dictionary<int, string> _toolOverrides = [];
+    private IReadOnlyDictionary<int, string>? _toolOverridesSnapshot;
     private bool _showThinking = true;
+
+    private IReadOnlyDictionary<int, string> CachedToolOverridesSnapshot() =>
+        _toolOverridesSnapshot ??= new Dictionary<int, string>(_toolOverrides);
+
+    private void ClearToolOverrides()
+    {
+        if (_toolOverrides.Count == 0) return;
+        _toolOverrides.Clear();
+        _toolOverridesSnapshot = null;
+        _transcriptGeneration++;
+    }
 
     private void ToggleSingleToolCard(int blockIndex, int screenRow)
     {
@@ -41,6 +53,8 @@ internal sealed partial class TuiController
         var globalState = _detailedTools ? "detailed" : _expandTools ? "compact" : "collapsed";
         if (next == globalState) _toolOverrides.Remove(blockIndex);
         else _toolOverrides[blockIndex] = next;
+        _toolOverridesSnapshot = null;
+        _transcriptGeneration++;
         RequestScrollAnchor(screenRow);
         _status = next switch
         {
@@ -399,6 +413,7 @@ internal sealed partial class TuiController
                 var toolIndex = _lines.Count;
                 AppendLine("tool", toolResult.Output ?? "", tool: toolResult, images: result.Images);
                 _toolOverrides[toolIndex] = "compact";
+                _toolOverridesSnapshot = null;
                 if (!done.PreemptedByApproval && !ShouldPreserveTranscriptViewport)
                 {
                     _scroll = 0;
@@ -505,7 +520,7 @@ internal sealed partial class TuiController
         _pendingPastes.Clear();
         _pendingSubmitAfterPaste = null;
         ClosePicker(); CloseDialog(); _pendingExtensionDialogs.Clear(); _composer.Clear(); _attachments.Clear(); _detachedAtomFiles.Clear(); _lines.Clear(); _indices.Clear(); _deltas.Clear();
-        _lineSources.Clear(); _toolOverrides.Clear();
+        _lineSources.Clear(); _toolOverrides.Clear(); _toolOverridesSnapshot = null;
         var sameProject = SamePath(prior.Project, next.Project);
         if (_drafts.Remove(next.Id, out var saved))
         {

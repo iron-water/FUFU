@@ -238,6 +238,9 @@ public sealed class KernelScheduler
             var handoff = background is { Blocking: false } && !string.IsNullOrWhiteSpace(background.WaitingFor) &&
                 options is { WaitForSteering: not null, ResumeBackground: not null, RecordEvent: not null, BatchId: not null }
                 ? new Handoff(call.Id) : null;
+            var cancelOnSteer = handoff is null && descriptor.CancelOnSteer &&
+                !descriptor.ChangesWorkspace && !descriptor.ExternalEffects &&
+                options.WaitForSteering is not null;
             var lifetimeToken = handoff is null ? ct : options.ToolCancellationProvider?.Invoke(call) ?? CancellationToken.None;
             var cancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetimeToken);
             // 只有真正交接到后台才解除回合的取消订阅。任务自身继续持有容量池和计时器直到退出。
@@ -265,6 +268,30 @@ public sealed class KernelScheduler
                         Cancel();
                         await ((Task)task).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
                         throw;
+                    }
+                }
+                await steer.CancelAsync().ConfigureAwait(false);
+            }
+            else if (cancelOnSteer && !task.IsCompleted)
+            {
+                using var steer = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                var signal = options.WaitForSteering!(steer.Token);
+                if (await Task.WhenAny(task, signal).ConfigureAwait(false) == signal && signal.IsCompletedSuccessfully &&
+                    !ct.IsCancellationRequested && !task.IsCompleted)
+                {
+                    Cancel();
+                    try
+                    {
+                        var finished = await task.ConfigureAwait(false);
+                        return (finished, true);
+                    }
+                    catch (ToolCanceledWithReceiptException withReceipt)
+                    {
+                        return (new PureToolResult(call.Id, false, withReceipt.Receipt) { Cancelled = true }, true);
+                    }
+                    catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                    {
+                        return (new PureToolResult(call.Id, false, "已因用户插话中止当前只读检索，立即响应最新指令。") { Cancelled = true }, true);
                     }
                 }
                 await steer.CancelAsync().ConfigureAwait(false);
@@ -310,7 +337,12 @@ public sealed class KernelScheduler
                     options.OnToolStarting?.Invoke(call);
                     return await execute(call, linked.Token).ConfigureAwait(false);
                 }
-                catch (OperationCanceledException) when (timer.Token.IsCancellationRequested && !cancellation.IsCancellationRequested) { return Error(call, "执行超时"); }
+                catch (OperationCanceledException) when (timer.Token.IsCancellationRequested && !cancellation.IsCancellationRequested)
+                {
+                    return Error(call, descriptor.CancelOnSteer
+                        ? "执行超时（已达默认只读检索时长上限，请收窄 path/pattern 或取消 include_ignored 后重试）"
+                        : "执行超时");
+                }
                 catch (OperationCanceledException) { throw; }
                 catch (Exception e) { return Error(call, e.Message); }
                 finally

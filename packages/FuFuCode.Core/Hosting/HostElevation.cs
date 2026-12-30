@@ -8,12 +8,19 @@ public static class HostElevation
     private const uint TokenQuery = 0x0008;
     private const int TokenElevationClass = 20;
 
+    private static readonly Lazy<bool> CachedCurrentElevation = new(ComputeCurrentProcessElevated);
+
     /// <summary>测试接缝：覆盖当前进程提权状态，避免单测依赖真实提权进程。</summary>
     public static Func<bool>? IsElevatedOverrideForTesting { get; set; }
 
     public static bool IsCurrentProcessElevated()
     {
         if (IsElevatedOverrideForTesting is { } testOverride) return testOverride();
+        return CachedCurrentElevation.Value;
+    }
+
+    private static bool ComputeCurrentProcessElevated()
+    {
         if (OperatingSystem.IsWindows()) return IsWindowsElevated();
         if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()) return IsUnixRoot();
         return false;
