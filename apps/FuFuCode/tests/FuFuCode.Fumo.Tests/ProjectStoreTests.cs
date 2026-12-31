@@ -19,6 +19,7 @@ internal static class ProjectStoreTests
             var toolchain = shell + "-fixture";
             var source = temp.CreateSubdirectory("project").FullName;
             var data = temp.CreateSubdirectory("data").FullName;
+            await CheckDerivedPoliciesAsync(checks, temp, data, ct);
             string FilePath(string path) => Path.Combine(source, path);
             foreach (var directory in new[] { ".idea", ".vs", "cache", "src", ".fumo" })
                 Directory.CreateDirectory(FilePath(directory));
@@ -167,5 +168,70 @@ internal static class ProjectStoreTests
                 "retiring a team preserves the other team and user tree");
         }
         finally { Starry.Trees.DeleteDirectory(temp.FullName); }
+    }
+
+    private static async Task CheckDerivedPoliciesAsync(Checks checks, DirectoryInfo temp, string data, CancellationToken ct)
+    {
+        const string msbuild = "dotnet-msbuild";
+        var cases = new (string? Toolchain, string? Policy, DerivedPolicy Expected)[]
+        {
+            (msbuild, "Trust", DerivedPolicy.Trust),
+            (msbuild, null, DerivedPolicy.CleanAffected),
+            (null, "Trust", DerivedPolicy.CleanAffected),
+            ("other", "Trust", DerivedPolicy.CleanAffected),
+            ("Dotnet-MSBuild", "Trust", DerivedPolicy.CleanAffected),
+            (msbuild, "trust", DerivedPolicy.CleanAffected),
+            (msbuild, "CleanAll", DerivedPolicy.CleanAll)
+        };
+        var json = new JsonSerializerOptions { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull };
+        foreach (var (toolchain, derivedPolicy, expected) in cases)
+        {
+            var source = temp.CreateSubdirectory("policy-" + Guid.NewGuid().ToString("N"));
+            var config = source.CreateSubdirectory(".fumo");
+            File.WriteAllText(Path.Combine(config.FullName, "workspace.json"), JsonSerializer.Serialize(new
+            {
+                slotCapacity = 1, toolchain, derivedPolicy,
+                check = OperatingSystem.IsWindows() ? "if (!(Test-Path obj/previous.cs)) { exit 7 }" : "test -f obj/previous.cs || exit 7"
+            }, json));
+            File.WriteAllText(Path.Combine(source.FullName, "Probe.csproj"), "<Project />");
+            File.WriteAllText(Path.Combine(source.CreateSubdirectory("other").FullName, "Other.csproj"), "<Project />");
+            var input = Path.Combine(source.FullName, "Required.cs");
+            File.WriteAllText(input, "class Required {}");
+            var project = ProjectStore.Open(source.FullName, data, ct);
+            var before = project.Collect(ct);
+            File.Delete(input);
+            var deleted = project.Collect(ct);
+            using var session = WorkspaceTimeline.CreateSessionRef(project, "switch", before.Value, ct)();
+
+            async Task SwitchAsync(DerivedPolicy policy)
+            {
+                if (session.Current != before.Value) session.SetCurrent(before.Value, ct);
+                string root;
+                await using (var warm = await session.BorrowAsync(ct))
+                {
+                    root = warm.Root;
+                    foreach (var directory in new[] { "obj", "other/obj" })
+                    {
+                        var output = Directory.CreateDirectory(Path.Combine(root, directory));
+                        File.Copy(Path.Combine(root, "Required.cs"), Path.Combine(output.FullName, "previous.cs"), overwrite: true);
+                    }
+                }
+                session.SetCurrent(deleted.Value, ct);
+                await using var next = await session.BorrowAsync(ct);
+                checks.Check(next.Root == root && !File.Exists(Path.Combine(root, "Required.cs")) &&
+                    File.Exists(Path.Combine(root, "obj/previous.cs")) == (policy == DerivedPolicy.Trust) &&
+                    File.Exists(Path.Combine(root, "other/obj/previous.cs")) == (policy != DerivedPolicy.CleanAll),
+                    $"{toolchain ?? "unset"}/{derivedPolicy ?? "unset"} switches the same slot with {policy}");
+            }
+
+            await SwitchAsync(expected);
+            if (expected != DerivedPolicy.Trust) continue;
+            var hot = await project.CheckAsync(before, deleted, false, ct);
+            var clean = await project.CheckAsync(before, deleted, true, ct);
+            checks.Check(hot is { CleanSlot: false, ExitCode: 0 } && clean is { CleanSlot: true, ExitCode: 7 } &&
+                project.Slots.IsFlaky(hot.Before) && project.Slots.EffectivePolicy(msbuild, DerivedPolicy.Trust) == DerivedPolicy.CleanAffected,
+                "a stale generated file masks deletion only on the hot slot and downgrades explicit MSBuild Trust");
+            await SwitchAsync(DerivedPolicy.CleanAffected);
+        }
     }
 }

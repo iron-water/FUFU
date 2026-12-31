@@ -145,7 +145,8 @@ public sealed class ProjectStore
     internal static DerivedPolicy Cleaning(WorkspaceConfiguration config) => config.DerivedPolicy switch
     {
         "CleanAll" or "cleanAll" or "clean_all" => DerivedPolicy.CleanAll,
-        // Trust remains disabled until the toolchain passes all four switching checks.
+        // Only this toolchain passed the switching checks. SlotPool still enforces any recorded downgrade.
+        "Trust" when config.Toolchain == "dotnet-msbuild" => DerivedPolicy.Trust,
         _ => DerivedPolicy.CleanAffected
     };
 
