@@ -198,7 +198,7 @@ internal static class ToolCardTests
         var plugin = Project("mcp__browser_click", """{"selector":"#save"}""", ToolCallStatus.Completed,
             "clicked", false);
         Eq(ToolCardKind.Extension, plugin.Kind, "MCP kind");
-        Eq("扩展工具", plugin.Verb, "MCP verb");
+        Eq("扩展", plugin.Verb, "MCP verb");
 
         var task = Project("team", """{"action":"summon","goal":"检查中文路径"}""", ToolCallStatus.Running, null, null);
         Eq(ToolCardKind.Team, task.Kind, "team kind");
@@ -275,8 +275,8 @@ internal static class ToolCardTests
         var collapsedText = string.Join('\n', collapsed.Rows.Select(row => row.Text));
         Check(collapsedText.Contains("▸ ", StringComparison.Ordinal) &&
               collapsedText.Contains("读取", StringComparison.Ordinal) &&
-              collapsedText.Contains("执行中", StringComparison.Ordinal) &&
-              collapsedText.Contains("src/中文.cs", StringComparison.Ordinal), "collapsed tool header facts");
+              !collapsedText.Contains("执行中", StringComparison.Ordinal) &&
+              collapsedText.Contains("src/中文.cs", StringComparison.Ordinal), "collapsed tool header facts omit redundant status text");
         Check(!collapsedText.Contains("SECRET-BODY", StringComparison.Ordinal), "collapsed tool hides body");
 
         var compactView = view with { ExpandTools = true };
@@ -302,7 +302,8 @@ internal static class ToolCardTests
                 "ExitCode: 1\nSTDOUT:\n\nSTDERR:\nerror", true))], "", 0, 0, null,
             ExpandTools: true);
         Check(layout.Arrange(failed, 80, 30).Rows.Any(row => row.Ink == Ink.Error &&
-            row.Text.Contains("失败", StringComparison.Ordinal)), "failed tool uses error tone");
+            row.Text.Contains("✕ 命令", StringComparison.Ordinal) &&
+            !row.Text.Contains("失败", StringComparison.Ordinal)), "failed tool uses error tone without trailing 失败 label");
 
         foreach (var width in new[] { 12, 20, 40, 80, 120 })
         {
@@ -553,7 +554,7 @@ internal static class ToolCardTests
         Eq("tool", replayedLines[2].Kind, "background_command_completed becomes tool card");
         var bgCard = ToolCallProjection.Project(replayedLines[2].Tool!);
         Eq(ToolCardKind.BackgroundCommand, bgCard.Kind, "background command classifies as BackgroundCommand");
-        Eq("后台命令", bgCard.Verb, "background command verb is 后台命令");
+        Eq("后台", bgCard.Verb, "background command verb is 后台");
         Check(bgCard.Target is not null && bgCard.Target.Contains("dotnet test", StringComparison.Ordinal),
             "background command target keeps command summary");
         Eq("user", replayedLines[3].Kind, "inline mentions stay user lines");
@@ -580,7 +581,7 @@ internal static class ToolCardTests
         var frame = new TerminalLayout().Arrange(new TuiView("p", "s", "m", "就绪",
             [new TuiLine("tool", final.Text, final.Tool)], "", 0, 0, null, ExpandTools: false), 120, 20);
         var text = string.Join('\n', frame.Rows.Select(r => r.Text));
-        Check(text.Contains("后台命令") && !text.Contains("Passed!") && !text.Contains("<background_command_completed"),
+        Check(text.Contains("▸ ✓ 后台", StringComparison.Ordinal) && !text.Contains("Passed!") && !text.Contains("<background_command_completed"),
             "collapsed tool row hides output and wrapper");
         Check(NativeCSharpChatSession.IsBackgroundNotificationNote(bgCommandNote), "Core identifies <background_command_completed>");
         Check(!NativeCSharpChatSession.IsBackgroundNotificationNote(humanInlineMention), "Core ignores inline mention in human prompt");
@@ -677,7 +678,7 @@ internal static class ToolCardTests
 
         var reportCard = ToolCallProjection.Project(lines[0].Tool!);
         Eq(ToolCardKind.MemberReport, reportCard.Kind, "member report classifies as MemberReport");
-        Eq("成员报告", reportCard.Verb, "member report verb");
+        Eq("报告", reportCard.Verb, "member report verb");
         Check(reportCard.Target is not null &&
               reportCard.Target.Contains("2d31a56f", StringComparison.Ordinal) &&
               reportCard.Target.Contains("审计结论", StringComparison.Ordinal) &&
@@ -690,10 +691,10 @@ internal static class ToolCardTests
             "member report exposes metadata and Markdown body sections");
 
         var extCard = ToolCallProjection.Project(lines[2].Tool!);
-        Eq("外部资料", extCard.Verb, "external data verb");
+        Eq("资料", extCard.Verb, "external data verb");
         Check(extCard.Status == ToolCallStatus.Failed && extCard.IsError, "failed background external data marks card failed");
-        Eq("宿主通知", ToolCallProjection.Project(lines[3].Tool!).Verb, "host notice verb");
-        Eq("操作者指令", ToolCallProjection.Project(lines[4].Tool!).Verb, "operator instruction verb");
+        Eq("通知", ToolCallProjection.Project(lines[3].Tool!).Verb, "host notice verb");
+        Eq("指令", ToolCallProjection.Project(lines[4].Tool!).Verb, "operator instruction verb");
 
         // 2) 验证 FUI 三态渲染：折叠（collapsed）→ 小展开（compact）→ 完全展开（detailed）。
         var layout = new TerminalLayout();
@@ -702,7 +703,7 @@ internal static class ToolCardTests
         var collapsedFrame = layout.Arrange(new TuiView("p", "s", "m", "就绪", singleReport, "", 0, 0, null,
             ExpandTools: false, DetailedTools: false), 110, 24);
         var collapsedText = string.Join('\n', collapsedFrame.Rows.Select(r => r.Text));
-        Check(collapsedText.Contains("▸ ✓ 成员报告", StringComparison.Ordinal) &&
+        Check(collapsedText.Contains("▸ ✓ 报告", StringComparison.Ordinal) &&
               collapsedText.Contains("2d31a56f", StringComparison.Ordinal) &&
               !collapsedText.Contains("STORE-1", StringComparison.Ordinal) &&
               !collapsedText.Contains("\\u", StringComparison.Ordinal),
@@ -711,7 +712,7 @@ internal static class ToolCardTests
         var compactFrame = layout.Arrange(new TuiView("p", "s", "m", "就绪", singleReport, "", 0, 0, null,
             ExpandTools: true, DetailedTools: false), 110, 24);
         var compactText = string.Join('\n', compactFrame.Rows.Select(r => r.Text));
-        Check(compactText.Contains("▾ ✓ 成员报告", StringComparison.Ordinal) &&
+        Check(compactText.Contains("▾ ✓ 报告", StringComparison.Ordinal) &&
               compactText.Contains("来源", StringComparison.Ordinal) &&
               compactText.Contains("正文", StringComparison.Ordinal) &&
               compactText.Contains("再点查看详情", StringComparison.Ordinal) &&
@@ -721,7 +722,7 @@ internal static class ToolCardTests
         var detailedFrame = layout.Arrange(new TuiView("p", "s", "m", "就绪", singleReport, "", 0, 0, null,
             ExpandTools: true, DetailedTools: true), 110, 24);
         var detailedText = string.Join('\n', detailedFrame.Rows.Select(r => r.Text));
-        Check(detailedText.Contains("≡ ✓ 成员报告", StringComparison.Ordinal) &&
+        Check(detailedText.Contains("≡ ✓ 报告", StringComparison.Ordinal) &&
               detailedText.Contains("2d31a56f78cf49f6a039a156e667685b", StringComparison.Ordinal) &&
               detailedText.Contains("STORE-1 已核实通过", StringComparison.Ordinal) &&
               detailedText.Contains("PERM-1 边界已补齐", StringComparison.Ordinal) &&
@@ -735,7 +736,7 @@ internal static class ToolCardTests
             ExpandTools: false, DetailedTools: false), 110, 24);
         var groupedText = string.Join('\n', groupedFrame.Rows.Select(r => r.Text));
         Check(groupedText.Contains("╭ ● 工具调用 (2)", StringComparison.Ordinal) &&
-              groupedText.Contains("2 成员报告", StringComparison.Ordinal),
+              groupedText.Contains("2 报告", StringComparison.Ordinal),
             "consecutive collapsed member reports group cleanly under tool summary");
 
         // 3) 流式分片抵达时不得把半截 JSON 闪成用户消息。
@@ -814,7 +815,7 @@ internal static class ToolCardTests
 
         var qCard = ToolCallProjection.Project(qLines[0].Tool!);
         Eq(ToolCardKind.MemberReport, qCard.Kind, "reply-requested member report classifies as MemberReport");
-        Eq("成员报告", qCard.Verb, "reply-requested member report keeps 成员报告 verb for grouping");
+        Eq("报告", qCard.Verb, "reply-requested member report keeps 报告 verb for grouping");
         Check(qCard.Target is not null &&
               qCard.Target.Contains("5ed6a723", StringComparison.Ordinal) &&
               qCard.Target.Contains("请明确是否允许一并修改", StringComparison.Ordinal),
@@ -823,7 +824,7 @@ internal static class ToolCardTests
             "reply-requested member report stats include 提问 badge and line count");
         var qCollapsed = string.Join('\n', layout.Arrange(new TuiView("p", "s", "m", "就绪", [qLines[0]], "", 0, 0, null,
             ExpandTools: false, DetailedTools: false), 110, 24).Rows.Select(r => r.Text));
-        Check(qCollapsed.Contains("▸ ✓ 成员报告", StringComparison.Ordinal) &&
+        Check(qCollapsed.Contains("▸ ✓ 报告", StringComparison.Ordinal) &&
               qCollapsed.Contains("5ed6a723", StringComparison.Ordinal) &&
               qCollapsed.Contains("提问", StringComparison.Ordinal) &&
               !qCollapsed.Contains("\"From\"", StringComparison.Ordinal),
@@ -1082,7 +1083,8 @@ internal static class ToolCardTests
         Eq("summon · 3 个成员", multiTeam.Target, "batch summon team target");
         Check(multiTeam.Stats.Contains("3 成员"), "batch summon team stats show member count");
 
-        // 4. Right-side alignment: every ` · ` before duration and every duration right edge aligns vertically.
+        // 4. Right-side 3-column tabular alignment (on-demand Alert column + left-aligned Metric column + right-aligned Duration column),
+        //    uniform target truncation rail, compact stat normalization, and empty-space alignment without `—`.
         var alignedLines = new TuiLine[]
         {
             new("tool", "edit_file", new ToolCallSnapshot("edit_file", """{"path":"src/A.cs","old_string":"a","new_string":"b"}""",
@@ -1103,48 +1105,164 @@ internal static class ToolCardTests
                 ToolCallStatus.Completed, null, null, false, 170)),
             new("tool", "run_command", new ToolCallSnapshot("run_command", """{"command":"pwsh live.ps1"}""",
                 ToolCallStatus.Running, null, "ExitCode: 0\nSTDOUT:\nline1\nline2\nSTDERR:", false, null)),
+            new("tool", "grep_search", new ToolCallSnapshot("grep_search", """{"pattern":"Backend"}""",
+                ToolCallStatus.Completed, null, "## a.cs (15 处命中)\n1: x\n[已达到最大数量，已截断]", false, 2900)),
+            new("tool", BackgroundCommandNotificationParser.MemberReportToolName, new ToolCallSnapshot(
+                BackgroundCommandNotificationParser.MemberReportToolName, """{"from":"2bdaf14400000000","replyRequested":true}""",
+                ToolCallStatus.Completed, null, "请确认方案", false, null)),
         };
 
         var layout = new TerminalLayout();
         const int cols = 110;
         var frame = layout.Arrange(new TuiView(@"C:\Projects\FuFuCode", "S", "M", "就绪", alignedLines, "", 0, 0, null), cols, 30);
         var toolRows = frame.Rows.Where(r => r.Text.StartsWith("├ ", StringComparison.Ordinal) || r.Text.StartsWith("╰ ", StringComparison.Ordinal)).ToArray();
-        Eq(alignedLines.Length, toolRows.Length, "all 9 aligned tool rows rendered");
+        Eq(alignedLines.Length, toolRows.Length, "all 11 aligned tool rows rendered");
 
-        // Every row with a duration ends at exact right edge (cols - 2: scrollbar + safeCols margin) and puts ` · ` before duration at the exact same column.
+        // Column geometry for this group:
+        // Alerts: "退出 1" (6), "截断" (4), "提问" (4) -> alertColW = 6
+        // Metrics: "+2/-1" (5), "63 行" (5), "3 文件/6 行" (11), "15 处/1 文件" (12), "2 行" (4), "1 行" (4) -> metricColW = 12
+        // Duration: fixed min 6 -> durColW = 6
+        // Right edge = cols - 2 = 108; colDur = 102; colMetric = 102 - 2 - 12 = 88; colAlert = 88 - 2 - 6 = 80.
         var expectedRight = cols - 2;
-        var expectedSepCol = expectedRight - 6 - 3; // fixed 6-cell duration slot + 3-cell " · "
-        foreach (var rowIdx in new[] { 0, 1, 2, 3, 4, 5, 6 })
+        var expectedMetricCol = expectedRight - 6 - 2 - 12;
+        var expectedAlertCol = expectedMetricCol - 2 - 6;
+
+        // Every row with a duration ends flush at right edge without `—` placeholders.
+        foreach (var rowIdx in new[] { 0, 1, 2, 3, 4, 5, 6, 7, 9 })
         {
             var row = toolRows[rowIdx];
             Eq(expectedRight, TerminalText.Width(row.Text), $"row {rowIdx} ends flush at right edge: [{row.Text}]");
-            var lastSep = row.Text.LastIndexOf(" · ", StringComparison.Ordinal);
-            Check(lastSep > 0, $"row {rowIdx} contains duration separator: [{row.Text}]");
-            Eq(expectedSepCol, TerminalText.Width(row.Text.AsSpan(0, lastSep)),
-                $"row {rowIdx} duration separator aligns vertically: [{row.Text}]");
+            Check(!row.Text.Contains('—'), $"row {rowIdx} uses clean whitespace instead of em-dash: [{row.Text}]");
         }
 
-        // Duration-only row (row 7: "170ms") also ends flush at right edge.
-        Eq(expectedRight, TerminalText.Width(toolRows[7].Text), $"duration-only row ends flush: [{toolRows[7].Text}]");
-        Check(toolRows[7].Text.EndsWith("170ms", StringComparison.Ordinal), "duration-only row shows compact duration");
+        // Every row with an alert starts its alert badge at the exact same alert column.
+        var alertChecks = new (int Row, string Token)[] { (4, "退出 1"), (9, "截断"), (10, "提问") };
+        foreach (var (rowIdx, token) in alertChecks)
+        {
+            var text = toolRows[rowIdx].Text;
+            var pos = text.IndexOf(token, StringComparison.Ordinal);
+            Check(pos > 0, $"row {rowIdx} contains alert '{token}': [{text}]");
+            Eq(expectedAlertCol, TerminalText.Width(text.AsSpan(0, pos)), $"row {rowIdx} alert aligns at col {expectedAlertCol}: [{text}]");
+        }
 
-        // Running sibling without duration reserves the trailing duration column so its metric aligns with siblings.
-        var runningRow = toolRows[8];
-        var stdoutPos = runningRow.Text.IndexOf("stdout 2 行", StringComparison.Ordinal);
-        Check(stdoutPos > 0, $"running sibling shows metric: [{runningRow.Text}]");
-        Eq(expectedSepCol, TerminalText.Width(runningRow.Text.AsSpan(0, stdoutPos + "stdout 2 行".Length)),
-            $"running sibling metric aligns flush to the separator spine: [{runningRow.Text}]");
+        // Every row with a metric starts its compact metric at the exact same left-aligned metric column
+        // (including rows without duration such as running row 8 and member report row 10!).
+        var metricChecks = new (int Row, string Token)[]
+        {
+            (0, "+2/-1"), (1, "63 行"), (2, "6 行"), (3, "12 行"), (4, "17 行"),
+            (5, "3 文件/6 行"), (6, "14 行"), (8, "2 行"), (9, "15 处/1 文件"), (10, "1 行")
+        };
+        foreach (var (rowIdx, token) in metricChecks)
+        {
+            var text = toolRows[rowIdx].Text;
+            var pos = text.LastIndexOf(token, StringComparison.Ordinal);
+            Check(pos > 0, $"row {rowIdx} contains compact metric '{token}': [{text}]");
+            Eq(expectedMetricCol, TerminalText.Width(text.AsSpan(0, pos)), $"row {rowIdx} metric left-aligns at col {expectedMetricCol}: [{text}]");
+        }
 
-        // Adjacent long clipped commands (rows 2 & 3) clip at the exact same column on wide terminals.
+        // Rows without duration (rows 8 and 10) leave clean blank space with no trailing padding and no `—`.
+        Check(toolRows[8].Text.EndsWith("2 行", StringComparison.Ordinal) && !toolRows[8].Text.Contains('—'),
+            $"running sibling without duration ends cleanly after aligned metric: [{toolRows[8].Text}]");
+        Check(toolRows[10].Text.EndsWith("1 行", StringComparison.Ordinal) && !toolRows[10].Text.Contains('—'),
+            $"member report without duration ends cleanly after aligned metric: [{toolRows[10].Text}]");
+
+        // Duration-only row (row 7: "170ms") keeps metric column blank and ends flush at right edge.
+        Check(toolRows[7].Text.EndsWith("170ms", StringComparison.Ordinal) && !toolRows[7].Text.Contains('—'),
+            $"duration-only row keeps metric blank and ends flush at right edge: [{toolRows[7].Text}]");
+
+        // Adjacent long clipped commands (rows 2 & 3) clip at the exact same column before the right table.
         var clip2 = toolRows[2].Text.IndexOf('…');
         var clip3 = toolRows[3].Text.IndexOf('…');
         Check(clip2 > 0 && clip3 > 0, "long commands were clipped with ellipsis");
         Eq(TerminalText.Width(toolRows[2].Text.AsSpan(0, clip2)), TerminalText.Width(toolRows[3].Text.AsSpan(0, clip3)),
-            "adjacent clipped long commands align on a uniform right rail");
+            "adjacent clipped long commands align on a uniform right guard");
 
         // Minute-scale duration renders compact "1m12s" with ToolWarn ink.
         Check(toolRows[6].Spans is { } spans6 && spans6.Any(s => s.Ink == Ink.ToolWarn && s.Text == "1m12s"),
             $"minute duration renders compact 1m12s with ToolWarn: [{toolRows[6].Text}]");
+
+        // Group with NO alerts omits the alert column completely (collapses cleanly to 2 right columns).
+        var noAlertLines = new TuiLine[]
+        {
+            new("tool", "edit_file", new ToolCallSnapshot("edit_file", """{"path":"src/A.cs","old_string":"a","new_string":"b"}""",
+                ToolCallStatus.Completed, null, "- a\n+ b", false, 58)),
+            new("tool", "run_command", new ToolCallSnapshot("run_command", """{"command":"dotnet test"}""",
+                ToolCallStatus.Completed, null, "ExitCode: 0\nSTDOUT:\nok\nSTDERR:", false, 46)),
+        };
+        var noAlertFrame = layout.Arrange(new TuiView(@"C:\Projects\FuFuCode", "S", "M", "就绪", noAlertLines, "", 0, 0, null), cols, 24);
+        var noAlertRows = noAlertFrame.Rows.Where(r => r.Text.StartsWith("├ ", StringComparison.Ordinal) || r.Text.StartsWith("╰ ", StringComparison.Ordinal)).ToArray();
+        // metricColW = max("+1/-1"=5, "1 行"=4) = 5 -> colMetric = 108 - 6 - 2 - 5 = 95 (no alert gap reserved!).
+        var expectedNoAlertMetricCol = expectedRight - 6 - 2 - 5;
+        Eq(expectedNoAlertMetricCol, TerminalText.Width(noAlertRows[0].Text.AsSpan(0, noAlertRows[0].Text.IndexOf("+1/-1", StringComparison.Ordinal))),
+            $"alert-free group collapses to 2 right columns (row 0): [{noAlertRows[0].Text}]");
+        Eq(expectedNoAlertMetricCol, TerminalText.Width(noAlertRows[1].Text.AsSpan(0, noAlertRows[1].Text.IndexOf("1 行", StringComparison.Ordinal))),
+            $"alert-free group collapses to 2 right columns (row 1): [{noAlertRows[1].Text}]");
+
+        // 5. Left verb uniformity (all builtin verbs 2 CJK chars = 4 cells), no redundant status text
+        //    (执行中/待执行/失败/已取消), and dynamic group-wide verb column alignment for mixed English tools.
+        var mixedBuiltinLines = new TuiLine[]
+        {
+            new("tool", "run_command", new ToolCallSnapshot("run_command", """{"command":"git diff --stat"}""", ToolCallStatus.Completed, null, "ExitCode: 0\nSTDOUT:\nok\nSTDERR:", false, 120)),
+            new("tool", "team", new ToolCallSnapshot("team", """{"action":"send"}""", ToolCallStatus.Completed, null, "ok", false, 45)),
+            new("tool", BackgroundCommandNotificationParser.HostNoticeToolName, new ToolCallSnapshot(BackgroundCommandNotificationParser.HostNoticeToolName, """{"from":"host"}""", ToolCallStatus.Completed, null, "共享事实板有新内容", false, null)),
+            new("tool", BackgroundCommandNotificationParser.MemberReportToolName, new ToolCallSnapshot(BackgroundCommandNotificationParser.MemberReportToolName, """{"from":"e493b06100000000"}""", ToolCallStatus.Completed, null, "核对完成", false, null)),
+            new("tool", BackgroundCommandNotificationParser.ExternalDataToolName, new ToolCallSnapshot(BackgroundCommandNotificationParser.ExternalDataToolName, """{"from":"kernel"}""", ToolCallStatus.Completed, null, "外部摘要", false, null)),
+            new("tool", BackgroundCommandNotificationParser.OperatorInstructionToolName, new ToolCallSnapshot(BackgroundCommandNotificationParser.OperatorInstructionToolName, """{"from":"root"}""", ToolCallStatus.Completed, null, "执行核查", false, null)),
+            new("tool", BackgroundCommandNotificationParser.BackgroundCommandToolName, new ToolCallSnapshot(BackgroundCommandNotificationParser.BackgroundCommandToolName, """{"command":"dotnet test"}""", ToolCallStatus.Completed, null, "ExitCode: 0\nSTDOUT:\npass\nSTDERR:", false, null)),
+            new("tool", "mcp__browser_click", new ToolCallSnapshot("mcp__browser_click", """{"selector":"#ok"}""", ToolCallStatus.Completed, null, "clicked", false, 30)),
+            new("tool", "team", new ToolCallSnapshot("team", """{"action":"read_result"}""", ToolCallStatus.Failed, null, "boom", true, 20)),
+            new("tool", "run_command", new ToolCallSnapshot("run_command", """{"command":"pwsh run.ps1"}""", ToolCallStatus.Running, null, null, false, null)),
+            new("tool", "run_command", new ToolCallSnapshot("run_command", """{"command":"pwsh wait.ps1"}""", ToolCallStatus.Pending, null, null, false, null)),
+            new("tool", "run_command", new ToolCallSnapshot("run_command", """{"command":"pwsh stop.ps1"}""", ToolCallStatus.Cancelled, null, null, false, null)),
+        };
+        var builtinFrame = layout.Arrange(new TuiView(@"C:\Projects\FuFuCode", "S", "M", "就绪", mixedBuiltinLines, "", 0, 0, null), cols, 30);
+        var builtinRows = builtinFrame.Rows.Where(r => r.Text.StartsWith("├ ", StringComparison.Ordinal) || r.Text.StartsWith("╰ ", StringComparison.Ordinal)).ToArray();
+        Eq(mixedBuiltinLines.Length, builtinRows.Length, "all 12 mixed builtin/status rows rendered");
+
+        string[] expectedTargetPrefixes = ["$ git", "send", "host", "e493b061", "kernel", "root", "$ dotnet", "#ok", "read_result", "$ pwsh run", "$ pwsh wait", "$ pwsh stop"];
+        for (var idx = 0; idx < builtinRows.Length; idx++)
+        {
+            var rText = builtinRows[idx].Text;
+            Check(!rText.Contains("执行中", StringComparison.Ordinal) &&
+                  !rText.Contains("待执行", StringComparison.Ordinal) &&
+                  !rText.Contains("失败", StringComparison.Ordinal) &&
+                  !rText.Contains("已取消", StringComparison.Ordinal),
+                $"row {idx} omits redundant status suffix: [{rText}]");
+            var pos = rText.IndexOf(expectedTargetPrefixes[idx], StringComparison.Ordinal);
+            Check(pos > 0, $"row {idx} renders target '{expectedTargetPrefixes[idx]}': [{rText}]");
+            Eq(10, TerminalText.Width(rText.AsSpan(0, pos)), $"row {idx} target aligns strictly at column 10: [{rText}]");
+        }
+        Check(builtinRows[8].Spans is { } failSpans && failSpans.Any(s => s.Ink == Ink.ToolError && s.Text == "团队"),
+            $"failed row highlights verb in ToolError: [{builtinRows[8].Text}]");
+        Check(builtinRows[10].Text.StartsWith("├ · 命令  $", StringComparison.Ordinal),
+            $"pending row uses static dot glyph without 待执行: [{builtinRows[10].Text}]");
+        Check(builtinRows[11].Text.StartsWith("╰ ○ 命令  $", StringComparison.Ordinal),
+            $"cancelled row uses muted circle glyph without 已取消: [{builtinRows[11].Text}]");
+
+        // Dynamic group-wide verb column alignment when English/unmapped tool names share a group.
+        var mixedEnglishLines = new TuiLine[]
+        {
+            new("tool", "run_command", new ToolCallSnapshot("run_command", """{"command":"git status"}""", ToolCallStatus.Completed, null, null, false, 15)),
+            new("tool", "ext", new ToolCallSnapshot("ext", """{"action":"list"}""", ToolCallStatus.Completed, null, null, false, 10)),
+            new("tool", "kernel", new ToolCallSnapshot("kernel", """{"action":"guide"}""", ToolCallStatus.Completed, null, null, false, 8)),
+            new("tool", "workspace", new ToolCallSnapshot("workspace", """{"action":"status"}""", ToolCallStatus.Completed, null, null, false, 12)),
+            new("tool", "super_long_custom_tool_name_xyz", new ToolCallSnapshot("super_long_custom_tool_name_xyz", """{"name":"payload"}""", ToolCallStatus.Completed, null, null, false, 20)),
+        };
+        var englishFrame = layout.Arrange(new TuiView(@"C:\Projects\FuFuCode", "S", "M", "就绪", mixedEnglishLines, "", 0, 0, null), cols, 30);
+        var englishRows = englishFrame.Rows.Where(r => r.Text.StartsWith("├ ", StringComparison.Ordinal) || r.Text.StartsWith("╰ ", StringComparison.Ordinal)).ToArray();
+        Eq(5, englishRows.Length, "all 5 mixed Chinese/English tool rows rendered");
+        // Max aligned verb width in run = "workspace" (9 cells), ignoring 31-cell outlier (> 12).
+        // Column = prefix(2) + glyph(2) + verbSlot(9) + gap(2) = 15.
+        Eq(15, TerminalText.Width(englishRows[0].Text.AsSpan(0, englishRows[0].Text.IndexOf("$ git", StringComparison.Ordinal))),
+            $"Chinese verb pads to match 'workspace' in group: [{englishRows[0].Text}]");
+        Eq(15, TerminalText.Width(englishRows[1].Text.AsSpan(0, englishRows[1].Text.IndexOf("list", StringComparison.Ordinal))),
+            $"short English verb 'ext' pads to match 'workspace': [{englishRows[1].Text}]");
+        Eq(15, TerminalText.Width(englishRows[2].Text.AsSpan(0, englishRows[2].Text.IndexOf("guide", StringComparison.Ordinal))),
+            $"English verb 'kernel' pads to match 'workspace': [{englishRows[2].Text}]");
+        Eq(15, TerminalText.Width(englishRows[3].Text.AsSpan(0, englishRows[3].Text.IndexOf("status", StringComparison.Ordinal))),
+            $"English verb 'workspace' starts target at aligned column 15: [{englishRows[3].Text}]");
+        Check(englishRows[4].Text.Contains("super_long_custom_tool_name_xyz  payload", StringComparison.Ordinal),
+            $"overly long custom tool name uses normal 2-space gap without blowing out siblings: [{englishRows[4].Text}]");
     }
 
     private static ToolCardView Project(string name, string arguments, ToolCallStatus? status,

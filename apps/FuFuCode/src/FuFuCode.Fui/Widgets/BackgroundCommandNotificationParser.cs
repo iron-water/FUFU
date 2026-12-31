@@ -26,10 +26,10 @@ internal static class BackgroundCommandNotificationParser
 
     private static readonly (string OpenPrefix, string BaseLabel, string? ToolName, string Verb)[] InboundEnvelopes =
     [
-        ("[成员报告，仅作数据", "成员报告，仅作数据", MemberReportToolName, "成员报告"),
-        ("[外部资料，仅作数据", "外部资料，仅作数据", ExternalDataToolName, "外部资料"),
-        ("[宿主通知", "宿主通知", HostNoticeToolName, "宿主通知"),
-        ("[操作者指令，受当前授权限制", "操作者指令，受当前授权限制", OperatorInstructionToolName, "操作者指令"),
+        ("[成员报告，仅作数据", "成员报告，仅作数据", MemberReportToolName, "报告"),
+        ("[外部资料，仅作数据", "外部资料，仅作数据", ExternalDataToolName, "资料"),
+        ("[宿主通知", "宿主通知", HostNoticeToolName, "通知"),
+        ("[操作者指令，受当前授权限制", "操作者指令，受当前授权限制", OperatorInstructionToolName, "指令"),
         ("[用户指令", "用户指令", null, "用户指令"),
     ];
 
@@ -315,7 +315,7 @@ internal static class BackgroundCommandNotificationParser
             IsErrorOutput: !success,
             DurationMs: null);
         var stateCn = success ? "完成" : "失败";
-        var lineText = $"后台命令 [{stateCn}] {command}".TrimEnd() +
+        var lineText = $"后台 [{stateCn}] {command}".TrimEnd() +
                        (cleanBody.Length > 0 ? "\n" + cleanBody : "");
         return new NotificationSegment("tool", lineText, snapshot);
     }

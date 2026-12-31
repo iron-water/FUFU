@@ -1272,13 +1272,13 @@ internal static class ToolCallProjection
         ToolCardKind.Team => "团队",
         ToolCardKind.MemberReport => name.ToLowerInvariant() switch
         {
-            BackgroundCommandNotificationParser.ExternalDataToolName => "外部资料",
-            BackgroundCommandNotificationParser.HostNoticeToolName => "宿主通知",
-            BackgroundCommandNotificationParser.OperatorInstructionToolName => "操作者指令",
-            _ => "成员报告"
+            BackgroundCommandNotificationParser.ExternalDataToolName => "资料",
+            BackgroundCommandNotificationParser.HostNoticeToolName => "通知",
+            BackgroundCommandNotificationParser.OperatorInstructionToolName => "指令",
+            _ => "报告"
         },
-        ToolCardKind.BackgroundCommand => "后台命令",
-        ToolCardKind.Extension => "扩展工具",
+        ToolCardKind.BackgroundCommand => "后台",
+        ToolCardKind.Extension => "扩展",
         ToolCardKind.WebSearch => "搜网",
         ToolCardKind.Fetch => "抓取",
         _ => name

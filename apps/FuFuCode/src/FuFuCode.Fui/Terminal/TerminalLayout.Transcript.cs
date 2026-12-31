@@ -58,6 +58,7 @@ internal sealed partial class TerminalLayout
         FuiDiagramHost.Default.BeginLayout();
         TranscriptFullPassCountForTesting++;
         if (_blocks.Count > lines.Count) _blocks.RemoveRange(lines.Count, _blocks.Count - lines.Count);
+        while (_blocks.Count < lines.Count) _blocks.Add(new());
         var row = 0;
         string? previousVisibleKind = null;
         var assistantHeaderShownInTurn = false;
@@ -112,10 +113,12 @@ internal sealed partial class TerminalLayout
         }
         var coldCutoff = Math.Max(0, lines.Count - hotTailCount);
         var activeRunLastTool = -1;
-        var activeRunHasDuration = false;
+        var activeRunVerbWidth = 0;
+        var activeRunAlertWidth = 0;
+        var activeRunMetricWidth = 0;
+        var activeRunDurationWidth = 0;
         for (var i = 0; i < lines.Count; i++)
         {
-            if (_blocks.Count == i) _blocks.Add(new());
             var block = _blocks[i];
             var line = lines[i];
             var suppressed = approvalText.Length != 0 && line.Kind is "approval" or "info" &&
@@ -151,7 +154,11 @@ internal sealed partial class TerminalLayout
                     block.ClearToolRunSummaryCache();
                     toolGroup = new(InRun: true, IsFirst: false, IsLast: i == activeRunLastTool,
                         RunCount: 0, RunSummary: null, RunHasError: false,
-                        RunHasRunning: false, ProjectPrefix: projectPrefix, RunHasDuration: activeRunHasDuration);
+                        RunHasRunning: false, ProjectPrefix: projectPrefix,
+                        RunVerbWidth: activeRunVerbWidth,
+                        RunAlertWidth: activeRunAlertWidth,
+                        RunMetricWidth: activeRunMetricWidth,
+                        RunDurationWidth: activeRunDurationWidth);
                 }
                 else
                 {
@@ -166,25 +173,24 @@ internal sealed partial class TerminalLayout
                     if (_toolRunScratch.Count > 1)
                     {
                         activeRunLastTool = _toolRunScratch[^1];
-                        activeRunHasDuration = false;
-                        for (var k = 0; k < _toolRunScratch.Count; k++)
-                        {
-                            if (lines[_toolRunScratch[k]].Tool?.DurationMs is not null)
-                            {
-                                activeRunHasDuration = true;
-                                break;
-                            }
-                        }
-                        var runSummary = block.GetOrComputeToolRunSummary(lines, _toolRunScratch,
-                            out var runHasError, out var runHasRunning);
+                        var runSummary = block.GetOrComputeToolRunSummary(lines, _toolRunScratch, _blocks,
+                            out var runHasError, out var runHasRunning, out activeRunVerbWidth,
+                            out activeRunAlertWidth, out activeRunMetricWidth, out activeRunDurationWidth);
                         toolGroup = new(InRun: true, IsFirst: true, IsLast: false,
                             RunCount: _toolRunScratch.Count, RunSummary: runSummary, RunHasError: runHasError,
-                            RunHasRunning: runHasRunning, ProjectPrefix: projectPrefix, RunHasDuration: activeRunHasDuration);
+                            RunHasRunning: runHasRunning, ProjectPrefix: projectPrefix,
+                            RunVerbWidth: activeRunVerbWidth,
+                            RunAlertWidth: activeRunAlertWidth,
+                            RunMetricWidth: activeRunMetricWidth,
+                            RunDurationWidth: activeRunDurationWidth);
                     }
                     else
                     {
                         block.ClearToolRunSummaryCache();
-                        activeRunHasDuration = false;
+                        activeRunVerbWidth = 0;
+                        activeRunAlertWidth = 0;
+                        activeRunMetricWidth = 0;
+                        activeRunDurationWidth = 0;
                         toolGroup = new(InRun: false, IsFirst: false, IsLast: false,
                             RunCount: 1, RunSummary: null, RunHasError: false,
                             RunHasRunning: false, ProjectPrefix: projectPrefix);
@@ -229,11 +235,22 @@ internal sealed partial class TerminalLayout
         return row;
     }
 
+    internal const int ToolRunMinVerbWidth = 4; // 2 个中文字符宽
+    internal const int ToolRunMaxAlignedVerbWidth = 12; // 覆盖常见英文工具名，超长自定义名不拖垮整组对齐
+    internal const int ToolRunMaxAlignedAlertWidth = 16; // 容纳 退出 -532462766 / 退出 1 / 截断 / 提问 / err 99 行
+    internal const int ToolRunMaxAlignedMetricWidth = 18; // 容纳 14 目录/25 文件 / 15 处/6 文件 / 2 文件/146 行
+    internal const int ToolRunMinDurationWidth = 6; // 容纳 999ms / 59.9s / 1m12s / 59m59s
+
     internal static string SummarizeToolRun(IReadOnlyList<TuiLine> lines, IReadOnlyList<int> indices,
-        out bool hasError, out bool hasRunning, TuiLine[]? snapshotMembers = null)
+        out bool hasError, out bool hasRunning, TuiLine[]? snapshotMembers = null) =>
+        SummarizeToolRun(lines, indices, out hasError, out hasRunning, out _, snapshotMembers);
+
+    internal static string SummarizeToolRun(IReadOnlyList<TuiLine> lines, IReadOnlyList<int> indices,
+        out bool hasError, out bool hasRunning, out int verbWidth, TuiLine[]? snapshotMembers = null)
     {
         hasError = false;
         hasRunning = false;
+        verbWidth = ToolRunMinVerbWidth;
         var counts = new Dictionary<string, int>(StringComparer.Ordinal);
         var order = new List<string>(6);
         var failed = 0;
@@ -246,6 +263,8 @@ internal sealed partial class TerminalLayout
                 : ToolCallProjection.SummarizeLegacyForRun(line.Text);
             if (tool.IsError) { hasError = true; failed++; }
             if (tool.Status is ToolCallStatus.Running or ToolCallStatus.Pending) hasRunning = true;
+            var w = TerminalText.Width(tool.Verb);
+            if (w > verbWidth && w <= ToolRunMaxAlignedVerbWidth) verbWidth = w;
             var label = tool.Kind switch
             {
                 ToolCardKind.Read => "读取",
@@ -255,7 +274,7 @@ internal sealed partial class TerminalLayout
                 ToolCardKind.Edit => "编辑",
                 ToolCardKind.Write => "写入",
                 ToolCardKind.Team => "团队",
-                ToolCardKind.BackgroundCommand => "后台命令",
+                ToolCardKind.BackgroundCommand => "后台",
                 ToolCardKind.WebSearch or ToolCardKind.Fetch => "网络",
                 _ => tool.Verb
             };
@@ -279,7 +298,10 @@ internal sealed partial class TerminalLayout
         bool RunHasError,
         bool RunHasRunning,
         string? ProjectPrefix,
-        bool RunHasDuration = false);
+        int RunVerbWidth = 0,
+        int RunAlertWidth = 0,
+        int RunMetricWidth = 0,
+        int RunDurationWidth = 0);
 
     private static bool CompactKind(string kind) => kind is "thinking" or "tool";
 

@@ -27,6 +27,12 @@ internal sealed partial class TerminalLayout
         private string? _cachedRunSummary;
         private bool _cachedRunHasError;
         private bool _cachedRunHasRunning;
+        private int _cachedRunVerbWidth;
+        private int _cachedRunAlertWidth;
+        private int _cachedRunMetricWidth;
+        private int _cachedRunDurationWidth;
+        private TuiLine? _compactCardLine;
+        private ToolCardView? _compactCard;
         private string _kind = "";
         private string? _projectRoot;
         private string[]? _additionalRoots;
@@ -64,6 +70,8 @@ internal sealed partial class TerminalLayout
             if (_rich is { HasLoadingImage: true }) return;
             _markdown = null;
             _rich = null;
+            _compactCard = null;
+            _compactCardLine = null;
             if (Pieces.Count > 0)
             {
                 Pieces.Clear();
@@ -72,8 +80,22 @@ internal sealed partial class TerminalLayout
             }
         }
 
+        internal ToolCardView GetOrProjectCompactCard(TuiLine line)
+        {
+            if (_compactCard is not null && ReferenceEquals(_compactCardLine, line))
+                return _compactCard;
+            var card = line.Tool is { } snapshot
+                ? ToolCallProjection.Project(snapshot, includeSections: false)
+                : ToolCallProjection.ProjectLegacy(line.Text, includeSections: false);
+            _compactCardLine = line;
+            _compactCard = card;
+            return card;
+        }
+
         internal string GetOrComputeToolRunSummary(IReadOnlyList<TuiLine> lines, List<int> indices,
-            out bool hasError, out bool hasRunning)
+            List<MessageBlock> blocks,
+            out bool hasError, out bool hasRunning, out int verbWidth,
+            out int alertWidth, out int metricWidth, out int durationWidth)
         {
             if (_cachedRunMembers is { } members && _cachedRunSummary is not null && members.Length == indices.Count)
             {
@@ -90,6 +112,10 @@ internal sealed partial class TerminalLayout
                 {
                     hasError = _cachedRunHasError;
                     hasRunning = _cachedRunHasRunning;
+                    verbWidth = _cachedRunVerbWidth;
+                    alertWidth = _cachedRunAlertWidth;
+                    metricWidth = _cachedRunMetricWidth;
+                    durationWidth = _cachedRunDurationWidth;
                     return _cachedRunSummary;
                 }
             }
@@ -97,11 +123,30 @@ internal sealed partial class TerminalLayout
             var snapshot = _cachedRunMembers?.Length == indices.Count
                 ? _cachedRunMembers
                 : new TuiLine[indices.Count];
-            var summary = SummarizeToolRun(lines, indices, out hasError, out hasRunning, snapshot);
+            var summary = SummarizeToolRun(lines, indices, out hasError, out hasRunning, out verbWidth, snapshot);
+            alertWidth = 0;
+            metricWidth = 0;
+            durationWidth = 0;
+            for (var k = 0; k < indices.Count; k++)
+            {
+                var idx = indices[k];
+                var card = blocks[idx].GetOrProjectCompactCard(lines[idx]);
+                var cols = SplitCompactRightColumns(card.Stats);
+                if (cols.AlertWidth > alertWidth)
+                    alertWidth = Math.Min(ToolRunMaxAlignedAlertWidth, cols.AlertWidth);
+                if (cols.MetricWidth > metricWidth)
+                    metricWidth = Math.Min(ToolRunMaxAlignedMetricWidth, cols.MetricWidth);
+                if (cols.DurationWidth > 0)
+                    durationWidth = Math.Max(durationWidth, Math.Max(ToolRunMinDurationWidth, cols.DurationWidth));
+            }
             _cachedRunMembers = snapshot;
             _cachedRunSummary = summary;
             _cachedRunHasError = hasError;
             _cachedRunHasRunning = hasRunning;
+            _cachedRunVerbWidth = verbWidth;
+            _cachedRunAlertWidth = alertWidth;
+            _cachedRunMetricWidth = metricWidth;
+            _cachedRunDurationWidth = durationWidth;
             return summary;
         }
 
@@ -111,6 +156,10 @@ internal sealed partial class TerminalLayout
             _cachedRunSummary = null;
             _cachedRunHasError = false;
             _cachedRunHasRunning = false;
+            _cachedRunVerbWidth = 0;
+            _cachedRunAlertWidth = 0;
+            _cachedRunMetricWidth = 0;
+            _cachedRunDurationWidth = 0;
         }
 
         internal ScreenRow Visible(int index, int columns) => columns == 0 ? new("") : _rows[index];
@@ -125,7 +174,7 @@ internal sealed partial class TerminalLayout
             var hidden = suppressed || line.Kind == "thinking" && !showThinking;
             var collapsed = line.Kind == "tool" && !expandTools;
             var detailed = line.Kind == "tool" && detailedTools;
-            var toolRunning = line.Kind == "tool" && line.Tool?.Status is ToolCallStatus.Running or ToolCallStatus.Pending;
+            var toolRunning = line.Kind == "tool" && line.Tool?.Status == ToolCallStatus.Running;
             var spinnerFrame = toolRunning ? (int)(Environment.TickCount64 / 80 % 8) : -1;
             var diagramGen = FuiDiagramHost.Default.Generation;
             var sameLine = _line is not null &&
