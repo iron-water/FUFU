@@ -174,6 +174,13 @@ internal sealed partial class TuiController
         Begin("host-restart", async ct =>
         {
             var welcome = await hostControl.RestartHostAsync(force, ct).ConfigureAwait(false);
+            var clientElevated = HostElevation.IsCurrentProcessElevated();
+            if (welcome.IsElevated != clientElevated)
+            {
+                return new Result(Action: new(
+                    $"⚠ 重启后的 FumoHost（PID {welcome.Pid}）仍为「{HostElevation.Label(welcome.IsElevated)}」权限，" +
+                    $"与当前终端「{HostElevation.Label(clientElevated)}」不一致（可能被旧版本客户端抢先拉起）。"));
+            }
             return new Result(Action: new(
                 $"已重启 FumoHost（PID {welcome.Pid} · 权限：{HostElevation.Label(welcome.IsElevated)}），会话正在自动重连。"));
         }, cancellable: true);

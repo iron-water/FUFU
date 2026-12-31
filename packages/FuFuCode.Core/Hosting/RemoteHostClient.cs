@@ -166,10 +166,12 @@ public sealed class RemoteHostClient(RemoteSessionOptions options)
     /// <summary>
     /// 优雅（或强制）停止当前数据根的 FumoHost 并立即以当前进程权限重新拉起新宿主；
     /// 正在连接的 RemoteSession 会通过断线重连自动接管新宿主并恢复会话。
+    /// 整个停止→等待退出→拉起过程持有 <see cref="HostLaunchLease"/>，防止其他在线客户端在断线瞬间抢先拉起旧权限宿主。
     /// </summary>
     public async Task<HostWelcome> RestartHostAsync(bool force = false, CancellationToken ct = default)
     {
         var layout = Options.Layout;
+        using var lease = await HostLaunchLease.AcquireAsync(layout, cancellationToken: ct).ConfigureAwait(false);
         string? previousEpoch = null;
         int? previousPid = null;
         try
@@ -196,31 +198,46 @@ public sealed class RemoteHostClient(RemoteSessionOptions options)
         if (previousPid is { } pid)
             await WaitForHostExitAsync(layout, pid, previousEpoch, ct).ConfigureAwait(false);
 
-        await using var restarted = await HostLauncher.ConnectOrStartAsync(layout, Options.ClientName + "-restart",
-            Options.HostExecutable, cancellationToken: ct).ConfigureAwait(false);
+        await using var restarted = await HostLauncher.ConnectOrStartWithLeaseAsync(layout, Options.ClientName + "-restart",
+            lease, Options.HostExecutable, cancellationToken: ct).ConfigureAwait(false);
         return restarted.Welcome;
     }
 
-    internal static async Task WaitForHostExitAsync(AppDataLayout layout, int pid, string? previousEpoch, CancellationToken ct)
+    /// <summary>等待旧宿主彻底退出并释放 <c>host.lock</c>，兼容跨权限等级无法直接等待进程句柄的场景。</summary>
+    public static async Task WaitForHostExitAsync(AppDataLayout layout, int pid, string? previousEpoch, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
+        var exited = false;
         try
         {
             if (pid != Environment.ProcessId)
             {
                 using var proc = Process.GetProcessById(pid);
                 if (!proc.HasExited) await proc.WaitForExitAsync(ct).ConfigureAwait(false);
-                return;
+                exited = true;
             }
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Win32Exception)
         {
-            // 跨完整性等待被拒绝时改查端点与进程存活状态。只有调用方取消才中断等待。
+            // 跨完整性等待被拒绝（如普通权限客户端停止管理员宿主）时，改查端点与实例锁释放。只有调用方取消才中断等待。
         }
 
-        while (HostEndpointFile.Read(layout) is { } current && current.Pid == pid &&
-            (string.IsNullOrEmpty(previousEpoch) || current.Epoch == previousEpoch))
-            await Task.Delay(80, ct).ConfigureAwait(false);
-        ct.ThrowIfCancellationRequested();
+        // HostRuntime.DisposeAsync 先删 endpoint.json、最后才释放 host.lock；必须确认端点已清除且实例锁已释放，
+        // 避免跨完整性降回轮询或同进程测试时过早拉起新宿主撞锁（退出码 3）。
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            var endpointStillSame = HostEndpointFile.Read(layout) is { } current && current.Pid == pid &&
+                (string.IsNullOrEmpty(previousEpoch) || current.Epoch == previousEpoch);
+            if (!endpointStillSame)
+            {
+                using var probe = HostInstanceLock.TryAcquire(layout);
+                if (probe is not null)
+                    return;
+                if (exited && HostEndpointFile.Read(layout) is { } replacement && replacement.Pid != pid)
+                    return;
+            }
+            await Task.Delay(50, ct).ConfigureAwait(false);
+        }
     }
 }

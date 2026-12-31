@@ -964,16 +964,37 @@ internal static class InteractiveAskAudioAndTitleTests
 
             // Confirming primary button restarts host (graceful) and aligns elevation.
             ui.Key(new('\r', ConsoleKey.Enter, false, false, false), 20, 0);
-            await WaitUntilAsync(() => { ui.Update(); return session.RestartCalls == 1; });
+            await WaitUntilAsync(() =>
+            {
+                ui.Update();
+                return session.RestartCalls == 1 &&
+                       ui.View().Lines.Count(l => l.Text.Contains("已重启 FumoHost", StringComparison.Ordinal)) >= 1;
+            });
             Eq(false, session.LastRestartForce, "primary restart button uses graceful host restart");
-            Require(ui.View().Lines.Any(l => l.Text.Contains("已重启 FumoHost", StringComparison.Ordinal)),
-                "host restart reports completion notice");
 
             // /host restart force passes force: true.
             Type(ui, "/host restart force");
             Submit(ui);
-            await WaitUntilAsync(() => { ui.Update(); return session.RestartCalls == 2; });
+            await WaitUntilAsync(() =>
+            {
+                ui.Update();
+                return session.RestartCalls == 2 &&
+                       ui.View().Lines.Count(l => l.Text.Contains("已重启 FumoHost", StringComparison.Ordinal)) >= 2;
+            });
             Eq(true, session.LastRestartForce, "/host restart force forwards force=true");
+
+            // If restarted host still mismatches terminal elevation (e.g. hijacked by legacy client), warn explicitly.
+            session.ForceRestartElevation = false;
+            Type(ui, "/host restart");
+            Submit(ui);
+            await WaitUntilAsync(() =>
+            {
+                ui.Update();
+                return session.RestartCalls == 3 &&
+                       ui.View().Lines.Any(l => l.Text.Contains("重启后的 FumoHost", StringComparison.Ordinal) &&
+                                                l.Text.Contains("不一致", StringComparison.Ordinal));
+            });
+            session.ForceRestartElevation = null;
         }
         finally
         {
@@ -1212,11 +1233,12 @@ internal static class InteractiveAskAudioAndTitleTests
                 LiveSessions: 1,
                 ActiveTurns: 0,
                 WaitingTurns: 0));
+        public bool? ForceRestartElevation { get; set; }
         public Task<HostWelcome> RestartHostAsync(bool force, CancellationToken ct)
         {
             RestartCalls++;
             LastRestartForce = force;
-            var elevated = HostElevation.IsCurrentProcessElevated();
+            var elevated = ForceRestartElevation ?? HostElevation.IsCurrentProcessElevated();
             HostIsElevated = elevated;
             HostPid = 9000 + RestartCalls;
             HostEpoch = $"epoch-restarted-{RestartCalls}";

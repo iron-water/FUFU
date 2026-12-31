@@ -1,5 +1,3 @@
-using System.ComponentModel;
-using System.Diagnostics;
 using System.Text.Json;
 using FuFuCode.Core;
 using FuFuCode.Core.Hosting;
@@ -161,6 +159,7 @@ internal static class CliHostCommands
     private static async Task<int> RestartAsync(AppDataLayout layout, string[] args, bool json, TextWriter output, CancellationToken ct)
     {
         var force = ParseForceFlag(args, "restart");
+        using var lease = await HostLaunchLease.AcquireAsync(layout, cancellationToken: ct);
         var stopped = await StopCoreAsync(layout, force, ct);
         if (stopped.State == "busy")
         {
@@ -168,24 +167,33 @@ internal static class CliHostCommands
             else await output.WriteLineAsync("FumoHost 有运行中任务，拒绝平滑重启；可加 --force 强制重启。");
             return 1;
         }
-        await using var client = await HostLauncher.ConnectOrStartAsync(layout, "cli-host-restart", cancellationToken: ct);
+        await using var client = await HostLauncher.ConnectOrStartWithLeaseAsync(layout, "cli-host-restart", lease, cancellationToken: ct);
+        var clientElevated = HostElevation.IsCurrentProcessElevated();
+        var elevationMatched = client.Welcome.IsElevated == clientElevated;
         if (json)
         {
             await output.WriteLineAsync(JsonSerializer.Serialize(new
             {
-                ok = true,
+                ok = elevationMatched,
                 previousPid = stopped.Pid,
                 pid = client.Welcome.Pid,
                 port = client.Endpoint.Port,
                 epoch = client.Welcome.HostEpoch,
                 isElevated = client.Welcome.IsElevated,
+                clientElevated,
             }, PrettyJson));
+        }
+        else if (!elevationMatched)
+        {
+            await output.WriteLineAsync(
+                $"⚠ FumoHost 重启后仍为「{HostElevation.Label(client.Welcome.IsElevated)}」权限（PID={client.Welcome.Pid} Port={client.Endpoint.Port}），" +
+                $"与当前终端「{HostElevation.Label(clientElevated)}」不一致。");
         }
         else
         {
             await output.WriteLineAsync($"FumoHost 已重启：PID={client.Welcome.Pid} Port={client.Endpoint.Port} 权限={HostElevation.Label(client.Welcome.IsElevated)}");
         }
-        return 0;
+        return elevationMatched ? 0 : 1;
     }
 
     private sealed record StopOutcome(string State, int? Pid);
@@ -210,24 +218,7 @@ internal static class CliHostCommands
             }
         }
 
-        // 宿主自行完成排空。正常进程退出即完成；同进程测试或无进程查询权限时按端点世代确认。
-        if (pid != Environment.ProcessId)
-        {
-            try
-            {
-                using var proc = Process.GetProcessById(pid);
-                await proc.WaitForExitAsync(ct);
-                return new("stopped", pid);
-            }
-            catch (ArgumentException) { return new("stopped", pid); }
-            catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
-            {
-                // 普通权限客户端等待高权限宿主时可能无权查询进程。
-            }
-        }
-        while (HostEndpointFile.Read(layout) is { } current && current.Pid == pid &&
-               string.Equals(current.Epoch, epoch, StringComparison.Ordinal))
-            await Task.Delay(80, ct);
+        await RemoteHostClient.WaitForHostExitAsync(layout, pid, epoch, ct);
         return new("stopped", pid);
     }
 

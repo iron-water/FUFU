@@ -42,10 +42,13 @@ internal sealed record HostRuntimeOptions(AppDataLayout Layout)
 
     /// <summary>H7：测试或无头模式下自动批准非阻止的外部浏览器动作。</summary>
     public bool BrowserRelayAutoApprove { get; init; }
+
+    /// <summary>启动/重启交接令牌（对应 <see cref="HostLaunchLease.TokenEnvironmentVariable"/>）；存在活跃交接锁时必须匹配。</summary>
+    public string? LaunchToken { get; init; }
 }
 
-internal sealed class HostAlreadyRunningException(string dataRoot)
-    : Exception($"数据根 {dataRoot} 已有 FumoHost 在运行。");
+internal sealed class HostAlreadyRunningException(string dataRoot, string? message = null)
+    : Exception(message ?? $"数据根 {dataRoot} 已有 FumoHost 在运行。");
 
 /// <summary>
 /// 宿主组合根：一个数据根一个实例。会话管理器、只含无头部件的扩展运行时（各端共享同一套工具与提示段）、
@@ -117,7 +120,14 @@ internal sealed class HostRuntime : IAsyncDisposable
     public static async Task<HostRuntime> StartAsync(HostRuntimeOptions options, CancellationToken cancellationToken = default)
     {
         var layout = options.Layout;
+        if (!HostLaunchLease.IsAuthorized(layout, options.LaunchToken))
+            throw new HostAlreadyRunningException(layout.Root, $"数据根 {layout.Root} 正在执行宿主启动/重启交接，已拒绝未授权的抢占启动。");
         var instanceLock = HostInstanceLock.TryAcquire(layout) ?? throw new HostAlreadyRunningException(layout.Root);
+        if (!HostLaunchLease.IsAuthorized(layout, options.LaunchToken))
+        {
+            instanceLock.Dispose();
+            throw new HostAlreadyRunningException(layout.Root, $"数据根 {layout.Root} 正在执行宿主启动/重启交接，已拒绝未授权的抢占启动。");
+        }
         var log = new HostLog(layout);
         ExtensionRuntime? extensions = null;
         HostResourcePool? resources = null;
@@ -273,7 +283,7 @@ internal sealed class HostRuntime : IAsyncDisposable
             runtime._server.Start();
             HostEndpointFile.Write(layout, new(Environment.ProcessId, runtime.Port, token, HostProtocol.Version, runtime.Epoch,
                 runtime.StartedAtUtc));
-            log.Write($"started epoch={runtime.Epoch} port={runtime.Port} dataRoot={layout.Root}");
+            log.Write($"started epoch={runtime.Epoch} port={runtime.Port} elevated={runtime._isElevated} dataRoot={layout.Root}");
             return runtime;
         }
         catch (Exception e)

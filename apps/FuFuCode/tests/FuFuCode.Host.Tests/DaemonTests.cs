@@ -47,7 +47,8 @@ internal static class DaemonTests
             "labmem: deferred workspace" or
             "closure-cli: CLI chat, --detach, H6 resource pool & cross-process fufucode approve via FumoHost" or
             "process: client starts FumoHost on demand and stops it" or
-            "elevation: HostWelcome, HostStatus and RemoteSession report host elevation accurately";
+            "elevation: HostWelcome, HostStatus and RemoteSession report host elevation accurately" or
+            "launch-lease: HostLaunchLease blocks competing starts and serializes host restart handoff";
 
         Task Case(string name, Func<Task> body)
         {
@@ -2225,6 +2226,145 @@ internal static class DaemonTests
             finally
             {
                 HostElevation.IsElevatedOverrideForTesting = previous;
+            }
+        });
+
+        await Case("launch-lease: HostLaunchLease blocks competing starts and serializes host restart handoff", async () =>
+        {
+            var executable = Path.Combine(AppContext.BaseDirectory,
+                HostProtocol.ExecutableName + (OperatingSystem.IsWindows() ? ".exe" : ""));
+            Assert(File.Exists(executable), "测试输出里有 FumoHost 可执行文件");
+            var root = Fixture.NewRoot("launch-lease");
+            var previous = Environment.GetEnvironmentVariable(FuFuCode.Core.Extensions.ExtensionCatalog.RootVariable);
+            Environment.SetEnvironmentVariable(FuFuCode.Core.Extensions.ExtensionCatalog.RootVariable, Path.Combine(root, "no-extensions"));
+            try
+            {
+                var layout = new AppDataLayout(Path.Combine(root, "data"));
+                var projectDir = Directory.CreateDirectory(Path.Combine(root, "proj")).FullName;
+
+                // 1) In-process lease & HostRuntime authorization enforcement (blocks rogue/pre-fix starters).
+                Assert(!HostLaunchLease.IsActive(layout, out _), "未持锁时 launch.lock 不活跃");
+                using (var lease = HostLaunchLease.TryAcquire(layout))
+                {
+                    Assert(lease is not null, "首次应成功取得 HostLaunchLease");
+                    Assert(HostLaunchLease.TryAcquire(layout) is null, "并发二次 TryAcquire 必须返回 null");
+                    Assert(HostLaunchLease.IsActive(layout, out var expected) && expected == lease!.Token,
+                        "IsActive 应暴露当前持锁交接令牌");
+                    Assert(!HostLaunchLease.IsAuthorized(layout, null), "缺少交接令牌的宿主启动必须被拒绝");
+                    Assert(!HostLaunchLease.IsAuthorized(layout, "wrong-token"), "错误交接令牌的宿主启动必须被拒绝");
+                    Assert(HostLaunchLease.IsAuthorized(layout, lease!.Token), "匹配交接令牌的宿主启动应放行");
+
+                    var rogueRejected = false;
+                    try
+                    {
+                        await using var rogue = await HostRuntime.StartAsync(new(layout) { ExtensionRoots = [] });
+                    }
+                    catch (HostAlreadyRunningException)
+                    {
+                        rogueRejected = true;
+                    }
+                    Assert(rogueRejected, "持 launch.lock 期间未授权 HostRuntime.StartAsync 必须抛 HostAlreadyRunningException");
+
+                    // 真实子进程抢跑（不带 FUFUCODE_HOST_LAUNCH_TOKEN，模拟旧版客户端）同样会被拒绝并以退出码 3 退出。
+                    using (var rogueProc = HostLauncher.Start(executable, layout))
+                    {
+                        await rogueProc.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20));
+                        Assert(rogueProc.ExitCode == 3, $"未带交接令牌的子进程宿主应以退出码 3 退出，实际 {rogueProc.ExitCode}");
+                    }
+                    Assert(HostEndpointFile.Read(layout) is null, "被拒的抢跑子进程不得写出 endpoint.json");
+
+                    // 带正确令牌的宿主应成功启动。
+                    await using var authorized = await HostRuntime.StartAsync(new(layout)
+                    {
+                        ExtensionRoots = [],
+                        LaunchToken = lease.Token,
+                    });
+                    Assert(authorized.Port > 0, "带匹配交接令牌的宿主应成功启动");
+                }
+                Assert(!HostLaunchLease.IsActive(layout, out _), "释放 HostLaunchLease 后不再活跃");
+                Assert(HostLaunchLease.IsAuthorized(layout, null), "无活跃交接锁时普通独立启动应放行");
+
+                // 2) WaitForHostExitAsync must wait until host.lock is actually released (not just endpoint.json deleted).
+                using (var heldLock = HostInstanceLock.TryAcquire(layout))
+                {
+                    Assert(heldLock is not null, "可独占获取 host.lock");
+                    using var waitCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                    var waitTask = RemoteHostClient.WaitForHostExitAsync(layout, Environment.ProcessId, "stale-epoch", waitCts.Token);
+                    await Task.Delay(120);
+                    Assert(!waitTask.IsCompleted, "即使 endpoint.json 已删，只要 host.lock 未释放 WaitForHostExitAsync 就不能提前返回");
+                    heldLock!.Dispose();
+                    await waitTask.WaitAsync(TimeSpan.FromSeconds(5));
+                }
+
+                // 3) End-to-end RestartHostAsync with an active auto-reconnecting RemoteSession and competing ConnectOrStartAsync.
+                var hostOptions = new RemoteSessionOptions(layout, "restart-owner")
+                {
+                    HostExecutable = executable,
+                    StartHost = true,
+                    ReconnectDelay = TimeSpan.FromMilliseconds(50),
+                };
+                var watcherOptions = new RemoteSessionOptions(layout, "competing-fui")
+                {
+                    HostExecutable = executable,
+                    StartHost = true,
+                    ReconnectDelay = TimeSpan.FromMilliseconds(50),
+                };
+                int? finalHostPid = null;
+                try
+                {
+                    await using var remote = await RemoteSession.CreateAsync(watcherOptions, new HostCreateArgs(projectDir, Trust: true));
+                    var initialPid = remote.HostPid;
+                    Assert(initialPid != Environment.ProcessId, "初始宿主应为独立进程");
+
+                    var restartClient = new RemoteHostClient(hostOptions);
+                    using var restartCts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+                    var restartTask = restartClient.RestartHostAsync(force: false, restartCts.Token);
+                    // 并发模拟另一个客户端在断线窗口内尝试 ConnectOrStartAsync
+                    var competingTask = Task.Run(async () =>
+                    {
+                        await Task.Delay(30, restartCts.Token);
+                        await using var c = await HostLauncher.ConnectOrStartAsync(layout, "competing-probe", executable,
+                            TimeSpan.FromSeconds(30), restartCts.Token);
+                        return c.Welcome.Pid;
+                    }, restartCts.Token);
+
+                    var welcome = await restartTask;
+                    finalHostPid = welcome.Pid;
+                    var competingPid = await competingTask;
+                    Assert(welcome.Pid != initialPid, "RestartHostAsync 应拉起全新宿主进程");
+                    Assert(competingPid == welcome.Pid, "并发客户端应连到重启方拉起的同一新宿主而非另起进程");
+
+                    // 后台 RemoteSession 自动重连后应更新 HostPid 与 HostEpoch
+                    var deadline = Environment.TickCount64 + 15000;
+                    while (remote.HostPid != welcome.Pid && Environment.TickCount64 < deadline)
+                        await Task.Delay(50);
+                    Assert(remote.HostPid == welcome.Pid, "断线重连后 RemoteSession.HostPid 应切换到新宿主");
+                    Assert(remote.HostEpoch == welcome.HostEpoch, "断线重连后 RemoteSession.HostEpoch 应切换到新宿主");
+                }
+                finally
+                {
+                    try
+                    {
+                        await using var cleanup = await FumoHostClient.ConnectAsync(layout, "launch-lease-cleanup");
+                        finalHostPid ??= cleanup.Welcome.Pid;
+                        await cleanup.RequestAsync(HostProtocol.Ops.Shutdown, new HostShutdownArgs(Force: true));
+                    }
+                    catch { }
+                    if (finalHostPid is { } pid && pid != Environment.ProcessId)
+                    {
+                        try
+                        {
+                            using var proc = Process.GetProcessById(pid);
+                            await proc.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                        }
+                        catch { }
+                    }
+                }
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(FuFuCode.Core.Extensions.ExtensionCatalog.RootVariable, previous);
+                Fixture.TryDelete(root);
             }
         });
 

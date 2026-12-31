@@ -399,15 +399,51 @@ public static class HostLauncher
         try { return await FumoHostClient.ConnectAsync(layout, clientName, cancellationToken).ConfigureAwait(false); }
         catch (HostUnavailableException) { }
 
-        var path = executable ?? FindExecutable() ?? throw new HostUnavailableException("找不到 FumoHost 可执行文件。");
-        using var process = Start(path, layout);
         // 只有调用方明确指定启动期限才停止重试；保活间隔和进程退出探针不限制宿主启动时长。
         var clock = Stopwatch.StartNew();
+        bool WithinTimeout() => timeout is null || timeout == Timeout.InfiniteTimeSpan || clock.Elapsed < timeout;
+
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
             try { return await FumoHostClient.ConnectAsync(layout, clientName, cancellationToken).ConfigureAwait(false); }
-            catch (HostUnavailableException) when (timeout is null || timeout == Timeout.InfiniteTimeSpan || clock.Elapsed < timeout)
+            catch (HostUnavailableException) when (WithinTimeout()) { }
+
+            // 串行化宿主拉起：若其他客户端（尤其是正在切换权限的 RestartHostAsync）持有 launch.lock，
+            // 本端静待其拉起的新宿主就绪或锁释放，绝不抢跑启动错误权限的宿主。
+            using var lease = HostLaunchLease.TryAcquire(layout);
+            if (lease is null)
+            {
+                if (!WithinTimeout())
+                    throw new HostUnavailableException("等待其他客户端启动/重启 FumoHost 超时。");
+                await Task.Delay(100, cancellationToken).ConfigureAwait(false);
+                continue;
+            }
+
+            return await ConnectOrStartWithLeaseAsync(layout, clientName, lease, executable, timeout, clock, cancellationToken)
+                .ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>在调用方已持有 <see cref="HostLaunchLease"/> 的前提下连接或拉起受令牌授权的宿主进程。</summary>
+    public static async Task<FumoHostClient> ConnectOrStartWithLeaseAsync(AppDataLayout layout, string clientName,
+        HostLaunchLease lease, string? executable = null, TimeSpan? timeout = null, Stopwatch? clock = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(lease);
+        clock ??= Stopwatch.StartNew();
+        bool WithinTimeout() => timeout is null || timeout == Timeout.InfiniteTimeSpan || clock.Elapsed < timeout;
+
+        try { return await FumoHostClient.ConnectAsync(layout, clientName, cancellationToken).ConfigureAwait(false); }
+        catch (HostUnavailableException) { }
+
+        var path = executable ?? FindExecutable() ?? throw new HostUnavailableException("找不到 FumoHost 可执行文件。");
+        using var process = Start(path, layout, lease.Token);
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try { return await FumoHostClient.ConnectAsync(layout, clientName, cancellationToken).ConfigureAwait(false); }
+            catch (HostUnavailableException) when (WithinTimeout())
             {
                 // 本次拉起的进程可能输掉单实例锁。只在确实无人启动时报告退出，不能给胜者写端点设死线。
                 if (process.HasExited && HostEndpointFile.Read(layout) is null)
@@ -422,7 +458,9 @@ public static class HostLauncher
     }
 
     /// <summary>启动宿主进程：脱离当前终端会话/前景进程组及 Windows Job Object，不继承管道句柄、不建窗口，环境变量随本进程继承。</summary>
-    public static Process Start(string executable, AppDataLayout layout)
+    public static Process Start(string executable, AppDataLayout layout) => Start(executable, layout, launchToken: null);
+
+    internal static Process Start(string executable, AppDataLayout layout, string? launchToken)
     {
         ProcessStartInfo info;
         if (!OperatingSystem.IsWindows() && TryFindSetsid() is { } setsid)
@@ -441,6 +479,10 @@ public static class HostLauncher
         info.ArgumentList.Add(layout.Root);
         info.ArgumentList.Add("--background");
         BundledRuntimeEnvironment.ApplyToProcessStartInfo(info, baseDirectory: Path.GetDirectoryName(executable));
+        if (!string.IsNullOrWhiteSpace(launchToken))
+            info.Environment[HostLaunchLease.TokenEnvironmentVariable] = launchToken;
+        else
+            info.Environment.Remove(HostLaunchLease.TokenEnvironmentVariable);
         if (OperatingSystem.IsWindows())
             return StartDetachedWindows(info);
         return Process.Start(info) ?? throw new HostUnavailableException("无法启动 FumoHost。");

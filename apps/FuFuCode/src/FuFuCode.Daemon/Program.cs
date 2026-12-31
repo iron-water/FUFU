@@ -90,6 +90,10 @@ if (background)
 var layout = new AppDataLayout(dataRoot);
 // 与 CLI 一致：工具进程继承宿主环境，先把用户安装的工具链目录加进 PATH。
 ToolchainEnvironment.ApplyToProcess(layout);
+// 读取并立即清除启动交接令牌，避免被宿主派生的子工具进程继承。
+var launchToken = Environment.GetEnvironmentVariable(FuFuCode.Core.Hosting.HostLaunchLease.TokenEnvironmentVariable);
+if (launchToken is not null)
+    Environment.SetEnvironmentVariable(FuFuCode.Core.Hosting.HostLaunchLease.TokenEnvironmentVariable, null);
 
 HostRuntime runtime;
 try
@@ -104,6 +108,7 @@ try
         BrowserRelayPort = browserRelayPort,
         BrowserRelayBind = browserRelayBind,
         BrowserRelayAutoApprove = browserRelayAutoApprove,
+        LaunchToken = launchToken,
     });
 }
 catch (HostAlreadyRunningException e)
