@@ -2329,32 +2329,54 @@ internal static class DaemonTests
                 {
                     await using var remote = await RemoteSession.CreateAsync(watcherOptions, new HostCreateArgs(projectDir, Trust: true));
                     var initialPid = remote.HostPid;
-                    Assert(initialPid != Environment.ProcessId, "初始宿主应为独立进程");
+                    var initialEpoch = remote.HostEpoch;
+                    Assert(initialPid != Environment.ProcessId, $"初始宿主应为独立进程（PID {initialPid}，epoch {initialEpoch}）");
 
                     var restartClient = new RemoteHostClient(hostOptions);
                     using var restartCts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
-                    var restartTask = restartClient.RestartHostAsync(force: false, restartCts.Token);
-                    // 并发模拟另一个客户端在断线窗口内尝试 ConnectOrStartAsync
-                    var competingTask = Task.Run(async () =>
-                    {
-                        await Task.Delay(30, restartCts.Token);
-                        await using var c = await HostLauncher.ConnectOrStartAsync(layout, "competing-probe", executable,
-                            TimeSpan.FromSeconds(30), restartCts.Token);
-                        return c.Welcome.Pid;
-                    }, restartCts.Token);
+                    await using var oldConnection = await FumoHostClient.ConnectAsync(layout, "handoff-observer", restartCts.Token);
+                    Assert(oldConnection.Welcome.Pid == initialPid && oldConnection.Welcome.HostEpoch == initialEpoch,
+                        $"观察连接应连到旧宿主（预期 PID {initialPid}，epoch {initialEpoch}，" +
+                        $"实际 PID {oldConnection.Welcome.Pid}，epoch {oldConnection.Welcome.HostEpoch}）");
 
+                    async Task<HostWelcome> ConnectDuringHandoffAsync()
+                    {
+                        // 宿主先撤下端点再关闭连接。收到断线信号后即可参与启动交接。
+                        try
+                        {
+                            await oldConnection.Completion.WaitAsync(TimeSpan.FromSeconds(15), restartCts.Token);
+                        }
+                        catch (TimeoutException ex)
+                        {
+                            throw new TimeoutException($"等待旧宿主停止服务超时（PID {initialPid}，epoch {initialEpoch}）", ex);
+                        }
+
+                        await using var client = await HostLauncher.ConnectOrStartAsync(layout, "competing-probe", executable,
+                            TimeSpan.FromSeconds(30), restartCts.Token);
+                        return client.Welcome;
+                    }
+
+                    var competingTask = ConnectDuringHandoffAsync();
+                    var restartTask = restartClient.RestartHostAsync(force: false, restartCts.Token);
+                    await Task.WhenAll(restartTask, competingTask);
                     var welcome = await restartTask;
                     finalHostPid = welcome.Pid;
-                    var competingPid = await competingTask;
-                    Assert(welcome.Pid != initialPid, "RestartHostAsync 应拉起全新宿主进程");
-                    Assert(competingPid == welcome.Pid, "并发客户端应连到重启方拉起的同一新宿主而非另起进程");
+                    var competing = await competingTask;
+                    Assert(welcome.Pid != initialPid,
+                        $"RestartHostAsync 应拉起全新宿主进程（旧 PID {initialPid}，epoch {initialEpoch}，" +
+                        $"新 PID {welcome.Pid}，epoch {welcome.HostEpoch}）");
+                    Assert(competing.Pid == welcome.Pid && competing.HostEpoch == welcome.HostEpoch,
+                        $"并发客户端应连到同一新宿主（预期 PID {welcome.Pid}，epoch {welcome.HostEpoch}，" +
+                        $"实际 PID {competing.Pid}，epoch {competing.HostEpoch}）");
 
                     // 后台 RemoteSession 自动重连后应更新 HostPid 与 HostEpoch
                     var deadline = Environment.TickCount64 + 15000;
                     while (remote.HostPid != welcome.Pid && Environment.TickCount64 < deadline)
                         await Task.Delay(50);
-                    Assert(remote.HostPid == welcome.Pid, "断线重连后 RemoteSession.HostPid 应切换到新宿主");
-                    Assert(remote.HostEpoch == welcome.HostEpoch, "断线重连后 RemoteSession.HostEpoch 应切换到新宿主");
+                    Assert(remote.HostPid == welcome.Pid,
+                        $"断线重连后 RemoteSession.HostPid 应切换到新宿主（预期 {welcome.Pid}，实际 {remote.HostPid}）");
+                    Assert(remote.HostEpoch == welcome.HostEpoch,
+                        $"断线重连后 RemoteSession.HostEpoch 应切换到新宿主（预期 {welcome.HostEpoch}，实际 {remote.HostEpoch}）");
                 }
                 finally
                 {
