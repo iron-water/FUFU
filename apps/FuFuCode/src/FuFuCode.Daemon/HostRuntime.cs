@@ -240,6 +240,7 @@ internal sealed class HostRuntime : IAsyncDisposable
                         : null,
                     Authorize = d => (authorize?.Invoke(d) ?? true) && (CurrentMember() is not { } now || TeamRuntime.Permitted(now, d)),
                     ElevateTeamMember = (key, val) => teams.ElevateMemberFromHumanAsk(session.Id, key, val),
+                    ResolveMemberWorkspace = () => CurrentMember()?.Workspace,
                 };
                 if (exec?.BlockAllTools == true)
                 {

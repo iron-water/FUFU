@@ -129,8 +129,20 @@ internal sealed partial class TeamRuntime : IDisposable
     private static bool IsTerminated(TeamMember member) => member.State == "ended" || !IsRoot(member) && member.State == "canceled";
     private static bool CannotAct(TeamMember member) => IsTerminated(member);
     private static bool IsPassiveDelivery(string? delivery) => delivery is "passive" or "passive_in_turn";
-    private FuFuCode.Core.TeamReportSettings CurrentReportSettings()
+    private FuFuCode.Core.TeamReportSettings CurrentReportSettings(string? sessionId = null)
     {
+        if (!string.IsNullOrWhiteSpace(sessionId) &&
+            _hub.FindLive(sessionId)?.Session.Chat is FuFuCode.Core.Backend.NativeCSharpChatSession
+            { Governance: FuFuCode.Core.Backend.PermissionCatalogService catalog })
+        {
+            return catalog.EffectiveTeamReports();
+        }
+        if (_hub.FocusedSessionId is { Length: > 0 } focused &&
+            _hub.FindLive(focused)?.Session.Chat is FuFuCode.Core.Backend.NativeCSharpChatSession
+            { Governance: FuFuCode.Core.Backend.PermissionCatalogService focusedCatalog })
+        {
+            return focusedCatalog.EffectiveTeamReports();
+        }
         _services.Manager.Settings.ReloadIfChanged();
         return _services.Manager.Settings.Current.EffectiveTeamReports;
     }

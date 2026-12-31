@@ -56,7 +56,11 @@ public interface ISurfaceController
 public class LocalSurfaceController : ISurfaceController
 {
     private readonly SurfaceStore _store;
-    public SurfaceControlConfig? GetControls() => _store.LoadControls();
+    private readonly Func<SurfaceControlConfig>? _controlsProvider;
+    private readonly Func<string, PermissionLockResolution>? _lockResolver;
+    public SurfaceControlConfig? GetControls() => CurrentControls();
+    private SurfaceControlConfig CurrentControls() => _controlsProvider?.Invoke() ?? _store.LoadControls();
+    private PermissionLockResolution ResolveLock(string key) => _lockResolver?.Invoke(key) ?? _locks.Resolve(key);
     private readonly SurfaceScriptRunner _runner = new();
     private readonly IPermissionLocks _locks;
     private readonly Func<bool>? _projectTrusted;
@@ -70,7 +74,9 @@ public class LocalSurfaceController : ISurfaceController
         Func<bool>? projectTrusted = null,
         Func<ModelGrant>? grantsProvider = null,
         Func<IReadOnlyList<SidebarPanelDescriptor>>? extraPanels = null,
-        Func<string, string, string, Task<(bool Ok, string Message)>>? nativeCompiler = null)
+        Func<string, string, string, Task<(bool Ok, string Message)>>? nativeCompiler = null,
+        Func<SurfaceControlConfig>? controlsProvider = null,
+        Func<string, PermissionLockResolution>? lockResolver = null)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _locks = locks ?? throw new ArgumentNullException(nameof(locks));
@@ -78,13 +84,15 @@ public class LocalSurfaceController : ISurfaceController
         _grantsProvider = grantsProvider;
         _extraPanels = extraPanels;
         _nativeCompiler = nativeCompiler;
+        _controlsProvider = controlsProvider;
+        _lockResolver = lockResolver;
     }
 
     public SurfaceStore Store => _store;
 
     public HostSurfaceStateSnapshot CaptureSnapshot(string epoch, string? projectRoot, string? sessionId)
     {
-        var controls = _store.LoadControls();
+        var controls = CurrentControls();
         var surfaces = _store.ListSurfaces(projectRoot, sessionId);
         var snapshots = _store.ListSnapshots(surfaces);
         var layout = _store.LoadLayout(projectRoot);
@@ -114,7 +122,7 @@ public class LocalSurfaceController : ISurfaceController
     {
         ArgumentNullException.ThrowIfNull(command);
         var action = (command.Action ?? "").Trim().ToLowerInvariant();
-        var controls = _store.LoadControls();
+        var controls = CurrentControls();
 
         switch (action)
         {
@@ -179,14 +187,14 @@ public class LocalSurfaceController : ISurfaceController
         if (isModelCall)
         {
             if (controls.SidebarControl == SurfaceControlConfig.SidebarReadOnly)
-                return new(false, "ui.sidebar.control 当前为 readonly，模型不可修改侧栏布局。");
-            var lockRes = _locks.Resolve("ui.surface." + tabId.ToLowerInvariant());
+                return new(false, "ui.sidebar.control 当前为 readonly，模型不可修改侧栏布局。可调用 ask_user(elevations=[{\"key\":\"ui.sidebar.control\",\"action\":\"grant\",\"value\":\"full\",\"scope\":\"session\",\"reason\":\"...\"}]) 向人类申请。");
+            var lockRes = ResolveLock("ui.surface." + tabId.ToLowerInvariant());
             if (lockRes.IsLocked)
-                return new(false, $"页签 '{tabId}' 已上锁，仅人类可解锁。");
+                return new(false, $"页签 '{tabId}' 已上锁，仅人类可解锁。可调用 ask_user(elevations=[{{\"key\":\"ui.surface.{tabId.ToLowerInvariant()}\",\"action\":\"unlock\",\"scope\":\"session\",\"reason\":\"...\"}}]) 向人类申请。");
             if (controls.ProtectedTabs.Contains(tabId, StringComparer.OrdinalIgnoreCase) && command.Visible == false)
-                return new(false, $"页签 '{tabId}' 在 ui.sidebar.protected-tabs 受保护列表中，不能隐藏。");
+                return new(false, $"页签 '{tabId}' 在 ui.sidebar.protected-tabs 受保护列表中，不能隐藏。可调用 ask_user(elevations=[{{\"key\":\"ui.sidebar.protected-tabs\",\"action\":\"grant\",\"scope\":\"session\",\"reason\":\"...\"}}]) 向人类申请。");
             if (controls.SidebarControl == SurfaceControlConfig.SidebarToggleOnly && command.Zone is not null)
-                return new(false, "ui.sidebar.control 当前为 toggle-only，仅可切换显隐与激活，不能移动停靠区。");
+                return new(false, "ui.sidebar.control 当前为 toggle-only，仅可切换显隐与激活，不能移动停靠区。可调用 ask_user(elevations=[{\"key\":\"ui.sidebar.control\",\"action\":\"grant\",\"value\":\"full\",\"scope\":\"session\",\"reason\":\"...\"}]) 向人类申请。");
         }
 
         SidebarZone? zone = null;
@@ -306,7 +314,7 @@ public class LocalSurfaceController : ISurfaceController
             Source = command.Source,
             State = command.State,
         };
-        var controls = _store.LoadControls();
+        var controls = CurrentControls();
         var eval = await _runner.RenderAsync(draft, context with { AllowNativeCSharp = CanRunNativeCSharp(controls) }, 0, ct).ConfigureAwait(false);
         return new(eval.Success, eval.Success ? "干跑通过，快照结构合法。" : $"干跑失败：{eval.Error}", eval.Snapshot);
     }
@@ -324,14 +332,14 @@ public class LocalSurfaceController : ISurfaceController
         if (isModelCall)
         {
             if (controls.ProtectedTabs.Contains(id, StringComparer.OrdinalIgnoreCase))
-                return new(false, $"表面 '{id}' 受 ui.sidebar.protected-tabs 保护，不能卸载。");
-            var surfLock = _locks.Resolve("ui.surface." + id);
+                return new(false, $"表面 '{id}' 受 ui.sidebar.protected-tabs 保护，不能卸载。可调用 ask_user(elevations=[{{\"key\":\"ui.sidebar.protected-tabs\",\"action\":\"grant\",\"scope\":\"session\",\"reason\":\"...\"}}]) 向人类申请。");
+            var surfLock = ResolveLock("ui.surface." + id);
             if (surfLock.IsLocked)
-                return new(false, $"表面 '{id}' 已锁定，仅人类可解锁或移除。");
+                return new(false, $"表面 '{id}' 已锁定，仅人类可解锁或移除。可调用 ask_user(elevations=[{{\"key\":\"ui.surface.{id}\",\"action\":\"unlock\",\"scope\":\"session\",\"reason\":\"...\"}}]) 向人类申请。");
             if (existing.IsSidebarSurface && controls.SidebarControl is SurfaceControlConfig.SidebarReadOnly or SurfaceControlConfig.SidebarToggleOnly)
-                return new(false, $"ui.sidebar.control 当前为 {controls.SidebarControl}，禁止模型卸载侧栏表面。");
+                return new(false, $"ui.sidebar.control 当前为 {controls.SidebarControl}，禁止模型卸载侧栏表面。可调用 ask_user(elevations=[{{\"key\":\"ui.sidebar.control\",\"action\":\"grant\",\"value\":\"full\",\"scope\":\"session\",\"reason\":\"...\"}}]) 向人类申请。");
             if (existing.IsIslandSurface && controls.IslandControl == SurfaceControlConfig.IslandOff)
-                return new(false, "ui.island.control 当前为 off，禁止模型移除灵动岛表面。");
+                return new(false, "ui.island.control 当前为 off，禁止模型移除灵动岛表面。可调用 ask_user(elevations=[{\"key\":\"ui.island.control\",\"action\":\"grant\",\"value\":\"full\",\"scope\":\"session\",\"reason\":\"...\"}]) 向人类申请。");
         }
 
         var ok = _store.RemoveSurface(id, context.ProjectRoot);
@@ -349,7 +357,7 @@ public class LocalSurfaceController : ISurfaceController
         if (spec is null)
             return new(false, $"找不到表面 '{id}'。");
 
-        var controls = _store.LoadControls();
+        var controls = CurrentControls();
         var req = new SurfaceActionRequest(id, command.ActionId.Trim(), command.Value, command.Values, command.State);
         var eval = await _runner.InvokeActionAsync(spec, req, context with { AllowNativeCSharp = CanRunNativeCSharp(controls) }, _store.Revision + 1, ct).ConfigureAwait(false);
         if (!eval.Success)
@@ -382,13 +390,13 @@ public class LocalSurfaceController : ISurfaceController
         if (!CanRunNativeCSharp(controls))
         {
             return new(false,
-                "原生扩展编译已被门控拦截：必须同时满足 ui.surface.native-compile=true、项目已受信任（project.trusted）及 SessionCSharp 授权。",
+                "原生扩展编译已被门控拦截：必须同时满足 ui.surface.native-compile=true、项目已受信任（project.trusted）及 SessionCSharp 授权（fumo.model-grant.sessioncsharp）；均可通过 ask_user(elevations) 向人类申请。",
                 null);
         }
-        var gateLock = _locks.Resolve(CapabilityRegistry.UiSurfaceNativeCompile);
+        var gateLock = ResolveLock(CapabilityRegistry.UiSurfaceNativeCompile);
         if (isModelCall && gateLock.IsLocked)
         {
-            return new(false, "ui.surface.native-compile 当前已锁定，禁止未授权编译。");
+            return new(false, "ui.surface.native-compile 当前已锁定，禁止未授权编译。可调用 ask_user(elevations=[{\"key\":\"ui.surface.native-compile\",\"action\":\"unlock\",\"scope\":\"session\",\"reason\":\"...\"}]) 向人类申请。");
         }
         if (_nativeCompiler is null)
             return new(false, "当前宿主未注册原生扩展编译管道。");
@@ -410,45 +418,45 @@ public class LocalSurfaceController : ISurfaceController
     private string? ValidateModelWriteGate(string id, SurfaceTarget target, SurfaceScope scope, string language, SurfaceControlConfig controls)
     {
         if (controls.ProtectedTabs.Contains(id, StringComparer.OrdinalIgnoreCase))
-            return $"表面 '{id}' 在 ui.sidebar.protected-tabs 受保护清单内，禁止模型覆写。";
+            return $"表面 '{id}' 在 ui.sidebar.protected-tabs 受保护清单内，禁止模型覆写。可调用 ask_user(elevations=[{{\"key\":\"ui.sidebar.protected-tabs\",\"action\":\"grant\",\"scope\":\"session\",\"reason\":\"...\"}}]) 向人类申请。";
 
-        var itemLock = _locks.Resolve("ui.surface." + id);
+        var itemLock = ResolveLock("ui.surface." + id);
         if (itemLock.IsLocked)
-            return $"表面 'ui.surface.{id}' 已锁定，仅人类可解锁。";
+            return $"表面 'ui.surface.{id}' 已锁定，仅人类可解锁。可调用 ask_user(elevations=[{{\"key\":\"ui.surface.{id}\",\"action\":\"unlock\",\"scope\":\"session\",\"reason\":\"...\"}}]) 向人类申请。";
 
         if (target is SurfaceTarget.SidebarLeft or SurfaceTarget.SidebarRight or SurfaceTarget.SidebarBottom)
         {
             if (controls.SidebarControl is SurfaceControlConfig.SidebarReadOnly or SurfaceControlConfig.SidebarToggleOnly)
-                return $"ui.sidebar.control 当前为 {controls.SidebarControl}，禁止模型挂载或修改侧栏表面。";
+                return $"ui.sidebar.control 当前为 {controls.SidebarControl}，禁止模型挂载或修改侧栏表面。可调用 ask_user(elevations=[{{\"key\":\"ui.sidebar.control\",\"action\":\"grant\",\"value\":\"full\",\"scope\":\"session\",\"reason\":\"...\"}}]) 向人类申请。";
         }
         else
         {
             if (controls.IslandControl == SurfaceControlConfig.IslandOff)
-                return "ui.island.control 当前为 off，禁止模型写入灵动岛。";
+                return "ui.island.control 当前为 off，禁止模型写入灵动岛。可调用 ask_user(elevations=[{\"key\":\"ui.island.control\",\"action\":\"grant\",\"value\":\"full\",\"scope\":\"session\",\"reason\":\"...\"}]) 向人类申请。";
             if (target == SurfaceTarget.IslandCard && controls.IslandControl == SurfaceControlConfig.IslandChipsOnly)
-                return "ui.island.control 当前为 chips-only，不允许挂载灵动岛卡片。";
+                return "ui.island.control 当前为 chips-only，不允许挂载灵动岛卡片。可调用 ask_user(elevations=[{\"key\":\"ui.island.control\",\"action\":\"grant\",\"value\":\"cards\",\"scope\":\"session\",\"reason\":\"...\"}]) 向人类申请。";
             if (target == SurfaceTarget.IslandAction && controls.IslandControl is SurfaceControlConfig.IslandChipsOnly or SurfaceControlConfig.IslandCards)
-                return $"ui.island.control 当前为 {controls.IslandControl}，不允许挂载灵动岛动作磁贴。";
+                return $"ui.island.control 当前为 {controls.IslandControl}，不允许挂载灵动岛动作磁贴。可调用 ask_user(elevations=[{{\"key\":\"ui.island.control\",\"action\":\"grant\",\"value\":\"full\",\"scope\":\"session\",\"reason\":\"...\"}}]) 向人类申请。";
             if (target == SurfaceTarget.IslandChip && !controls.IslandChip)
-                return "ui.island.chip 当前已关闭，不允许修改灵动岛状态胶囊。";
+                return "ui.island.chip 当前已关闭，不允许修改灵动岛状态胶囊。可调用 ask_user(elevations=[{\"key\":\"ui.island.chip\",\"action\":\"grant\",\"value\":true,\"scope\":\"session\",\"reason\":\"...\"}]) 向人类申请。";
         }
 
         // 校验 ui.sidebar.scripts 门控及 Bounded 范围锁（决策 #2）
         var scriptsVal = controls.SidebarScripts;
         if (scriptsVal == SurfaceControlConfig.ScriptsOff)
-            return "ui.sidebar.scripts 当前为 off，已禁用动态表面脚本挂载。";
+            return "ui.sidebar.scripts 当前为 off，已禁用动态表面脚本挂载。可调用 ask_user(elevations=[{\"key\":\"ui.sidebar.scripts\",\"action\":\"grant\",\"value\":\"session\",\"scope\":\"session\",\"reason\":\"...\"}]) 向人类申请。";
         if (scriptsVal == SurfaceControlConfig.ScriptsSession && scope != SurfaceScope.Session)
-            return "ui.sidebar.scripts 限制为 session，仅允许挂载 session 作用域表面。";
+            return "ui.sidebar.scripts 限制为 session，仅允许挂载 session 作用域表面。可调用 ask_user(elevations=[{\"key\":\"ui.sidebar.scripts\",\"action\":\"grant\",\"value\":\"all\",\"scope\":\"session\",\"reason\":\"...\"}]) 向人类申请。";
 
-        var scriptsLock = _locks.Resolve(CapabilityRegistry.UiSidebarScripts);
+        var scriptsLock = ResolveLock(CapabilityRegistry.UiSidebarScripts);
         var scopeJson = JsonSerializer.SerializeToElement(scope.ToString().ToLowerInvariant());
         if (scriptsLock.IsLocked && scope != SurfaceScope.Session)
-            return "ui.sidebar.scripts 已锁定，非 session 作用域不可改动。";
+            return "ui.sidebar.scripts 已锁定，非 session 作用域不可改动。可调用 ask_user(elevations=[{\"key\":\"ui.sidebar.scripts\",\"action\":\"unlock\",\"scope\":\"session\",\"reason\":\"...\"}]) 向人类申请。";
         if (scriptsLock.IsBounded && scriptsLock.Bound is { } b && !PermissionLockBound.Allows(b, scopeJson))
-            return $"ui.sidebar.scripts 范围锁不允许作用域 '{scope}'（允许：{PermissionLockBound.Format(b)}）。";
+            return $"ui.sidebar.scripts 范围锁不允许作用域 '{scope}'（允许：{PermissionLockBound.Format(b)}）。可调用 ask_user(elevations=[{{\"key\":\"ui.sidebar.scripts\",\"action\":\"widen\",\"scope\":\"session\",\"reason\":\"...\"}}]) 向人类申请。";
 
         if (string.Equals(language, "csharp", StringComparison.OrdinalIgnoreCase) && !CanRunNativeCSharp(controls))
-            return "C# 表面脚本未解锁：需开启 ui.surface.native-compile、信任当前项目且持有 SessionCSharp 授权。";
+            return "C# 表面脚本未解锁：需开启 ui.surface.native-compile、信任当前项目（project.trusted）且持有 SessionCSharp 授权（fumo.model-grant.sessioncsharp）；均可通过 ask_user(elevations) 向人类申请。";
 
         return null;
     }

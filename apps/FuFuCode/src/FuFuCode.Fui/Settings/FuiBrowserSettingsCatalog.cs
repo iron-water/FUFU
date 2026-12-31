@@ -46,6 +46,9 @@ internal static class FuiBrowserSettingsCatalog
         Def(CapabilityRegistry.BrowserFullCdp, "enableFullCdpAccess", SectionDeveloper,
             "启用完整 CDP 开发者接入", FuiSettingKind.Toggle, [],
             "允许直接通过 Chrome DevTools Protocol 操纵页面与网络。", defaultBool: true),
+        Def(CapabilityRegistry.BrowserExternalEnabled, "externalBrowserEnabled", SectionPermissions,
+            "启用外部浏览器控制桥", FuiSettingKind.Toggle, [],
+            "允许智能体通过设备自带浏览器扩展执行远程操作。", defaultBool: false),
     ];
 
     private static FuiBrowserSettingDefinition Def(

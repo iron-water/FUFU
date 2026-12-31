@@ -22,7 +22,7 @@ public sealed class McpGatewayDispatcher(IPureToolDispatcher inner, McpManager m
     /// <summary>按宿主机逻辑核心数动态伸缩的 MCP 并发池容量（至少 4，至多 16）。</summary>
     internal static int DefaultConcurrency => Math.Clamp(Environment.ProcessorCount, 4, 16);
     private const string TrustImmutableMessage =
-        "模型不能修改 trustProjectConfig；请由人类在 ~/.fumo/mcp.json 中手动配置。";
+        "不能在 mcp 服务器配置中直接改写 trustProjectConfig；请调用 ask_user 并携带 elevations（key: \"mcp.trust-project-config\", action: \"grant\", value: true, scope: \"session\"|\"global\", reason: \"...\"）向人类申请。";
 
     public IPureToolDispatcher Inner => inner;
 
@@ -75,7 +75,7 @@ public sealed class McpGatewayDispatcher(IPureToolDispatcher inner, McpManager m
         GuideTitle: "MCP 门面（mcp）",
         BuildGuide: static _ =>
             "流程：先用 `mcp(action=\"list_servers\")` 查服务器状态，再用 `list_tools`（可省 server 并传 filter 关键字）按需拉取工具 Schema，最后用 `call(server, tool, arguments)` 执行。\n" +
-            "热管理：`upsert_server`/`remove_server`/`toggle_server` 支持增量生效且不断开未改动服务器（默认 `session`，落盘需 ModelGrant，禁止修改 trustProjectConfig）。");
+            "热管理：`upsert_server`/`remove_server`/`toggle_server` 支持增量生效且不断开未改动服务器（默认 `session`；落盘到 `project`/`global` 如缺 `fumo.model-grant.saveproject`/`saveglobal`、`project.trusted` 或 `mcp.trust-project-config`，均可通过 `ask_user(elevations)` 向人类申请提权）。");
 
     /// <summary>
     /// list_servers / list_tools / call 声明共享读锁（并发度由 <c>Pools = [new("mcp", 4)]</c> 限流，不阻断文件工具）；
@@ -147,7 +147,7 @@ public sealed class McpGatewayDispatcher(IPureToolDispatcher inner, McpManager m
             if (!ToolJsonArgs.TryGetNormalizedAction(root, "list_servers", out var action, out var actionErr))
                 return new PureToolResult(call.Id, false, actionErr!);
             if (ChangesDefinition(action) && AgentGrantsProvider?.Invoke().HasFlag(AgentGrants.DynamicTools) == false)
-                return new PureToolResult(call.Id, false, "当前成员未获 DynamicTools 授权，不能修改 MCP 服务器配置。");
+                return new PureToolResult(call.Id, false, "当前成员未获 DynamicTools 授权，不能修改 MCP 服务器配置。可调用 ask_user 并携带 elevations（key: \"agent.grants\", action: \"grant\", value: \"DynamicTools\", scope: \"session\", reason: \"...\"）向人类申请。");
 
             switch (action)
             {

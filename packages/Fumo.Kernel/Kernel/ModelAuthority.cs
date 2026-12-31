@@ -55,7 +55,7 @@ public sealed class ModelAuthority(Func<ModelGrant> grantedByUser, ModelGrant ho
                 .Select(flag => "fumo.model-grant." + flag.ToString().ToLowerInvariant())
                 .ToArray();
             var hint = missing.Length > 0
-                ? $"（权限键：{string.Join(", ", missing)}）。请调用 ask_user 并携带 elevations 向人类申请提权（例如 {{\"key\":\"{missing[0]}\",\"action\":\"grant\",\"value\":true,\"suggestedScope\":\"session\",\"reason\":\"说明用途\"}}）；人类批准后直接生效，随后重试本操作。"
+                ? $"（权限键：{string.Join(", ", missing)}）。请调用 ask_user 并携带 elevations 向人类申请提权（例如 {{\"key\":\"{missing[0]}\",\"action\":\"grant\",\"value\":true,\"scope\":\"session\",\"reason\":\"说明用途\"}}）；人类批准后直接生效，随后重试本操作。"
                 : "";
             throw new UnauthorizedAccessException("该操作需要用户授权：" + right + hint);
         }

@@ -343,11 +343,11 @@ public static class KernelCapability
                             !Enum.TryParse<ApprovalLevel>(value.GetString()?.Trim(), ignoreCase: true, out var level) || !Enum.IsDefined(level))
                             return new PureToolResult(call.Id, false, "参数 'level' 必须是 Automatic、Rules 或 Human。");
                         if (permissions.Locked)
-                            return new PureToolResult(call.Id, false, "审批档位已锁定，仅人类可解锁。");
+                            return new PureToolResult(call.Id, false, "审批档位已锁定，仅人类可解锁。可调用 ask_user 并携带 elevations（[{\"key\":\"session.approval\",\"action\":\"unlock\",\"scope\":\"session\",\"reason\":\"...\"}]）向人类申请。");
                         if (ApprovalRestriction(TryHost(engine)) is { } reason)
                             return new PureToolResult(call.Id, false, reason);
                         if (level < permissions.Level)
-                            return new PureToolResult(call.Id, false, "模型不能放宽审批。");
+                            return new PureToolResult(call.Id, false, $"模型不能直接放宽审批。可调用 ask_user 并携带 elevations（[{{\"key\":\"session.approval\",\"action\":\"grant\",\"value\":\"{level}\",\"scope\":\"session\",\"reason\":\"...\"}}]）向人类申请。");
                         if (governance is not null)
                         {
                             var res = governance.SetValue("session.approval", JsonSerializer.SerializeToElement(level.ToString()), human: false);

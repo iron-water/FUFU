@@ -216,11 +216,15 @@ public sealed partial class PersistentSessionManager
             var effectiveHost = ReferenceEquals(binding.Host.SessionDirectories, sessionDirectories)
                 ? binding.Host
                 : binding.Host with { SessionDirectories = sessionDirectories };
-            var projectTrustKey = ProjectTrustState.PreferenceKey(SourceProject(project.Path).Id);
+            var sourceProject = SourceProject(project.Path);
+            var projectTrustKey = ProjectTrustState.PreferenceKey(sourceProject.Id);
             var chat = (NativeCSharpChatSession)NativeSessionFactory.CreateBound(
                 _settings, session.Id, effectiveHost.Workspace, persistFilePath: file, apiKey: apiKey,
                 extensionPrompt: binding.Prompt, extensionTools: binding.Tools, host: effectiveHost,
                 projectTrusted: () => _metadata.GetPreference(projectTrustKey) == "trust",
+                persistProjectTrust: trusted => ProjectTrustState.Decide(
+                    _metadata, _layout.Root, sourceProject.Path,
+                    trusted ? ProjectTrustDecision.Trust : ProjectTrustDecision.DoNotTrust),
                 logicalLeaseFactory: binding.LogicalLeaseFactory,
                 extensions: binding.Extensions,
                 sidebarPanels: binding.SidebarPanels,

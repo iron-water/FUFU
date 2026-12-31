@@ -54,12 +54,15 @@ public sealed partial class WorkbenchSectionsView
 
         Group(rows, "开发者模式", BuildCdpRow(vm));
 
-        Group(rows, "设备自带浏览器扩展",
-            HostToggleRow("启用外部浏览器控制桥", null, () => browser.ExternalBrowserEnabled, value => browser.ExternalBrowserEnabled = value, "PuzzlePiece"),
-            HostTextFieldRow("扩展端口", null,
-                () => browser.ExternalBrowserPort.ToString(), value => { if (int.TryParse(value, out var port)) browser.ExternalBrowserPort = port; }),
-            HostTextFieldRow("配对 PIN", null, () => browser.ExternalBrowserPin, value => browser.ExternalBrowserPin = value),
-            BuildExternalBrowserStatusRow(browser));
+        var extBrowserRows = new System.Collections.Generic.List<Control>();
+        AddBrowserEntry(extBrowserRows, browser, CapabilityRegistry.BrowserExternalEnabled,
+            () => browser.ExternalBrowserEnabled,
+            v => browser.ExternalBrowserEnabled = v is true);
+        extBrowserRows.Add(HostTextFieldRow("扩展端口", null,
+            () => browser.ExternalBrowserPort.ToString(), value => { if (int.TryParse(value, out var port)) browser.ExternalBrowserPort = port; }));
+        extBrowserRows.Add(HostTextFieldRow("配对 PIN", null, () => browser.ExternalBrowserPin, value => browser.ExternalBrowserPin = value));
+        extBrowserRows.Add(BuildExternalBrowserStatusRow(browser));
+        Group(rows, "设备自带浏览器扩展", extBrowserRows.ToArray());
 
         if (browser.HasLoadError)
             rows.Children.Add(SettingsLayout.Note("browser-settings.json 加载失败：" + browser.LoadError, warning: true));

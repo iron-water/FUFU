@@ -519,7 +519,9 @@ public sealed partial class NativeCSharpChatSession
             {
                 var messages = BuildTurnMessages(text, images);
                 var toolDefinitions = BuildToolDefinitions();
-                var nativeWebSearch = Fumo.Shell.FumoRuntimeSettings.Current.NativeWebSearch &&
+                var effectiveFumo = (Governance as PermissionCatalogService)?.EffectiveFumoSettings()
+                    ?? Fumo.Shell.FumoRuntimeSettings.Current;
+                var nativeWebSearch = effectiveFumo.NativeWebSearch &&
                                       (Host?.EffectiveAllowed.HasFlag(ToolEffect.Network) ?? true);
                 request = new PureModelRequest(
                     messages,

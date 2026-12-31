@@ -38,7 +38,7 @@ public sealed partial class SettingsExtensionsView
 
         var search = vm.SearchText;
         var configRows = new List<Control>();
-        if (MatchesSearch(search, "信任项目级 MCP 配置 trustProjectConfig 信任 项目"))
+        if (MatchesSearch(search, "信任项目级 MCP 配置 trustProjectConfig mcp.trust-project-config 信任 项目"))
         {
             var trustToggle = new ToggleSwitch
             {
@@ -53,7 +53,27 @@ public sealed partial class SettingsExtensionsView
                 if (!_syncing)
                     vm.SetMcpTrustProjectConfig(trustToggle.IsChecked == true);
             };
-            configRows.Add(SettingsLayout.ToggleRow("信任项目级 MCP 配置", null, trustToggle, "ShieldCheckmark"));
+            Control control = trustToggle;
+            if (vm.ResolveExtensionLockStore() is { } mcpLocks &&
+                CapabilityRegistry.TryResolve(CapabilityRegistry.McpTrustProjectConfig, out var mcpTrustEntry))
+            {
+                var lockBtn = SettingsLockControl.Create(
+                    mcpTrustEntry,
+                    mcpLocks,
+                    readCurrentValue: () => System.Text.Json.JsonSerializer.SerializeToElement(vm.GlobalMcpSnapshot?.TrustProjectConfig == true),
+                    onChanged: vm.RefreshStaticCapabilities,
+                    automationId: "marketplace-mcp-trust-project-lock");
+                var rowControls = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 8,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                rowControls.Children.Add(trustToggle);
+                rowControls.Children.Add(lockBtn);
+                control = rowControls;
+            }
+            configRows.Add(SettingsLayout.Row("信任项目级 MCP 配置", null, control, "ShieldCheckmark"));
         }
 
         var globalPath = vm.GlobalMcpConfigPath;

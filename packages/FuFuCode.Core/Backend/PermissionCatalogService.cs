@@ -164,6 +164,33 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
         return _projectTrusted?.Invoke() ?? false;
     }
 
+    public bool EffectiveMcpTrustProjectConfig(string? userHome = null)
+    {
+        if (_sessionElevations?.GetSessionValue(CapabilityRegistry.McpTrustProjectConfig) is { } v)
+        {
+            try { return ReadBool(v, CapabilityRegistry.McpTrustProjectConfig); }
+            catch (ArgumentException) { }
+        }
+        return Fumo.McpConfigLoader.IsProjectConfigTrusted(userHome);
+    }
+
+    public bool EffectiveBrowserBool(string key, bool diskFallback)
+    {
+        if (_sessionElevations?.GetSessionValue(key) is { } v)
+        {
+            try { return ReadBool(v, key); }
+            catch (ArgumentException) { }
+        }
+        return diskFallback;
+    }
+
+    public PermissionLockResolution ResolveEffectiveLock(string key)
+    {
+        var canonical = CapabilityRegistry.TryCanonicalize(key, IsKnownExtension, _dynamicSources)
+            ?? key.Trim().ToLowerInvariant();
+        return ResolveLock(canonical);
+    }
+
     private AgentIdentity? CurrentAgent()
     {
         if (_host is null) return null;
@@ -333,6 +360,12 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
         {
             if (_projectTrusted is null) return null;
             return ProjectFromDef(def, EffectiveProjectTrusted(), CapabilityRegistry.UnwrapJsonDefault(def.Default),
+                subordinate: false);
+        }
+
+        if (string.Equals(def.Key, CapabilityRegistry.McpTrustProjectConfig, StringComparison.OrdinalIgnoreCase))
+        {
+            return ProjectFromDef(def, EffectiveMcpTrustProjectConfig(), CapabilityRegistry.UnwrapJsonDefault(def.Default),
                 subordinate: false);
         }
 
@@ -555,6 +588,7 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
         var field = key switch
         {
             CapabilityRegistry.BrowserEnabled => "browserUseEnabled",
+            CapabilityRegistry.BrowserExternalEnabled => "externalBrowserEnabled",
             CapabilityRegistry.BrowserSiteTools => "enableSiteTools",
             CapabilityRegistry.BrowserDefaultBrowse => "defaultBrowsePermission",
             CapabilityRegistry.BrowserDefaultDownload => "defaultDownloadPermission",
@@ -616,6 +650,7 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
             or CapabilityRegistry.SessionDirectories or CapabilityRegistry.AgentEffects
             or CapabilityRegistry.AgentWorkspace or CapabilityRegistry.AgentGrantsKey or CapabilityRegistry.AgentEdgesKey;
         var isHumanOnlyDirectKey = entry.Key is CapabilityRegistry.ProjectTrusted
+            or CapabilityRegistry.McpTrustProjectConfig
             or CapabilityRegistry.AgentEffects or CapabilityRegistry.AgentWorkspace
             or CapabilityRegistry.AgentGrantsKey or CapabilityRegistry.AgentEdgesKey;
 
@@ -623,7 +658,13 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
         {
             if (isHumanOnlyDirectKey)
             {
-                return new(false, $"权限 '{entry.Key}' 需要人类批准后变更。你可自主决定绕道、或调用 ask_user(elevations=[{{key: \"{entry.Key}\", action: \"grant\", value: ..., scope: \"session\", reason: \"...\"}}]) 向人类申请。");
+                var scopeHint = entry.Key switch
+                {
+                    CapabilityRegistry.ProjectTrusted => "\"session\"|\"project\"",
+                    CapabilityRegistry.McpTrustProjectConfig => "\"session\"|\"global\"",
+                    _ => "\"session\""
+                };
+                return new(false, $"权限 '{entry.Key}' 需要人类批准后变更。你可自主决定绕道、或调用 ask_user(elevations=[{{key: \"{entry.Key}\", action: \"grant\", value: ..., scope: {scopeHint}, reason: \"...\"}}]) 向人类申请。");
             }
             if (entry.Locked || lockRes.IsLocked)
             {
@@ -694,6 +735,23 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
                 return new(true, $"项目信任状态已更新为 {(trustVal ? "信任" : "不信任")}。", FindEntry(entry.Key));
             }
 
+            if (string.Equals(entry.Key, CapabilityRegistry.McpTrustProjectConfig, StringComparison.OrdinalIgnoreCase))
+            {
+                var trustVal = ReadBool(value, entry.Key);
+                if (normScope == "session")
+                {
+                    if (_sessionElevations is null) return new(false, "当前会话未配置事件日志，无法保存会话级项目 MCP 信任。");
+                    _sessionElevations.AppendSessionValue(entry.Key, JsonSerializer.SerializeToElement(trustVal), human ? "human" : "model");
+                    AuditPermission("permission-value", "Set", $"本会话项目级 MCP 信任已设为 {trustVal}", entry.Key, "session", human ? "human" : "model");
+                    return new(true, $"已在本会话临时将项目级 MCP 信任设为 {(trustVal ? "开启" : "关闭")}（未改动 ~/.fumo/mcp.json）。", FindEntry(entry.Key));
+                }
+                var beforeTrust = Fumo.McpConfigLoader.IsProjectConfigTrusted();
+                StaticCapabilitiesCatalog.SetMcpTrustProjectConfig(trustVal);
+                if (human) PermissionLockStore.AutoLockOnHumanTighten(_locks, entry.Key, beforeTrust, trustVal);
+                AuditPermission("permission-value", "Set", $"全局项目级 MCP 信任已持久化设为 {trustVal}", entry.Key, "global", human ? "human" : "model");
+                return new(true, $"全局项目级 MCP 信任开关（~/.fumo/mcp.json）已设为 {(trustVal ? "开启" : "关闭")}。", FindEntry(entry.Key));
+            }
+
             // 显式 session 作用域（或仅在当前会话解锁的键）：写入会话覆写层，零修改全局磁盘！
             if (normScope == "session")
             {
@@ -738,7 +796,8 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
 
     private void ValidateSessionValue(RegistryEntry def, JsonElement value)
     {
-        if (def.Key.StartsWith("ext.", StringComparison.OrdinalIgnoreCase))
+        if (def.Key.StartsWith("ext.", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(def.Key, CapabilityRegistry.McpTrustProjectConfig, StringComparison.OrdinalIgnoreCase))
         {
             _ = ReadBool(value, def.Key);
             return;
@@ -895,13 +954,32 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
         var currentText = entry?.Value is null ? null : FormatJsonValue(JsonSerializer.SerializeToElement(entry.Value));
         var curBoundText = (entry?.Bound ?? lockRes.Bound) is { } cb ? PermissionLockBound.Format(cb) : null;
 
+        var isExtensionToggle = def.Key.StartsWith("ext.", StringComparison.OrdinalIgnoreCase);
+
         if (subordinate)
         {
+            if (isExtensionToggle)
+            {
+                return new(id, def.Key, def.Title, normAction, requestedValue, requestedBound,
+                    currentText, lockRes.State.ToString(), curBoundText, lockRes.Layer, lockRes.SetBy,
+                    def.Advisory.ToString(), reason, "session", ["deny"], Supported: false,
+                    UnsupportedReason: $"扩展启停 '{def.Key}' 为宿主全局生命周期，团队子成员不能修改全局扩展；若当前成员被禁止使用扩展工具，请申请 'fumo.dispatch.allow-extensions'。");
+            }
             // 人类最高权威：任何受限或只读派发子成员均可经 ask_user 向人类申请本会话级提权（升级为可写/全权/解锁等），
             // 但子成员绝不得修改宿主机 project 或 global 持久化配置。
             return new(id, def.Key, def.Title, normAction, requestedValue, requestedBound,
                 currentText, lockRes.State.ToString(), curBoundText, lockRes.Layer, lockRes.SetBy,
                 def.Advisory.ToString(), reason, "session", ["deny", "session"], Supported: true);
+        }
+
+        if (isExtensionToggle)
+        {
+            // 扩展模块由 FumoHost 全局加载/卸载，不支持纯会话级启停；诚实暴露全局作用域避免静默空转。
+            var extScopes = new List<string>(2) { "deny", "global" };
+            var extLockState = entry?.Locked == true ? "Locked" : lockRes.State.ToString();
+            return new(id, def.Key, def.Title, normAction, requestedValue, requestedBound,
+                currentText, extLockState, curBoundText, entry?.LockLayer ?? lockRes.Layer, entry?.LockSetBy ?? lockRes.SetBy,
+                def.Advisory.ToString(), reason, "global", extScopes, Supported: true);
         }
 
         var isSessionOnlyElev = def.Key is CapabilityRegistry.SessionPlan or CapabilityRegistry.AgentEffects
@@ -958,7 +1036,7 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
         {
             parsedValue = ParseElevationValue(request.RequestedValue, def.Schema);
         }
-        else if (def.Kind == EntryKind.Grant && def.DelegatedFields.ModelGrants != ModelGrant.None && request.Action == "grant")
+        else if (request.Action == "grant" && ShouldDefaultGrantToTrue(def))
         {
             parsedValue = JsonSerializer.SerializeToElement(true);
         }
@@ -992,6 +1070,7 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
                 if (parsedValue is { } checkVal &&
                     def.Key is not (CapabilityRegistry.SessionApproval or CapabilityRegistry.SessionPlan
                         or CapabilityRegistry.SessionDirectories or CapabilityRegistry.ProjectTrusted
+                        or CapabilityRegistry.McpTrustProjectConfig
                         or CapabilityRegistry.AgentEffects or CapabilityRegistry.AgentWorkspace
                         or CapabilityRegistry.AgentGrantsKey or CapabilityRegistry.AgentEdgesKey))
                 {
@@ -1024,7 +1103,8 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
                 }
                 else if (def.Key is CapabilityRegistry.AgentEffects or CapabilityRegistry.AgentWorkspace
                          or CapabilityRegistry.AgentGrantsKey or CapabilityRegistry.AgentEdgesKey
-                         || (IsSubordinate(agent) && def.Kind == EntryKind.Grant && def.DelegatedFields.ModelGrants != ModelGrant.None))
+                         || (IsSubordinate(agent) && def.Kind == EntryKind.Grant && def.DelegatedFields.ModelGrants != ModelGrant.None)
+                         || (def.Category == "team" && def.Store == CapabilityRegistry.StoreSecurity))
                 {
                     var teamRes = _host?.ElevateTeamMember?.Invoke(def.Key, parsedValue);
                     if (teamRes is { Applied: false })
@@ -1049,6 +1129,10 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
                     if (_persistProjectTrust is null)
                         return new(request.Id, def.Key, decision, Applied: false, "当前会话未挂接项目信任持久化通道。");
                     _persistProjectTrust(enableTrust);
+                    if (_locks is PermissionLockStore projLockStore && !string.IsNullOrWhiteSpace(projLockStore.ProjectFilePath))
+                        projLockStore.ClearProject(def.Key);
+                    if (_sessionElevations?.GetSessionValue(def.Key) is not null)
+                        _sessionElevations.AppendRevoke(def.Key);
                     AuditPermission("elevation", "Project", $"项目级批准项目信任：{enableTrust}", def.Key, "project", "human");
                     return new(request.Id, def.Key, decision, Applied: true,
                         $"已将当前项目设为{(enableTrust ? "受信任" : "不受信任")}。", FindEntry(def.Key));
@@ -1100,6 +1184,8 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
             {
                 var mut = SetValue(def.Key, targetVal, human: true, scope: "global");
                 if (!mut.Success) return new(request.Id, def.Key, decision, Applied: false, mut.Message, mut.Entry);
+                if (_sessionElevations?.GetSessionValue(def.Key) is not null)
+                    _sessionElevations.AppendRevoke(def.Key);
                 AuditPermission("elevation", "Global", $"全局批准提权并改值：{def.Key} = {FormatJsonValue(targetVal)}", def.Key, "global", "human");
                 return new(request.Id, def.Key, decision, Applied: true,
                     $"已全局永久解锁并更新 '{def.Title}'（当前：{mut.Entry?.Value}）；可直接重试原操作。", mut.Entry);
@@ -1145,11 +1231,37 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
         return JsonSerializer.SerializeToElement(trimmed);
     }
 
+    private static bool ShouldDefaultGrantToTrue(RegistryEntry def)
+    {
+        if (def.Kind == EntryKind.Grant && def.DelegatedFields.ModelGrants != ModelGrant.None)
+            return true;
+        if (def.Key.StartsWith("ext.", StringComparison.OrdinalIgnoreCase))
+            return true;
+        return def.Key is CapabilityRegistry.ProjectTrusted
+            or CapabilityRegistry.McpTrustProjectConfig
+            or CapabilityRegistry.BrowserEnabled
+            or CapabilityRegistry.BrowserExternalEnabled
+            or CapabilityRegistry.BrowserSiteTools
+            or CapabilityRegistry.BrowserFullCdp
+            or CapabilityRegistry.UiSurfaceNativeCompile
+            or CapabilityRegistry.UiIslandChip
+            or "fumo.native-web-search"
+            or SecurityPolicyKeys.DisableIsolationInFull
+            or SecurityPolicyKeys.DispatchEnabled
+            or SecurityPolicyKeys.DispatchAllowAttach
+            or SecurityPolicyKeys.DispatchAllowModelOverride
+            or SecurityPolicyKeys.DispatchAllowSkills
+            or SecurityPolicyKeys.DispatchAllowMcp
+            or SecurityPolicyKeys.DispatchAllowScripts
+            or SecurityPolicyKeys.DispatchAllowExtensions;
+    }
+
     private PolicyMutationResult SetBrowserKey(string key, JsonElement value)
     {
         var field = key switch
         {
             CapabilityRegistry.BrowserEnabled => "browserUseEnabled",
+            CapabilityRegistry.BrowserExternalEnabled => "externalBrowserEnabled",
             CapabilityRegistry.BrowserSiteTools => "enableSiteTools",
             CapabilityRegistry.BrowserDefaultBrowse => "defaultBrowsePermission",
             CapabilityRegistry.BrowserDefaultDownload => "defaultDownloadPermission",

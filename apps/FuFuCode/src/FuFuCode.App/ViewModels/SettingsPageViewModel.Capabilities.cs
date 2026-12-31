@@ -308,7 +308,10 @@ public sealed partial class SettingsPageViewModel
         _capabilitiesNotice = null;
         try
         {
+            var before = _globalMcpSnapshot?.TrustProjectConfig == true;
             StaticCapabilitiesCatalog.SetMcpTrustProjectConfig(trusted);
+            if (ResolveExtensionLockStore() is { } mcpLocks)
+                PermissionLockStore.AutoLockOnHumanTighten(mcpLocks, CapabilityRegistry.McpTrustProjectConfig, before, trusted);
             _capabilitiesNotice = trusted ? "已开启项目级 MCP 信任" : "已关闭项目级 MCP 信任";
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)

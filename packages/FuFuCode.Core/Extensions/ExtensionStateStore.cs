@@ -68,7 +68,7 @@ public sealed class ExtensionStateStore : IDisposable
     {
         ExtensionPathGuard.Segment(id);
         if (byModel && IsLocked(id))
-            throw new UnauthorizedAccessException($"扩展 {id} 已锁定，仅人类可解锁。");
+            throw new UnauthorizedAccessException($"扩展 {id} 已锁定，仅人类可解锁。可调用 ask_user 并携带 elevations（[{{\"key\":\"ext.{id}\",\"action\":\"grant\",\"value\":{enabled.ToString().ToLowerInvariant()},\"scope\":\"global\",\"reason\":\"...\"}}]）向人类申请。");
         lock (_gate)
         {
             if (_explicit.TryGetValue(id, out var current) && current == enabled) return;
@@ -83,7 +83,7 @@ public sealed class ExtensionStateStore : IDisposable
     public void Reset(string id, bool byModel = false)
     {
         if (byModel && IsLocked(id))
-            throw new UnauthorizedAccessException($"扩展 {id} 已锁定，仅人类可解锁。");
+            throw new UnauthorizedAccessException($"扩展 {id} 已锁定，仅人类可解锁。可调用 ask_user 并携带 elevations（[{{\"key\":\"ext.{id}\",\"action\":\"unlock\",\"scope\":\"global\",\"reason\":\"...\"}}]）向人类申请。");
         lock (_gate)
         {
             if (!_explicit.ContainsKey(id)) return;

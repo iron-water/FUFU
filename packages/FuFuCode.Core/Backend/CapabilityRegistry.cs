@@ -159,7 +159,9 @@ public static partial class CapabilityRegistry
     public const string AgentGrantsKey = "agent.grants";
     public const string AgentEdgesKey = "agent.edges";
     public const string ProjectTrusted = "project.trusted";
+    public const string McpTrustProjectConfig = "mcp.trust-project-config";
     public const string BrowserEnabled = "browser.enabled";
+    public const string BrowserExternalEnabled = "browser.external-enabled";
     public const string BrowserSiteTools = "browser.site-tools";
     public const string BrowserDefaultBrowse = "browser.default-browse";
     public const string BrowserDefaultDownload = "browser.default-download";
@@ -182,6 +184,7 @@ public static partial class CapabilityRegistry
     public const string StoreNotifications = "notifications.json";
     public const string StoreExtensions = "extensions.json";
     public const string StoreExtensionPermission = "extension-runtime";
+    public const string StoreMcp = "~/.fumo/mcp.json";
     public const string StoreBrowser = "browser-settings.json";
     public const string StoreSurface = "surfaces.json";
     public const string StoreReadOnly = "readonly";
@@ -1069,7 +1072,15 @@ public static partial class CapabilityRegistry
             Ui: new EntryUiBinding(SettingsSections.Browser, "开发者模式", Order: 20, Editor: "toggle", Icon: "Code", UiOwner: "browser"),
             AllowedText: "true / false"));
 
-        // ── 8. 项目信任与成员级提权项（支持 ask_user 申请会话/项目提权）──
+        list.Add(new(
+            Key: BrowserExternalEnabled, Aliases: ["externalBrowserEnabled"], Kind: EntryKind.Policy, Category: "browser",
+            Title: "启用外部浏览器控制桥", Description: "开启本机回环桥服务，允许 Chrome/Edge 扩展连接当前工作台",
+            Owner: "app", Schema: EntrySchema.Bool(), Default: J(false), Store: StoreBrowser, Apply: ApplyMode.Live,
+            ModelExposed: true, PromptVisible: false, Lockable: true, Advisory: PolicyAdvisory.AskHuman,
+            Ui: new EntryUiBinding(SettingsSections.Browser, "设备自带浏览器控制扩展", Order: 40, Editor: "toggle", Icon: "PuzzlePiece", UiOwner: "browser"),
+            AllowedText: "true / false"));
+
+        // ── 8. 项目信任、MCP 项目信任与成员级提权项（支持 ask_user 申请会话/项目/全局提权）──
         list.Add(new(
             Key: "security.rules.summary", Aliases: [], Kind: EntryKind.ReadOnly, Category: "security",
             Title: "规则表摘要", Description: "安全防护规则数量与禁用程序摘要",
@@ -1086,6 +1097,15 @@ public static partial class CapabilityRegistry
             Store: StoreSession, Apply: ApplyMode.Live,
             ModelExposed: true, PromptVisible: false, Lockable: true, Advisory: PolicyAdvisory.AskHuman,
             Ui: new EntryUiBinding(null, UiOwner: "extensions"),
+            AllowedText: "true / false"));
+
+        list.Add(new(
+            Key: McpTrustProjectConfig, Aliases: ["trustProjectConfig", "mcp.trust-project"], Kind: EntryKind.Policy, Category: "mcp",
+            Title: "信任项目级 MCP 配置", Description: "允许加载和写入已信任项目的 .fumo/mcp.json（~/.fumo/mcp.json 的 trustProjectConfig 开关；可经 ask_user 申请本会话或全局开启）",
+            Owner: "permission-catalog", Schema: EntrySchema.Bool(), Default: J(false),
+            Store: StoreMcp, Apply: ApplyMode.Live,
+            ModelExposed: true, PromptVisible: false, Lockable: true, Advisory: PolicyAdvisory.AskHuman,
+            Ui: new EntryUiBinding("marketplace.mcp", "配置", Order: 1, Editor: "toggle", Icon: "ShieldCheckmark", UiOwner: "extensions"),
             AllowedText: "true / false"));
 
         list.Add(new(
@@ -1247,8 +1267,6 @@ public static partial class CapabilityRegistry
             EntrySchema.IntRange(2, 180, 1), 5, StoreBrowser, ApplyMode.Live, SettingsSections.Browser, "内存生命周期", 33, "number", "History");
         AddHumanSetting("browser.discard-all-minutes", "browser", "全后台释放时间（分钟）", "切出浏览器后释放全部后台页签的分钟数（3–360）",
             EntrySchema.IntRange(3, 360, 1), 10, StoreBrowser, ApplyMode.Live, SettingsSections.Browser, "内存生命周期", 34, "number", "History");
-        AddHumanSetting("browser.external-enabled", "browser", "启用外部浏览器控制桥", "开启本机回环桥服务，允许 Chrome/Edge 扩展连接当前工作台",
-            EntrySchema.Bool(), false, StoreBrowser, ApplyMode.Live, SettingsSections.Browser, "设备自带浏览器控制扩展", 40, "toggle", "PuzzlePiece");
         AddHumanSetting("browser.external-port", "browser", "控制桥首选端口", "外部浏览器扩展连接端口（1024–65535）",
             EntrySchema.IntRange(1024, 65535, 1), 54321, StoreBrowser, ApplyMode.Live, SettingsSections.Browser, "设备自带浏览器控制扩展", 41, "number", "PlugConnected");
 

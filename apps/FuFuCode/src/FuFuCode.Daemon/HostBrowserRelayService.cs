@@ -83,7 +83,9 @@ internal sealed class HostBrowserRelayService : IAsyncDisposable
                 await _mobileHooks.ChangeAsync(deviceId, connectionId, sessionId, disconnected).ConfigureAwait(false),
             MobileDeviceRevoked = async deviceId => await _mobileHooks.RevokeAsync(deviceId).ConfigureAwait(false),
             IsExternalBrowserEnabled = () => ReadLegacySettings(layout).Enabled ?? true,
+            IsExternalBrowserEnabledForAgent = agentId => ResolveSessionBrowserBool(agentId, FuFuCode.Core.Backend.CapabilityRegistry.BrowserExternalEnabled, ReadLegacySettings(layout).Enabled ?? true),
             AllowEvaluate = () => ReadLegacySettings(layout).AllowEvaluate ?? true,
+            AllowEvaluateForAgent = agentId => ResolveSessionBrowserBool(agentId, FuFuCode.Core.Backend.CapabilityRegistry.BrowserFullCdp, ReadLegacySettings(layout).AllowEvaluate ?? true),
             ScreenshotPolicy = () => ReadLegacySettings(layout).ScreenshotMode ?? "allow",
             SitePermissionEvaluator = _ => "allow",
             ApprovalOwnerResolver = () => ResolveApprovalOwner(null),
@@ -102,6 +104,16 @@ internal sealed class HostBrowserRelayService : IAsyncDisposable
 
     private HubSession? ResolveLiveSession(string? agentId) =>
         string.IsNullOrWhiteSpace(agentId) ? _hub.FindActiveLive() : _hub.FindLive(agentId);
+
+    private bool ResolveSessionBrowserBool(string? agentId, string key, bool diskFallback)
+    {
+        if (ResolveLiveSession(agentId)?.Session.Chat is FuFuCode.Core.Backend.NativeCSharpChatSession
+            { Governance: FuFuCode.Core.Backend.PermissionCatalogService catalog })
+        {
+            return catalog.EffectiveBrowserBool(key, diskFallback);
+        }
+        return diskFallback;
+    }
 
     private string ResolveApprovalOwner(string? agentId)
     {

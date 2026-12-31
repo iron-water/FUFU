@@ -559,7 +559,7 @@ public sealed class SkillRegistry : IPureToolDispatcher
             }
 
             if (ChangesDefinition(action) && AgentGrantsProvider?.Invoke().HasFlag(AgentGrants.DynamicTools) == false)
-                return Task.FromResult(new PureToolResult(call.Id, false, "当前成员未获 DynamicTools 授权，不能修改技能。"));
+                return Task.FromResult(new PureToolResult(call.Id, false, "当前成员未获 DynamicTools 授权，不能修改技能。可调用 ask_user 并携带 elevations（[{\"key\":\"agent.grants\",\"action\":\"grant\",\"value\":\"DynamicTools\",\"scope\":\"session\",\"reason\":\"...\"}]）向人类申请。"));
             return action switch
             {
                 "list" => Task.FromResult(HandleList(call.Id)),
@@ -722,7 +722,7 @@ public sealed class SkillRegistry : IPureToolDispatcher
     private void DemandProjectTrust(string scope)
     {
         if (scope == "project" && !IsProjectTrusted)
-            throw new UnauthorizedAccessException("项目未受信任，不能修改 project 作用域中的技能。");
+            throw new UnauthorizedAccessException("项目未受信任（project.trusted=false），不能修改 project 作用域中的技能。你可自主决定换方案，或调用 ask_user 并携带 elevations（[{\"key\":\"project.trusted\",\"action\":\"grant\",\"value\":true,\"scope\":\"session\"|\"project\",\"reason\":\"...\"}]）向人类申请。");
     }
 
     private PureToolResult HandleDelete(string callId, JsonElement root, string? name)

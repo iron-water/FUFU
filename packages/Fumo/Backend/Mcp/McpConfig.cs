@@ -78,7 +78,8 @@ public sealed record McpCallResult(bool Success, string Content);
 
 /// <summary>
 /// MCP 配置加载与原子写入：用户级 + 项目级。项目级服务器默认不加载，除非用户配置里
-/// 显式设置 <c>trustProjectConfig: true</c>（避免克隆仓库即执行任意命令；模型永远不能修改此开关）。
+/// 显式设置 <c>trustProjectConfig: true</c> 或本会话经人类 <c>ask_user(elevations)</c> 批准
+/// <c>mcp.trust-project-config</c>（避免克隆仓库即静默执行任意命令）。
 /// </summary>
 public static class McpConfigLoader
 {
@@ -169,13 +170,15 @@ public static class McpConfigLoader
     }
 
     internal static McpConfigSources LoadSources(
-        string? workspaceRoot, string? userHome, string? executionRoot, bool projectTrusted)
+        string? workspaceRoot, string? userHome, string? executionRoot, bool projectTrusted,
+        bool? trustProjectConfigOverride = null)
     {
         userHome ??= Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var entries = new List<McpScopedServer>();
         var errors = new List<string>();
         var issues = new List<McpConfigIssue>();
-        var trustProject = LoadScope(UserConfigPath(userHome), "global") && projectTrusted;
+        var diskTrust = LoadScope(UserConfigPath(userHome), "global");
+        var trustProject = (trustProjectConfigOverride ?? diskTrust) && projectTrusted;
         if (!string.IsNullOrWhiteSpace(workspaceRoot) && trustProject)
             LoadScope(ProjectConfigPath(workspaceRoot), "project");
         return new McpConfigSources(entries, trustProject, errors, issues);
@@ -372,7 +375,7 @@ public static class McpConfigLoader
         if (rawServerObject.ValueKind != JsonValueKind.Object)
             throw new InvalidDataException("服务器配置必须是 JSON 对象。");
         if (rawServerObject.TryGetProperty("trustProjectConfig", out _))
-            throw new UnauthorizedAccessException("模型不能修改 trustProjectConfig；请由人类在 ~/.fumo/mcp.json 中手动配置。");
+            throw new UnauthorizedAccessException("不能在服务器配置内直接改写 trustProjectConfig；请调用 ask_user 并携带 elevations（key: \"mcp.trust-project-config\", action: \"grant\", value: true, scope: \"session\"|\"global\", reason: \"...\"）向人类申请。");
 
         lock (WriteGate)
         {

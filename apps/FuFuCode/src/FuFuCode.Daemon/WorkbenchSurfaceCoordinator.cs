@@ -153,16 +153,28 @@ internal sealed class WorkbenchSurfaceCoordinator : ISurfaceController, IDisposa
         });
     }
 
+    private PermissionCatalogService? ResolveLiveGovernance(string? sessionId)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId)) return null;
+        return _hubAccessor()?.FindLive(sessionId)?.Session.Chat is NativeCSharpChatSession
+            { Governance: PermissionCatalogService catalog }
+            ? catalog
+            : null;
+    }
+
     private LocalSurfaceController CreateController(string? projectRoot, string? sessionId)
     {
         var locks = new PermissionLockStore(_store.DataRoot, projectRoot);
+        var liveGov = ResolveLiveGovernance(sessionId);
         return new LocalSurfaceController(
             _store,
             locks,
-            () => IsProjectTrusted(projectRoot),
+            () => liveGov?.EffectiveProjectTrusted() ?? IsProjectTrusted(projectRoot),
             () => ResolveEffectiveGrants(projectRoot, sessionId),
             () => _extensions.SidebarPanels.All,
-            CompileNativeExtensionAsync);
+            CompileNativeExtensionAsync,
+            controlsProvider: liveGov is not null ? liveGov.EffectiveSurfaceControls : null,
+            lockResolver: liveGov is not null ? liveGov.ResolveEffectiveLock : null);
     }
 
     private SurfaceEvalContext BuildContext(string? sessionId, string? projectRoot) =>
@@ -172,9 +184,11 @@ internal sealed class WorkbenchSurfaceCoordinator : ISurfaceController, IDisposa
     {
         var sid = string.IsNullOrWhiteSpace(context.SessionId) ? _hubAccessor()?.FocusedSessionId : context.SessionId;
         var proj = string.IsNullOrWhiteSpace(context.ProjectRoot) ? ResolveProjectPath(sid) : context.ProjectRoot;
-        var controls = _store.LoadControls();
+        var liveGov = ResolveLiveGovernance(sid);
+        var controls = liveGov?.EffectiveSurfaceControls() ?? _store.LoadControls();
+        var trusted = liveGov?.EffectiveProjectTrusted() ?? IsProjectTrusted(proj);
         var allowCSharp = controls.NativeCompile &&
-                          IsProjectTrusted(proj) &&
+                          trusted &&
                           ResolveEffectiveGrants(proj, sid).HasFlag(ModelGrant.SessionCSharp);
         var innerRead = context.ReadService;
 
@@ -223,6 +237,9 @@ internal sealed class WorkbenchSurfaceCoordinator : ISurfaceController, IDisposa
 
     private ModelGrant ResolveEffectiveGrants(string? projectRoot, string? sessionId)
     {
+        if (!string.IsNullOrWhiteSpace(sessionId) &&
+            _hubAccessor()?.FindLive(sessionId)?.Session.Chat is NativeCSharpChatSession { ModelAuthority: { } auth })
+            return auth.Effective;
         var projectGrants = string.IsNullOrWhiteSpace(projectRoot)
             ? _securityStore.Current.ModelGrants
             : _securityStore.Current.GrantsFor(projectRoot);

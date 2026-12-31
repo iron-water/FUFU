@@ -134,6 +134,8 @@ public sealed record KernelHost(string Identity, string Workspace, ToolEffect Al
     public DispatchPolicy? EffectiveDispatch => ResolveDispatch is not null ? ResolveDispatch() : Dispatch;
     /// <summary>人类批准子成员经 ask_user 发起的团队成员级提权（如只读→可写/全权）时的宿主回调。</summary>
     public Func<string, System.Text.Json.JsonElement?, ElevationApplyResult?>? ElevateTeamMember { get; init; }
+    /// <summary>宿主实时解析当前成员的工作区读写形态（none / ro / rw）；null 时按普通独立会话视为 rw。</summary>
+    public Func<string?>? ResolveMemberWorkspace { get; init; }
     public bool Allows(CapabilityDescriptor tool) => (tool.Effects & ~EffectiveAllowed) == 0 && (Authorize?.Invoke(tool) ?? true);
 }
 

@@ -795,12 +795,13 @@ public sealed class PermissionLockStore : IPermissionLocks
 
         if (canonicalKey.StartsWith("fumo.model-grant.", StringComparison.OrdinalIgnoreCase) ||
             canonicalKey is "fumo.disable-isolation-in-full" or "fumo.allow-command-timeout-override"
-                or "fumo.native-web-search" or "browser.enabled" or "browser.site-tools" or "browser.full-cdp"
+                or "fumo.native-web-search" or "browser.enabled" or "browser.external-enabled"
+                or "browser.site-tools" or "browser.full-cdp"
                 or "ui.island.chip" or "ui.surface.native-compile"
                 or "fumo.dispatch.enabled" or "fumo.dispatch.allow-attach" or "fumo.dispatch.allow-fork"
                 or "fumo.dispatch.allow-model-override" or "fumo.dispatch.allow-skills" or "fumo.dispatch.allow-mcp"
                 or "fumo.dispatch.allow-scripts" or "fumo.dispatch.allow-extensions"
-                or "project.trusted")
+                or "project.trusted" or "mcp.trust-project-config")
             return AsBool(beforeValue) == true && AsBool(afterValue) == false;
 
         var bTok = AsToken(beforeValue);

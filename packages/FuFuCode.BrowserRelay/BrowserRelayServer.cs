@@ -277,8 +277,10 @@ public sealed partial class BrowserRelayServer : ExternalBrowserBridge, IAsyncDi
     }
 
     public Func<bool>? IsExternalBrowserEnabled { get; set; }
+    public Func<string?, bool>? IsExternalBrowserEnabledForAgent { get; set; }
     public Func<string?, string>? SitePermissionEvaluator { get; set; }
     public Func<bool>? AllowEvaluate { get; set; }
+    public Func<string?, bool>? AllowEvaluateForAgent { get; set; }
     public Func<string>? ScreenshotPolicy { get; set; }
     public Func<string?>? ApprovalOwnerResolver { get; set; }
     public Func<string?, string?>? ApprovalOwnerForAgentResolver { get; set; }
@@ -402,8 +404,19 @@ public sealed partial class BrowserRelayServer : ExternalBrowserBridge, IAsyncDi
         string? browserId, string? agentId = null, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (IsExternalBrowserEnabled is { } enabled && !enabled())
-            return Error("外部浏览器控制未开启（请在 browser-settings.json 将 externalBrowserEnabled 设为 true）。");
+        var effectiveAgent = string.IsNullOrWhiteSpace(agentId) ? CapabilityBus.CurrentAgentId : agentId;
+        var normalizedAgent = string.IsNullOrWhiteSpace(effectiveAgent) ? null : effectiveAgent.Trim();
+        bool ExternalEnabled() => IsExternalBrowserEnabledForAgent is { } perAgent
+            ? perAgent(normalizedAgent)
+            : IsExternalBrowserEnabled is not { } enabled || enabled();
+        bool EvaluateAllowed() => AllowEvaluateForAgent is { } perAgent
+            ? perAgent(normalizedAgent)
+            : AllowEvaluate?.Invoke() != false;
+        const string externalDisabledMessage =
+            "外部浏览器控制未开启（browser.external-enabled / externalBrowserEnabled=false）。你可自主决定换方案，或调用 ask_user 并携带 elevations（[{\"key\":\"browser.external-enabled\",\"action\":\"grant\",\"value\":true,\"scope\":\"session\"|\"global\",\"reason\":\"...\"}]）向人类申请开启。";
+
+        if (!ExternalEnabled())
+            return Error(externalDisabledMessage);
         if (!IsConnected)
             return Error("设备浏览器扩展未连接或握手已失效。");
         if (string.IsNullOrWhiteSpace(action))
@@ -411,8 +424,6 @@ public sealed partial class BrowserRelayServer : ExternalBrowserBridge, IAsyncDi
 
         BrowserClientState? target = null;
         var now = DateTimeOffset.UtcNow;
-        var effectiveAgent = string.IsNullOrWhiteSpace(agentId) ? CapabilityBus.CurrentAgentId : agentId;
-        var normalizedAgent = string.IsNullOrWhiteSpace(effectiveAgent) ? null : effectiveAgent.Trim();
         if (!string.IsNullOrWhiteSpace(browserId))
         {
             var desired = browserId.Trim();
@@ -458,7 +469,7 @@ public sealed partial class BrowserRelayServer : ExternalBrowserBridge, IAsyncDi
         string? Denial(bool checkPageDrift)
         {
             token.ThrowIfCancellationRequested();
-            if (IsExternalBrowserEnabled is { } chk && !chk()) return "外部浏览器控制已关闭。";
+            if (!ExternalEnabled()) return externalDisabledMessage;
             var perm = SitePermissionEvaluator?.Invoke(address) ?? "approval";
             if (perm == "block") return "站点权限为“禁止访问”。";
             if (target is not null)
@@ -484,8 +495,8 @@ public sealed partial class BrowserRelayServer : ExternalBrowserBridge, IAsyncDi
             }
             if ((string.Equals(action, ExternalBrowserActions.Evaluate, StringComparison.OrdinalIgnoreCase) ||
                  string.Equals(action, ExternalBrowserActions.Cdp, StringComparison.OrdinalIgnoreCase)) &&
-                AllowEvaluate?.Invoke() == false)
-                return "完整 CDP 访问权限未开启，不能执行底层 CDP 或任意 JavaScript。";
+                !EvaluateAllowed())
+                return "完整 CDP 访问权限未开启（browser.full-cdp=false），不能执行底层 CDP 或任意 JavaScript。可调用 ask_user 并携带 elevations（[{\"key\":\"browser.full-cdp\",\"action\":\"grant\",\"value\":true,\"scope\":\"session\"|\"global\",\"reason\":\"...\"}]）向人类申请开启。";
             if (string.Equals(action, ExternalBrowserActions.Screenshot, StringComparison.OrdinalIgnoreCase) &&
                 ScreenshotPolicy?.Invoke() == "never")
                 return "截图策略为“从不”。";
@@ -555,8 +566,8 @@ public sealed partial class BrowserRelayServer : ExternalBrowserBridge, IAsyncDi
                     }
                 }
                 token.ThrowIfCancellationRequested();
-                if (IsExternalBrowserEnabled is { } postChk && !postChk())
-                    return Error("外部浏览器控制已关闭。");
+                if (!ExternalEnabled())
+                    return Error(externalDisabledMessage);
                 if (SitePermissionEvaluator?.Invoke(address) == "block")
                     return Error("浏览器控制或站点权限已被撤销。");
                 UpdateKnownPage(result, target?.BrowserId);

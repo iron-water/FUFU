@@ -470,8 +470,8 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
 
     private static SecurityDecision MissingGrant(AgentGrants grant) =>
         new(SecurityAction.Deny, "member-grant", grant == AgentGrants.EditTemplates
-            ? "当前成员未获 EditTemplates 授权，不能修改角色模板。"
-            : "当前成员未获 DynamicTools 授权，不能修改动态工具定义或执行动态脚本。");
+            ? "当前成员未获 EditTemplates 授权，不能修改角色模板。可调用 ask_user 并携带 elevations（[{\"key\":\"agent.grants\",\"action\":\"grant\",\"value\":\"EditTemplates\",\"scope\":\"session\",\"reason\":\"...\"}]）向人类申请。"
+            : "当前成员未获 DynamicTools 授权，不能修改动态工具定义或执行动态脚本。可调用 ask_user 并携带 elevations（[{\"key\":\"agent.grants\",\"action\":\"grant\",\"value\":\"DynamicTools\",\"scope\":\"session\",\"reason\":\"...\"}]）向人类申请。");
 
     private AgentGrants MissingFileGrant(string full, string real, string operation)
     {

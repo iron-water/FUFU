@@ -169,7 +169,18 @@ public sealed record McpServerStatus(McpServerConfig Config, string Scope, bool 
 public sealed class McpManager : IAsyncDisposable
 {
     private const string UntrustedProjectMessage =
-        "项目级 MCP 配置需要同时信任当前项目，并在 ~/.fumo/mcp.json 中将 trustProjectConfig 设为 true。";
+        "项目级 MCP 配置需要同时信任当前项目（project.trusted）并开启项目级 MCP 信任（mcp.trust-project-config）。你可调用 ask_user 并携带 elevations 向人类申请（例如 [{\"key\":\"mcp.trust-project-config\",\"action\":\"grant\",\"value\":true,\"scope\":\"global\",\"reason\":\"...\"}]）。";
+
+    private string BuildProjectGateMessage()
+    {
+        var projOk = IsCurrentProjectTrusted();
+        var cfgOk = IsEffectiveProjectConfigTrusted();
+        if (!projOk && !cfgOk)
+            return "项目级 MCP 配置需要同时开启当前项目信任（project.trusted）与项目级 MCP 信任（mcp.trust-project-config / trustProjectConfig）。你可自主决定换方案，或调用 ask_user 并携带 elevations（[{\"key\":\"project.trusted\",\"action\":\"grant\",\"value\":true,\"scope\":\"project\",\"reason\":\"...\"},{\"key\":\"mcp.trust-project-config\",\"action\":\"grant\",\"value\":true,\"scope\":\"global\",\"reason\":\"...\"}]）一次性向人类申请；人类批准后即可重试。";
+        if (!projOk)
+            return "当前项目尚未受信任（project.trusted=false），无法读写项目级 MCP 配置。你可调用 ask_user 并携带 elevations（[{\"key\":\"project.trusted\",\"action\":\"grant\",\"value\":true,\"scope\":\"session\"|\"project\",\"reason\":\"...\"}]）向人类申请；人类批准后即可重试。";
+        return "项目级 MCP 信任开关尚未开启（mcp.trust-project-config / trustProjectConfig=false）。你可调用 ask_user 并携带 elevations（[{\"key\":\"mcp.trust-project-config\",\"action\":\"grant\",\"value\":true,\"scope\":\"session\"|\"global\",\"reason\":\"...\"}]）向人类申请开启；人类批准后即可重试。";
+    }
 
     private sealed record SessionServer(McpServerConfig Config, JsonElement? Raw, bool RequiresProjectTrust = false);
 
@@ -194,6 +205,7 @@ public sealed class McpManager : IAsyncDisposable
     private readonly bool _liveDisk;
     private readonly Func<McpServerConfig, IMcpTransport>? _transportFactory;
     private readonly Func<bool>? _projectTrusted;
+    private readonly Func<bool>? _trustProjectConfigProvider;
     private readonly SemaphoreSlim _syncGate = new(1, 1);
     private readonly Lock _gate = new();
     private readonly Dictionary<string, McpScopedServer> _diskServers = new(StringComparer.OrdinalIgnoreCase);
@@ -207,6 +219,7 @@ public sealed class McpManager : IAsyncDisposable
     private IReadOnlyList<McpConfigIssue> _issues = [];
     private bool _trustProjectConfig;
     private bool _lastProjectTrusted;
+    private bool _lastTrustConfigFlag;
     private McpConfigStamp _lastStamp;
     private Task? _reaper;
     private bool _disposed;
@@ -218,7 +231,8 @@ public sealed class McpManager : IAsyncDisposable
         bool liveDisk,
         Func<McpServerConfig, IMcpTransport>? transportFactory,
         Func<bool>? projectTrusted = null,
-        IReadOnlyList<McpServerConfig>? sessionServers = null)
+        IReadOnlyList<McpServerConfig>? sessionServers = null,
+        Func<bool>? trustProjectConfig = null)
     {
         _workspaceRoot = string.IsNullOrWhiteSpace(workspaceRoot) ? null : Path.GetFullPath(workspaceRoot);
         _userHome = string.IsNullOrWhiteSpace(userHome)
@@ -228,6 +242,7 @@ public sealed class McpManager : IAsyncDisposable
         _liveDisk = liveDisk;
         _transportFactory = transportFactory;
         _projectTrusted = projectTrusted;
+        _trustProjectConfigProvider = trustProjectConfig;
         if (sessionServers is not null)
         {
             foreach (var config in sessionServers)
@@ -250,8 +265,10 @@ public sealed class McpManager : IAsyncDisposable
         string? userHome = null,
         string? executionRoot = null,
         Func<McpServerConfig, IMcpTransport>? transportFactory = null,
-        Func<bool>? projectTrusted = null) =>
-        new(workspaceRoot, userHome, executionRoot, liveDisk: true, transportFactory, projectTrusted);
+        Func<bool>? projectTrusted = null,
+        Func<bool>? trustProjectConfig = null) =>
+        new(workspaceRoot, userHome, executionRoot, liveDisk: true, transportFactory, projectTrusted,
+            trustProjectConfig: trustProjectConfig);
 
     /// <summary>测试/组合根可直接注入服务器列表（支持 <c>session</c> 作用域热增删改）。</summary>
     public static McpManager Create(
@@ -430,12 +447,11 @@ public sealed class McpManager : IAsyncDisposable
 
             var stamp = McpConfigLoader.ComputeStamp(_workspaceRoot, _userHome);
             var projectTrusted = IsCurrentProjectTrusted();
-            if (stamp == _lastStamp && projectTrusted == _lastProjectTrusted &&
-                (!projectTrusted || _workspaceRoot is null ||
-                 McpConfigLoader.IsProjectConfigTrusted(_userHome) == _trustProjectConfig))
+            var trustConfig = IsEffectiveProjectConfigTrusted();
+            if (stamp == _lastStamp && projectTrusted == _lastProjectTrusted && trustConfig == _lastTrustConfigFlag)
                 return false;
 
-            RefreshDiskLocked(toDispose, stamp, projectTrusted);
+            RefreshDiskLocked(toDispose, stamp, projectTrusted, trustConfig);
         }
         finally
         {
@@ -633,7 +649,7 @@ public sealed class McpManager : IAsyncDisposable
                     if (session is null)
                         throw new McpException($"未找到 MCP 服务器 '{name}'。");
                     if (session.RequiresProjectTrust && !CanWriteProject())
-                        throw new UnauthorizedAccessException(UntrustedProjectMessage);
+                        throw new UnauthorizedAccessException(BuildProjectGateMessage());
 
                     var prev = _connections.GetValueOrDefault(name);
                     var raw = session.Raw;
@@ -695,7 +711,10 @@ public sealed class McpManager : IAsyncDisposable
 
     private bool IsCurrentProjectTrusted() => _projectTrusted?.Invoke() ?? true;
 
-    private bool CanWriteProject() => IsCurrentProjectTrusted() && McpConfigLoader.IsProjectConfigTrusted(_userHome);
+    private bool IsEffectiveProjectConfigTrusted() =>
+        _trustProjectConfigProvider?.Invoke() ?? McpConfigLoader.IsProjectConfigTrusted(_userHome);
+
+    private bool CanWriteProject() => IsCurrentProjectTrusted() && IsEffectiveProjectConfigTrusted();
 
     private (string Anchor, string Path) GetWritableConfig(string scope)
     {
@@ -703,7 +722,7 @@ public sealed class McpManager : IAsyncDisposable
         if (_workspaceRoot is null)
             throw new McpException("当前会话未绑定项目根目录，无法修改 project 作用域。");
         if (!CanWriteProject())
-            throw new UnauthorizedAccessException(UntrustedProjectMessage);
+            throw new UnauthorizedAccessException(BuildProjectGateMessage());
         return (_workspaceRoot, McpConfigLoader.ProjectConfigPath(_workspaceRoot));
     }
 
@@ -718,11 +737,13 @@ public sealed class McpManager : IAsyncDisposable
     }
 
     // 调用者持有 _syncGate，或仍在构造管理器。
-    private void RefreshDiskLocked(List<Connection> toDispose, McpConfigStamp? stamp = null, bool? projectTrusted = null)
+    private void RefreshDiskLocked(List<Connection> toDispose, McpConfigStamp? stamp = null, bool? projectTrusted = null, bool? trustConfigFlag = null)
     {
         var currentStamp = stamp ?? McpConfigLoader.ComputeStamp(_workspaceRoot, _userHome);
         var currentTrust = projectTrusted ?? IsCurrentProjectTrusted();
-        var sources = McpConfigLoader.LoadSources(_workspaceRoot, _userHome, _executionRoot, currentTrust);
+        var currentTrustConfig = trustConfigFlag ?? IsEffectiveProjectConfigTrusted();
+        var sources = McpConfigLoader.LoadSources(_workspaceRoot, _userHome, _executionRoot, currentTrust,
+            trustProjectConfigOverride: _trustProjectConfigProvider is not null ? currentTrustConfig : null);
         lock (_gate)
         {
             _diskServers.Clear();
@@ -734,6 +755,7 @@ public sealed class McpManager : IAsyncDisposable
             _issues = sources.Issues;
             _lastStamp = currentStamp;
             _lastProjectTrusted = currentTrust;
+            _lastTrustConfigFlag = currentTrustConfig;
             ReconcileLocked(toDispose);
         }
     }

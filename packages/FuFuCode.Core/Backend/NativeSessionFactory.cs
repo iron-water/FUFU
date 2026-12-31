@@ -26,9 +26,10 @@ public static class NativeSessionFactory
         Func<IEnumerable<Capability>>? extensionTools = null, Func<string?>? extensionPrompt = null,
         string? persistFilePath = null, string? apiKey = null,
         bool supportsImages = true, SkillRegistry? skills = null, McpManager? mcp = null,
-        KernelHost? host = null, Func<bool>? projectTrusted = null) =>
+        KernelHost? host = null, Func<bool>? projectTrusted = null,
+        Action<bool>? persistProjectTrust = null) =>
         CreateBound(settings, sessionId, workspaceRoot, null, extensionTools, extensionPrompt, persistFilePath,
-            apiKey, supportsImages, skills, mcp, host, projectTrusted);
+            apiKey, supportsImages, skills, mcp, host, projectTrusted, persistProjectTrust: persistProjectTrust);
 
     internal static IChatSession CreateBound(AppSettingsStore settings, string? sessionId, string? workspaceRoot,
         Func<WorkspaceBranch.Lease>? logicalLeaseFactory,
@@ -39,7 +40,8 @@ public static class NativeSessionFactory
         Extensions.ExtensionRuntime? extensions = null,
         Extensions.ISidebarPanelRegistry? sidebarPanels = null,
         Surfaces.ISurfaceController? surfaces = null,
-        IPureModelClient? modelClientOverride = null)
+        IPureModelClient? modelClientOverride = null,
+        Action<bool>? persistProjectTrust = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
         // run_command 的默认 shell、超时等高级设置按存储实时读取。
@@ -108,6 +110,19 @@ public static class NativeSessionFactory
                 resolvedPermissions = new KernelPermissions(effectiveApproval);
             }
         }
+        PermissionCatalogService? governance = null;
+        Func<bool>? effectiveProjectTrusted = projectTrusted is null
+            ? null
+            : () => governance?.EffectiveProjectTrusted() ?? projectTrusted();
+        Func<bool> effectiveMcpTrustProjectConfig = () =>
+            governance?.EffectiveMcpTrustProjectConfig() ?? McpConfigLoader.IsProjectConfigTrusted();
+        DispatchPolicy? IntersectEffectiveDispatch(DispatchPolicy? current)
+        {
+            if (current is null) return null;
+            if (governance is null) return current;
+            try { return current.Intersect(governance.EffectiveSecuritySettings().Dispatch); }
+            catch (Fumo.Security.SecurityPolicyException) { return current; }
+        }
         host = host with
         {
             WorkspaceIdentity = identity,
@@ -122,14 +137,14 @@ public static class NativeSessionFactory
                     : null,
             Dispatch = effectiveDispatch,
             ResolveDispatch = existingResolveDispatch is not null
-                ? () => existingResolveDispatch()?.Validate().Intersect(baseDispatch)
+                ? () => IntersectEffectiveDispatch(existingResolveDispatch()?.Validate().Intersect(baseDispatch))
                 : dynamicAgent
                     ? () =>
                     {
                         var currentDispatch = (host.ResolveAgent!() ?? agent).Permissions.Dispatch.Validate().Intersect(baseDispatch);
-                        return currentDispatch with { AllowedEffects = currentDispatch.AllowedEffects & baseAllowed };
+                        return IntersectEffectiveDispatch(currentDispatch with { AllowedEffects = currentDispatch.AllowedEffects & baseAllowed });
                     }
-                    : null,
+                    : () => IntersectEffectiveDispatch(effectiveDispatch),
             Permissions = resolvedPermissions,
             GrantCeiling = dynamicAgent || permissions.Grants.HasFlag(AgentGrants.DynamicTools) ? host.GrantCeiling :
                 host.GrantCeiling & ~(ModelGrant.SessionScripts | ModelGrant.SessionCSharp),
@@ -183,7 +198,7 @@ public static class NativeSessionFactory
             () => host.ResolveAgent is null ? host.Agent : host.ResolveAgent(),
             sessionElevations.GetElevatedModelGrants);
         var scripts = new ScriptCatalog(projectRoot, settings.DataRoot, authority, log, () => host.Permissions,
-            projectTrusted: projectTrusted) { AgentGrantsProvider = CurrentGrants, TeamIdProvider = SharedScriptTeam };
+            projectTrusted: effectiveProjectTrusted) { AgentGrantsProvider = CurrentGrants, TeamIdProvider = SharedScriptTeam };
         PureCSharpAgentEngine? activeEngine = null;
         NativeCSharpChatSession? activeChat = null;
         var effectiveSurfaceStore = (surfaces as Surfaces.LocalSurfaceController)?.Store ?? new Surfaces.SurfaceStore(settings.DataRoot);
@@ -197,9 +212,11 @@ public static class NativeSessionFactory
         var effectiveSurfaces = surfaces ?? new Surfaces.LocalSurfaceController(
             effectiveSurfaceStore,
             lockStore,
-            projectTrusted,
+            effectiveProjectTrusted,
             () => authority.Effective,
-            sidebarPanels is null ? null : () => sidebarPanels.All);
+            sidebarPanels is null ? null : () => sidebarPanels.All,
+            controlsProvider: () => governance?.EffectiveSurfaceControls() ?? effectiveSurfaceStore.LoadControls(),
+            lockResolver: k => governance?.ResolveEffectiveLock(k) ?? lockStore.Resolve(k));
         var permissionDispatcher = host.ApplicationServices is { } applicationServices
             ? new ScopedExtensionPermissionDispatcher(applicationServices, executionRoute) : null;
         var buildPermissionDispatcher = host.ApplicationServices is { } buildServices
@@ -215,7 +232,7 @@ public static class NativeSessionFactory
                 : null;
         }
         ExtensionPermissionTarget? ExtensionTarget() => DescribeWorkspaceProvider()?.Target;
-        var governance = new PermissionCatalogService(
+        governance = new PermissionCatalogService(
             settings,
             securityStore,
             host,
@@ -240,8 +257,10 @@ public static class NativeSessionFactory
                 activeChat?.SetPlanModeAsync(enabled).GetAwaiter().GetResult();
                 return null;
             },
+            persistProjectTrust: persistProjectTrust,
             auditStore: audit,
-            sessionIdProvider: () => activeChat?.SessionId ?? effectiveSessionId);
+            sessionIdProvider: () => activeChat?.SessionId ?? effectiveSessionId,
+            memberWorkspaceProvider: host.ResolveMemberWorkspace);
         var evaluator = new Fumo.Security.SecurityPolicyEvaluator(securityStore, workspaceRoot)
         {
             EffectiveSettingsProvider = governance.EffectiveSecuritySettings,
@@ -259,7 +278,7 @@ public static class NativeSessionFactory
         {
             var canonicalSource = Path.GetFullPath(build.Request.ProjectPath);
             if (!PlatformFs.PathComparer.Equals(canonicalSource, projectRoot) || !PlatformFs.PathComparer.Equals(build.Pool.DataRoot, settings.DataRoot) ||
-                projectTrusted?.Invoke() != true || buildPermissionDispatcher is null || binding.ValueKind != JsonValueKind.Object ||
+                effectiveProjectTrusted?.Invoke() != true || buildPermissionDispatcher is null || binding.ValueKind != JsonValueKind.Object ||
                 string.IsNullOrWhiteSpace(owner.ExtensionId) || string.IsNullOrWhiteSpace(owner.Scope) || string.IsNullOrWhiteSpace(owner.TargetId))
                 throw new UnauthorizedAccessException("No verified provider mutation scope for this workspace build.");
             if (executionRoute.RequiresProvider) _ = ExtensionTarget() ?? throw new UnauthorizedAccessException("The source workspace route changed.");
@@ -274,7 +293,7 @@ public static class NativeSessionFactory
                 else executionRoute.VerifyLocal();
                 return target;
             }
-            var scoped = new PermissionCatalogService(settings, evaluator.Store, host, projectRoot, extensions, projectTrusted,
+            var scoped = new PermissionCatalogService(settings, evaluator.Store, host, projectRoot, extensions, effectiveProjectTrusted,
                 locks: lockStore, sessionLocks: sessionLocks, isPlanMode: () => activeEngine?.Mode == PermissionMode.Plan,
                 dynamicSources: dynamicSources, sessionElevations: sessionElevations, extensionTarget: CurrentPlan,
                 extensionDispatcher: buildPermissionDispatcher);
@@ -282,7 +301,7 @@ public static class NativeSessionFactory
         }
         var surfaceTool = SurfaceCapability.For(effectiveSurfaces, () =>
         {
-            var controls = effectiveSurfaceStore.LoadControls();
+            var controls = governance.EffectiveSurfaceControls();
             return new Surfaces.SurfaceEvalContext(
                 activeChat?.SessionId ?? effectiveSessionId,
                 projectRoot,
@@ -296,11 +315,11 @@ public static class NativeSessionFactory
                     "workspace.root" => workspaceRoot,
                     "project.root" => projectRoot,
                     "session.directories" => string.Join(";", sessionDirectories.Snapshot().Select(static b => b.FormatSpec())),
-                    "project.trusted" => projectTrusted?.Invoke().ToString().ToLowerInvariant() ?? "false",
+                    "project.trusted" => effectiveProjectTrusted?.Invoke().ToString().ToLowerInvariant() ?? "false",
                     _ => null,
                 },
                 AllowNativeCSharp: controls.NativeCompile &&
-                                    (projectTrusted?.Invoke() ?? true) &&
+                                    (effectiveProjectTrusted?.Invoke() ?? true) &&
                                     authority.Effective.HasFlag(ModelGrant.SessionCSharp));
         });
         var kernelTool = KernelCapability.For(
@@ -366,11 +385,11 @@ public static class NativeSessionFactory
             {
                 try
                 {
-                    var security = evaluator.Store.Current;
+                    var security = governance.EffectiveSecuritySettings();
                     var currentAgent = CurrentIdentity();
                     var allowed = call is null ? host.EffectiveAllowed.HasFlag(ToolEffect.Write) :
                         host.Allows(ProductionToolDispatcher.Describe(call.Name)) && evaluator.Evaluate(call).Action != Fumo.Security.SecurityAction.Deny;
-                    if (projectTrusted?.Invoke() != true || activeEngine?.Mode == PermissionMode.Plan ||
+                    if (effectiveProjectTrusted?.Invoke() != true || activeEngine?.Mode == PermissionMode.Plan ||
                         !allowed || host.EffectiveDispatch?.AllowExtensions == false ||
                         !currentAgent.Permissions.Dispatch.AllowExtensions || !security.Dispatch.AllowExtensions)
                         throw new SessionExecutionException("lockDenied", "Current session or project policy denies provider execution.");
@@ -419,11 +438,13 @@ public static class NativeSessionFactory
         bool discoverSkills = skills is null, discoverMcp = mcp is null;
         skills ??= SkillRegistry.DiscoverLive(projectRoot, authority: authority,
             onChanged: (action, name, scope, hash) => log.Append(new("skill-changed", Detail: $"{action}:{scope}:{name}:{hash}")),
-            projectTrusted: projectTrusted);
+            projectTrusted: effectiveProjectTrusted);
         skills.AgentGrantsProvider = CurrentGrants;
         skills.Authority ??= authority;
         skills.OnChanged ??= (action, name, scope, hash) => log.Append(new("skill-changed", Detail: $"{action}:{scope}:{name}:{hash}"));
-        mcp ??= McpManager.LoadLive(projectRoot, executionRoot: workspaceRoot, projectTrusted: projectTrusted);
+        mcp ??= McpManager.LoadLive(projectRoot, executionRoot: workspaceRoot,
+            projectTrusted: effectiveProjectTrusted,
+            trustProjectConfig: effectiveMcpTrustProjectConfig);
         var gateway = new McpGatewayDispatcher(builtin, mcp)
         {
             Authority = authority,
@@ -551,11 +572,7 @@ public static class NativeSessionFactory
             rulesMaxChars: parameters.RulesMaxChars
                 ?? current.Fumo?.RulesMaxChars ?? FumoSettings.DefaultRulesMaxChars,
             sessionDirectories: sessionDirectories,
-            loadAdditionalDirInstructions: () =>
-            {
-                settings.ReloadIfChanged();
-                return settings.Current.Fumo?.LoadAdditionalDirectoryInstructions ?? true;
-            })
+            loadAdditionalDirInstructions: () => governance.EffectiveFumoSettings().LoadAdditionalDirectoryInstructions)
         {
             Governance = governance,
             AuditStore = audit,

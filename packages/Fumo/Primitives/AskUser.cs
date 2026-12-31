@@ -134,7 +134,7 @@ public sealed partial class ProductionToolDispatcher
                             "type": "object",
                             "properties": {
                                 "id": { "type": "string", "description": "请求 ID（默认 e1..eN）" },
-                                "key": { "type": "string", "description": "CapabilityRegistry 权限键（如 fumo.model-grant.saveproject / session.approval / session.plan / agent.effects / agent.workspace / fumo.command-timeout / fumo.write-isolation / security.rules.files / project.trusted / browser.enabled / ui.sidebar.scripts / ext.<id>）" },
+                                "key": { "type": "string", "description": "CapabilityRegistry 权限键（如 fumo.model-grant.saveproject / project.trusted / mcp.trust-project-config / session.approval / session.plan / agent.effects / agent.workspace / agent.grants / fumo.dispatch.allow-mcp / fumo.command-timeout / fumo.write-isolation / security.rules.files / browser.enabled / browser.external-enabled / browser.full-cdp / ui.sidebar.scripts / ext.<id>）" },
                                 "action": { "type": "string", "enum": ["grant", "unlock", "widen"], "description": "grant=授权/改值并必要时解锁（默认）；unlock=解除开关锁；widen=调整/解除范围锁" },
                                 "value": { "description": "目标新值（grant 时可选；支持布尔/数字/字符串/数组）" },
                                 "bound": { "description": "目标范围锁边界（widen 时可选；JSON 对象或 min..max / enum:a,b）" },

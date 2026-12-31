@@ -33,6 +33,7 @@ public static class CliSettingsCommands
         new(StringComparer.OrdinalIgnoreCase)
         {
             [CapabilityRegistry.BrowserEnabled] = ("browserUseEnabled", true, true),
+            [CapabilityRegistry.BrowserExternalEnabled] = ("externalBrowserEnabled", true, false),
             [CapabilityRegistry.BrowserSiteTools] = ("enableSiteTools", true, true),
             [CapabilityRegistry.BrowserDefaultBrowse] = ("defaultBrowsePermission", false, "allow"),
             [CapabilityRegistry.BrowserDefaultDownload] = ("defaultDownloadPermission", false, "allow"),
@@ -46,9 +47,10 @@ public static class CliSettingsCommands
         "fumo.write-isolation, fumo.disable-isolation-in-full, fumo.writable-roots, fumo.model-grants, fumo.model-grant.<flag>, " +
         "security.enabled, security.high-risk-command, security.injection-protection, " +
         "security.sensitive-data, security.audit, security.remote-http, security.local-http, security.rules.*, " +
-        "browser.enabled, browser.site-tools, browser.default-browse, browser.default-download, browser.full-cdp, " +
+        "mcp.trust-project-config, " +
+        "browser.enabled, browser.external-enabled, browser.site-tools, browser.default-browse, browser.default-download, browser.full-cdp, " +
         "ui.sidebar.control, ui.sidebar.scripts, ui.sidebar.protected-tabs, ui.island.control, ui.island.chip, ui.surface.native-compile, " +
-        "<lockableKey>.locked, <lockableKey>.bound (session.approval, session.plan, session.directories, project.trusted, security.*, fumo.*, team.*, browser.*, ui.*, ext.<id>, registered extension keys); " +
+        "<lockableKey>.locked, <lockableKey>.bound (session.approval, session.plan, session.directories, project.trusted, mcp.trust-project-config, security.*, fumo.*, team.*, browser.*, ui.*, ext.<id>, registered extension keys); " +
         "endpointCredentialConfigured is read-only";
 
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
@@ -175,6 +177,16 @@ public static class CliSettingsCommands
                 {
                     await output.WriteLineAsync($"{lockBaseKey}.locked={Format(resolution.IsLocked)}");
                 }
+                return;
+            }
+            if (string.Equals(key, CapabilityRegistry.McpTrustProjectConfig, StringComparison.OrdinalIgnoreCase))
+            {
+                var beforeVal = Fumo.McpConfigLoader.IsProjectConfigTrusted();
+                var afterVal = SecurityPolicyKeys.ParseBool(value, key);
+                StaticCapabilitiesCatalog.SetMcpTrustProjectConfig(afterVal);
+                PermissionLockStore.AutoLockOnHumanTighten(locks, key, beforeVal, afterVal);
+                if (json) await output.WriteLineAsync(JsonSerializer.Serialize(new { key, updated = true, value = afterVal }));
+                else await output.WriteLineAsync($"{key}={Format(afterVal)}");
                 return;
             }
             if (BrowserKeys.TryGetValue(key, out var browserSpec))
@@ -332,6 +344,10 @@ public static class CliSettingsCommands
         if (key is not null && TryParseLockKey(key, locks, out var lockBaseKey))
         {
             return new Dictionary<string, object?> { [lockBaseKey + ".locked"] = locks.IsLocked(lockBaseKey) };
+        }
+        if (key is not null && string.Equals(key, CapabilityRegistry.McpTrustProjectConfig, StringComparison.OrdinalIgnoreCase))
+        {
+            return new Dictionary<string, object?> { [key] = Fumo.McpConfigLoader.IsProjectConfigTrusted() };
         }
         if (key is not null && BrowserKeys.TryGetValue(key, out var readBrowserSpec))
         {

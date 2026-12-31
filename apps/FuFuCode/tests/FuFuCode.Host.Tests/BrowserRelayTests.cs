@@ -651,7 +651,34 @@ internal static class BrowserRelayTests
                 relayEnabled = false;
                 var disabledRes = await ((FuFuCode.Extensions.Sdk.ExternalBrowserBridge)server)
                     .ExecuteAsync("state", "{}", "edge-tools", null, CancellationToken.None);
-                Assert(disabledRes.Contains("externalBrowserEnabled", StringComparison.Ordinal), "disabled error explains setting");
+                Assert(disabledRes.Contains("externalBrowserEnabled", StringComparison.Ordinal) &&
+                       disabledRes.Contains("browser.external-enabled", StringComparison.Ordinal) &&
+                       disabledRes.Contains("ask_user", StringComparison.Ordinal),
+                    "disabled error explains setting and ask_user elevation");
+
+                // 1b) Session-scoped per-agent override can enable external browser for one agent without flipping global
+                server.IsExternalBrowserEnabledForAgent = agent => string.Equals(agent, "elevated-agent", StringComparison.Ordinal);
+                var otherAgentBlocked = await ((FuFuCode.Extensions.Sdk.ExternalBrowserBridge)server)
+                    .ExecuteAsync("state", "{}", "edge-tools", "other-agent", CancellationToken.None);
+                Assert(otherAgentBlocked.Contains("browser.external-enabled", StringComparison.Ordinal),
+                    "non-elevated agent remains blocked when only another session is elevated");
+                var elevatedTask = ((FuFuCode.Extensions.Sdk.ExternalBrowserBridge)server)
+                    .ExecuteAsync("state", "{}", "edge-tools", "elevated-agent", CancellationToken.None);
+                var elevatedRecv = await ws.ReceiveAsync(buf, CancellationToken.None);
+                using (var elevatedDoc = JsonDocument.Parse(Encoding.UTF8.GetString(buf, 0, elevatedRecv.Count)))
+                {
+                    await ws.SendAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+                    {
+                        t = "result",
+                        id = elevatedDoc.RootElement.GetProperty("id").GetString()!,
+                        ok = true,
+                        result = new { ok = true, url = "https://docs.example/page?a=1" }
+                    })), WebSocketMessageType.Text, true, CancellationToken.None);
+                }
+                var elevatedRes = await elevatedTask;
+                Assert(elevatedRes.Contains("\"ok\":true", StringComparison.Ordinal),
+                    $"session-elevated agent succeeds while global externalBrowserEnabled=false: {elevatedRes}");
+                server.IsExternalBrowserEnabledForAgent = null;
                 relayEnabled = true;
 
                 // 2) Ambient CapabilityBus.CurrentAgentId flows automatically into BrowserRelayServer.ExecuteAsync

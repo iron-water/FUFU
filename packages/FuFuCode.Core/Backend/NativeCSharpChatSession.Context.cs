@@ -938,7 +938,7 @@ public sealed partial class NativeCSharpChatSession
     private string? BuildProjectInstructionsSection()
     {
         if (string.IsNullOrWhiteSpace(_workspaceRoot)) return null;
-        var budget = ProjectInstructionsMaxChars;
+        var budget = EffectiveProjectInstructionsMaxChars();
         List<(string Scope, string Path, string Text)> sections = [];
 
         // 路径只写“相对各层根”的相对路径：写成绝对路径会把 worktree 名字、
@@ -1135,8 +1135,8 @@ public sealed partial class NativeCSharpChatSession
             }
         }
 
-        var docBudget = ProjectInstructionsMaxChars;
-        var ruleBudget = RulesMaxChars;
+        var docBudget = EffectiveProjectInstructionsMaxChars();
+        var ruleBudget = EffectiveRulesMaxChars();
         var docSections = new List<(string RootName, string Path, string Text)>();
         var alwaysRules = new List<(string RootName, string Path, RuleFile Rule)>();
         var domainRules = new List<(string RootName, string FullPath, RuleFile Rule)>();
@@ -1248,6 +1248,16 @@ public sealed partial class NativeCSharpChatSession
     /// <summary>规则文件总预算（只算 alwaysApply 正文与目录行）。</summary>
     public int RulesMaxChars { get; init; } = 8_000;
 
+    private int EffectiveProjectInstructionsMaxChars() =>
+        Governance is PermissionCatalogService catalog
+            ? catalog.EffectiveFumoSettings().ProjectDocMaxChars
+            : ProjectInstructionsMaxChars;
+
+    private int EffectiveRulesMaxChars() =>
+        Governance is PermissionCatalogService catalog
+            ? catalog.EffectiveFumoSettings().RulesMaxChars
+            : RulesMaxChars;
+
     /// <summary>一条规则文件的解析结果。</summary>
     private readonly record struct RuleFile(bool AlwaysApply, string[] Globs, string Name, string Description, string Body);
 
@@ -1309,7 +1319,7 @@ public sealed partial class NativeCSharpChatSession
         if (always.Length > 0)
         {
             builder.Append("## 规则（恒定生效）");
-            var budget = RulesMaxChars;
+            var budget = EffectiveRulesMaxChars();
             foreach (var (scope, path, rule) in always)
             {
                 if (budget <= 0) break;

@@ -20,7 +20,10 @@ internal static class ElevationTests
         TestSessionScopeValueOverrideAndRevoke(checks);
         TestBrowserSetValueAtomicPatch(checks);
         TestCapabilityRegistryIncludesHumanSettings(checks);
-        await Task.CompletedTask;
+        await TestMcpTrustProjectConfigAndSessionOverrideAsync(checks);
+        TestProjectTrustedPersistenceAndDefaultGrantTrue(checks);
+        TestBrowserExternalEnabledAndExtHonestScopes(checks);
+        await TestSurfaceControllerSessionElevationAsync(checks);
     }
 
     private static void TestAskUserParsing(Checks checks)
@@ -366,6 +369,256 @@ internal static class ElevationTests
             var keys = gov.ListEntries().Select(e => e.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
             checks.Check(!keys.Contains("fui.theme") && !keys.Contains("notifications.completion-policy"),
                 "pure-human settings do not pollute kernel(permissions)");
+        }
+        finally { TestTemp.Delete(root); }
+    }
+
+    private static async Task TestMcpTrustProjectConfigAndSessionOverrideAsync(Checks checks)
+    {
+        var root = TestTemp.Create("elev-mcp-trust");
+        try
+        {
+            var project = Directory.CreateDirectory(Path.Combine(root, "proj")).FullName;
+            var data = Directory.CreateDirectory(Path.Combine(root, "data")).FullName;
+            var fakeHome = Directory.CreateDirectory(Path.Combine(root, "home")).FullName;
+
+            checks.Check(CapabilityRegistry.TryResolve(CapabilityRegistry.McpTrustProjectConfig, out var def) &&
+                         def.ModelExposed && def.Lockable,
+                "mcp.trust-project-config registered as ModelExposed & Lockable");
+            checks.Check(CapabilityRegistry.TryCanonicalize("trustProjectConfig") == CapabilityRegistry.McpTrustProjectConfig,
+                "trustProjectConfig alias resolves to mcp.trust-project-config");
+
+            var settingsStore = new AppSettingsStore(new AppDataLayout(data));
+            var securityStore = new SecurityPolicyStore(data);
+            securityStore.Update(s => s with { ModelGrants = ModelGrant.All });
+            var lockStore = new PermissionLockStore(data, project);
+            var eventLog = new KernelEventLog();
+            eventLog.Bind(Path.Combine(data, "events.jsonl"));
+            var sessionLocks = new SessionLockTracker(eventLog);
+            var sessionElevations = new SessionElevationTracker(eventLog);
+            var host = new KernelHost(project, project) { Agent = new AgentIdentity("root", "team") };
+
+            var projectTrusted = true;
+            var gov = new PermissionCatalogService(
+                settingsStore, securityStore, host, project,
+                projectTrusted: () => projectTrusted,
+                locks: lockStore, sessionLocks: sessionLocks, sessionElevations: sessionElevations);
+
+            // Model cannot unilaterally flip mcp.trust-project-config; refusal guides to ask_user
+            var direct = gov.SetValue(CapabilityRegistry.McpTrustProjectConfig, JsonSerializer.SerializeToElement(true), human: false);
+            checks.Check(!direct.Success && direct.Message.Contains("ask_user", StringComparison.Ordinal) &&
+                         direct.Message.Contains("mcp.trust-project-config", StringComparison.Ordinal),
+                $"direct model mutation of mcp.trust-project-config guides to ask_user: {direct.Message}");
+
+            // PrepareElevation supports deny / session / global
+            var prep = gov.PrepareElevation("m1", CapabilityRegistry.McpTrustProjectConfig, "grant", null, null, "挂载项目级 MCP", "session");
+            checks.Check(prep.Supported &&
+                         prep.AllowedScopes.Contains("session") &&
+                         prep.AllowedScopes.Contains("global"),
+                "mcp.trust-project-config elevation supports session and global scopes");
+
+            // McpManager before elevation rejects project write with explicit mcp.trust-project-config + ask_user guidance
+            await using var mcp = McpManager.LoadLive(
+                project,
+                userHome: fakeHome,
+                projectTrusted: gov.EffectiveProjectTrusted,
+                trustProjectConfig: () => gov.EffectiveMcpTrustProjectConfig(fakeHome));
+            var cfgElem = JsonDocument.Parse("""{"transport":"http","url":"http://127.0.0.1:9999/mcp"}""").RootElement.Clone();
+            var parsedCfg = McpConfigLoader.ParseServerElement("demo", cfgElem);
+            string? blockedMsg = null;
+            try
+            {
+                await mcp.UpsertServerAsync(parsedCfg, cfgElem, "project");
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                blockedMsg = ex.Message;
+            }
+            checks.Check(blockedMsg is not null &&
+                         blockedMsg.Contains("mcp.trust-project-config", StringComparison.Ordinal) &&
+                         blockedMsg.Contains("ask_user", StringComparison.Ordinal),
+                $"McpManager refusal names mcp.trust-project-config and ask_user: {blockedMsg}");
+
+            // Human approves in Session scope (with omitted value -> defaults to true!)
+            var applied = gov.ApplyHumanElevation(prep, ElevationDecisionScope.Session);
+            checks.Check(applied.Applied && gov.EffectiveMcpTrustProjectConfig(fakeHome),
+                $"session elevation enables mcp.trust-project-config even when value omitted: {applied.Message}");
+            checks.Check(!File.Exists(McpConfigLoader.UserConfigPath(fakeHome)),
+                "session elevation does NOT create or touch ~/.fumo/mcp.json on disk");
+
+            // Live McpManager immediately allows writing project .fumo/mcp.json
+            var upserted = await mcp.UpsertServerAsync(parsedCfg, cfgElem, "project");
+            checks.Check(File.Exists(McpConfigLoader.ProjectConfigPath(project)) &&
+                         upserted.Contains("project:demo", StringComparison.Ordinal),
+                $"McpManager immediately persists project server after session elevation: {upserted}");
+
+            // Auto-lock on human tighten for mcp.trust-project-config
+            PermissionLockStore.AutoLockOnHumanTighten(lockStore, CapabilityRegistry.McpTrustProjectConfig, true, false);
+            checks.Check(lockStore.IsLocked(CapabilityRegistry.McpTrustProjectConfig),
+                "human disabling mcp.trust-project-config triggers auto-lock");
+        }
+        finally { TestTemp.Delete(root); }
+    }
+
+    private static void TestProjectTrustedPersistenceAndDefaultGrantTrue(Checks checks)
+    {
+        var root = TestTemp.Create("elev-proj-trust-persist");
+        try
+        {
+            var project = Directory.CreateDirectory(Path.Combine(root, "proj")).FullName;
+            var data = Directory.CreateDirectory(Path.Combine(root, "data")).FullName;
+            var persisted = false;
+            var settingsStore = new AppSettingsStore(new AppDataLayout(data));
+            var securityStore = new SecurityPolicyStore(data);
+            var lockStore = new PermissionLockStore(data, project);
+            var eventLog = new KernelEventLog();
+            eventLog.Bind(Path.Combine(data, "events.jsonl"));
+            var sessionLocks = new SessionLockTracker(eventLog);
+            var sessionElevations = new SessionElevationTracker(eventLog);
+            var host = new KernelHost(project, project) { Agent = new AgentIdentity("root", "team") };
+
+            var gov = new PermissionCatalogService(
+                settingsStore, securityStore, host, project,
+                projectTrusted: () => persisted,
+                persistProjectTrust: v => persisted = v,
+                locks: lockStore, sessionLocks: sessionLocks, sessionElevations: sessionElevations);
+
+            // First set stale session value false, then approve project-level grant with omitted value
+            _ = gov.SetValue(CapabilityRegistry.ProjectTrusted, JsonSerializer.SerializeToElement(false), human: true, scope: "session");
+            checks.Check(!gov.EffectiveProjectTrusted(), "session false before project grant");
+
+            var prep = gov.PrepareElevation("pt1", CapabilityRegistry.ProjectTrusted, "grant", null, null, "信任项目", "project");
+            var res = gov.ApplyHumanElevation(prep, ElevationDecisionScope.Project);
+            checks.Check(res.Applied && persisted && gov.EffectiveProjectTrusted(),
+                $"project.trusted project-scope elevation persists and clears stale session override: {res.Message}");
+
+            // NativeSessionFactory.Create wires persistProjectTrust cleanly
+            var factoryPersisted = false;
+            using var session = (NativeCSharpChatSession)NativeSessionFactory.Create(
+                settingsStore, "s-trust", project,
+                persistFilePath: Path.Combine(data, "s-trust.jsonl"),
+                projectTrusted: () => factoryPersisted,
+                persistProjectTrust: v => factoryPersisted = v);
+            var fPrep = session.Governance!.PrepareElevation("pt2", CapabilityRegistry.ProjectTrusted, "grant", "true", null, "信任", "project");
+            var fRes = session.Governance.ApplyHumanElevation(fPrep, ElevationDecisionScope.Project);
+            checks.Check(fRes.Applied && factoryPersisted,
+                $"NativeSessionFactory wires persistProjectTrust end-to-end: {fRes.Message}");
+        }
+        finally { TestTemp.Delete(root); }
+    }
+
+    private static void TestBrowserExternalEnabledAndExtHonestScopes(Checks checks)
+    {
+        var root = TestTemp.Create("elev-browser-ext");
+        try
+        {
+            var project = Directory.CreateDirectory(Path.Combine(root, "proj")).FullName;
+            var data = Directory.CreateDirectory(Path.Combine(root, "data")).FullName;
+            var settingsStore = new AppSettingsStore(new AppDataLayout(data));
+            var securityStore = new SecurityPolicyStore(data);
+            var lockStore = new PermissionLockStore(data, project);
+            var eventLog = new KernelEventLog();
+            eventLog.Bind(Path.Combine(data, "events.jsonl"));
+            var sessionLocks = new SessionLockTracker(eventLog);
+            var sessionElevations = new SessionElevationTracker(eventLog);
+            var host = new KernelHost(project, project) { Agent = new AgentIdentity("root", "team") };
+            var gov = new PermissionCatalogService(
+                settingsStore, securityStore, host, project,
+                locks: lockStore, sessionLocks: sessionLocks, sessionElevations: sessionElevations);
+
+            var duplicateKeys = CapabilityRegistry.StaticEntries
+                .GroupBy(e => e.Key, StringComparer.OrdinalIgnoreCase)
+                .Where(g => g.Count() > 1)
+                .Select(g => g.Key)
+                .ToArray();
+            checks.Check(duplicateKeys.Length == 0,
+                $"CapabilityRegistry.StaticEntries has no duplicate keys: [{string.Join(", ", duplicateKeys)}]");
+
+            checks.Check(CapabilityRegistry.TryResolve(CapabilityRegistry.BrowserExternalEnabled, out var bDef) &&
+                         bDef.ModelExposed && bDef.Lockable &&
+                         CapabilityRegistry.TryCanonicalize("externalBrowserEnabled") == CapabilityRegistry.BrowserExternalEnabled,
+                "browser.external-enabled registered with externalBrowserEnabled alias");
+
+            // Session elevation enables EffectiveBrowserBool without touching disk
+            var bPrep = gov.PrepareElevation("b1", CapabilityRegistry.BrowserExternalEnabled, "grant", null, null, "启用外部浏览器桥", "session");
+            var bSess = gov.ApplyHumanElevation(bPrep, ElevationDecisionScope.Session);
+            checks.Check(bSess.Applied && gov.EffectiveBrowserBool(CapabilityRegistry.BrowserExternalEnabled, false),
+                $"session elevation enables browser.external-enabled: {bSess.Message}");
+            checks.Check(!File.Exists(Path.Combine(data, "browser-settings.json")),
+                "session browser.external-enabled elevation does not write browser-settings.json");
+
+            // Global elevation writes browser-settings.json and clears stale session override
+            var bGlob = gov.ApplyHumanElevation(bPrep, ElevationDecisionScope.Global);
+            checks.Check(bGlob.Applied && File.Exists(Path.Combine(data, "browser-settings.json")),
+                $"global elevation writes browser-settings.json: {bGlob.Message}");
+            var doc = JsonNode.Parse(File.ReadAllText(Path.Combine(data, "browser-settings.json")))!.AsObject();
+            checks.Equal(true, doc["externalBrowserEnabled"]!.GetValue<bool>(), "externalBrowserEnabled persisted as true");
+
+            // ext.<id> elevation honestly restricts to global scope (no silent session no-op)
+            var extPrep = gov.PrepareElevation("x1", "ext.agent.browser-use", "grant", "true", null, "启用扩展", "session");
+            checks.Check(extPrep.Supported &&
+                         extPrep.AllowedScopes.SequenceEqual(["deny", "global"]) &&
+                         extPrep.SuggestedScope == "global",
+                "ext.<id> elevation honestly exposes global scope only");
+
+            // Subordinate ext.<id> elevation clearly directs to fumo.dispatch.allow-extensions
+            var subHost = new KernelHost(project, project) { Agent = new AgentIdentity("sub", "team") { OperatorChain = ["root"] } };
+            var subGov = new PermissionCatalogService(
+                settingsStore, securityStore, subHost, project,
+                locks: lockStore, sessionLocks: sessionLocks, sessionElevations: sessionElevations);
+            var subExtPrep = subGov.PrepareElevation("x2", "ext.agent.browser-use", "grant", "true", null, "启用扩展", "session");
+            checks.Check(!subExtPrep.Supported &&
+                         (subExtPrep.UnsupportedReason?.Contains("fumo.dispatch.allow-extensions", StringComparison.Ordinal) ?? false),
+                "subordinate ext.<id> directs to fumo.dispatch.allow-extensions");
+        }
+        finally { TestTemp.Delete(root); }
+    }
+
+    private static async Task TestSurfaceControllerSessionElevationAsync(Checks checks)
+    {
+        var root = TestTemp.Create("elev-surface");
+        try
+        {
+            var project = Directory.CreateDirectory(Path.Combine(root, "proj")).FullName;
+            var data = Directory.CreateDirectory(Path.Combine(root, "data")).FullName;
+            var settingsStore = new AppSettingsStore(new AppDataLayout(data));
+            var securityStore = new SecurityPolicyStore(data);
+            var lockStore = new PermissionLockStore(data, project);
+            var eventLog = new KernelEventLog();
+            eventLog.Bind(Path.Combine(data, "events.jsonl"));
+            var sessionLocks = new SessionLockTracker(eventLog);
+            var sessionElevations = new SessionElevationTracker(eventLog);
+            var host = new KernelHost(project, project) { Agent = new AgentIdentity("root", "team") };
+            var gov = new PermissionCatalogService(
+                settingsStore, securityStore, host, project,
+                locks: lockStore, sessionLocks: sessionLocks, sessionElevations: sessionElevations);
+
+            var surfaceStore = new FuFuCode.Core.Surfaces.SurfaceStore(data);
+            FuFuCode.Core.Surfaces.SurfaceControlsFile.Update(data, c => c with { SidebarControl = FuFuCode.Core.Surfaces.SurfaceControlConfig.SidebarReadOnly });
+            lockStore.SetHumanLocked(CapabilityRegistry.UiSidebarControl, true);
+
+            var controller = new FuFuCode.Core.Surfaces.LocalSurfaceController(
+                surfaceStore,
+                lockStore,
+                gov.EffectiveProjectTrusted,
+                controlsProvider: gov.EffectiveSurfaceControls,
+                lockResolver: gov.ResolveEffectiveLock);
+
+            var ctx = new FuFuCode.Core.Surfaces.SurfaceEvalContext("s1", project);
+            var cmd = new FuFuCode.Core.Surfaces.SurfaceCommand { Action = "layout", TabId = "sessions", Visible = true };
+            var blocked = await controller.ExecuteAsync(cmd, ctx, isModelCall: true);
+            checks.Check(!blocked.Success && blocked.Message.Contains("ask_user", StringComparison.Ordinal),
+                $"LocalSurfaceController rejects readonly layout with ask_user hint: {blocked.Message}");
+
+            var prep = gov.PrepareElevation("ui1", CapabilityRegistry.UiSidebarControl, "grant", "full", null, "调整侧栏", "session");
+            var applied = gov.ApplyHumanElevation(prep, ElevationDecisionScope.Session);
+            checks.Check(applied.Applied, $"session ui.sidebar.control elevation succeeds: {applied.Message}");
+
+            var allowed = await controller.ExecuteAsync(cmd, ctx, isModelCall: true);
+            checks.Check(allowed.Success, $"LocalSurfaceController honors session ui.sidebar.control elevation: {allowed.Message}");
+            checks.Equal(FuFuCode.Core.Surfaces.SurfaceControlConfig.SidebarReadOnly,
+                FuFuCode.Core.Surfaces.SurfaceControlsFile.Load(data).SidebarControl,
+                "disk surfaces.json SidebarControl remains readonly after session elevation");
         }
         finally { TestTemp.Delete(root); }
     }

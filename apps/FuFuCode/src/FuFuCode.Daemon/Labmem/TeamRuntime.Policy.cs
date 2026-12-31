@@ -624,6 +624,11 @@ internal sealed partial class TeamRuntime
                 var nextGrants = enable ? (ident.Permissions.ModelGrants | flag) : (ident.Permissions.ModelGrants & ~flag);
                 patch = new TeamPolicy(ModelGrants: nextGrants) { Override = true };
             }
+            else if (key.StartsWith("fumo.dispatch.", StringComparison.OrdinalIgnoreCase))
+            {
+                patch = BuildDispatchElevationPatch(key, raw)
+                    ?? throw new ArgumentException($"不支持通过成员提权修改派发策略 '{key}'。");
+            }
             else
             {
                 return null;
@@ -635,6 +640,53 @@ internal sealed partial class TeamRuntime
         if (_hub.FindLive(sessionId) is { } liveSession)
             liveSession.ApplyLabmemPolicyOverride(updated, syncMode, exitPlan);
         return new("elev", key, ElevationDecisionScope.Session, true, $"已为当前成员热升级 '{key}'。");
+    }
+
+    private static TeamPolicy? BuildDispatchElevationPatch(string key, string raw)
+    {
+        static bool ParseBoolDefaultTrue(string text, string k) =>
+            string.IsNullOrWhiteSpace(text) || FuFuCode.Core.Security.SecurityPolicyKeys.ParseBool(text, k);
+
+        return key.ToLowerInvariant() switch
+        {
+            FuFuCode.Core.Security.SecurityPolicyKeys.DispatchEnabled =>
+                new TeamPolicy(Enabled: ParseBoolDefaultTrue(raw, key)) { Override = true },
+            FuFuCode.Core.Security.SecurityPolicyKeys.DispatchWorkspaces =>
+                new TeamPolicy(Workspaces: string.IsNullOrWhiteSpace(raw)
+                    ? MemberWorkspaceFlags.All
+                    : FuFuCode.Core.Security.SecurityPolicyKeys.ParseWorkspaces(raw)) { Override = true },
+            FuFuCode.Core.Security.SecurityPolicyKeys.DispatchEffects =>
+                new TeamPolicy(Effects: string.IsNullOrWhiteSpace(raw)
+                    ? ToolEffect.All
+                    : FuFuCode.Core.Security.SecurityPolicyKeys.ParseEffects(raw)) { Override = true },
+            FuFuCode.Core.Security.SecurityPolicyKeys.DispatchMaxConcurrency =>
+                new TeamPolicy(MaxConcurrency: FuFuCode.Core.Security.SecurityPolicyKeys.ParseOptionalPositiveInt(raw, key)) { Override = true },
+            FuFuCode.Core.Security.SecurityPolicyKeys.DispatchMaxDepth =>
+                new TeamPolicy(MaxDepth: FuFuCode.Core.Security.SecurityPolicyKeys.ParseOptionalNonNegativeInt(raw, key)) { Override = true },
+            FuFuCode.Core.Security.SecurityPolicyKeys.DispatchMaxBatchSize =>
+                new TeamPolicy(MaxBatchSize: FuFuCode.Core.Security.SecurityPolicyKeys.ParseOptionalPositiveInt(raw, key)) { Override = true },
+            FuFuCode.Core.Security.SecurityPolicyKeys.DispatchMaxTurns =>
+                new TeamPolicy(MaxTurnsCeiling: FuFuCode.Core.Security.SecurityPolicyKeys.ParseOptionalPositiveInt(raw, key)) { Override = true },
+            FuFuCode.Core.Security.SecurityPolicyKeys.DispatchAllowAttach =>
+                new TeamPolicy(AllowAttach: ParseBoolDefaultTrue(raw, key)) { Override = true },
+            FuFuCode.Core.Security.SecurityPolicyKeys.DispatchAllowModelOverride =>
+                new TeamPolicy(AllowModelOverride: ParseBoolDefaultTrue(raw, key)) { Override = true },
+            FuFuCode.Core.Security.SecurityPolicyKeys.DispatchDefaultModel =>
+                new TeamPolicy(DefaultModel: string.IsNullOrWhiteSpace(raw) || raw.Equals("null", StringComparison.OrdinalIgnoreCase) ? null : raw) { Override = true },
+            FuFuCode.Core.Security.SecurityPolicyKeys.DispatchDefaultEffort =>
+                new TeamPolicy(DefaultEffort: string.IsNullOrWhiteSpace(raw) || raw.Equals("null", StringComparison.OrdinalIgnoreCase) ? null : raw) { Override = true },
+            FuFuCode.Core.Security.SecurityPolicyKeys.DispatchAllowedModels =>
+                new TeamPolicy(AllowedModels: FuFuCode.Core.Security.SecurityPolicyKeys.ParseAllowedModels(raw)) { Override = true },
+            FuFuCode.Core.Security.SecurityPolicyKeys.DispatchAllowSkills =>
+                new TeamPolicy(AllowSkills: ParseBoolDefaultTrue(raw, key)) { Override = true },
+            FuFuCode.Core.Security.SecurityPolicyKeys.DispatchAllowMcp =>
+                new TeamPolicy(AllowMcp: ParseBoolDefaultTrue(raw, key)) { Override = true },
+            FuFuCode.Core.Security.SecurityPolicyKeys.DispatchAllowScripts =>
+                new TeamPolicy(AllowScripts: ParseBoolDefaultTrue(raw, key)) { Override = true },
+            FuFuCode.Core.Security.SecurityPolicyKeys.DispatchAllowExtensions =>
+                new TeamPolicy(AllowExtensions: ParseBoolDefaultTrue(raw, key)) { Override = true },
+            _ => null
+        };
     }
 
     internal void SyncHumanModeOverride(string sessionId, ApprovalLevel approval)

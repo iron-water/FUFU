@@ -368,7 +368,19 @@ public sealed partial class PermissionCatalogService
         CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
-        if (ExtensionKey(request.Key) is not { } def) return ApplyHumanElevation(request, decision);
+        if (ExtensionKey(request.Key) is not { } def)
+        {
+            var result = ApplyHumanElevation(request, decision);
+            if (result.Applied &&
+                decision == ElevationDecisionScope.Global &&
+                request.Key.StartsWith("ext.", StringComparison.OrdinalIgnoreCase) &&
+                _extensions is not null)
+            {
+                await _extensions.ReloadStateAsync(ct).ConfigureAwait(false);
+                result = result with { Entry = FindEntry(request.Key) };
+            }
+            return result;
+        }
         if (!_extensionApprovals.TryGetValue(request, out var approval) || !_extensionApprovals.Remove(request) ||
             !request.Supported || decision == ElevationDecisionScope.Deny ||
             !request.AllowedScopes.Contains(decision.ToString().ToLowerInvariant(), StringComparer.Ordinal))

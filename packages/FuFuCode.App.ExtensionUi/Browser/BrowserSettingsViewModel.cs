@@ -380,7 +380,17 @@ public sealed partial class BrowserSettingsViewModel : ViewModelBase
             NotifyAll();
             return;
         }
-        var saved = _store.Save(change(_store.Current));
+        var before = _store.Current;
+        var saved = _store.Save(change(before));
+        if (_locks is not null)
+        {
+            PermissionLockStore.AutoLockOnHumanTighten(_locks, CapabilityRegistry.BrowserEnabled, before.BrowserUseEnabled, saved.BrowserUseEnabled);
+            PermissionLockStore.AutoLockOnHumanTighten(_locks, CapabilityRegistry.BrowserExternalEnabled, before.ExternalBrowserEnabled, saved.ExternalBrowserEnabled);
+            PermissionLockStore.AutoLockOnHumanTighten(_locks, CapabilityRegistry.BrowserSiteTools, before.EnableSiteTools, saved.EnableSiteTools);
+            PermissionLockStore.AutoLockOnHumanTighten(_locks, CapabilityRegistry.BrowserDefaultBrowse, before.DefaultBrowsePermission, saved.DefaultBrowsePermission);
+            PermissionLockStore.AutoLockOnHumanTighten(_locks, CapabilityRegistry.BrowserDefaultDownload, before.DefaultDownloadPermission, saved.DefaultDownloadPermission);
+            PermissionLockStore.AutoLockOnHumanTighten(_locks, CapabilityRegistry.BrowserFullCdp, before.EnableFullCdpAccess, saved.EnableFullCdpAccess);
+        }
         Status = _store.LastLoadError is { } error
             ? "保存失败：" + error
             : "已保存到 " + _store.Path;

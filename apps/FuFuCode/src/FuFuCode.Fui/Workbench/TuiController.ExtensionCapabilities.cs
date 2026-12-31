@@ -90,6 +90,13 @@ internal sealed partial class TuiController
                 var before = FuFuCode.Core.Backend.StaticCapabilitiesCatalog.ReadMcp(projectPath: null);
                 var next = !before.TrustProjectConfig;
                 FuFuCode.Core.Backend.StaticCapabilitiesCatalog.SetMcpTrustProjectConfig(next);
+                var dataRoot = EffectiveDataRoot();
+                if (!string.IsNullOrWhiteSpace(dataRoot))
+                    FuFuCode.Core.Backend.PermissionLockStore.AutoLockOnHumanTighten(
+                        new FuFuCode.Core.Backend.PermissionLockStore(dataRoot, CurrentProjectPath()),
+                        FuFuCode.Core.Backend.CapabilityRegistry.McpTrustProjectConfig,
+                        before.TrustProjectConfig,
+                        next);
                 notice = $"信任项目级 MCP 配置：{(next ? "开" : "关")}";
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)

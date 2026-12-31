@@ -10,7 +10,7 @@ namespace Fumo.Scripting;
 public sealed partial class ScriptCatalog(string project, string data, ModelAuthority authority, KernelEventLog log,
     Func<KernelPermissions> permissions, Func<bool>? projectTrusted = null) : IAsyncDisposable, IKernelInspector
 {
-    private const string ProjectBlocked = "项目未受信任，不能加载、执行或保存项目脚本。";
+    private const string ProjectBlocked = "项目未受信任（project.trusted=false），不能加载、执行或保存项目脚本。可调用 ask_user 并携带 elevations（[{\"key\":\"project.trusted\",\"action\":\"grant\",\"value\":true,\"scope\":\"session\"|\"project\",\"reason\":\"...\"}]）向人类申请。";
     private const int MaxManifestBytes = 128_000;
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly KernelServices _services = new();
@@ -28,7 +28,7 @@ public sealed partial class ScriptCatalog(string project, string data, ModelAuth
     /// <summary>模型的成员权限独立于语言/持久化授权。注册时的快照不得用于后续调用。</summary>
     public Func<AgentGrants>? AgentGrantsProvider { get; set; }
     private bool DynamicToolsAllowed => AgentGrantsProvider?.Invoke().HasFlag(AgentGrants.DynamicTools) ?? true;
-    private const string DynamicToolsDenied = "当前成员未获 DynamicTools 授权，不能修改或执行动态脚本。";
+    private const string DynamicToolsDenied = "当前成员未获 DynamicTools 授权，不能修改或执行动态脚本。可调用 ask_user 并携带 elevations（[{\"key\":\"agent.grants\",\"action\":\"grant\",\"value\":\"DynamicTools\",\"scope\":\"session\",\"reason\":\"...\"}]）向人类申请。";
     private void DemandDynamicTools()
     {
         if (!DynamicToolsAllowed) throw new UnauthorizedAccessException(DynamicToolsDenied);
