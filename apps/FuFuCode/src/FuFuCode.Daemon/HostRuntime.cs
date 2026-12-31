@@ -221,6 +221,11 @@ internal sealed class HostRuntime : IAsyncDisposable
                     LabmemCapabilities = () => new TeamTools(teams, session.Id,
                             !string.IsNullOrWhiteSpace(CurrentMember()?.Identity?.TeamId)).Capabilities,
                     TryWorkspace = (trial, ct) => teams.TryWorkspaceAsync(session.Id, trial, ct),
+                    SwitchPrimaryWorkspace = exec?.Workspace is not null || member?.ForkKey is not null || member?.OperatorId is not null
+                        ? null
+                        : (req, ct) => hubRef is null
+                            ? Task.FromResult(new WorkspaceSwitchOutcome(false, "宿主中枢尚未就绪。"))
+                            : hubRef.PrepareAiWorkspaceSwitchAsync(session.Id, req, ct),
                     BudgetStopReason = () => teams.ExplorationBudgetStop(session.Id),
                     ProcessEnvironment = launch?.Environment,
                     CheckpointsMode = launch?.CheckpointsMode,

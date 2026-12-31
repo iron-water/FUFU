@@ -540,6 +540,88 @@ public sealed class DesktopMetadataStore
         return new ProjectDbRelocationSummary(extraUpdated, forksUpdated, recentUpdated, trustPreserved);
     }
 
+    /// <summary>
+    /// 在单个 SQLite 事务内将单条会话改挂到新主项目（不影响旧项目与目标项目的其他会话）：
+    /// 更新 sessions.project_id / file_path / last_opened_utc，清理目标路径原有的附加目录自绑定，
+    /// 可选地将原主目录保留为附加目录。
+    /// </summary>
+    internal void SwitchSessionProject(
+        string sessionId,
+        string oldProjectId,
+        string targetProjectId,
+        string? newFilePath,
+        string oldProjectPath,
+        string targetProjectPath,
+        bool keepOldAsAdditional)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(oldProjectId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(targetProjectId);
+
+        var oldFull = AppDataLayout.NormalizePathWithoutExistence(oldProjectPath);
+        var oldKey = AppDataLayout.PathKey(oldFull);
+        var targetFull = AppDataLayout.NormalizeProjectPath(targetProjectPath);
+        var targetKey = AppDataLayout.PathKey(targetFull);
+        var now = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+
+        using var connection = Open();
+        using var tx = connection.BeginTransaction();
+
+        if (!string.IsNullOrWhiteSpace(newFilePath))
+        {
+            using var checkOwner = connection.CreateCommand();
+            checkOwner.Transaction = tx;
+            checkOwner.CommandText = "SELECT id FROM sessions WHERE file_path=$file AND id<>$id LIMIT 1";
+            checkOwner.Parameters.AddWithValue("$file", newFilePath);
+            checkOwner.Parameters.AddWithValue("$id", sessionId);
+            if (checkOwner.ExecuteScalar() is not null)
+                throw new IOException($"目标项目已存在同路径会话文件：{newFilePath}");
+        }
+
+        using (var update = connection.CreateCommand())
+        {
+            update.Transaction = tx;
+            update.CommandText = """
+                UPDATE sessions
+                SET project_id=$target, file_path=$file, last_opened_utc=$now
+                WHERE id=$id AND project_id=$old
+                """;
+            update.Parameters.AddWithValue("$target", targetProjectId);
+            update.Parameters.AddWithValue("$file", (object?)newFilePath ?? DBNull.Value);
+            update.Parameters.AddWithValue("$now", now);
+            update.Parameters.AddWithValue("$id", sessionId);
+            update.Parameters.AddWithValue("$old", oldProjectId);
+            if (update.ExecuteNonQuery() != 1)
+                throw new InvalidOperationException($"会话 {sessionId} 所属项目已变化或不存在，拒绝改挂。");
+        }
+
+        using (var pruneSelf = connection.CreateCommand())
+        {
+            pruneSelf.Transaction = tx;
+            pruneSelf.CommandText = "DELETE FROM session_directories WHERE session_id=$id AND path_key=$targetKey";
+            pruneSelf.Parameters.AddWithValue("$id", sessionId);
+            pruneSelf.Parameters.AddWithValue("$targetKey", targetKey);
+            pruneSelf.ExecuteNonQuery();
+        }
+
+        if (keepOldAsAdditional && !string.Equals(oldKey, targetKey, StringComparison.Ordinal))
+        {
+            using var insertOld = connection.CreateCommand();
+            insertOld.Transaction = tx;
+            insertOld.CommandText = """
+                INSERT OR IGNORE INTO session_directories(session_id, path, path_key, access, alias, added_utc)
+                VALUES($id, $path, $key, 'rw', NULL, $now)
+                """;
+            insertOld.Parameters.AddWithValue("$id", sessionId);
+            insertOld.Parameters.AddWithValue("$path", oldFull);
+            insertOld.Parameters.AddWithValue("$key", oldKey);
+            insertOld.Parameters.AddWithValue("$now", now);
+            insertOld.ExecuteNonQuery();
+        }
+
+        tx.Commit();
+    }
+
     private static int RepointAdditionalDirectoriesInTransaction(
         SqliteConnection connection,
         SqliteTransaction tx,

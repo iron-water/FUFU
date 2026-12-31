@@ -599,6 +599,24 @@ public sealed partial class RemoteSession : IAsyncDisposable
         return state;
     }
 
+    /// <summary>热切换当前会话的主工作目录（保留会话 ID、上下文、历史与计费）；宿主卸载旧实例后各端自动无缝重订阅。</summary>
+    public async Task<HostSwitchDirectoryResult> SwitchDirectoryAsync(
+        string pathOrAlias,
+        bool keepOldAsAdditional = false,
+        bool trust = false,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(pathOrAlias);
+        var result = await Request<HostSwitchDirectoryResult>(HostProtocol.Ops.SwitchDirectory,
+            new HostSwitchDirectoryArgs(Id, pathOrAlias, keepOldAsAdditional, trust), cancellationToken).ConfigureAwait(false);
+        lock (_gate)
+        {
+            _info = result.Session;
+            _state = result.State;
+        }
+        return result;
+    }
+
     public Task SetMaxIterationsAsync(int? maxIterations, CancellationToken cancellationToken = default) =>
         Request(HostProtocol.Ops.SetMaxIterations, new HostMaxIterationsArgs(Id, maxIterations), cancellationToken);
 

@@ -69,6 +69,7 @@ public static class HostProtocol
         public const string SetDirectories = "session.setDirectories";
         public const string AddDirectory = "session.addDirectory";
         public const string RemoveDirectory = "session.removeDirectory";
+        public const string SwitchDirectory = "session.switchDirectory";
         public const string Reconnect = "session.reconnect";
         public const string Restart = "session.restart";
         public const string Rename = "session.rename";
@@ -999,6 +1000,21 @@ public sealed record HostSetDirectoriesArgs(string SessionId, IReadOnlyList<Sess
 public sealed record HostAddDirectoryArgs(string SessionId, string Path, string Access = "rw", string? Alias = null);
 
 public sealed record HostRemoveDirectoryArgs(string SessionId, string PathOrAlias);
+
+public sealed record HostSwitchDirectoryArgs(
+    string SessionId,
+    string Path,
+    bool KeepOldAsAdditional = false,
+    bool Trust = false);
+
+public sealed record HostSwitchDirectoryResult(
+    bool Changed,
+    HostSessionInfo Session,
+    HostSessionState State,
+    string PreviousProjectPath,
+    string NewProjectPath,
+    bool CheckpointsAvailable,
+    string? CheckpointsNote = null);
 
 public sealed record HostApprovalsListArgs(string? SessionId = null);
 

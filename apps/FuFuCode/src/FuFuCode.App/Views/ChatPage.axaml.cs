@@ -55,6 +55,7 @@ public partial class ChatPage : UserControl
     private MainViewModel? _attachedViewModel;
 
     internal Func<Task>? ChangeProjectRequested { get; set; }
+    internal Func<string?, bool, Task>? SwitchSessionPrimaryDirectoryRequested { get; set; }
     internal Func<Task>? AddDirectoryRequested { get; set; }
     internal Func<Fumo.Kernel.SessionDirectoryBinding, Task>? ToggleDirectoryAccessRequested { get; set; }
     internal Func<string, Task>? RemoveDirectoryRequested { get; set; }
@@ -114,6 +115,26 @@ public partial class ChatPage : UserControl
                         await remove(captured.Path);
                 };
 
+                if (SwitchSessionPrimaryDirectoryRequested is not null)
+                {
+                    var promoteItem = new MenuItem { Header = "★ 设为主工作区（保留当前对话）" };
+                    promoteItem.Classes.Add("pickerItem");
+                    promoteItem.Click += async (_, _) =>
+                    {
+                        if (SwitchSessionPrimaryDirectoryRequested is { } switchPrimary)
+                            await switchPrimary(captured.Path, false);
+                    };
+                    var promoteKeepItem = new MenuItem { Header = "★ 设为主工作区（保留原主目录）" };
+                    promoteKeepItem.Classes.Add("pickerItem");
+                    promoteKeepItem.Click += async (_, _) =>
+                    {
+                        if (SwitchSessionPrimaryDirectoryRequested is { } switchPrimary)
+                            await switchPrimary(captured.Path, true);
+                    };
+                    dirItem.Items.Add(promoteItem);
+                    dirItem.Items.Add(promoteKeepItem);
+                }
+
                 dirItem.Items.Add(toggleItem);
                 dirItem.Items.Add(openItem);
                 dirItem.Items.Add(removeItem);
@@ -132,6 +153,18 @@ public partial class ChatPage : UserControl
                     await add();
             };
             menu.Items.Add(addItem);
+        }
+
+        if (SwitchSessionPrimaryDirectoryRequested is not null)
+        {
+            var switchPrimaryItem = new MenuItem { Header = "⇄ 切换当前会话主目录…" };
+            switchPrimaryItem.Classes.Add("pickerItem");
+            switchPrimaryItem.Click += async (_, _) =>
+            {
+                if (SwitchSessionPrimaryDirectoryRequested is { } switchPrimary)
+                    await switchPrimary(null, false);
+            };
+            menu.Items.Add(switchPrimaryItem);
         }
 
         var switchItem = new MenuItem { Header = "切换主项目文件夹…" };

@@ -159,6 +159,58 @@ internal static class SessionDirectoriesFuiTests
             }
             Expect(session.AdditionalDirectories.Count == 0 && ui.View().AdditionalDirectories is not { Count: > 0 },
                 "/dir rm removes bound directory");
+
+            // /dir switch --keep-old <extra> switches primary workspace live without restarting FUI!
+            File.WriteAllText(Path.Combine(extra, "switched_marker.txt"), "hello-switched");
+            Type($"/dir switch --keep-old {extra}");
+            Submit();
+            for (var i = 0; i < 80 && !string.Equals(ui.View().Project, extra, PlatformFs.PathComparison); i++)
+            {
+                await Task.Delay(15);
+                ui.Update();
+            }
+            Expect(string.Equals(ui.View().Project, extra, PlatformFs.PathComparison),
+                "/dir switch updates active session Project live");
+            Expect(session.AdditionalDirectories.Count == 1 &&
+                   string.Equals(session.AdditionalDirectories[0].Path, primary, PlatformFs.PathComparison),
+                "/dir switch --keep-old keeps old primary as additional directory");
+            var frameAfterSwitch = layout.Arrange(ui.View(), 120, 24);
+            Expect(frameAfterSwitch.Rows[0].Text.Contains("extra", StringComparison.Ordinal),
+                "TerminalLayout header renders switched primary project name live");
+
+            // /dir picker exposes switch entry and promote-to-primary on bound additional dir.
+            Type("/dir");
+            Submit();
+            ui.Update();
+            Expect(ui.View().Overlay is { Title: "会话绑定目录" } ov2 &&
+                   ov2.Items.Any(i => i.Value == "switch"),
+                "/dir picker offers hot-switch primary directory entry");
+            ui.Key(new('\0', ConsoleKey.Escape, false, false, false), 10, 40);
+
+            // Trust gate: when target requires project trust decision, /dir switch opens interactive trust picker!
+            var gated = Directory.CreateDirectory(Path.Combine(root, "gated")).FullName;
+            session.RequireTrustFor = gated;
+            Type($"/dir switch {gated}");
+            Submit();
+            for (var i = 0; i < 80 && ui.View().Overlay is null; i++)
+            {
+                await Task.Delay(15);
+                ui.Update();
+            }
+            Expect(ui.View().Overlay is { } trustOv &&
+                   trustOv.Title.Contains("信任确认", StringComparison.Ordinal) &&
+                   trustOv.Items.Any(i => i.Value == "trust"),
+                "/dir switch opens interactive trust confirmation picker when target requires decision");
+            // Accept first choice ("trust") -> saves trust and completes switch!
+            ui.Key(new('\r', ConsoleKey.Enter, false, false, false), 10, 40);
+            for (var i = 0; i < 80 && !string.Equals(ui.View().Project, gated, PlatformFs.PathComparison); i++)
+            {
+                await Task.Delay(15);
+                ui.Update();
+            }
+            Expect(string.Equals(ui.View().Project, gated, PlatformFs.PathComparison) &&
+                   session.SavedTrustDecision == ProjectTrustDecision.Trust,
+                "confirming trust picker saves trust decision and completes /dir switch");
         }
         finally
         {
@@ -168,8 +220,11 @@ internal static class SessionDirectoriesFuiTests
 
     private sealed class FakeDirSession(string project) : ITuiSession, IFuiDirectoriesSession
     {
-        private readonly SessionDirectorySet _dirs = new(project);
-        public string Project => project;
+        private string _project = project;
+        private SessionDirectorySet _dirs = new(project);
+        public string? RequireTrustFor { get; set; }
+        public ProjectTrustDecision? SavedTrustDecision { get; private set; }
+        public string Project => _project;
         public string Id => "fui-sdir-session";
         public string Model => "loopback";
         public IReadOnlyList<TuiLine> History => [];
@@ -203,6 +258,40 @@ internal static class SessionDirectoriesFuiTests
             var snap = _dirs.Snapshot();
             Channel.Writer.TryWrite(new TuiEvent.DirectoriesChanged(snap));
             return Task.FromResult(snap);
+        }
+
+        public Task<FuFuCode.Core.Hosting.HostSwitchDirectoryResult> SwitchDirectoryAsync(
+            string pathOrAlias, bool keepOldAsAdditional, bool trust, CancellationToken ct)
+        {
+            var target = Path.GetFullPath(pathOrAlias);
+            if (!trust && RequireTrustFor is not null &&
+                string.Equals(target, RequireTrustFor, PlatformFs.PathComparison) &&
+                SavedTrustDecision is null)
+            {
+                throw new ProjectTrustDecisionRequiredException(
+                    new ProjectTrustStatus(target, null, [Path.Combine(target, ".fumo", "mcp.json")]));
+            }
+            var prev = _project;
+            var kept = _dirs.Snapshot().Where(d => !string.Equals(d.Path, target, PlatformFs.PathComparison)).ToList();
+            if (keepOldAsAdditional) kept.Add(new SessionDirectoryBinding(prev, SessionDirectoryAccess.ReadWrite));
+            _project = target;
+            _dirs = new SessionDirectorySet(target, kept);
+            var snap = _dirs.Snapshot();
+            Channel.Writer.TryWrite(new TuiEvent.ProjectChanged(target, snap));
+            var info = new FuFuCode.Core.Hosting.HostSessionInfo(Id, "p2", target, null, "fumo", AdditionalDirectories: snap);
+            var state = new FuFuCode.Core.Hosting.HostSessionState(
+                FuFuCode.App.Abstractions.SessionConnection.Connected,
+                FuFuCode.App.Abstractions.SessionActivity.Idle,
+                null, false, true, false, Model, null, "full", null, [], [], null, [], false, false, null, null,
+                AdditionalDirectories: snap);
+            return Task.FromResult(new FuFuCode.Core.Hosting.HostSwitchDirectoryResult(
+                true, info, state, prev, target, true, "refs"));
+        }
+
+        public Task<ProjectTrustStatus> SaveProjectTrustAsync(string projectPath, ProjectTrustDecision decision, CancellationToken ct)
+        {
+            SavedTrustDecision = decision;
+            return Task.FromResult(new ProjectTrustStatus(projectPath, decision, []));
         }
 
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;

@@ -410,6 +410,16 @@ internal sealed partial class HubSession : IAsyncDisposable, IBrowserSessionComm
         if (idle)
         {
             ReleaseTurnSlot();
+            if (Session.Chat is NativeCSharpChatSession nativeSwitch &&
+                nativeSwitch.TakePendingWorkspaceSwitch() is { } handoff &&
+                _services.CompleteAiWorkspaceSwitchAsync is { } completeSwitch)
+            {
+                string? owner;
+                lock (_gate) owner = _turnOwner;
+                var (steer, queue) = nativeSwitch.DrainPendingQueues();
+                _ = Task.Run(() => completeSwitch(this, handoff, owner, steer, queue));
+                return;
+            }
             if (_services.Teams is { } teams) await teams.SettledAsync(this).ConfigureAwait(false);
             if (_services.Surfaces is { } surfaces) await surfaces.OnTurnSettledAsync(Info.Id, Info.ProjectPath).ConfigureAwait(false);
             _maybeIdle(this);

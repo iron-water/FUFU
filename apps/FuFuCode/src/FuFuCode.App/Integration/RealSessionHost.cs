@@ -22,7 +22,7 @@ public sealed class RealSessionHost : IAsyncDisposable
 {
     private static int _windowSequence;
     private readonly PersistentSessionManager _manager;
-    private readonly ProjectRecord _project;
+    private ProjectRecord _project;
     private readonly string _clientId;
     private readonly RemoteSessionOptions _remoteOptions;
     private readonly RemoteHostClient _hostClient;
@@ -199,6 +199,36 @@ public sealed class RealSessionHost : IAsyncDisposable
     public Task<HostSessionState> SetDirectoriesAsync(IReadOnlyList<SessionDirectoryBinding> directories,
         CancellationToken cancellationToken = default) =>
         _current.Remote.SetDirectoriesAsync(directories, cancellationToken);
+
+    /// <summary>热切换当前会话的主工作目录（保留会话 ID、上下文、历史与计费）。</summary>
+    public async Task<HostSwitchDirectoryResult> SwitchPrimaryDirectoryAsync(
+        string pathOrAlias,
+        bool keepOldAsAdditional = false,
+        bool trust = false,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var result = await _current.SwitchDirectoryAsync(pathOrAlias, keepOldAsAdditional, trust, cancellationToken)
+                .ConfigureAwait(false);
+            _project = _current.Project;
+            return result;
+        }
+        catch (HostRequestException ex) when (ex.Error == "project-trust-required")
+        {
+            var resolved = SessionPrimaryWorkspaceSwitch.ResolveTargetPath(
+                _manager.Metadata, _current.Session.Id, _project.Path, pathOrAlias);
+            throw new ProjectTrustDecisionRequiredException(_manager.GetProjectTrustStatus(resolved));
+        }
+    }
+
+    /// <summary>当跨端或 AI 工具触发了主工作区切换并经快照重同步回传时，刷新宿主镜像的主项目记录。</summary>
+    public bool SyncProjectFromCurrent()
+    {
+        if (PathEquals(_project.Path, _current.Project.Path)) return false;
+        _project = _current.Project;
+        return true;
+    }
 
     /// <summary>新窗口为同一会话建立独立 <c>FumoHost</c> 订阅（独立 <c>ClientId</c>，审批互不混淆）。</summary>
     internal async Task<RealSessionHost> CreateWindowViewAsync(CancellationToken cancellationToken = default)

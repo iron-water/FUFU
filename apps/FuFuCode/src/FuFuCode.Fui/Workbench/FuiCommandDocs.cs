@@ -32,18 +32,19 @@ internal static class FuiCommandDocs
             Tip: "平时直接输入 / 即可实时弹出带右侧说明屏的斜杠命令提示。"),
 
         ["dir"] = new(
-            "管理当前会话绑定的主目录与附加目录（支持运行期热增删、rw/ro 切换与短别名）。",
-            "/dir [add [--ro|--rw] [--alias 名称] <路径> | rm <路径或别名> | toggle <路径或别名> | clear]",
+            "管理当前会话的主工作目录与附加目录（支持热切换主工作区、运行期热增删、rw/ro 切换与短别名）。",
+            "/dir [switch [--keep-old] [--trust] <路径或别名> | add [--ro|--rw] [--alias 名称] <路径> | rm <路径或别名> | toggle <路径或别名> | clear]",
             [
-                "不带参数：打开目录管理面板，查看主目录与全部附加目录，支持切换 rw/ro 或移除。",
+                "不带参数：打开目录管理面板，查看主目录与全部附加目录，支持设为主工作区、切换 rw/ro 或移除。",
+                "switch <路径或别名>：保留当前会话 ID、完整上下文、历史与计费，热切换主工作目录并重载项目约定、权限与 Starry 检查点（原项目检查点独立保留可切回；--keep-old 将原主目录保留为附加目录）。",
                 "add <路径>：热绑定一个附加目录（默认 rw 可读写，支持 --ro 只读、--alias 短别名或 ro:alias=path 写法）。",
                 "rm <路径或别名>：从当前会话解绑指定附加目录（不会删除磁盘文件）。",
                 "toggle <路径或别名>：在 rw（可读写）与 ro（只读）之间切换指定附加目录。",
-                "附加目录变更会持久化并实时同步至 CLI / FUI / App / Web，同时更新 @ 补全与次轮上下文约定。"
+                "变更会持久化并实时同步至 CLI / FUI / App / Web，无需重启 FUI 或宿主。"
             ],
-            ["/dir", "/dir add ../shared-lib", "/dir add --ro --alias specs C:\\docs\\specs", "/dir rm specs"],
+            ["/dir", "/dir switch C:\\Projects\\Fufu", "/dir switch --keep-old fufu", "/dir add --ro --alias specs C:\\docs\\specs", "/dir rm specs"],
             Aliases: "/add-dir、/dirs",
-            Tip: "启动时也可重复传入 --add-dir [ro:|rw:][alias=]path 预绑定多个目录。"),
+            Tip: "AI 也可在未锁定 session.workspace 时通过 workspace(action=\"switch\") 主动热切换主工作区。"),
 
         ["projects"] = new(
             "查看本机已登记项目，或在项目目录改名/挪盘后一键无损重定位全部老会话、附加目录引用与检查点。",

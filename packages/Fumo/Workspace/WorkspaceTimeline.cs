@@ -77,10 +77,10 @@ public sealed partial class WorkspaceTimeline : IWorkspaceTimeline
 
     public static PureToolDefinition WorkspaceDefinition { get; } = new(
         ToolName,
-        "管理工作区检查点与探索轨迹。list | diff | restore | try | rewind。",
+        "管理工作区检查点、探索轨迹与主工作区热切换。list | diff | restore | try | rewind | switch。",
         """
         {"type":"object","properties":{
-          "action":{"type":"string","enum":["list","diff","restore","try","rewind"],"description":"默认 list。try 派生并行轨迹或选定赢家，rewind 同时回退模型视图与文件状态"},
+          "action":{"type":"string","enum":["list","diff","restore","try","rewind","switch"],"description":"默认 list。try 派生并行轨迹或选定赢家，rewind 同时回退模型视图与文件状态，switch 热切换当前会话主工作目录并重载项目约定、权限与检查点"},
           "from":{"type":"string","description":"[diff] 起始检查点 ID（省略取最早）"},
           "to":{"type":"string","description":"[diff] 结束检查点 ID（省略取最新）"},
           "id":{"type":"string","description":"[restore] 检查点 ID，或 [try] 已有批次 ID"},
@@ -88,7 +88,9 @@ public sealed partial class WorkspaceTimeline : IWorkspaceTimeline
           "tokens":{"type":"integer","minimum":1,"description":"[try] 所有分身共享的 token 上限，受宿主预算约束"},
           "winner":{"type":"string","description":"[try] 与 id 一起传入，选取已完成成员 ID 作为候选"},
           "sequence":{"type":"integer","minimum":1,"description":"[rewind] 本会话未放弃的事件序号"},
-          "reason":{"type":"string","description":"[rewind] 放弃后续尝试的原因"}
+          "reason":{"type":"string","description":"[rewind] 放弃后续尝试的原因"},
+          "path":{"type":"string","description":"[switch] 目标主工作目录路径或已绑定的附加目录别名"},
+          "keep_old":{"type":"boolean","description":"[switch] 是否将原主工作区保留为附加目录，默认 false"}
         }}
         """);
 
@@ -330,12 +332,23 @@ public sealed partial class WorkspaceTimeline : IWorkspaceTimeline
         finally { _writes.Release(); }
     }
 
+    private IReadOnlyList<KernelEvent> CurrentWorkspaceEvents(IEnumerable<KernelEvent> events)
+    {
+        var root = _history?.Project.ProjectRoot ?? _workspaceRoot;
+        return string.IsNullOrWhiteSpace(root)
+            ? (events as IReadOnlyList<KernelEvent> ?? events.ToArray())
+            : KernelEventLog.EventsForWorkspace(events, root);
+    }
+
     private string OwnedCheckpoint(string raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) throw new ArgumentException("检查点 ID 不能为空。");
         var id = raw.Trim();
-        if (!_log.Read().Any(e => e.Checkpoint == id)) throw new ArgumentException($"此检查点不属于本会话：'{raw}'。");
-        return id;
+        var all = _log.Read();
+        if (CurrentWorkspaceEvents(all).Any(e => e.Checkpoint == id)) return id;
+        if (all.Any(e => e.Checkpoint == id))
+            throw new ArgumentException($"检查点 '{raw}' 属于本会话先前访问的其他工作区，请先切回该工作区后再还原或对比。");
+        throw new ArgumentException($"此检查点不属于本会话：'{raw}'。");
     }
 
     public IEnumerable<Capability> Tools()
@@ -350,6 +363,7 @@ public sealed partial class WorkspaceTimeline : IWorkspaceTimeline
                 $"workspace（当前后端：{Backend}，{(IsAvailable ? "可用" : "不可用：" + UnavailableReason)}）：`list` 查检查点，`diff(from, to)` 对比快照，`restore(id)` 只还原逻辑文件。\n" +
                 "`try(tasks, tokens?)` 从同一状态并行探索，等待成员完成后用 `try(id, winner)` 选择候选，其他方案摘要留在事实板。\n" +
                 "`rewind(sequence, reason)` 单独调用，同时切换逻辑文件和模型视图，保留原始日志与计费。外部副作用不能撤销。\n" +
+                "`switch(path, keep_old?)` 热切换当前会话主工作区（保留会话 ID、上下文、历史与计费，重绑新项目约定/权限/Starry 检查点，原项目检查点独立保留可切回）。\n" +
                 "recall：当工具输出被截断或上下文压缩后需要原始细节时，按折叠提示给出的 `from`/`to` 事件序号（或 `last` + `kind`）配合 `offset`/`limit` 分页取回事件日志全文。");
         yield return new(CapabilityDescriptor.Meta(WorkspaceDefinition, ToolEffect.Write) with
         {
@@ -372,6 +386,8 @@ public sealed partial class WorkspaceTimeline : IWorkspaceTimeline
 
                 switch (action)
                 {
+                    case "switch":
+                        return await SwitchWorkspaceAsync(call, args, ct).ConfigureAwait(false);
                     case "try":
                     case "rewind":
                         return await ExploreAsync(call, action, args, ct).ConfigureAwait(false);
@@ -379,7 +395,7 @@ public sealed partial class WorkspaceTimeline : IWorkspaceTimeline
                     {
                         if (_history is null)
                             return new PureToolResult(call.Id, false, $"当前工作区未启用检查点：{UnavailableReason ?? "不可用"}");
-                        var recorded = KernelEventLog.ActiveTrajectory(_log.Read())
+                        var recorded = CurrentWorkspaceEvents(KernelEventLog.ActiveTrajectory(_log.Read()))
                             .Where(e => !string.IsNullOrWhiteSpace(e.Checkpoint))
                             .ToArray();
                         if (recorded.Length == 0)
@@ -407,13 +423,19 @@ public sealed partial class WorkspaceTimeline : IWorkspaceTimeline
                             return new PureToolResult(call.Id, false, fromErr!);
                         if (!TryReadOptionalCheckpointId(doc, "to", out var toId, out var toErr))
                             return new PureToolResult(call.Id, false, toErr!);
+                        var allEvents = _log.Read();
+                        var scopedEvents = CurrentWorkspaceEvents(allEvents);
+                        if (fromId is not null && !scopedEvents.Any(e => e.Checkpoint == fromId) && allEvents.Any(e => e.Checkpoint == fromId))
+                            return new PureToolResult(call.Id, false, $"检查点 '{fromId}' 属于本会话先前访问的其他工作区，请先切回该工作区后再对比。");
+                        if (toId is not null && !scopedEvents.Any(e => e.Checkpoint == toId) && allEvents.Any(e => e.Checkpoint == toId))
+                            return new PureToolResult(call.Id, false, $"检查点 '{toId}' 属于本会话先前访问的其他工作区，请先切回该工作区后再对比。");
                         if (fromId is null || toId is null)
                         {
-                            var recorded = _log.Read()
+                            var recorded = scopedEvents
                                 .Where(e => !string.IsNullOrWhiteSpace(e.Checkpoint))
                                 .ToArray();
                             if (recorded.Length == 0)
-                                return new PureToolResult(call.Id, false, "当前会话尚无可用检查点。");
+                                return new PureToolResult(call.Id, false, "当前工作区尚无可用检查点。");
                             fromId ??= recorded[0].Checkpoint!;
                             toId ??= recorded[^1].Checkpoint!;
                         }
@@ -438,10 +460,14 @@ public sealed partial class WorkspaceTimeline : IWorkspaceTimeline
                             MarkUnavailable(ex.Message);
                             return new PureToolResult(call.Id, false, $"无法还原工作区检查点：{ex.Message}");
                         }
+                        catch (ArgumentException ex)
+                        {
+                            return new PureToolResult(call.Id, false, ex.Message);
+                        }
                     }
                     default:
                         return new PureToolResult(call.Id, false,
-                            $"未知 action '{action}'；支持 list / diff / restore / try / rewind。");
+                            $"未知 action '{action}'；支持 list / diff / restore / try / rewind / switch。");
                 }
             });
         yield return new(CapabilityDescriptor.Meta(RecallDefinition, ToolEffect.Read) with

@@ -47,4 +47,8 @@ public sealed record LoopOptions
     /// 用于同族去重点亮 OnDemand 工具手册与交付代内 Live/自进化分节差量（返回 null 表示无新增）。
     /// </summary>
     public Func<IReadOnlyList<PureToolCall>, IReadOnlyList<PureToolResult>, PureAgentMessage?>? OnAfterToolBatch { get; init; }
+    /// <summary>检测当前回合是否已登记待交接的主工作区热切换，避免同批后续工具在旧工作区继续执行。</summary>
+    internal Func<bool>? HasPendingWorkspaceSwitch { get; init; }
+    /// <summary>取出并清空当前回合登记的主工作区热切换交接请求。</summary>
+    internal Func<WorkspaceSwitchHandoff?>? TakePendingWorkspaceSwitch { get; init; }
 }

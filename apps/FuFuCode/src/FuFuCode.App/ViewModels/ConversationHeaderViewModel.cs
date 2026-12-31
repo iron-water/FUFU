@@ -27,11 +27,29 @@ public sealed partial class ConversationHeaderViewModel : ViewModelBase
     }
 
     public string? Id { get; }
-    public string ProjectPath { get; }
-    public string ProjectName { get; }
+    public string ProjectPath { get; private set; }
+    public string ProjectName { get; private set; }
     public bool HasProject => ProjectName.Length != 0;
     public bool CanRename => _rename is not null;
     public string Title => string.IsNullOrWhiteSpace(CurrentName) ? FuFuCode.Core.SessionTitles.NewSession : CurrentName;
+
+    public void UpdateProject(string projectPath)
+    {
+        var nextPath = projectPath ?? string.Empty;
+        var nextName = string.IsNullOrWhiteSpace(nextPath)
+            ? string.Empty
+            : Path.GetFileName(Path.TrimEndingDirectorySeparator(nextPath));
+        if (string.Equals(ProjectPath, nextPath, StringComparison.Ordinal) &&
+            string.Equals(ProjectName, nextName, StringComparison.Ordinal))
+            return;
+        ProjectPath = nextPath;
+        ProjectName = nextName;
+        OnPropertyChanged(nameof(ProjectPath));
+        OnPropertyChanged(nameof(ProjectName));
+        OnPropertyChanged(nameof(HasProject));
+        OnPropertyChanged(nameof(ProjectDisplayName));
+        OnPropertyChanged(nameof(ProjectSummary));
+    }
 
     [ObservableProperty, NotifyPropertyChangedFor(nameof(ProjectDisplayName)), NotifyPropertyChangedFor(nameof(ProjectSummary))]
     private IReadOnlyList<SessionDirectoryBinding> _additionalDirectories;

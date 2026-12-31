@@ -1615,6 +1615,21 @@ public sealed class SessionElevationTracker
         foreach (var entry in _log.Read(_replayedSequence))
         {
             _replayedSequence = entry.Sequence;
+            if (string.Equals(entry.Kind, KernelEventLog.WorkspaceSwitchEventKind, StringComparison.Ordinal))
+            {
+                // 切换主工作区后清掉原项目作用域的会话级信任与模型授权覆写，防止跨项目权限泄漏。
+                var removedAny = false;
+                foreach (var k in _entries.Keys.ToArray())
+                {
+                    if (IsProjectScopedSessionKey(k)) _entries.Remove(k);
+                }
+                foreach (var k in _values.Keys.ToArray())
+                {
+                    if (IsProjectScopedSessionKey(k) && _values.Remove(k)) removedAny = true;
+                }
+                if (removedAny) _valuesSnapshot = null;
+                continue;
+            }
             if (string.IsNullOrWhiteSpace(entry.Detail)) continue;
             if (string.Equals(entry.Kind, EventKind, StringComparison.Ordinal))
             {
@@ -1675,4 +1690,8 @@ public sealed class SessionElevationTracker
         }
         _replayedSequence = Math.Max(_replayedSequence, count);
     }
+
+    private static bool IsProjectScopedSessionKey(string canonicalKey) =>
+        string.Equals(canonicalKey, CapabilityRegistry.ProjectTrusted, StringComparison.OrdinalIgnoreCase) ||
+        FuFuCode.Core.Security.SecurityPolicyKeys.TryParseModelGrantKey(canonicalKey, out _);
 }

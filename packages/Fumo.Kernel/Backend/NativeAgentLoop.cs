@@ -340,6 +340,8 @@ public sealed class NativeAgentLoop
                 async Task<PureToolResult> ExecuteOneAsync(PureToolCall call, CancellationToken toolToken)
                 {
                     toolToken.ThrowIfCancellationRequested();
+                    if (options.HasPendingWorkspaceSwitch?.Invoke() == true)
+                        return new(call.Id, false, "主工作区正在热切换中，当前工具已延迟；请在新工作区就绪后重新调用。");
                     if (IsPending(call.Id))
                         return new(call.Id, false, "调用 ID 正在等待答复，请使用新的 ID。");
                     var descriptor = Describe(call);
@@ -402,6 +404,13 @@ public sealed class NativeAgentLoop
                         BatchId = assistantToolMsg.EntryId, Guarded = _toolDispatcher is IGuardedToolDispatcher,
                     }, cancellationToken).ConfigureAwait(false);
                 for (int i = 0; i < results.Length; i++) Record(callList[i], results[i]);
+                if (options.TakePendingWorkspaceSwitch?.Invoke() is { } switchHandoff)
+                {
+                    return new(PureAgentTurnStatus.Completed, response, allToolResults, Usage: lastUsage)
+                    {
+                        PendingWorkspaceSwitch = switchHandoff,
+                    };
+                }
                 if(options.EndRound is not null) await options.EndRound(CancellationToken.None);
                 cancellationToken.ThrowIfCancellationRequested();
                 if (options.IsBlocked?.Invoke() ?? results.Any(r => r.Suspension?.Blocking == true))

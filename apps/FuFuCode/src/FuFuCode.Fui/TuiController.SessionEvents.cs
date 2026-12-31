@@ -113,6 +113,11 @@ internal sealed partial class TuiController
                     SyncFilesAdditionalDirectories();
                     Dirty = true;
                     break;
+                case TuiEvent.ProjectChanged:
+                    ResetFilesForProjectChange();
+                    if (!_drainingBackgroundTab) MarkSidebarContextDirty();
+                    Dirty = true;
+                    break;
                 case TuiEvent.HistorySynced synced:
                     ApplySyncedHistory(synced);
                     if (!_drainingBackgroundTab) CheckHostElevationMismatch();
@@ -147,6 +152,7 @@ internal sealed partial class TuiController
         if (!_drainingBackgroundTab)
         {
             _transcriptGeneration++;
+            ResetFilesForProjectChange();
             MarkSidebarContextDirty();
         }
         _status = "已同步跨端更新";

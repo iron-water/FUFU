@@ -25,6 +25,7 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
         this.services = services;
         this.idleGrace = idleGrace;
         Teams = new TeamRuntime(this, services);
+        services.CompleteAiWorkspaceSwitchAsync = CompleteAiWorkspaceSwitchAsync;
         _reclaimer = new AdaptiveIdleReclaimer(
             () => AnyBusy,
             LiveSessionCount,
@@ -518,6 +519,251 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
             await live.DisposeAsync().ConfigureAwait(false);
         }
         finally { _gate.Release(); }
+    }
+
+    private void EnsureSessionWorkspaceSwitchAllowed(string sessionId)
+    {
+        var member = Teams.Binding(sessionId);
+        if (member is { OperatorId: not null } || member is { ForkKey: not null })
+            throw new InvalidOperationException("受管团队子成员或隔离分叉工作区会话不支持切换主工作区。");
+
+        foreach (var team in Teams.List())
+        {
+            var hasActiveMembers = team.Members.Any(m => m.State is "running" or "waiting");
+            if (hasActiveMembers && team.Members.Any(m => string.Equals(m.Id, sessionId, StringComparison.Ordinal)))
+                throw new InvalidOperationException($"当前会话正关联运行中的 Labmem 团队（{team.Id}），请先结束团队后再切换主工作区。");
+        }
+    }
+
+    /// <summary>供 AI 工具（workspace(action="switch") / kernel(set_permission, session.workspace)）在回合内校验并受理主工作区热切换。</summary>
+    internal Task<WorkspaceSwitchOutcome> PrepareAiWorkspaceSwitchAsync(
+        string sessionId,
+        WorkspaceSwitchRequest request,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        try
+        {
+            EnsureSessionWorkspaceSwitchAllowed(sessionId);
+            var metadata = services.Manager.Metadata;
+            var session = metadata.GetSession(sessionId);
+            if (session.Backend != BackendId.NativeCSharp)
+                return Task.FromResult(new WorkspaceSwitchOutcome(false, "仅 FUMO 原生会话支持热切换主工作区。"));
+
+            var oldProject = metadata.GetProject(session.ProjectId);
+            if (FindLive(sessionId) is { } live && live.State.BackgroundCommands.Count > 0)
+                return Task.FromResult(new WorkspaceSwitchOutcome(false, "当前会话仍有运行中的后台命令，请等待或停止后再切换主工作区。"));
+
+            var targetPath = SessionPrimaryWorkspaceSwitch.ResolveTargetPath(
+                metadata, sessionId, oldProject.Path, request.PathOrAlias);
+            var oldKey = AppDataLayout.PathKey(AppDataLayout.NormalizePathWithoutExistence(oldProject.Path));
+            var targetKey = AppDataLayout.PathKey(targetPath);
+            if (string.Equals(oldKey, targetKey, StringComparison.Ordinal))
+            {
+                return Task.FromResult(new WorkspaceSwitchOutcome(
+                    Success: true,
+                    Message: $"当前主工作区已经是 {targetPath}，无需切换。",
+                    PreviousWorkspace: oldProject.Path,
+                    NewWorkspace: targetPath,
+                    PendingHandoff: false));
+            }
+
+            var trust = ProjectTrustState.Inspect(metadata, services.Manager.Layout.Root, targetPath);
+            if (trust.RequiresDecision)
+            {
+                var names = string.Join("、", trust.ProtectedResources.Select(p => Path.GetFileName(p)).Distinct(StringComparer.OrdinalIgnoreCase).Take(6));
+                return Task.FromResult(new WorkspaceSwitchOutcome(
+                    Success: false,
+                    Message: $"目标项目 '{targetPath}' 包含受保护配置（{names}）且尚未由人类确认信任。请提示人类执行 `/dir switch \"{targetPath}\"` 完成信任确认后再切入。"));
+            }
+
+            var keepNote = request.KeepOldAsAdditional ? "（原主工作区将保留为附加目录）" : "（原主工作区检查点已独立保留，可随时切回）";
+            return Task.FromResult(new WorkspaceSwitchOutcome(
+                Success: true,
+                Message: $"已受理主工作区热切换：{oldProject.Path} → {targetPath}{keepNote}。即将重载目标项目约定、权限与 Starry 检查点库并继续执行。",
+                PreviousWorkspace: oldProject.Path,
+                NewWorkspace: targetPath,
+                PendingHandoff: true));
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or DirectoryNotFoundException
+            or KeyNotFoundException or NotSupportedException or IOException)
+        {
+            return Task.FromResult(new WorkspaceSwitchOutcome(false, ex.Message));
+        }
+    }
+
+    /// <summary>单会话主工作区热切换（供 FUI /dir switch、CLI dirs switch、App 与 BrowserRelay 调用）：保留会话 ID、上下文、历史与计费，无须重启 FUI 或宿主。</summary>
+    public async Task<HostSwitchDirectoryResult> SwitchPrimaryDirectoryAsync(
+        HostSwitchDirectoryArgs args,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(args);
+        ArgumentException.ThrowIfNullOrWhiteSpace(args.SessionId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(args.Path);
+
+        services.Manager.Settings.ReloadIfChanged();
+        var metadata = services.Manager.Metadata;
+        var layout = services.Manager.Layout;
+
+        HubSession newSession;
+        SessionWorkspaceSwitchResult switched;
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            EnsureSessionWorkspaceSwitchAllowed(args.SessionId);
+
+            var record = metadata.GetSession(args.SessionId);
+            if (record.Backend != BackendId.NativeCSharp)
+                throw new NotSupportedException("仅 FUMO 原生会话支持热切换主工作区。");
+
+            var oldProject = metadata.GetProject(record.ProjectId);
+            var targetPath = SessionPrimaryWorkspaceSwitch.ResolveTargetPath(
+                metadata, args.SessionId, oldProject.Path, args.Path);
+
+            var oldKey = AppDataLayout.PathKey(AppDataLayout.NormalizePathWithoutExistence(oldProject.Path));
+            var targetKey = AppDataLayout.PathKey(targetPath);
+            if (string.Equals(oldKey, targetKey, StringComparison.Ordinal))
+            {
+                var current = await GetOrLoadLockedAsync(args.SessionId, null, cancellationToken).ConfigureAwait(false);
+                var (cpOk, cpNote) = ReadCheckpointAvailability(current);
+                return new HostSwitchDirectoryResult(
+                    Changed: false,
+                    Session: current.Info,
+                    State: current.State,
+                    PreviousProjectPath: oldProject.Path,
+                    NewProjectPath: oldProject.Path,
+                    CheckpointsAvailable: cpOk,
+                    CheckpointsNote: cpNote);
+            }
+
+            // 先校验项目信任与忙态，失败时不卸载也不打扰当前活会话。
+            var trust = ProjectTrustState.Inspect(metadata, layout.Root, targetPath);
+            if (trust.RequiresDecision && !args.Trust)
+                throw new InvalidOperationException("project-trust-required");
+
+            var live = FindLive(args.SessionId);
+            if (live is not null && live.Busy)
+                throw new InvalidOperationException("busy");
+
+            var preservedLaunch = services.Launches.Of(args.SessionId);
+            if (live is not null)
+            {
+                lock (_live) _live.Remove(args.SessionId);
+                await live.DisposeAsync().ConfigureAwait(false);
+            }
+
+            switched = SessionPrimaryWorkspaceSwitch.Execute(
+                layout,
+                metadata,
+                args.SessionId,
+                targetPath,
+                new SessionWorkspaceSwitchOptions(
+                    KeepOldAsAdditional: args.KeepOldAsAdditional,
+                    Trust: args.Trust,
+                    CheckSessionLease: true));
+
+            PersistentSession reopened;
+            using (services.Launches.Use(preservedLaunch))
+                reopened = await Task.Run(() => services.Manager.ResumeAsync(args.SessionId, cancellationToken), cancellationToken)
+                    .ConfigureAwait(false);
+
+            if (reopened.Chat is NativeCSharpChatSession nativeReopened)
+                nativeReopened.ReloadWorkspaceContext();
+
+            newSession = Track(reopened);
+        }
+        finally { _gate.Release(); }
+
+        ScheduleIdleCheck(newSession, allowImmediateReclaim: false);
+        SetFocused(newSession.Info.Id, newSession.Info.ProjectPath);
+        var (checkpointsAvailable, checkpointsNote) = ReadCheckpointAvailability(newSession);
+        return new HostSwitchDirectoryResult(
+            Changed: switched.Changed,
+            Session: newSession.Info,
+            State: newSession.State,
+            PreviousProjectPath: switched.PreviousProject.Path,
+            NewProjectPath: switched.NewProject.Path,
+            CheckpointsAvailable: checkpointsAvailable,
+            CheckpointsNote: checkpointsNote);
+    }
+
+    Task<HostSwitchDirectoryResult> IBrowserSessionHost.SwitchDirectoryAsync(
+        HostSwitchDirectoryArgs args, CancellationToken cancellationToken) =>
+        SwitchPrimaryDirectoryAsync(args, cancellationToken);
+
+    private async Task CompleteAiWorkspaceSwitchAsync(
+        HubSession oldSession,
+        WorkspaceSwitchHandoff handoff,
+        string? turnOwner,
+        IReadOnlyList<(string Text, IReadOnlyList<PureImageAttachment>? Images)> steer,
+        IReadOnlyList<(string Text, IReadOnlyList<PureImageAttachment>? Images)> queue)
+    {
+        var sessionId = oldSession.Info.Id;
+        HubSession? newSession = null;
+        await _gate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+        try
+        {
+            if (_disposed || !ReferenceEquals(FindLive(sessionId), oldSession)) return;
+            var preservedLaunch = services.Launches.Of(sessionId);
+
+            lock (_live) _live.Remove(sessionId);
+            await oldSession.DisposeAsync().ConfigureAwait(false);
+
+            try
+            {
+                _ = SessionPrimaryWorkspaceSwitch.Execute(
+                    services.Manager.Layout,
+                    services.Manager.Metadata,
+                    sessionId,
+                    handoff.TargetPath,
+                    new SessionWorkspaceSwitchOptions(
+                        KeepOldAsAdditional: handoff.KeepOldAsAdditional,
+                        Trust: false,
+                        CheckSessionLease: true));
+            }
+            catch (Exception ex)
+            {
+                services.Log.Write($"AI workspace switch failed for {sessionId}: {ex.Message}");
+                // 失败后按原位置重新装载，保证已订阅客户端可无缝恢复。
+                using (services.Launches.Use(preservedLaunch))
+                {
+                    var recovered = await Task.Run(() => services.Manager.ResumeAsync(sessionId, CancellationToken.None))
+                        .ConfigureAwait(false);
+                    var restoredHub = Track(recovered);
+                    restoredHub.EmitNotice("error", $"主工作区热切换失败，已保持原工作区：{ex.Message}");
+                }
+                return;
+            }
+
+            PersistentSession reopened;
+            using (services.Launches.Use(preservedLaunch))
+                reopened = await Task.Run(() => services.Manager.ResumeAsync(sessionId, CancellationToken.None))
+                    .ConfigureAwait(false);
+
+            if (reopened.Chat is NativeCSharpChatSession nativeReopened)
+                nativeReopened.ReloadWorkspaceContext();
+
+            newSession = Track(reopened);
+        }
+        catch (Exception ex)
+        {
+            services.Log.Write($"AI workspace switch reload failed for {sessionId}: {ex.Message}");
+            return;
+        }
+        finally { _gate.Release(); }
+
+        ScheduleIdleCheck(newSession, allowImmediateReclaim: false);
+        if (string.Equals(_focusedSessionId, sessionId, StringComparison.Ordinal))
+            SetFocused(sessionId, newSession.Info.ProjectPath);
+        await newSession.ContinueAfterWorkspaceSwitchAsync(turnOwner, steer, queue, handoff).ConfigureAwait(false);
+    }
+
+    private static (bool Available, string? Note) ReadCheckpointAvailability(HubSession session)
+    {
+        if (session.Session.Chat is NativeCSharpChatSession { WorkspaceTimeline: { } timeline })
+            return (timeline.IsAvailable, timeline.IsAvailable ? timeline.Backend : timeline.UnavailableReason);
+        return (false, "当前会话未挂载工作区时间线。");
     }
 
     public bool AnyBusy => SnapshotLive().Any(s => s.Busy);

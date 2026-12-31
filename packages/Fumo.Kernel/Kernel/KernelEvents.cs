@@ -14,6 +14,9 @@ public sealed record KernelEvent(string Kind, PureAgentMessage? Message = null, 
     public long Generation { get; init; }
     public string? Checkpoint { get; init; }
     public WorkspaceRewind? Rewind { get; init; }
+    /// <summary>主工作区热切换事件载荷（记录切出与切入的工作区根路径）。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public WorkspaceSwitchRecord? WorkspaceSwitch { get; init; }
     /// <summary>Historical context from a parent. Never count an inherited assistant reply as a new request.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool Inherited { get; init; }
@@ -81,8 +84,10 @@ public sealed partial class KernelEventLog : IKernelEventLog
     {
         lock (_gate)
         {
+            var clearCheckpoint = string.Equals(entry.Kind, WorkspaceSwitchEventKind, StringComparison.Ordinal) ||
+                entry.WorkspaceSwitch is not null;
             entry = entry with { Sequence = Count + 1L, Generation = entry.Generation != 0 ? entry.Generation : CurrentGeneration,
-                Checkpoint = entry.Checkpoint ?? CurrentCheckpoint, RulesVersion = RulesStamp?.Invoke() ?? entry.RulesVersion,
+                Checkpoint = clearCheckpoint ? entry.Checkpoint : (entry.Checkpoint ?? CurrentCheckpoint), RulesVersion = RulesStamp?.Invoke() ?? entry.RulesVersion,
                 ToolsVersion = ToolVersion(entry), Usage = entry.Usage ?? entry.Message?.Usage,
                 Cost = entry.Cost ?? entry.Usage?.Cost ?? entry.Message?.Usage?.Cost,
                 Refs = entry.Refs is null ? null : Array.AsReadOnly(entry.Refs.ToArray()),

@@ -245,13 +245,14 @@ internal static class CliHelp
             Name: "dirs",
             CategoryId: "chat",
             Aliases: [],
-            ZhShort: "管理当前会话绑定的附加目录（列出、热增删与只读标记）",
-            EnShort: "Manage additional directories bound to a session",
-            ZhSummary: "为单个会话持久化绑定主目录之外的多个附加目录，支持运行期热增删、rw/ro 权限分级与短别名，并实时同步至 CLI / FUI / App / Web。",
-            EnSummary: "Bind, inspect, and remove persistent additional directories for a session with rw/ro access control and live cross-client sync.",
+            ZhShort: "管理当前会话的主工作目录与附加目录（热切换主目录、热增删与只读标记）",
+            EnShort: "Manage session primary workspace and additional directories",
+            ZhSummary: "为单个会话热切换主工作目录（保留会话 ID、完整历史、计费与原项目独立检查点）或持久化绑定主目录之外的多个附加目录，实时同步至 CLI / FUI / App / Web。",
+            EnSummary: "Hot-switch a session's primary workspace directory (preserving session ID, history, billing, and independent checkpoints) or bind/remove additional directories with rw/ro access control.",
             Subcommands:
             [
                 new("dirs [list]", "查看当前会话的主目录与全部附加目录", "List primary and additional directories"),
+                new("dirs switch [--keep-old] [--trust|--no-trust] <路径或别名>", "热切换当前会话的主工作目录（保留会话 ID、上下文与计费，重绑 Starry 检查点）", "Hot-switch the session's primary working directory"),
                 new("dirs add [--ro|--rw] [--alias <名>] <路径>", "热绑定一个附加目录（默认 rw，可标 --ro）", "Bind an additional directory (rw by default, or --ro)"),
                 new("dirs remove|rm <路径或别名>", "从当前会话解绑指定附加目录（不删除磁盘文件）", "Unbind an additional directory by path or alias"),
             ],
@@ -259,24 +260,28 @@ internal static class CliHelp
             [
                 new("--project <路径>", "指定主项目目录（默认当前目录）", "Primary project directory"),
                 new("--session <ID>", "指定目标会话 ID", "Target session ID"),
+                new("--keep-old", "切换主目录时将原主目录保留为附加目录", "Keep old primary directory as an additional directory when switching"),
+                new("--trust / --no-trust", "切换至含受保护配置的目标项目时显式确认信任或不信任", "Explicitly trust or decline trust for target project protected resources"),
                 new("--json", "输出结构化 JSON", "Output structured JSON"),
             ],
             Examples:
             [
                 new("fufucode dirs", "查看当前会话绑定的全部目录", "List directories bound to current session"),
+                new("fufucode dirs switch C:\\Projects\\Fufu", "热切换当前会话主工作区到 Fufu 仓库", "Hot-switch primary workspace to Fufu repo"),
+                new("fufucode dirs switch --keep-old fufu", "将已绑定别名 fufu 升为主工作区并保留原主目录", "Promote bound alias fufu to primary and keep old primary"),
                 new("fufucode dirs add ../shared-lib", "以默认 rw 模式热绑定兄弟目录", "Bind sibling directory in rw mode"),
                 new("fufucode dirs add --ro --alias specs C:\\docs\\specs", "以只读模式和别名 specs 绑定文档目录", "Bind read-only directory with alias"),
                 new("fufucode dirs rm specs", "按别名移除已绑定的附加目录", "Remove bound directory by alias"),
             ],
             ZhNotes:
             [
-                "附加目录变更受 CapabilityRegistry（session.directories）双锁治理，未锁时模型也可通过 kernel(set_permission) 查改。",
-                "Starry 检查点与 Labmem 状态仍锚定主目录。",
+                "主工作区热切换与附加目录变更分别受 CapabilityRegistry（session.workspace / session.directories）双锁治理，未锁时 AI 可通过 workspace(action=\"switch\") 或 kernel(set_permission) 主动调整。",
+                "切换主工作区后，原项目的 Starry ProjectStore 与检查点独立保留，随时可切回。",
             ],
             EnNotes:
             [
-                "Directory bindings are governed by CapabilityRegistry (session.directories).",
-                "Checkpoints and Labmem states remain anchored on the primary root.",
+                "Primary workspace switching and additional directories are governed by CapabilityRegistry (session.workspace / session.directories).",
+                "Original project Starry ProjectStore and checkpoints remain intact and can be switched back at any time.",
             ]),
 
         new(

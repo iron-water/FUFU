@@ -356,6 +356,12 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
             return ProjectFromDef(def, currentSpecs, Array.Empty<string>(), subordinate);
         }
 
+        if (string.Equals(def.Key, CapabilityRegistry.SessionWorkspace, StringComparison.OrdinalIgnoreCase))
+        {
+            var currentRoot = _sessionDirectories?.PrimaryRoot ?? _projectRoot;
+            return ProjectFromDef(def, currentRoot, currentRoot, subordinate);
+        }
+
         if (string.Equals(def.Key, CapabilityRegistry.ProjectTrusted, StringComparison.OrdinalIgnoreCase))
         {
             if (_projectTrusted is null) return null;
@@ -647,7 +653,8 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
         var agent = CurrentAgent();
         var lockRes = ResolveLock(entry.Key);
         var isSessionOnlyKey = entry.Key is CapabilityRegistry.SessionApproval or CapabilityRegistry.SessionPlan
-            or CapabilityRegistry.SessionDirectories or CapabilityRegistry.AgentEffects
+            or CapabilityRegistry.SessionDirectories or CapabilityRegistry.SessionWorkspace
+            or CapabilityRegistry.AgentEffects
             or CapabilityRegistry.AgentWorkspace or CapabilityRegistry.AgentGrantsKey or CapabilityRegistry.AgentEdgesKey;
         var isHumanOnlyDirectKey = entry.Key is CapabilityRegistry.ProjectTrusted
             or CapabilityRegistry.McpTrustProjectConfig
@@ -705,6 +712,9 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
 
             if (string.Equals(entry.Key, CapabilityRegistry.SessionDirectories, StringComparison.OrdinalIgnoreCase))
                 return SetSessionDirectories(value);
+
+            if (string.Equals(entry.Key, CapabilityRegistry.SessionWorkspace, StringComparison.OrdinalIgnoreCase))
+                return SetSessionWorkspace(value, human);
 
             if (entry.Key is CapabilityRegistry.AgentEffects or CapabilityRegistry.AgentWorkspace
                 or CapabilityRegistry.AgentGrantsKey or CapabilityRegistry.AgentEdgesKey)
@@ -1069,7 +1079,8 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
                     return new(request.Id, def.Key, decision, Applied: false, "当前会话未配置事件日志，无法保存会话级提权。");
                 if (parsedValue is { } checkVal &&
                     def.Key is not (CapabilityRegistry.SessionApproval or CapabilityRegistry.SessionPlan
-                        or CapabilityRegistry.SessionDirectories or CapabilityRegistry.ProjectTrusted
+                        or CapabilityRegistry.SessionDirectories or CapabilityRegistry.SessionWorkspace
+                        or CapabilityRegistry.ProjectTrusted
                         or CapabilityRegistry.McpTrustProjectConfig
                         or CapabilityRegistry.AgentEffects or CapabilityRegistry.AgentWorkspace
                         or CapabilityRegistry.AgentGrantsKey or CapabilityRegistry.AgentEdgesKey))
@@ -1099,6 +1110,12 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
                          parsedValue is { } dirsVal)
                 {
                     var res = SetSessionDirectories(dirsVal);
+                    if (!res.Success) return new(request.Id, def.Key, decision, Applied: false, res.Message);
+                }
+                else if (string.Equals(def.Key, CapabilityRegistry.SessionWorkspace, StringComparison.OrdinalIgnoreCase) &&
+                         parsedValue is { } wsVal)
+                {
+                    var res = SetSessionWorkspace(wsVal, human: true);
                     if (!res.Success) return new(request.Id, def.Key, decision, Applied: false, res.Message);
                 }
                 else if (def.Key is CapabilityRegistry.AgentEffects or CapabilityRegistry.AgentWorkspace
@@ -1322,7 +1339,8 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
         try
         {
             if (value is { } v && def.Key is not (CapabilityRegistry.SessionApproval or CapabilityRegistry.SessionPlan
-                or CapabilityRegistry.SessionDirectories or CapabilityRegistry.ProjectTrusted
+                or CapabilityRegistry.SessionDirectories or CapabilityRegistry.SessionWorkspace
+                or CapabilityRegistry.ProjectTrusted
                 or CapabilityRegistry.AgentEffects or CapabilityRegistry.AgentWorkspace
                 or CapabilityRegistry.AgentGrantsKey or CapabilityRegistry.AgentEdgesKey))
             {
@@ -1339,6 +1357,8 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
                     SetSessionPlan(applyVal, human: true);
                 else if (string.Equals(def.Key, CapabilityRegistry.SessionDirectories, StringComparison.OrdinalIgnoreCase))
                     SetSessionDirectories(applyVal);
+                else if (string.Equals(def.Key, CapabilityRegistry.SessionWorkspace, StringComparison.OrdinalIgnoreCase))
+                    SetSessionWorkspace(applyVal, human: true);
                 else if (def.Key is CapabilityRegistry.AgentEffects or CapabilityRegistry.AgentWorkspace
                          or CapabilityRegistry.AgentGrantsKey or CapabilityRegistry.AgentEdgesKey)
                     _host?.ElevateTeamMember?.Invoke(def.Key, applyVal);
@@ -1569,6 +1589,65 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
         }
 
         return new(false, "session.directories 仅支持路径规格数组（string[]）或增量字符串（\"+spec\" / \"-pathOrAlias\"）。");
+    }
+
+    /// <summary>供 workspace(action="switch") 共用的 session.workspace 锁与范围边界校验。</summary>
+    internal (bool Allowed, string? Error) CheckWorkspaceSwitchPermission(string pathOrAlias)
+    {
+        var agent = CurrentAgent();
+        if (IsSubordinate(agent))
+            return (false, "团队子成员不允许主动切换会话主工作区。");
+
+        var entry = FindEntry(CapabilityRegistry.SessionWorkspace);
+        var lockRes = ResolveLock(CapabilityRegistry.SessionWorkspace);
+        if (entry?.Locked == true || lockRes.IsLocked)
+        {
+            var source = FormatLockSource(lockRes.Layer ?? entry?.LockLayer, lockRes.SetBy ?? entry?.LockSetBy);
+            return (false, $"权限 '{CapabilityRegistry.SessionWorkspace}' 已锁定{source}，仅人类可解锁。你可自主决定换方案，或调用 ask_user 并携带 elevations（key: \"{CapabilityRegistry.SessionWorkspace}\", action: \"grant\"|\"unlock\", value: {JsonSerializer.Serialize(pathOrAlias)}, scope: \"session\", reason: \"...\"）向人类申请。");
+        }
+
+        var valueElem = JsonSerializer.SerializeToElement(pathOrAlias);
+        if (lockRes.IsBounded && lockRes.Bound is { } bound && !PermissionLockBound.Allows(bound, valueElem))
+        {
+            return (false, $"目标主工作区超出 '{CapabilityRegistry.SessionWorkspace}' 范围锁边界（允许：{PermissionLockBound.Format(bound)}）。可调用 ask_user 携带 elevations 向人类申请。");
+        }
+        if (entry?.Bound is { } entryBound && !PermissionLockBound.Allows(entryBound, valueElem))
+        {
+            return (false, $"目标主工作区超出 '{CapabilityRegistry.SessionWorkspace}' 允许范围（允许：{PermissionLockBound.Format(entryBound)}）。可调用 ask_user 携带 elevations 向人类申请。");
+        }
+        return (true, null);
+    }
+
+    private PolicyMutationResult SetSessionWorkspace(JsonElement value, bool human)
+    {
+        string? rawPath = null;
+        var keepOld = false;
+        if (value.ValueKind == JsonValueKind.String)
+        {
+            rawPath = value.GetString()?.Trim();
+        }
+        else if (value.ValueKind == JsonValueKind.Object)
+        {
+            if (value.TryGetProperty("path", out var p) && p.ValueKind == JsonValueKind.String)
+                rawPath = p.GetString()?.Trim();
+            if (value.TryGetProperty("keepOld", out var k1) && k1.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                keepOld = k1.GetBoolean();
+            else if (value.TryGetProperty("keep_old", out var k2) && k2.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                keepOld = k2.GetBoolean();
+        }
+        if (string.IsNullOrWhiteSpace(rawPath))
+            return new(false, "session.workspace 需要非空目标目录路径或已绑定的附加目录别名。");
+        if (_host?.SwitchPrimaryWorkspace is not { } switcher)
+            return new(false, "当前宿主未启用主工作区热切换能力。");
+
+        var outcome = switcher(new WorkspaceSwitchRequest(rawPath, keepOld, HumanApproved: true), CancellationToken.None)
+            .GetAwaiter().GetResult();
+        if (!outcome.Success)
+            return new(false, outcome.Message);
+
+        AuditPermission("session-workspace", "Switch", $"请求热切换主工作区至 {outcome.NewWorkspace ?? rawPath}",
+            CapabilityRegistry.SessionWorkspace, "session", human ? "human" : "model");
+        return new(true, outcome.Message, FindEntry(CapabilityRegistry.SessionWorkspace));
     }
 
     private PolicyMutationResult SetExtensionState(PolicyEntry entry, JsonElement value, bool human)

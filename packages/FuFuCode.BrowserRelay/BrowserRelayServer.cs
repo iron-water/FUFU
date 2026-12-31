@@ -1028,6 +1028,14 @@ public sealed partial class BrowserRelayServer : ExternalBrowserBridge, IAsyncDi
                         await WriteJsonAsync(stream, 200, await _sessions.RemoveDirectoryJsonAsync(sessionId, target, ct), origin, ct);
                         return;
                     }
+                    case "directories/switch" when req.Method == "POST":
+                    {
+                        var target = ReadString(req.Body, "path") ?? ReadString(req.Body, "pathOrAlias") ?? "";
+                        var keepOld = ReadBool(req.Body, "keepOld") || ReadBool(req.Body, "keepOldAsAdditional");
+                        var trust = ReadBool(req.Body, "trust");
+                        await WriteJsonAsync(stream, 200, await _sessions.SwitchPrimaryDirectoryJsonAsync(sessionId, target, keepOld, trust, ct), origin, ct);
+                        return;
+                    }
                     case "compact" when req.Method == "POST":
                         await WriteJsonAsync(stream, 200, await _sessions.CompactAsync(sessionId, ReadBool(req.Body, "force"), ct), origin, ct);
                         return;

@@ -324,6 +324,69 @@ public partial class MainWindow
         }
     }
 
+    /// <summary>热切换当前会话的主工作目录（保留会话 ID、完整对话历史与计费，不新建也不切换会话）。</summary>
+    private async Task SwitchSessionPrimaryDirectoryAsync(string? explicitPath = null, bool keepOldAsAdditional = false)
+    {
+        if (_switching || _restarting || _closed || _host is null || _vm is null) return;
+        string? targetPath = explicitPath;
+        if (string.IsNullOrWhiteSpace(targetPath))
+        {
+            var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+            {
+                Title = "切换当前会话主工作目录（保留当前对话）",
+                AllowMultiple = false,
+            });
+            targetPath = folders.Count > 0 ? folders[0].TryGetLocalPath() : null;
+            if (string.IsNullOrWhiteSpace(targetPath)) return;
+        }
+        if (RealSessionHost.PathEquals(_host.ProjectPath, targetPath)) return;
+
+        _switching = true;
+        try
+        {
+            var result = await ProjectTrustFlow.RunAsync(
+                () => _host.SwitchPrimaryDirectoryAsync(targetPath, keepOldAsAdditional, trust: false, _bootstrapCts.Token),
+                AskTrustAsync,
+                (status, decision) => RealSessionHost.SaveTrustDecision(_options, status, decision));
+            if (_closed) return;
+            if (result.Changed)
+            {
+                ApplyLivePrimaryDirectoryChange();
+                var cpText = result.CheckpointsAvailable
+                    ? $"检查点已就绪（{result.CheckpointsNote ?? "Starry"}）"
+                    : $"检查点不可用（{result.CheckpointsNote ?? "当前目录不支持"}）";
+                _vm.Timeline.AddNotification(
+                    $"当前会话主目录已热切换：{result.PreviousProjectPath} → {result.NewProjectPath}（{cpText}）");
+            }
+        }
+        catch (ProjectTrustDeclinedException)
+        {
+            _vm.Timeline.AddNotification("未切换会话主目录：未作出目标项目信任决定，已保持原工作区。");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _vm.Timeline.AddNotification($"切换会话主目录失败：{ex.GetBaseException().Message}");
+        }
+        finally
+        {
+            _switching = false;
+        }
+    }
+
+    private void ApplyLivePrimaryDirectoryChange()
+    {
+        if (_closed || _host is null || _vm is null) return;
+        var nextRoot = System.IO.Path.GetFullPath(_host.ProjectPath);
+        _options = _options with { ProjectPath = nextRoot };
+        _vm.ProjectRootPath = nextRoot;
+        _vm.Conversation.UpdateProject(nextRoot);
+        SyncSessionDirectoriesUi();
+        _pluginPageHost?.SetProject(nextRoot, _options.Mode == AppSessionMode.Mock);
+        PluginPages.WindowBridges?.NotifyContextChanged();
+        ProjectPreferences.RecordOpened(_host.Manager.Metadata, _host.ProjectPath);
+        Integration.SessionChangeBus.Publish(this);
+    }
+
     private void SyncSessionDirectoriesUi()
     {
         if (_closed || _host is null || _vm is null) return;
@@ -387,9 +450,11 @@ public partial class MainWindow
             _resyncHandler = _ => Dispatcher.UIThread.Post(() =>
             {
                 if (_closed || !ReferenceEquals(_host, hostRef) || !ReferenceEquals(_vm, vmRef)) return;
+                var projectChanged = hostRef.SyncProjectFromCurrent();
                 vmRef.Timeline.LoadLiveHistory(hostRef.CurrentTranscriptSnapshot());
                 RefreshConversationName();
-                SyncSessionDirectoriesUi();
+                if (projectChanged) ApplyLivePrimaryDirectoryChange();
+                else SyncSessionDirectoriesUi();
             });
             _stateChangedHandler = state => Dispatcher.UIThread.Post(() =>
             {

@@ -37,6 +37,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     private FumoEventProjection _projection;
     private IReadOnlyList<HostBackgroundCommand> _background;
     private IReadOnlyList<SessionDirectoryBinding> _additionalDirectories = [];
+    private string _lastProjectPath;
     private string? _lastTitle;
     private string? _blockedWaitingFor;
     // 回合落定后等宿主宣布空闲再投影，期间的普通发送会被宿主当成后续消息。
@@ -63,6 +64,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         _projection = NewProjection(history);
         _background = snapshot.State.BackgroundCommands;
         _additionalDirectories = snapshot.State.AdditionalDirectories ?? snapshot.Session.AdditionalDirectories ?? [];
+        _lastProjectPath = snapshot.Session.ProjectPath;
         _reclaimer = new AdaptiveIdleReclaimer(() => _remote.State.Busy || Volatile.Read(ref _workerPending));
         lock (_gate) ApplySnapshotLocked(snapshot, announceHistory: false);
         var releasedBytes = _remote.ReleaseSnapshotPayloadBytes();
@@ -1035,6 +1037,50 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         return state.AdditionalDirectories ?? _remote.AdditionalDirectories;
     }
 
+    public async Task<HostSwitchDirectoryResult> SwitchDirectoryAsync(
+        string pathOrAlias, bool keepOldAsAdditional, bool trust, CancellationToken ct)
+    {
+        using var operation = BeginOperation(ct);
+        try
+        {
+            var result = await _remote.SwitchDirectoryAsync(pathOrAlias, keepOldAsAdditional, trust, operation.Token)
+                .ConfigureAwait(false);
+            lock (_gate)
+            {
+                var nextDirs = result.State.AdditionalDirectories ?? result.Session.AdditionalDirectories ?? [];
+                if (!string.Equals(_lastProjectPath, result.NewProjectPath, PlatformFs.PathComparison))
+                {
+                    _lastProjectPath = result.NewProjectPath;
+                    _additionalDirectories = nextDirs;
+                    _events.Writer.TryWrite(new TuiEvent.ProjectChanged(result.NewProjectPath, nextDirs));
+                }
+            }
+            _ = _runtime.Extensions.SetProjectAsync(result.NewProjectPath);
+            return result;
+        }
+        catch (HostRequestException ex) when (ex.Error == "project-trust-required")
+        {
+            var resolved = SessionPrimaryWorkspaceSwitch.ResolveTargetPath(
+                _runtime.Metadata, Id, Project, pathOrAlias);
+            var status = ProjectTrustState.Inspect(_runtime.Metadata, _runtime.Layout.Root, resolved);
+            throw new ProjectTrustDecisionRequiredException(status);
+        }
+        catch (HostRequestException ex)
+        {
+            throw FuiHostCalls.Translate(ex);
+        }
+    }
+
+    public async Task<ProjectTrustStatus> SaveProjectTrustAsync(string projectPath, ProjectTrustDecision decision, CancellationToken ct)
+    {
+        using var operation = BeginOperation(ct);
+        return await FuiHostCalls.Run(() => RemoteSession.QueryAsync<ProjectTrustStatus>(
+            _runtime.Remote,
+            HostProtocol.Ops.ProjectTrust,
+            new HostProjectTrustArgs(projectPath, decision),
+            operation.Token)).ConfigureAwait(false);
+    }
+
     private void FlushSettledLocked()
     {
         if (_settled is not { } settled) return;
@@ -1060,7 +1106,16 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         var state = snapshot.State;
         _lastTitle = state.Title;
         var nextDirs = state.AdditionalDirectories ?? snapshot.Session.AdditionalDirectories ?? [];
-        if (!_additionalDirectories.SequenceEqual(nextDirs))
+        var projectChanged = !string.Equals(_lastProjectPath, snapshot.Session.ProjectPath, PlatformFs.PathComparison);
+        if (projectChanged)
+        {
+            _lastProjectPath = snapshot.Session.ProjectPath;
+            _additionalDirectories = nextDirs;
+            if (announceHistory)
+                _events.Writer.TryWrite(new TuiEvent.ProjectChanged(snapshot.Session.ProjectPath, nextDirs));
+            _ = _runtime.Extensions.SetProjectAsync(snapshot.Session.ProjectPath);
+        }
+        else if (!_additionalDirectories.SequenceEqual(nextDirs))
         {
             _additionalDirectories = nextDirs;
             if (announceHistory)

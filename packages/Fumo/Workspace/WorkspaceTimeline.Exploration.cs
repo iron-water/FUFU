@@ -50,6 +50,42 @@ public sealed partial class WorkspaceTimeline
         return factory;
     }
 
+    private async Task<PureToolResult> SwitchWorkspaceAsync(PureToolCall call, JsonElement args, CancellationToken ct)
+    {
+        if (_engine?.Host?.SwitchPrimaryWorkspace is not { } switcher)
+            return new(call.Id, false, "当前宿主未启用主工作区热切换能力。");
+        string? path;
+        try { path = OptionalText(args, "path"); }
+        catch (ArgumentException ex) { return new(call.Id, false, ex.Message); }
+        if (string.IsNullOrWhiteSpace(path))
+            return new(call.Id, false, "switch 需要非空字符串参数 path（目标目录路径或已绑定的附加目录别名）。");
+        var keepOld = false;
+        if (args.TryGetProperty("keep_old", out var keepElem) && keepElem.ValueKind != JsonValueKind.Null)
+        {
+            if (keepElem.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                return new(call.Id, false, "keep_old 必须是布尔值。");
+            keepOld = keepElem.GetBoolean();
+        }
+        await _writes.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (_history?.ForegroundActive == true)
+                return new(call.Id, false, "前台命令仍在执行，暂时不能切换主工作区。");
+            var outcome = await switcher(new WorkspaceSwitchRequest(path, keepOld, HumanApproved: false), ct).ConfigureAwait(false);
+            if (!outcome.Success)
+                return new(call.Id, false, outcome.Message);
+            if (outcome.PendingHandoff && !string.IsNullOrWhiteSpace(outcome.NewWorkspace))
+                _engine.RequestWorkspaceSwitchHandoff(new WorkspaceSwitchHandoff(outcome.NewWorkspace, keepOld, outcome.PreviousWorkspace));
+            return new(call.Id, true, outcome.Message);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or IOException or InvalidDataException
+            or UnauthorizedAccessException or NotSupportedException or KeyNotFoundException or DirectoryNotFoundException)
+        {
+            return new(call.Id, false, ex.Message);
+        }
+        finally { _writes.Release(); }
+    }
+
     private async Task<PureToolResult> ExploreAsync(PureToolCall call, string action, JsonElement args, CancellationToken ct)
     {
         if (!IsAvailable || _engine is null) return new(call.Id, false, UnavailableReason ?? "工作区未绑定原生轨迹。");
@@ -82,8 +118,15 @@ public sealed partial class WorkspaceTimeline
             !value.TryGetInt64(out var sequence) || sequence < 1 || OptionalText(args, "reason") is not { } reason)
             return new(call.Id, false, "rewind 需要正整数 sequence 和非空 reason。");
         var events = _log.Read();
-        var target = KernelEventLog.ActiveTrajectory(events).FirstOrDefault(e => e.Sequence == sequence);
-        if (target?.Checkpoint is not { } checkpoint) return new(call.Id, false, "该序号没有有效的本会话检查点或已放弃。");
+        var activeEvents = KernelEventLog.ActiveTrajectory(events);
+        var target = CurrentWorkspaceEvents(activeEvents).FirstOrDefault(e => e.Sequence == sequence);
+        if (target?.Checkpoint is not { } checkpoint)
+        {
+            var inOtherWorkspace = activeEvents.Any(e => e.Sequence == sequence && !string.IsNullOrWhiteSpace(e.Checkpoint));
+            return new(call.Id, false, inOtherWorkspace
+                ? $"事件 #{sequence} 的检查点属于其他工作区，请先切回该工作区后再 rewind。"
+                : "该序号没有有效的本会话检查点或已放弃。");
+        }
         var state = History.Project.Store.GetStateId(new(checkpoint), ct);
         var effects = KernelEventLog.ExternalEffectsAfter(events, sequence);
         var cut = new WorkspaceRewind(sequence, state.Value, reason, effects);

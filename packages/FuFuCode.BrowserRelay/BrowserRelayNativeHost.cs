@@ -251,6 +251,12 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
                 return await ForwardHostHttpAsync(ep, HttpMethod.Delete,
                     $"/api/sessions/{Uri.EscapeDataString(sid)}/directories?pathOrAlias={Uri.EscapeDataString(target)}", null, ct).ConfigureAwait(false);
             }
+            case "switchDirectory":
+            {
+                var sid = RequireSessionId(p);
+                return await ForwardHostHttpAsync(ep, HttpMethod.Post,
+                    $"/api/sessions/{Uri.EscapeDataString(sid)}/directories/switch", p.GetRawText(), ct).ConfigureAwait(false);
+            }
             case "compact":
             {
                 var sid = RequireSessionId(p);

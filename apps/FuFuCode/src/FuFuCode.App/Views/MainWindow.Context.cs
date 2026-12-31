@@ -30,6 +30,7 @@ public partial class MainWindow
     private void AttachWorkspaceContext(MainViewModel vm)
     {
         _chatPage.ChangeProjectRequested = _host is null ? null : OpenProjectAsync;
+        _chatPage.SwitchSessionPrimaryDirectoryRequested = _host is null ? null : SwitchSessionPrimaryDirectoryAsync;
         _chatPage.AddDirectoryRequested = _host is null ? null : AddDirectoryAsync;
         _chatPage.ToggleDirectoryAccessRequested = _host is null ? null : ToggleDirectoryAccessAsync;
         _chatPage.RemoveDirectoryRequested = _host is null ? null : RemoveDirectoryAsync;

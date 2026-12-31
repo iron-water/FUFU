@@ -12,6 +12,9 @@ internal sealed class HostServices(PersistentSessionManager manager, ExtensionRu
 {
     internal TeamRuntime? Teams { get; set; }
     internal WorkbenchSurfaceCoordinator? Surfaces { get; set; }
+    internal Func<HubSession, WorkspaceSwitchHandoff, string?,
+        IReadOnlyList<(string Text, IReadOnlyList<PureImageAttachment>? Images)>,
+        IReadOnlyList<(string Text, IReadOnlyList<PureImageAttachment>? Images)>, Task>? CompleteAiWorkspaceSwitchAsync { get; set; }
     public PersistentSessionManager Manager => manager;
 
     public ExtensionRuntime Extensions => extensions;

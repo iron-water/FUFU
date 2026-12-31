@@ -252,6 +252,40 @@ public sealed partial class BrowserRelaySessionService : IAsyncDisposable
         return BuildSnapshotJson(lease.Tracked);
     }
 
+    public async Task<string> SwitchPrimaryDirectoryJsonAsync(
+        string sessionId,
+        string pathOrAlias,
+        bool keepOldAsAdditional,
+        bool trust,
+        CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(pathOrAlias);
+        if (Host is { } host)
+        {
+            var switched = await host.SwitchDirectoryAsync(
+                new HostSwitchDirectoryArgs(sessionId, pathOrAlias, keepOldAsAdditional, trust),
+                cancellationToken).ConfigureAwait(false);
+            BroadcastGlobal("workspace_tree_changed", new { sessionId, projectId = switched.Session.ProjectId, projectPath = switched.NewProjectPath });
+            return await GetSnapshotJsonAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (_sessions.TryRemove(sessionId, out var existing))
+            await existing.DisposeAsync().ConfigureAwait(false);
+
+        var result = SessionPrimaryWorkspaceSwitch.Execute(
+            _layout,
+            _metadata,
+            sessionId,
+            pathOrAlias,
+            new SessionWorkspaceSwitchOptions(keepOldAsAdditional, trust, CheckSessionLease: true));
+        var resumed = await _manager.ResumeAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        if (resumed.Chat is NativeCSharpChatSession native)
+            native.ReloadWorkspaceContext();
+        var tracked = TrackOwned(resumed);
+        BroadcastGlobal("workspace_tree_changed", new { sessionId, projectId = result.NewProject.Id, projectPath = result.NewProject.Path });
+        return BuildSnapshotJson(tracked);
+    }
+
     private static object[] MapDirectoriesDto(IReadOnlyList<SessionDirectoryBinding>? dirs) =>
         dirs is null or { Count: 0 }
             ? []

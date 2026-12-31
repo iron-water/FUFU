@@ -279,7 +279,11 @@ public sealed record PureAgentTurnResult(
     string? Error = null,
     PureUsage? Usage = null,
     /// <summary>是否因轮次预算耗尽而被强制收尾；结论可能不完整。</summary>
-    bool Truncated = false);
+    bool Truncated = false)
+{
+    /// <summary>本轮内工具请求了主工作区热切换；宿主应在当前会话安全收尾后完成重绑并在新工作区续跑本回合。</summary>
+    public WorkspaceSwitchHandoff? PendingWorkspaceSwitch { get; init; }
+}
 
 /// <summary>内核运行状态快照。</summary>
 public sealed record PureAgentState(string? ModelId, int MessageCount, bool IsRunning, IReadOnlyList<PureAgentMessage>? History = null);

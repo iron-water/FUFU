@@ -111,6 +111,24 @@ public static class NativeSessionFactory
             }
         }
         PermissionCatalogService? governance = null;
+        PureCSharpAgentEngine? activeEngine = null;
+        NativeCSharpChatSession? activeChat = null;
+        var rawSwitchWorkspace = host.SwitchPrimaryWorkspace;
+        Func<WorkspaceSwitchRequest, CancellationToken, Task<WorkspaceSwitchOutcome>>? governedSwitchWorkspace = rawSwitchWorkspace is null
+            ? null
+            : async (req, ct) =>
+            {
+                if (!req.HumanApproved && governance is not null)
+                {
+                    var (allowed, error) = governance.CheckWorkspaceSwitchPermission(req.PathOrAlias);
+                    if (!allowed)
+                        return new WorkspaceSwitchOutcome(false, error ?? "无权切换主工作区。");
+                }
+                var outcome = await rawSwitchWorkspace(req, ct).ConfigureAwait(false);
+                if (outcome.Success && outcome.PendingHandoff && !string.IsNullOrWhiteSpace(outcome.NewWorkspace))
+                    activeEngine?.RequestWorkspaceSwitchHandoff(new WorkspaceSwitchHandoff(outcome.NewWorkspace, req.KeepOldAsAdditional, outcome.PreviousWorkspace));
+                return outcome;
+            };
         Func<bool>? effectiveProjectTrusted = projectTrusted is null
             ? null
             : () => governance?.EffectiveProjectTrusted() ?? projectTrusted();
@@ -148,16 +166,18 @@ public static class NativeSessionFactory
             Permissions = resolvedPermissions,
             GrantCeiling = dynamicAgent || permissions.Grants.HasFlag(AgentGrants.DynamicTools) ? host.GrantCeiling :
                 host.GrantCeiling & ~(ModelGrant.SessionScripts | ModelGrant.SessionCSharp),
+            SwitchPrimaryWorkspace = governedSwitchWorkspace,
         };
         var log = new KernelEventLog { CurrentGenerationOnly = true };
         log.Bind(persistFilePath);
         var effectiveSessionId = string.IsNullOrWhiteSpace(sessionId) ? agent.MemberId : sessionId!;
+        var workspaceCheckpoint = log.LatestCheckpointForWorkspace(projectRoot);
         var checkpoints = executionRoute.RequiresProvider
             ? new CheckpointBackends.HistorySetup(null, "provider", "此工作区不能用宿主检查点后端替代其执行提供者。")
             : logicalLeaseFactory != null
             ? new CheckpointBackends.HistorySetup(new RefsCheckpointHistory(logicalLeaseFactory, workspaces), CheckpointBackends.Refs, null)
             : CheckpointBackends.Create(workspaceRoot, projectRoot, settings.DataRoot,
-                current.Fumo?.Checkpoints, host.CheckpointsMode, workspaces, currentCheckpoint: log.CurrentCheckpoint);
+                current.Fumo?.Checkpoints, host.CheckpointsMode, workspaces, currentCheckpoint: workspaceCheckpoint);
         var history = checkpoints.History;
         if (history is { LogicalLeaseFactory: null } &&
             WorkspaceTimeline.ResolveSessionRef(history.Project, effectiveSessionId) is { } sessionRef)
@@ -165,12 +185,12 @@ public static class NativeSessionFactory
         logicalLeaseFactory ??= history?.LogicalLeaseFactory;
         // Disabling automatic checkpoints does not change where tools may write. Probe only an
         // existing project store, never initialize one for a fresh chat with checkpoints off.
-        if (history is null && !executionRoute.RequiresProvider && log.CurrentCheckpoint != null)
+        if (history is null && !executionRoute.RequiresProvider && workspaceCheckpoint != null)
         {
             var format = Path.Combine(RefsCheckpointHistory.StorePathFor(projectRoot, settings.DataRoot), "format");
             if (File.Exists(format))
                 logicalLeaseFactory ??= WorkspaceTimeline.ResolveSessionRef(ProjectStore.Open(projectRoot, settings.DataRoot), effectiveSessionId);
-            if (logicalLeaseFactory is null && log.Read().Any(e => !e.Inherited &&
+            if (logicalLeaseFactory is null && KernelEventLog.EventsForWorkspace(log.Read(), projectRoot).Any(e => !e.Inherited &&
                 (e.Rewind != null || e.Kind is "fork" or "restored" or "try-selected")))
                 throw new InvalidDataException("会话的逻辑工作区已丢失，无法安全地打开。");
         }
@@ -199,8 +219,6 @@ public static class NativeSessionFactory
             sessionElevations.GetElevatedModelGrants);
         var scripts = new ScriptCatalog(projectRoot, settings.DataRoot, authority, log, () => host.Permissions,
             projectTrusted: effectiveProjectTrusted) { AgentGrantsProvider = CurrentGrants, TeamIdProvider = SharedScriptTeam };
-        PureCSharpAgentEngine? activeEngine = null;
-        NativeCSharpChatSession? activeChat = null;
         var effectiveSurfaceStore = (surfaces as Surfaces.LocalSurfaceController)?.Store ?? new Surfaces.SurfaceStore(settings.DataRoot);
         var ownsLocalSurfaces = surfaces is null;
         var dynamicSources = new List<IEntrySource>

@@ -297,6 +297,8 @@ internal sealed partial class HostConnection(HostRuntime runtime, WebSocket sock
             case HostProtocol.Ops.Restart:
                 await hub.RestartAsync(Args<HostSessionArgs>(request).SessionId, token).ConfigureAwait(false);
                 return new { restarted = true };
+            case HostProtocol.Ops.SwitchDirectory:
+                return await hub.SwitchPrimaryDirectoryAsync(Args<HostSwitchDirectoryArgs>(request), token).ConfigureAwait(false);
             case HostProtocol.Ops.Focus:
             {
                 var id = Args<HostSessionArgs>(request).SessionId;

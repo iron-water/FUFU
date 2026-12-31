@@ -13,6 +13,10 @@ public sealed record GenerationCarry(long PriorOffset, long PriorSequence)
     /// <summary>最近收到过的入站编号，跨代和重启后仍能识别重复投递。</summary>
     public IReadOnlyDictionary<string, long>? Received { get; init; }
     public SessionSelection? Selection { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool HasWorkspaceSwitch { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ActiveWorkspace { get; init; }
 }
 
 public sealed partial class KernelEventLog
@@ -28,6 +32,8 @@ public sealed partial class KernelEventLog
     private long _windowOffset;
     private Dictionary<string, long> _remembered = new(StringComparer.Ordinal);
     private SessionSelection? _carriedSelection;
+    private bool _hasWorkspaceSwitch;
+    private string? _activeWorkspace;
 
     /// <summary>内存窗口之前的最后一个序号；未开窗口时为 0。</summary>
     public long WindowStart { get { lock (_gate) return _base; } }
@@ -77,6 +83,8 @@ public sealed partial class KernelEventLog
             NonHuman = _nonHumanInbound.Where(visible.Contains).ToArray() is { Length: > 0 } others ? others : null,
             Received = received.Count == 0 ? null : received,
             Selection = LastSelection,
+            HasWorkspaceSwitch = _hasWorkspaceSwitch,
+            ActiveWorkspace = _activeWorkspace,
         };
     }
 
@@ -99,6 +107,8 @@ public sealed partial class KernelEventLog
         foreach (var (id, instruction) in carry.Instructions ?? new Dictionary<string, bool>()) _inboundInstructions[id] = instruction;
         _remembered = (carry.Received ?? new Dictionary<string, long>()).ToDictionary(StringComparer.Ordinal);
         _carriedSelection = carry.Selection;
+        _hasWorkspaceSwitch = carry.HasWorkspaceSwitch;
+        _activeWorkspace = carry.ActiveWorkspace;
     }
 
     // 首次打开时从文件尾往回找最近一次换代。那一行没有未了事项（旧日志或未开窗口时写的）就整份读，下次换代后自然变短。

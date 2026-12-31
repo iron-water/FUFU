@@ -11,8 +11,15 @@ internal sealed partial class TuiController
 {
     private readonly string? _dataRoot;
     private ProjectFiles? _files;
-    private ProjectFiles Files() => LazyInitializer.EnsureInitialized(ref _files,
-        () => new ProjectFiles(_active.Project, _dataRoot ?? AppDataLayout.DefaultRoot(), CurrentAdditionalDirectories));
+    private string? _filesRoot;
+    private ProjectFiles Files()
+    {
+        if (_files is not null && string.Equals(_filesRoot, _active.Project, Fumo.Kernel.PlatformFs.PathComparison))
+            return _files;
+        _filesRoot = _active.Project;
+        _files = new ProjectFiles(_active.Project, _dataRoot ?? AppDataLayout.DefaultRoot(), CurrentAdditionalDirectories);
+        return _files;
+    }
     private List<FileAttachment> _attachments = [];
     private Dictionary<string, FileAttachment> _detachedAtomFiles = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (ComposerDraftState Draft, FileAttachment[] Files)> _drafts = new();

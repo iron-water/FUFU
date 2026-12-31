@@ -11,6 +11,7 @@ public interface IBrowserSessionHost
     Task<HostSessionInfo> CreateAsync(HostCreateArgs args, CancellationToken cancellationToken, bool focus);
     Task DeleteAsync(string sessionId);
     Task<HostForkResult> ForkAsync(HostForkArgs args, CancellationToken cancellationToken);
+    Task<HostSwitchDirectoryResult> SwitchDirectoryAsync(HostSwitchDirectoryArgs args, CancellationToken cancellationToken);
     Task<(IBrowserSessionCommands Session, IDisposable Pin)> AcquireAsync(string sessionId, CancellationToken cancellationToken);
 }
 

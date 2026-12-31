@@ -178,6 +178,11 @@ public sealed partial class KernelEventLog
     private void AddToMemoryLocked(KernelEvent entry)
     {
         ProjectInbound(entry);
+        if (entry.WorkspaceSwitch is { } sw)
+        {
+            _hasWorkspaceSwitch = true;
+            _activeWorkspace = sw.To;
+        }
         if (_file is null)
         {
             if (entry.Kind == "generation") _latestGenerationIndex = _events.Count;

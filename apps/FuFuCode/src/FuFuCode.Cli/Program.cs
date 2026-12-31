@@ -871,14 +871,58 @@ public static class Program
     {
         var args = options.Arguments;
         var action = args.Count == 0 ? "list" : args[0].ToLowerInvariant();
-        if (action is not ("list" or "add" or "remove" or "rm"))
-            throw new ArgumentException("Usage: fufucode dirs [list | add [--ro|--rw] [--alias <name>] <path> | remove <path-or-alias>] [--session <id>] [--json].");
+        if (action is not ("list" or "add" or "remove" or "rm" or "switch" or "primary"))
+            throw new ArgumentException("Usage: fufucode dirs [list | switch [--keep-old] [--trust|--no-trust] <path-or-alias> | add [--ro|--rw] [--alias <name>] <path> | remove <path-or-alias>] [--session <id>] [--json].");
 
         var owns = active is null || (options.SessionId is not null && !string.Equals(options.SessionId, active.Session.Id, StringComparison.Ordinal));
         var session = owns ? await OpenSessionAsync(options, cancellationToken, allowNew: true) : active!;
         try
         {
-            if (action == "add")
+            HostSwitchDirectoryResult? switchResult = null;
+            if (action is "switch" or "primary")
+            {
+                var keepOld = false;
+                bool? trustFlag = null;
+                string? rawTarget = null;
+                for (var i = 1; i < args.Count; i++)
+                {
+                    switch (args[i].ToLowerInvariant())
+                    {
+                        case "--keep-old" or "--keep": keepOld = true; break;
+                        case "--trust": trustFlag = true; break;
+                        case "--no-trust": trustFlag = false; break;
+                        default:
+                            if (rawTarget is null) rawTarget = args[i];
+                            else throw new ArgumentException("Usage: fufucode dirs switch [--keep-old] [--trust|--no-trust] <path-or-alias>");
+                            break;
+                    }
+                }
+                if (string.IsNullOrWhiteSpace(rawTarget))
+                    throw new ArgumentException("Usage: fufucode dirs switch [--keep-old] [--trust|--no-trust] <path-or-alias>");
+
+                if (trustFlag == false)
+                {
+                    var layout = new AppDataLayout(options.AppDataRoot);
+                    var metadata = new DesktopMetadataStore(layout);
+                    var resolved = SessionPrimaryWorkspaceSwitch.ResolveTargetPath(metadata, session.Session.Id, session.Project.Path, rawTarget);
+                    await RemoteSession.QueryAsync<ProjectTrustStatus>(
+                        new RemoteSessionOptions(layout, "cli-dirs") { StartHost = StartHostForTesting },
+                        HostProtocol.Ops.ProjectTrust,
+                        new HostProjectTrustArgs(resolved, ProjectTrustDecision.DoNotTrust),
+                        cancellationToken);
+                }
+
+                try
+                {
+                    switchResult = await session.SwitchDirectoryAsync(rawTarget, keepOld, trust: trustFlag == true, cancellationToken);
+                }
+                catch (HostRequestException ex) when (ex.Error == "project-trust-required")
+                {
+                    throw new InvalidOperationException(
+                        "目标项目包含受保护配置且尚未确认信任。请附加 --trust（信任项目级配置）或 --no-trust（以不信任模式切换）重试。", ex);
+                }
+            }
+            else if (action == "add")
             {
                 SessionDirectoryAccess? explicitAccess = null;
                 string? explicitAlias = null;
@@ -922,6 +966,10 @@ public static class Program
                 {
                     sessionId = session.Session.Id,
                     primaryRoot = session.Project.Path,
+                    previousPrimaryRoot = switchResult?.PreviousProjectPath,
+                    changed = switchResult?.Changed,
+                    checkpointsAvailable = switchResult?.CheckpointsAvailable,
+                    checkpointsNote = switchResult?.CheckpointsNote,
                     additionalDirectories = current.Select(d => new
                     {
                         path = d.Path,
@@ -933,6 +981,13 @@ public static class Program
             }
             else
             {
+                if (switchResult is { Changed: true })
+                {
+                    var cpText = switchResult.CheckpointsAvailable
+                        ? $"checkpoints ready ({switchResult.CheckpointsNote ?? "Starry"})"
+                        : $"checkpoints unavailable ({switchResult.CheckpointsNote ?? "unsupported"})";
+                    await Console.Out.WriteLineAsync($"Switched primary: {switchResult.PreviousProjectPath} -> {switchResult.NewProjectPath} ({cpText})");
+                }
                 await Console.Out.WriteLineAsync($"Primary: {session.Project.Path}");
                 if (current.Count == 0)
                     await Console.Out.WriteLineAsync("Additional directories: (none)");

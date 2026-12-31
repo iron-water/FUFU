@@ -449,10 +449,74 @@ public sealed partial class NativeCSharpChatSession
         return Task.CompletedTask;
     }
 
+    private WorkspaceSwitchHandoff? _pendingWorkspaceSwitch;
+
+    /// <summary>取出并清空当前回合在工具批中登记的主工作区热切换交接请求。</summary>
+    public WorkspaceSwitchHandoff? TakePendingWorkspaceSwitch()
+    {
+        lock (_gate)
+        {
+            var pending = _pendingWorkspaceSwitch;
+            _pendingWorkspaceSwitch = null;
+            return pending;
+        }
+    }
+
+    public bool HasPendingWorkspaceSwitch { get { lock (_gate) return _pendingWorkspaceSwitch is not null; } }
+
+    /// <summary>在热切换主工作区前提取尚未消费的插话与排队消息，以便在重载后的新会话上无损续接。</summary>
+    public (IReadOnlyList<(string Text, IReadOnlyList<PureImageAttachment>? Images)> Steer,
+        IReadOnlyList<(string Text, IReadOnlyList<PureImageAttachment>? Images)> Queue) DrainPendingQueues()
+    {
+        lock (_gate)
+        {
+            var steer = _steerQueue.ToArray();
+            var queue = _queue.ToArray();
+            _steerQueue.Clear();
+            _queue.Clear();
+            return (steer, queue);
+        }
+    }
+
+    /// <summary>将切换前保留的插话与排队消息恢复到新会话队列。</summary>
+    public void RestorePendingQueues(
+        IReadOnlyList<(string Text, IReadOnlyList<PureImageAttachment>? Images)> steer,
+        IReadOnlyList<(string Text, IReadOnlyList<PureImageAttachment>? Images)> queue)
+    {
+        var changed = false;
+        lock (_gate)
+        {
+            if (steer.Count > 0) { _steerQueue.AddRange(steer); changed = true; }
+            if (queue.Count > 0) { _queue.AddRange(queue); changed = true; }
+        }
+        if (changed) EmitQueueChanged();
+    }
+
+    /// <summary>主工作区热切换后刷新系统前缀并按需换代，让新项目的约定、规则、权限、技能与 MCP 立即生效。</summary>
+    public void ReloadWorkspaceContext()
+    {
+        InvalidateStablePrefix();
+        if (_engine is PureCSharpAgentEngine pureEngine && pureEngine.GetState().MessageCount > 0)
+            pureEngine.ReloadGeneration();
+    }
+
+    /// <summary>主工作区热切换并重载新一代后，在不追加伪用户消息的前提下无缝续跑原回合。</summary>
+    public bool TryContinueAfterWorkspaceSwitch()
+    {
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_activity != SessionActivity.Idle || IsKernelBlocked()) return false;
+            StartTurnLocked(null, null, CancellationToken.None);
+            return true;
+        }
+    }
+
     private void StartTurnLocked(string? text, IReadOnlyList<PureImageAttachment>? images,
         CancellationToken cancellationToken)
     {
         _stopRequested = false;
+        _pendingWorkspaceSwitch = null;
         _activity = SessionActivity.Running;
         _activeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         if (Host?.Budget.WallTime is { } time) _activeCts.CancelAfter(time);
@@ -570,19 +634,28 @@ public sealed partial class NativeCSharpChatSession
                 foreach (var toolResult in result.ToolResults)
                     recorder.OnLegacyToolCompleted(toolResult);
             }
-            outcome = result.Status switch
+            if (result.PendingWorkspaceSwitch is { } handoff && !cts.IsCancellationRequested)
             {
-                PureAgentTurnStatus.Failed => SessionOutcome.Failed,
-                PureAgentTurnStatus.Suspended => SessionOutcome.Suspended,
-                _ => result.Truncated ? SessionOutcome.Truncated : SessionOutcome.Completed,
-            };
-            summary = result.Error ?? (outcome switch
+                lock (_gate) _pendingWorkspaceSwitch = handoff;
+                outcome = SessionOutcome.Completed;
+                summary = $"正在热切换主工作区至 {handoff.TargetPath}";
+            }
+            else
             {
-                SessionOutcome.Completed => "已完成",
-                SessionOutcome.Suspended => "已挂起，等待协作回复。",
-                SessionOutcome.Truncated => "外部任务预算耗尽，结果可能不完整。",
-                _ => "模型请求失败。"
-            });
+                outcome = result.Status switch
+                {
+                    PureAgentTurnStatus.Failed => SessionOutcome.Failed,
+                    PureAgentTurnStatus.Suspended => SessionOutcome.Suspended,
+                    _ => result.Truncated ? SessionOutcome.Truncated : SessionOutcome.Completed,
+                };
+                summary = result.Error ?? (outcome switch
+                {
+                    SessionOutcome.Completed => "已完成",
+                    SessionOutcome.Suspended => "已挂起，等待协作回复。",
+                    SessionOutcome.Truncated => "外部任务预算耗尽，结果可能不完整。",
+                    _ => "模型请求失败。"
+                });
+            }
             turnSpan.Tag("toolCalls", result.ToolResults.Count);
             if (outcome == SessionOutcome.Failed) turnSpan.Fail(result.Error ?? "model_failed");
             if (outcome == SessionOutcome.Suspended) turnSpan.Tag("suspended", true);
@@ -670,7 +743,8 @@ public sealed partial class NativeCSharpChatSession
                         _activeCts = null;
                         _activity = SessionActivity.Idle;
                         // 插话可能恰好在模型终态检查之后或终态回调期间抵达；不能静默遗留到下次人工发送。
-                        if (!_disposed && !_stopRequested)
+                        // 若本回合因主工作区热切换让出，则留给宿主把队列无损移交到新会话。
+                        if (!_disposed && !_stopRequested && _pendingWorkspaceSwitch is null)
                             queueAdvanced = TryStartNextPendingTurnLocked();
                     }
                     cts.Dispose();

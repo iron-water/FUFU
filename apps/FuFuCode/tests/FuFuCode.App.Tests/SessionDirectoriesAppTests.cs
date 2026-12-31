@@ -111,6 +111,17 @@ internal static class SessionDirectoriesAppTests
         checks.Check(projected.AdditionalDirectories.Count == 1 &&
                      projected.AdditionalDirectories[0] is { Alias: "docs", IsReadOnly: true },
             "SidebarProjection propagates AdditionalDirectories from HostSessionState");
+
+        var header = new ConversationHeaderViewModel("s1", "demo", "C:\\Projects\\OldRepo", null, [extra]);
+        var notified = new List<string>();
+        header.PropertyChanged += (_, args) => { if (args.PropertyName is not null) notified.Add(args.PropertyName); };
+        header.UpdateProject("C:\\Projects\\NewRepo");
+        checks.Check(header.ProjectPath == "C:\\Projects\\NewRepo" &&
+                     header.ProjectName == "NewRepo" &&
+                     header.ProjectDisplayName == "NewRepo (+1)" &&
+                     notified.Contains(nameof(ConversationHeaderViewModel.ProjectPath)) &&
+                     notified.Contains(nameof(ConversationHeaderViewModel.ProjectDisplayName)),
+            "ConversationHeaderViewModel.UpdateProject updates live primary workspace metadata and notifies bindings");
     }
 
     private static void TestAdvancedSettingsToggle(Checks checks)

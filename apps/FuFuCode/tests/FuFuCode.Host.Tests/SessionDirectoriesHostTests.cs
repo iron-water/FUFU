@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using FuFuCode.App.Abstractions;
 using FuFuCode.Cli;
 using FuFuCode.Core;
 using FuFuCode.BrowserRelay;
@@ -23,6 +24,9 @@ internal static class SessionDirectoriesHostTests
         TestMetadataMigrationAndCrud();
         await TestDaemonMultiClientSyncAndDiscoveryAsync();
         await TestBrowserRelayDirectoriesAndGitAsync();
+        await TestPrimaryWorkspaceHotSwitchIsolationAndCheckpointsAsync();
+        await TestAiToolProactiveMidTurnWorkspaceSwitchAsync();
+        await TestPrimarySwitchTrustGateAndBrowserRelayAsync();
         TestCliOptionsParsing();
     }
 
@@ -284,5 +288,258 @@ internal static class SessionDirectoriesHostTests
         var dirsCmd = CliOptions.Parse(["dirs", "add", "--ro", "C:\\docs"]);
         Assert(dirsCmd.Command == "dirs" && dirsCmd.Arguments.SequenceEqual(["add", "--ro", "C:\\docs"]),
             "CliOptions.Parse routes dirs subcommand and arguments");
+
+        var switchCmd = CliOptions.Parse(["dirs", "switch", "--keep-old", "--trust", "C:\\Projects\\Fufu"]);
+        Assert(switchCmd.Command == "dirs" &&
+               switchCmd.Arguments.SequenceEqual(["switch", "--keep-old", "--trust", "C:\\Projects\\Fufu"]),
+            "CliOptions.Parse routes dirs switch flags and target path");
+    }
+
+    private static async Task TestPrimaryWorkspaceHotSwitchIsolationAndCheckpointsAsync()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var projA = fixture.ProjectDirectory;
+        var projB = Directory.CreateDirectory(Path.Combine(fixture.Root, "project-b")).FullName;
+        File.WriteAllText(Path.Combine(projA, "AGENTS.md"), "# Project A\nPROJECT_A_CONVENTION_111\n");
+        File.WriteAllText(Path.Combine(projA, "a_only.txt"), "content-a-v1\n");
+        File.WriteAllText(Path.Combine(projB, "AGENTS.md"), "# Project B\nPROJECT_B_CONVENTION_222\n");
+        File.WriteAllText(Path.Combine(projB, "b_only.txt"), "content-b-v1\n");
+
+        // Create sibling sessions in both projects to verify single-session isolation.
+        await using var otherA = await RemoteSession.CreateAsync(
+            fixture.RemoteOptions("other-a"),
+            new HostCreateArgs(projA, Name: "SiblingA", Trust: true));
+        await using var otherB = await RemoteSession.CreateAsync(
+            fixture.RemoteOptions("other-b"),
+            new HostCreateArgs(projB, Name: "SiblingB", Trust: true));
+
+        // Create target session in Project A, bind Project B as alias 'projB', send a real turn so history + usage + checkpoint exist.
+        await using var c1 = await RemoteSession.CreateAsync(
+            fixture.RemoteOptions("fui-1"),
+            new HostCreateArgs(
+                projA,
+                Name: "MainConv",
+                Trust: true,
+                AdditionalDirectories: [new SessionDirectoryBinding(projB, SessionDirectoryAccess.ReadWrite, "projB")]));
+        var originalId = c1.Id;
+        fixture.Runtime.Hub.Manager.Metadata.SetDraft(originalId, "keep-my-draft");
+
+        await using var c2 = await RemoteSession.OpenAsync(fixture.RemoteOptions("app-2"), originalId);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        await SendAndWaitSettledAsync(c1, "hello in project A", cts.Token);
+        var usageBefore = c1.State.Usage;
+        Assert(usageBefore is { AssistantMessageCount: >= 1 }, "turn in Project A recorded assistant usage");
+
+        // Watch c2 for live Resynced to Project B without restarting host or re-creating RemoteSession.
+        var c2ResyncedToB = new TaskCompletionSource<HostSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var c2Pump = Task.Run(async () =>
+        {
+            await foreach (var upd in c2.Updates.ReadAllAsync(cts.Token))
+            {
+                if (upd is RemoteUpdate.Resynced { Snapshot: var snap } &&
+                    string.Equals(snap.Session.ProjectPath, projB, PlatformFs.PathComparison))
+                {
+                    c2ResyncedToB.TrySetResult(snap);
+                    break;
+                }
+            }
+        });
+
+        // Hot-switch by alias 'projB' with keepOldAsAdditional = true!
+        var switched = await c1.SwitchDirectoryAsync("projB", keepOldAsAdditional: true, trust: true, cts.Token);
+        Assert(switched.Changed &&
+               switched.Session.Id == originalId &&
+               string.Equals(switched.NewProjectPath, projB, PlatformFs.PathComparison) &&
+               switched.CheckpointsAvailable,
+            $"SwitchDirectoryAsync succeeded with checkpoints available: {switched.CheckpointsNote}");
+
+        var snapB = await c2ResyncedToB.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert(snapB.Session.Id == originalId &&
+               string.Equals(snapB.Session.ProjectPath, projB, PlatformFs.PathComparison) &&
+               snapB.History.Native.Any(m => m.Content.Contains("hello in project A", StringComparison.Ordinal)),
+            "second subscriber c2 hot-resynced to Project B with full history and same session ID");
+        Assert(c1.AdditionalDirectories.Any(d => string.Equals(d.Path, projA, PlatformFs.PathComparison)) &&
+               !c1.AdditionalDirectories.Any(d => string.Equals(d.Path, projB, PlatformFs.PathComparison)),
+            "keepOldAsAdditional kept Project A as additional dir and pruned Project B self-binding");
+
+        // Draft, title, and sibling sessions remain intact.
+        var meta = fixture.Runtime.Hub.Manager.Metadata;
+        Assert(meta.GetDraft(originalId) == "keep-my-draft", "draft preserved across primary switch");
+        Assert(meta.GetSession(originalId).Name == "MainConv", "session title preserved across primary switch");
+        Assert(meta.GetProject(meta.GetSession(otherA.Id).ProjectId).Path == projA, "sibling session in Project A untouched");
+        Assert(meta.GetProject(meta.GetSession(otherB.Id).ProjectId).Path == projB, "sibling session in Project B untouched");
+
+        // Send a turn in Project B: verify Project B's AGENTS.md was reloaded and usage accumulated!
+        await WaitForResyncToAsync(c1, projB, cts.Token);
+        await SendAndWaitSettledAsync(c1, "now in project B", cts.Token);
+        var lastReqBody = fixture.Model.Requests.Last();
+        Assert(lastReqBody.Contains("PROJECT_B_CONVENTION_222", StringComparison.Ordinal) &&
+               lastReqBody.Contains("hello in project A", StringComparison.Ordinal),
+            "next model request in Project B includes Project B AGENTS.md AND full history from Project A");
+        Assert(c1.State.Usage is { AssistantMessageCount: >= 2 }, "billing/usage accumulated across primary switch");
+
+        // Switch BACK to Project A: Project A's Starry store & checkpoints remain intact!
+        var switchedBack = await c1.SwitchDirectoryAsync(projA, keepOldAsAdditional: false, trust: true, cts.Token);
+        Assert(switchedBack.Changed &&
+               switchedBack.Session.Id == originalId &&
+               string.Equals(switchedBack.NewProjectPath, projA, PlatformFs.PathComparison) &&
+               switchedBack.CheckpointsAvailable,
+            "switching back to Project A rebinds Project A Starry store cleanly");
+        await WaitForResyncToAsync(c1, projA, cts.Token);
+        await SendAndWaitSettledAsync(c1, "back in project A", cts.Token);
+        var backReqBody = fixture.Model.Requests.Last();
+        Assert(backReqBody.Contains("PROJECT_A_CONVENTION_111", StringComparison.Ordinal) &&
+               backReqBody.Contains("now in project B", StringComparison.Ordinal),
+            "after switching back to Project A, Project A AGENTS.md is active and Project B history is preserved");
+
+        await cts.CancelAsync();
+        try { await c2Pump; } catch (OperationCanceledException) { }
+    }
+
+    private static async Task TestAiToolProactiveMidTurnWorkspaceSwitchAsync()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var projA = fixture.ProjectDirectory;
+        var projB = Directory.CreateDirectory(Path.Combine(fixture.Root, "ai-target-b")).FullName;
+        File.WriteAllText(Path.Combine(projA, "AGENTS.md"), "# Proj A\nAI_ORIGIN_A_777\n");
+        File.WriteAllText(Path.Combine(projB, "AGENTS.md"), "# Proj B\nAI_TARGET_B_888\n");
+        File.WriteAllText(Path.Combine(projB, "b_secret.txt"), "B_ONLY_PAYLOAD_999\n");
+
+        // Scripted AI turn:
+        // Step 1 (in Project A): AI calls workspace(action="switch", path=projB)
+        // Step 2 (auto-continued in Project B!): AI calls read_file("b_secret.txt")
+        // Step 3 (in Project B): AI replies with final text
+        fixture.Model.ToolCalls.Enqueue(("workspace", JsonSerializer.Serialize(new { action = "switch", path = projB })));
+        fixture.Model.ToolCalls.Enqueue(("read_file", JsonSerializer.Serialize(new { path = "b_secret.txt" })));
+        fixture.Model.Chunks = ["AI switched to B and read b_secret.txt"];
+
+        await using var client = await RemoteSession.CreateAsync(
+            fixture.RemoteOptions("fui-ai"),
+            new HostCreateArgs(projA, Trust: true, ExecutionMode: "full"));
+        var sessionId = client.Id;
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var switchedAndCompleted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sawResyncedToB = false;
+        var pump = Task.Run(async () =>
+        {
+            await foreach (var upd in client.Updates.ReadAllAsync(cts.Token))
+            {
+                if (upd is RemoteUpdate.Resynced { Snapshot: var snap } &&
+                    string.Equals(snap.Session.ProjectPath, projB, PlatformFs.PathComparison))
+                {
+                    sawResyncedToB = true;
+                }
+                else if (sawResyncedToB && upd is RemoteUpdate.Event { Value: SessionEvent.TurnSettled { Outcome: SessionOutcome.Completed } })
+                {
+                    switchedAndCompleted.TrySetResult(true);
+                    break;
+                }
+            }
+        });
+
+        await client.SendAsync("switch to project B and inspect b_secret.txt", HostDelivery.Immediate, cancellationToken: cts.Token);
+        Assert(await switchedAndCompleted.Task.WaitAsync(TimeSpan.FromSeconds(20)),
+            "AI mid-turn workspace(action=\"switch\") hot-switched session and completed continuation turn in Project B");
+
+        Assert(client.Id == sessionId && string.Equals(client.Info.ProjectPath, projB, PlatformFs.PathComparison),
+            "client session ID preserved and primary ProjectPath updated live to Project B");
+
+        var requests = fixture.Model.Requests.ToArray();
+        Assert(requests.Length >= 3, $"expected >= 3 model requests across switch + read_file + final reply, got {requests.Length}");
+        Assert(requests[1].Contains("AI_TARGET_B_888", StringComparison.Ordinal),
+            "continuation request after AI workspace switch loaded Project B's AGENTS.md");
+        Assert(requests[2].Contains("B_ONLY_PAYLOAD_999", StringComparison.Ordinal),
+            "read_file with relative path in continued turn read Project B's file");
+
+        await cts.CancelAsync();
+        try { await pump; } catch (OperationCanceledException) { }
+    }
+
+    private static async Task TestPrimarySwitchTrustGateAndBrowserRelayAsync()
+    {
+        await using var fixture = await Fixture.CreateAsync(browserRelay: false);
+        var projA = fixture.ProjectDirectory;
+        var protectedB = Directory.CreateDirectory(Path.Combine(fixture.Root, "protected-b")).FullName;
+        Directory.CreateDirectory(Path.Combine(protectedB, ".fumo"));
+        File.WriteAllText(Path.Combine(protectedB, ".fumo", "mcp.json"), """{"mcpServers":{}}""");
+
+        await using var client = await RemoteSession.CreateAsync(
+            fixture.RemoteOptions("fui-trust"),
+            new HostCreateArgs(projA, Trust: true));
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var threwTrust = false;
+        try
+        {
+            await client.SwitchDirectoryAsync(protectedB, keepOldAsAdditional: false, trust: false, cts.Token);
+        }
+        catch (HostRequestException ex) when (ex.Error == "project-trust-required")
+        {
+            threwTrust = true;
+        }
+        Assert(threwTrust, "SwitchDirectoryAsync requires trust confirmation for untrusted protected project");
+        Assert(string.Equals(client.Info.ProjectPath, projA, PlatformFs.PathComparison),
+            "failed trust check leaves session untouched on original Project A");
+
+        // BrowserRelay POST /api/sessions/{id}/directories/switch with trust=true succeeds.
+        var devices = new BrowserRelayDeviceStore(fixture.Layout);
+        var (code, _) = devices.GeneratePairingCode();
+        var paired = devices.TryPair(code, "TestClient", null);
+        await using var relayService = new BrowserRelaySessionService(fixture.Layout, fixture.Runtime.Hub.Manager)
+        {
+            Host = fixture.Runtime.Hub,
+            ActiveProjectPathAccessor = () => projA,
+        };
+        await using var server = new BrowserRelayServer(fixture.Layout, devices, relayService);
+        Assert(await server.StartAsync(0, IPAddress.Loopback), "relay server started");
+        using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{server.Port}") };
+        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", paired.Token);
+
+        using var resp = await http.PostAsync($"/api/sessions/{client.Id}/directories/switch",
+            new StringContent(JsonSerializer.Serialize(new { path = protectedB, keepOld = false, trust = true }), Encoding.UTF8, "application/json"));
+        var body = await resp.Content.ReadAsStringAsync();
+        Assert(resp.StatusCode == HttpStatusCode.OK && body.Contains("protected-b", StringComparison.Ordinal),
+            $"BrowserRelay POST /directories/switch succeeded: {resp.StatusCode} {body}");
+    }
+
+    private static async Task SendAndWaitSettledAsync(RemoteSession session, string text, CancellationToken ct)
+    {
+        var settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var innerCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var sawTurnSettled = false;
+        var pump = Task.Run(async () =>
+        {
+            await foreach (var upd in session.Updates.ReadAllAsync(innerCts.Token))
+            {
+                if (upd is RemoteUpdate.Event { Value: SessionEvent.TurnSettled })
+                    sawTurnSettled = true;
+                else if (sawTurnSettled && upd is RemoteUpdate.State { Value.Busy: false })
+                {
+                    settled.TrySetResult();
+                    break;
+                }
+            }
+        });
+        await session.SendAsync(text, HostDelivery.Immediate, cancellationToken: ct);
+        await settled.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        await innerCts.CancelAsync();
+        try { await pump; } catch (OperationCanceledException) { }
+    }
+
+    private static async Task WaitForResyncToAsync(RemoteSession session, string expectedProject, CancellationToken ct)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(8);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (string.Equals(session.Info.ProjectPath, expectedProject, PlatformFs.PathComparison) && !session.State.Busy)
+            {
+                // Drain any pending Resynced update already queued in Updates channel.
+                while (session.Updates.TryRead(out _)) { }
+                return;
+            }
+            await Task.Delay(25, ct);
+        }
     }
 }

@@ -154,6 +154,7 @@ public static partial class CapabilityRegistry
     public const string SessionApproval = "session.approval";
     public const string SessionPlan = "session.plan";
     public const string SessionDirectories = "session.directories";
+    public const string SessionWorkspace = "session.workspace";
     public const string AgentEffects = "agent.effects";
     public const string AgentWorkspace = "agent.workspace";
     public const string AgentGrantsKey = "agent.grants";
@@ -447,6 +448,25 @@ public static partial class CapabilityRegistry
             Advisory: PolicyAdvisory.Safe,
             Ui: new EntryUiBinding(SettingsSections.Agent, "审批与模型授权", Order: 22, Editor: "list", Icon: "Folder", UiOwner: "agent"),
             AllowedText: "string[]（每项 [ro:|rw:][alias=]path）或单个 +spec / -pathOrAlias"));
+
+        list.Add(new(
+            Key: SessionWorkspace,
+            Aliases: ["workspace", "primary-directory", "workspace-root", "session.primary-directory"],
+            Kind: EntryKind.Policy,
+            Category: "session",
+            Title: "会话主工作区",
+            Description: "当前会话的主工作目录（默认 cwd、项目约定与 Starry 检查点锚点）；未锁定时可热切换",
+            Owner: "kernel",
+            Schema: EntrySchema.Text(),
+            Default: J(""),
+            Store: StoreSession,
+            Apply: ApplyMode.Live,
+            ModelExposed: true,
+            PromptVisible: false,
+            Lockable: true,
+            Advisory: PolicyAdvisory.Safe,
+            Ui: new EntryUiBinding(SettingsSections.Agent, "审批与模型授权", Order: 23, Editor: "text", Icon: "Folder", UiOwner: "agent"),
+            AllowedText: "目标目录路径或已绑定的附加目录别名"));
 
         list.Add(new(
             Key: SettingKeys.FumoDefaultApproval,

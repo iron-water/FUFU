@@ -1,16 +1,25 @@
 using Fumo.Kernel;
 using FuFuCode.Core;
+using FuFuCode.Core.Hosting;
 
 namespace FuFuCode.Fui;
 
 internal sealed partial class TuiController
 {
+    private (string TargetPath, bool KeepOld)? _pendingDirSwitchTrust;
+
     private IReadOnlyList<SessionDirectoryBinding> CurrentAdditionalDirectories =>
         (_active as IFuiDirectoriesSession)?.AdditionalDirectories ?? [];
 
     private void SyncFilesAdditionalDirectories()
     {
         _files?.SetAdditionalDirectories(CurrentAdditionalDirectories);
+        _completionPaths = null;
+    }
+
+    private void ResetFilesForProjectChange()
+    {
+        _files = null;
         _completionPaths = null;
     }
 
@@ -36,6 +45,31 @@ internal sealed partial class TuiController
         }
 
         var verb = tokens[0].ToLowerInvariant();
+        if (verb is "switch" or "primary")
+        {
+            var keepOld = false;
+            var trust = false;
+            var targetTokens = new List<string>();
+            for (var i = 1; i < tokens.Count; i++)
+            {
+                var t = tokens[i];
+                if (t.Equals("--keep-old", StringComparison.OrdinalIgnoreCase) || t.Equals("--keep", StringComparison.OrdinalIgnoreCase))
+                    keepOld = true;
+                else if (t.Equals("--trust", StringComparison.OrdinalIgnoreCase))
+                    trust = true;
+                else
+                    targetTokens.Add(t);
+            }
+            var target = string.Join(' ', targetTokens).Trim().Trim('"', '\'');
+            if (target.Length == 0)
+            {
+                Error("用法：/dir switch [--keep-old] [--trust] <目录路径或附加目录别名>");
+                return;
+            }
+            ExecuteDirSwitch(dirs, target, keepOld, trust);
+            return;
+        }
+
         if (verb is "rm" or "remove" or "del" or "delete")
         {
             if (tokens.Count < 2)
@@ -129,6 +163,63 @@ internal sealed partial class TuiController
         });
     }
 
+    private void ExecuteDirSwitch(IFuiDirectoriesSession dirs, string target, bool keepOld, bool trust)
+    {
+        Begin("dir-switch", async ct =>
+        {
+            try
+            {
+                var result = await dirs.SwitchDirectoryAsync(target, keepOld, trust, ct).ConfigureAwait(false);
+                if (!result.Changed)
+                    return new Result(Message: $"当前主工作区已经是 {result.NewProjectPath}，无需切换。");
+
+                var cpText = result.CheckpointsAvailable
+                    ? $"检查点已就绪（{result.CheckpointsNote ?? "Starry"}）"
+                    : $"检查点不可用（{result.CheckpointsNote ?? "当前目录不支持"}）";
+                var keepText = keepOld ? " · 原主目录已保留为附加目录" : " · 原项目检查点已独立保留可随时切回";
+                return new Result(Message: $"主工作区已热切换：{result.PreviousProjectPath} → {result.NewProjectPath}（{cpText}{keepText}）");
+            }
+            catch (ProjectTrustDecisionRequiredException ex)
+            {
+                _pendingDirSwitchTrust = (ex.Status.ProjectPath, keepOld);
+                var resources = ex.Status.ProtectedResources.Count == 0
+                    ? "项目受保护配置"
+                    : string.Join("、", ex.Status.ProtectedResources.Select(Path.GetFileName).Distinct(StringComparer.OrdinalIgnoreCase).Take(6));
+                return new Result(
+                    Title: $"目标项目信任确认：{TerminalText.ProjectLabel(ex.Status.ProjectPath)}",
+                    Choices:
+                    [
+                        new("trust", "信任该项目并切换主工作区", $"启用项目级规则/MCP/技能（检测到：{resources}）"),
+                        new("deny", "不信任（禁用项目受保护配置）并切换", $"保留目录切换，但禁用 {resources}"),
+                        new("cancel", "取消切换", "保持原主工作区不变")
+                    ],
+                    Footer: "Enter 确认 · Esc 取消");
+            }
+        });
+    }
+
+    private void AcceptDirSwitchTrustChoice(FuiChoice choice)
+    {
+        var pending = _pendingDirSwitchTrust;
+        _pendingDirSwitchTrust = null;
+        if (pending is null || choice.Value == "cancel" || _active is not IFuiDirectoriesSession dirs)
+        {
+            _status = "已取消切换主工作区";
+            return;
+        }
+        var decision = choice.Value == "trust" ? ProjectTrustDecision.Trust : ProjectTrustDecision.DoNotTrust;
+        Begin("dir-switch", async ct =>
+        {
+            await dirs.SaveProjectTrustAsync(pending.Value.TargetPath, decision, ct).ConfigureAwait(false);
+            var result = await dirs.SwitchDirectoryAsync(pending.Value.TargetPath, pending.Value.KeepOld, trust: false, ct).ConfigureAwait(false);
+            var cpText = result.CheckpointsAvailable
+                ? $"检查点已就绪（{result.CheckpointsNote ?? "Starry"}）"
+                : $"检查点不可用（{result.CheckpointsNote ?? "当前目录不支持"}）";
+            var trustLabel = decision == ProjectTrustDecision.Trust ? "已信任" : "不信任模式";
+            return new Result(Message: $"主工作区已热切换（{trustLabel}）：{result.PreviousProjectPath} → {result.NewProjectPath}（{cpText}）");
+        });
+    }
+
     private void OpenDirPicker()
     {
         if (_active is not IFuiDirectoriesSession dirs)
@@ -138,10 +229,11 @@ internal sealed partial class TuiController
         }
 
         var current = dirs.AdditionalDirectories;
-        var choices = new List<FuiChoice>(current.Count + 4)
+        var choices = new List<FuiChoice>(current.Count + 6)
         {
-            FuiChoiceGroups.Header("主目录（默认 cwd 与检查点锚点）"),
+            FuiChoiceGroups.Header("主目录（默认 cwd、项目约定与 Starry 检查点锚点）"),
             new("primary", $"★ {TerminalText.ProjectLabel(_active.Project)}", _active.Project),
+            new("switch", "⇄ 热切换主工作目录…", "输入 /dir switch [--keep-old] <路径或别名>（保留当前对话、历史与计费）"),
             FuiChoiceGroups.Header($"附加目录（{current.Count}/{SessionDirectorySet.MaxAdditionalDirectories}）"),
         };
 
@@ -157,7 +249,7 @@ internal sealed partial class TuiController
                 choices.Add(new(
                     "item:" + item.Path,
                     $"{modeBadge} {item.DisplayName}  {item.Path}",
-                    $"访问级别：{(item.IsReadOnly ? "只读 (ro)" : "可读写 (rw)")} · 回车可切换 rw/ro 或移除"));
+                    $"访问级别：{(item.IsReadOnly ? "只读 (ro)" : "可读写 (rw)")} · 回车可设为主工作区、切换 rw/ro 或移除"));
             }
             choices.Add(new("add", "＋ 绑定新附加目录…", "输入 /dir add [--ro] [--alias 名称] <目录路径>"));
             choices.Add(new("clear", "✕ 清空全部附加目录", "仅保留主目录，不影响磁盘文件"));
@@ -167,7 +259,7 @@ internal sealed partial class TuiController
             options: new FuiPickerOptions(
                 GroupHeader: FuiChoiceGroups.IsGroup,
                 PreserveOrder: true,
-                Footer: "Enter 管理/添加 · Esc 关闭 · 命令：/dir add [--ro] <路径> | /dir rm <路径或别名>"));
+                Footer: "Enter 管理/切换 · Esc 关闭 · 命令：/dir switch <路径或别名> | /dir add <路径> | /dir rm <路径>"));
     }
 
     private void AcceptDirPickerChoice(FuiChoice choice)
@@ -176,6 +268,13 @@ internal sealed partial class TuiController
         if (choice.Value == "primary")
         {
             _status = $"主目录：{_active.Project}";
+            return;
+        }
+        if (choice.Value == "switch")
+        {
+            _composer.Replace("/dir switch ");
+            _status = "请输入目标目录路径或附加目录别名（可加 --keep-old），Enter 热切换主工作区";
+            Dirty = true;
             return;
         }
         if (choice.Value == "add")
@@ -198,6 +297,8 @@ internal sealed partial class TuiController
             var toggleLabel = target.IsReadOnly ? "切换为可读写 (rw)" : "切换为只读 (ro)";
             OpenPicker("dir-item", $"目录：[{target.DisplayName}]",
             [
+                new("promote:" + target.Path, "★ 设为主工作区", "热切换为主目录并重载项目约定与 Starry 检查点（保留当前对话）"),
+                new("promote-keep:" + target.Path, "★ 设为主工作区（保留原主目录为附加目录）", "切为主目录，同时将原主目录保留为附加目录"),
                 new("toggle:" + target.Path, toggleLabel, target.Path),
                 new("remove:" + target.Path, "移除此附加目录", "仅解绑会话引用，不删除磁盘文件"),
                 new("back", "← 返回目录列表", "")
@@ -212,6 +313,18 @@ internal sealed partial class TuiController
         if (choice.Value == "back")
         {
             OpenDirPicker();
+            return;
+        }
+        if (choice.Value.StartsWith("promote:", StringComparison.Ordinal))
+        {
+            var path = choice.Value["promote:".Length..];
+            RunDirCommand("switch \"" + path + "\"");
+            return;
+        }
+        if (choice.Value.StartsWith("promote-keep:", StringComparison.Ordinal))
+        {
+            var path = choice.Value["promote-keep:".Length..];
+            RunDirCommand("switch --keep-old \"" + path + "\"");
             return;
         }
         if (choice.Value.StartsWith("toggle:", StringComparison.Ordinal))

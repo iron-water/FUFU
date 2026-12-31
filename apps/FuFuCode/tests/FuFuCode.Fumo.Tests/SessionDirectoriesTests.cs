@@ -22,6 +22,8 @@ internal static class SessionDirectoriesTests
         await TestToolDispatcherAndLogicalForkAsync(checks);
         TestGovernanceAndLocks(checks);
         await TestContextAndInstructionsInjectionAsync(checks);
+        await TestWorkspaceSwitchEventAndCheckpointIsolationAsync(checks);
+        await TestWorkspaceSwitchGovernanceAndElevationLeakGuardAsync(checks);
     }
 
     private static void TestSpecParsingAndSetSemantics(Checks checks)
@@ -347,6 +349,186 @@ internal static class SessionDirectoriesTests
             checks.Check(lastNote.Contains("【附加目录约定", StringComparison.Ordinal) &&
                          lastNote.Contains("已移除", StringComparison.Ordinal),
                 "disabling loadAdditionalDirInstructions emits removal delta for 【附加目录约定】");
+        }
+        finally { TestTemp.Delete(root); }
+    }
+
+    private static async Task TestWorkspaceSwitchEventAndCheckpointIsolationAsync(Checks checks)
+    {
+        var root = TestTemp.Create("sdir-wswitch-cp");
+        try
+        {
+            var data = Directory.CreateDirectory(Path.Combine(root, "data")).FullName;
+            var projA = Directory.CreateDirectory(Path.Combine(root, "projA")).FullName;
+            var projB = Directory.CreateDirectory(Path.Combine(root, "projB")).FullName;
+            File.WriteAllText(Path.Combine(projA, "a.txt"), "a-v1\n");
+            File.WriteAllText(Path.Combine(projB, "b.txt"), "b-v1\n");
+
+            var logPath = Path.Combine(root, "session.jsonl");
+            var log = new KernelEventLog();
+            log.Bind(logPath);
+
+            // 1) Project A captures checkpoints genA0 & genA1.
+            var histA = new RefsCheckpointHistory(projA, data);
+            var timelineA = new WorkspaceTimeline(histA, log);
+            await timelineA.EnsureBaseline(CancellationToken.None);
+            var genA0 = log.CurrentCheckpoint!;
+            checks.Check(!string.IsNullOrWhiteSpace(genA0), "Project A captures baseline checkpoint genA0");
+
+            File.WriteAllText(Path.Combine(projA, "a.txt"), "a-v2\n");
+            await timelineA.RunTrackedAsync(
+                new PureToolCall("cA", "write_file", "{}"),
+                _ => Task.FromResult(new PureToolResult("cA", true, "ok")));
+            var genA1 = log.CurrentCheckpoint!;
+            checks.Check(!string.IsNullOrWhiteSpace(genA1) && genA1 != genA0,
+                "Project A captures second checkpoint genA1");
+
+            // 2) Append workspace-switch A -> B: CurrentCheckpoint resets to null, while LatestCheckpointForWorkspace preserves A and returns null for B.
+            log.Append(new KernelEvent(KernelEventLog.WorkspaceSwitchEventKind, Detail: $"{projA} -> {projB}")
+            {
+                WorkspaceSwitch = new WorkspaceSwitchRecord(projA, projB, KeepOldAsAdditional: false),
+            });
+            checks.Check(log.CurrentCheckpoint is null,
+                "workspace-switch clears CurrentCheckpoint so Project B does not inherit Project A checkpoint");
+            checks.Equal(genA1, log.LatestCheckpointForWorkspace(projA),
+                "LatestCheckpointForWorkspace(projA) still remembers genA1");
+            checks.Check(log.LatestCheckpointForWorkspace(projB) is null,
+                "LatestCheckpointForWorkspace(projB) is null on first visit");
+
+            // 3) Open WorkspaceTimeline on Project B using the SAME log: baseline succeeds, list excludes A, cross-workspace restore/diff rejected.
+            var histB = new RefsCheckpointHistory(projB, data);
+            var timelineB = new WorkspaceTimeline(histB, log);
+            await timelineB.EnsureBaseline(CancellationToken.None);
+            var genB0 = log.CurrentCheckpoint!;
+            checks.Check(!string.IsNullOrWhiteSpace(genB0) && genB0 != genA0 && genB0 != genA1,
+                "Project B captures its own Starry baseline checkpoint genB0");
+
+            var toolB = timelineB.Tools().First(t => t.Descriptor.Name == WorkspaceTimeline.ToolName);
+            var listB = await toolB.Execute(new PureToolCall("lb", "workspace", "{\"action\":\"list\"}"), CancellationToken.None);
+            checks.Check(listB.Success &&
+                         listB.Content.Contains(genB0, StringComparison.Ordinal) &&
+                         !listB.Content.Contains(genA0, StringComparison.Ordinal) &&
+                         !listB.Content.Contains(genA1, StringComparison.Ordinal),
+                "workspace(list) in Project B only exposes Project B checkpoints");
+
+            var crossRestore = await toolB.Execute(
+                new PureToolCall("rb", "workspace", JsonSerializer.Serialize(new { action = "restore", id = genA0 })),
+                CancellationToken.None);
+            checks.Check(!crossRestore.Success && crossRestore.Content.Contains("其他工作区", StringComparison.Ordinal),
+                "workspace(restore) rejects Project A checkpoint while in Project B");
+
+            var crossDiff = await toolB.Execute(
+                new PureToolCall("db", "workspace", JsonSerializer.Serialize(new { action = "diff", from = genA0, to = genB0 })),
+                CancellationToken.None);
+            checks.Check(!crossDiff.Success && crossDiff.Content.Contains("其他工作区", StringComparison.Ordinal),
+                "workspace(diff) rejects Project A checkpoint while in Project B");
+
+            // 4) Switch BACK B -> A: Project A's checkpoints remain intact and visible immediately.
+            log.Append(new KernelEvent(KernelEventLog.WorkspaceSwitchEventKind, Detail: $"{projB} -> {projA}")
+            {
+                WorkspaceSwitch = new WorkspaceSwitchRecord(projB, projA, KeepOldAsAdditional: false),
+            });
+            checks.Check(log.CurrentCheckpoint is null, "switching back B -> A clears CurrentCheckpoint for fresh baseline");
+            checks.Equal(genA1, log.LatestCheckpointForWorkspace(projA), "Project A latest checkpoint genA1 still tracked");
+            checks.Equal(genB0, log.LatestCheckpointForWorkspace(projB), "Project B latest checkpoint genB0 preserved independently");
+
+            var histABack = new RefsCheckpointHistory(projA, data);
+            var timelineABack = new WorkspaceTimeline(histABack, log);
+            var toolABack = timelineABack.Tools().First(t => t.Descriptor.Name == WorkspaceTimeline.ToolName);
+            var listABack = await toolABack.Execute(new PureToolCall("la", "workspace", "{\"action\":\"list\"}"), CancellationToken.None);
+            checks.Check(listABack.Success &&
+                         listABack.Content.Contains(genA0, StringComparison.Ordinal) &&
+                         listABack.Content.Contains(genA1, StringComparison.Ordinal) &&
+                         !listABack.Content.Contains(genB0, StringComparison.Ordinal),
+                "returning to Project A restores full access to Project A checkpoints while hiding Project B checkpoints");
+
+            var diffA = await toolABack.Execute(
+                new PureToolCall("da", "workspace", JsonSerializer.Serialize(new { action = "diff", from = genA0, to = genA1 })),
+                CancellationToken.None);
+            checks.Check(diffA.Success && diffA.Content.Contains("a.txt", StringComparison.Ordinal),
+                "diff between Project A's original checkpoints still works after switching back from Project B");
+        }
+        finally { TestTemp.Delete(root); }
+    }
+
+    private static async Task TestWorkspaceSwitchGovernanceAndElevationLeakGuardAsync(Checks checks)
+    {
+        var root = TestTemp.Create("sdir-wswitch-gov");
+        try
+        {
+            var data = Directory.CreateDirectory(Path.Combine(root, "data")).FullName;
+            var projA = Directory.CreateDirectory(Path.Combine(root, "projA")).FullName;
+            var projB = Directory.CreateDirectory(Path.Combine(root, "projB")).FullName;
+
+            var settingsStore = new AppSettingsStore(new AppDataLayout(data));
+            var securityStore = new SecurityPolicyStore(data);
+            var lockStore = new PermissionLockStore(data, projA);
+            var log = new KernelEventLog();
+            var elevations = new SessionElevationTracker(log);
+            var dirs = new SessionDirectorySet(projA);
+
+            WorkspaceSwitchRequest? received = null;
+            var host = new KernelHost(projA, projA)
+            {
+                Agent = new AgentIdentity("root", "team"),
+                SessionDirectories = dirs,
+                SwitchPrimaryWorkspace = (req, _) =>
+                {
+                    received = req;
+                    return Task.FromResult(new WorkspaceSwitchOutcome(true, $"ok:{req.PathOrAlias}", projA, projB, PendingHandoff: true));
+                }
+            };
+            var gov = new PermissionCatalogService(
+                settingsStore, securityStore, host, projA,
+                locks: lockStore, sessionElevations: elevations, sessionDirectories: dirs);
+
+            var wsEntry = gov.FindEntry(CapabilityRegistry.SessionWorkspace);
+            checks.Check(wsEntry is not null && !wsEntry.Locked && string.Equals(wsEntry.Value as string, projA, PlatformFs.PathComparison),
+                "session.workspace is registered, unlocked by default, and reports current primary root");
+
+            // Unlocked -> model can invoke SetValue(session.workspace) and CheckWorkspaceSwitchPermission allows.
+            var allowed = gov.CheckWorkspaceSwitchPermission(projB);
+            checks.Check(allowed.Allowed, "unlocked session.workspace allows workspace(action=\"switch\")");
+            var setRes = gov.SetValue(CapabilityRegistry.SessionWorkspace, JsonSerializer.SerializeToElement(projB), human: false);
+            checks.Check(setRes.Success && received?.PathOrAlias == projB,
+                "kernel set_permission(session.workspace) routes to SwitchPrimaryWorkspace");
+
+            // Locked -> model blocked with ask_user elevation hint, human elevation succeeds.
+            lockStore.SetHumanLocked(CapabilityRegistry.SessionWorkspace, true);
+            var deniedCheck = gov.CheckWorkspaceSwitchPermission(projB);
+            checks.Check(!deniedCheck.Allowed && deniedCheck.Error!.Contains("ask_user", StringComparison.Ordinal),
+                "locked session.workspace blocks workspace(action=\"switch\") with ask_user hint");
+            var deniedSet = gov.SetValue(CapabilityRegistry.SessionWorkspace, JsonSerializer.SerializeToElement(projB), human: false);
+            checks.Check(!deniedSet.Success, "locked session.workspace blocks model SetValue");
+
+            received = null;
+            var prep = gov.PrepareElevation("e1", CapabilityRegistry.SessionWorkspace, "grant", projB, null, "切仓", "session");
+            checks.Check(prep.Supported, "session.workspace supports ask_user elevation");
+            var applied = gov.ApplyHumanElevation(prep, ElevationDecisionScope.Session);
+            checks.Check(applied.Applied && received?.PathOrAlias == projB,
+                "human session elevation unlocks and triggers SwitchPrimaryWorkspace");
+
+            // SessionElevationTracker MUST clear project-scoped trust & model-grant overrides across workspace-switch,
+            // while retaining non-project session values (e.g., fumo.shell).
+            elevations.AppendSessionValue(CapabilityRegistry.ProjectTrusted, JsonSerializer.SerializeToElement(true), "human");
+            elevations.AppendHumanElevation("fumo.model-grant.saveproject", "grant", JsonSerializer.SerializeToElement(true));
+            elevations.AppendSessionValue("fumo.shell", JsonSerializer.SerializeToElement("pwsh"), "human");
+            checks.Check(elevations.GetSessionValue(CapabilityRegistry.ProjectTrusted) is not null &&
+                         elevations.GetElevatedModelGrants().HasFlag(ModelGrant.SaveProject),
+                "project-scoped elevations active before workspace-switch");
+
+            log.Append(new KernelEvent(KernelEventLog.WorkspaceSwitchEventKind, Detail: $"{projA} -> {projB}")
+            {
+                WorkspaceSwitch = new WorkspaceSwitchRecord(projA, projB),
+            });
+            checks.Check(elevations.GetSessionValue(CapabilityRegistry.ProjectTrusted) is null,
+                "workspace-switch clears session-scoped project.trusted so old project trust never leaks");
+            checks.Check(!elevations.GetElevatedModelGrants().HasFlag(ModelGrant.SaveProject),
+                "workspace-switch clears session-scoped project model grants");
+            checks.Check(elevations.GetSessionValue("fumo.shell") is { } shellVal && shellVal.GetString() == "pwsh",
+                "workspace-switch preserves non-project session overrides");
+
+            await Task.CompletedTask;
         }
         finally { TestTemp.Delete(root); }
     }

@@ -576,6 +576,58 @@ internal sealed partial class HubSession
         native.AddUserContextNote(note);
     }
 
+    /// <summary>在 AI 工具触发主工作区热切换并重载新会话实例后，保持原回合归属与待发队列无缝续跑。</summary>
+    internal async Task ContinueAfterWorkspaceSwitchAsync(
+        string? turnOwner,
+        IReadOnlyList<(string Text, IReadOnlyList<PureImageAttachment>? Images)> steer,
+        IReadOnlyList<(string Text, IReadOnlyList<PureImageAttachment>? Images)> queue,
+        WorkspaceSwitchHandoff handoff)
+    {
+        if (Session.Chat is not NativeCSharpChatSession native) return;
+        native.RestorePendingQueues(steer, queue);
+        IDisposable? slot = null;
+        var started = false;
+        try
+        {
+            slot = await _services.Resources.AcquireTurnSlotAsync(_lifetime.Token).ConfigureAwait(false);
+            lock (_gate)
+            {
+                if (_closed) return;
+                _turnRevision++;
+                _workerPending = true;
+                _turnOwner = turnOwner;
+                if (native.TryContinueAfterWorkspaceSwitch())
+                {
+                    ReplaceTurnSlot(slot);
+                    slot = null;
+                    started = true;
+                }
+                else
+                {
+                    _workerPending = false;
+                }
+            }
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            _services.Log.Write($"continue workspace switch {Info.Id}: {ex.Message}");
+            lock (_gate)
+            {
+                if (_activity == SessionActivity.Idle) _workerPending = false;
+            }
+        }
+        finally
+        {
+            slot?.Dispose();
+        }
+        if (started)
+        {
+            RefreshState();
+            EmitNotice("info", $"主工作区已热切换至 {Info.ProjectPath}（已重载项目约定、权限与检查点）");
+        }
+    }
+
     /// <summary>重发当前分支最后一条有文字的真实用户消息；历史不改。</summary>
     public async Task<string> RetryLastAsync(string client)
     {

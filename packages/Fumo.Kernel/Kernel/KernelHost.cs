@@ -89,6 +89,8 @@ public sealed record KernelHost(string Identity, string Workspace, ToolEffect Al
     public KernelBudget Budget { get; init; } = new();
     /// <summary>Only a host that admits and accounts for child trajectories can issue this capability.</summary>
     public Func<WorkspaceTrial, CancellationToken, Task<WorkspaceTrialResult>>? TryWorkspace { get; init; }
+    /// <summary>宿主提供的主工作区热切换入口（校验权限/目标后受理单会话热切换）；null 表示不支持 AI 主动切换主工作区。</summary>
+    public Func<WorkspaceSwitchRequest, CancellationToken, Task<WorkspaceSwitchOutcome>>? SwitchPrimaryWorkspace { get; init; }
     /// <summary>Re-evaluate shared, live quotas at every model round, including after a suspended turn.</summary>
     public Func<string?>? BudgetStopReason { get; init; }
     public WorkspaceIdentity? WorkspaceIdentity { get; init; }

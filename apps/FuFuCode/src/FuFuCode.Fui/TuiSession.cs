@@ -85,6 +85,7 @@ internal abstract record TuiEvent
     public sealed record BackgroundCommandsUpdated(IReadOnlyList<FuiBackgroundCommand> Commands, string? Notice) : TuiEvent;
     public sealed record TitleChanged(string? Title) : TuiEvent;
     public sealed record DirectoriesChanged(IReadOnlyList<SessionDirectoryBinding> Directories) : TuiEvent;
+    public sealed record ProjectChanged(string ProjectPath, IReadOnlyList<SessionDirectoryBinding> Directories) : TuiEvent;
     public sealed record HistorySynced(IReadOnlyList<TuiLine> Lines, IReadOnlyList<string?> Sources, string? Title) : TuiEvent;
 }
 
@@ -266,4 +267,9 @@ internal interface IFuiDirectoriesSession
     Task<IReadOnlyList<SessionDirectoryBinding>> AddDirectoryAsync(string path, SessionDirectoryAccess access, string? alias, CancellationToken ct);
     Task<IReadOnlyList<SessionDirectoryBinding>> RemoveDirectoryAsync(string pathOrAlias, CancellationToken ct);
     Task<IReadOnlyList<SessionDirectoryBinding>> SetDirectoriesAsync(IReadOnlyList<SessionDirectoryBinding> directories, CancellationToken ct);
+    Task<FuFuCode.Core.Hosting.HostSwitchDirectoryResult> SwitchDirectoryAsync(
+        string pathOrAlias, bool keepOldAsAdditional, bool trust, CancellationToken ct) =>
+        Task.FromException<FuFuCode.Core.Hosting.HostSwitchDirectoryResult>(new NotSupportedException("当前会话不支持热切换主工作区。"));
+    Task<ProjectTrustStatus> SaveProjectTrustAsync(string projectPath, ProjectTrustDecision decision, CancellationToken ct) =>
+        Task.FromException<ProjectTrustStatus>(new NotSupportedException("当前会话不支持保存项目信任决定。"));
 }

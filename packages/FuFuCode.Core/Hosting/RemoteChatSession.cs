@@ -908,6 +908,18 @@ public sealed class RemoteAppSession : IAsyncDisposable
         (_project, _session) = LoadRecords(info);
     }
 
+    public async Task<HostSwitchDirectoryResult> SwitchDirectoryAsync(
+        string pathOrAlias,
+        bool keepOldAsAdditional = false,
+        bool trust = false,
+        CancellationToken cancellationToken = default)
+    {
+        var result = await Remote.SwitchDirectoryAsync(pathOrAlias, keepOldAsAdditional, trust, cancellationToken)
+            .ConfigureAwait(false);
+        (_project, _session) = LoadRecords(result.Session);
+        return result;
+    }
+
     private void OnResynced(HostSnapshot snapshot)
     {
         _history = HostHistoryHelper.ToSessionHistory(snapshot.History);

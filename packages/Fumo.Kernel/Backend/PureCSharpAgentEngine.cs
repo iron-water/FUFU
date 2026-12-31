@@ -165,6 +165,26 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
 
     private string? _modelId;
     private volatile bool _isRunning;
+    private WorkspaceSwitchHandoff? _pendingWorkspaceSwitch;
+
+    /// <summary>在当前回合内登记待交接的主工作区热切换；工具批收敛后引擎将安全让出由宿主重绑并续跑。</summary>
+    public void RequestWorkspaceSwitchHandoff(WorkspaceSwitchHandoff handoff)
+    {
+        ArgumentNullException.ThrowIfNull(handoff);
+        lock (_gate) _pendingWorkspaceSwitch = handoff;
+    }
+
+    internal bool HasPendingWorkspaceSwitch { get { lock (_gate) return _pendingWorkspaceSwitch is not null; } }
+
+    internal WorkspaceSwitchHandoff? TakePendingWorkspaceSwitch()
+    {
+        lock (_gate)
+        {
+            var pending = _pendingWorkspaceSwitch;
+            _pendingWorkspaceSwitch = null;
+            return pending;
+        }
+    }
     public ContextSnapshot InspectContext() => Events.InspectContext(_isRunning);
     public long? LastResolvedContextTokens => _contextResolved ? _resolvedContextTokens : null;
     public string? LastResolvedContextModel => _resolvedContextModel;
@@ -519,6 +539,7 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
             {
                 if (_isRunning) throw new InvalidOperationException("已有回合在运行。");
                 _isRunning = true;
+                _pendingWorkspaceSwitch = null;
                 _consecutiveAutoCompactionFailures = 0;
                 ActivatePendingClient();
                 var effectiveRequestModel = string.IsNullOrWhiteSpace(request.ModelId) ? _modelId : request.ModelId;
@@ -631,9 +652,13 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
                 BudgetStopReason = Host?.BudgetStopReason,
                 RecordEvent = e => Events.Append(e).Sequence,
                 HistorySync = _gate,
-                OnAfterToolBatch = OnAfterToolBatch
+                OnAfterToolBatch = OnAfterToolBatch,
+                HasPendingWorkspaceSwitch = () => HasPendingWorkspaceSwitch,
+                TakePendingWorkspaceSwitch = TakePendingWorkspaceSwitch,
             }, cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
+            if (result.PendingWorkspaceSwitch is not null)
+                return result;
             if (result.Status == PureAgentTurnStatus.Completed && Rendering.ObserveTurn(Events, _loop.CompletedModelCalls - callsBefore,
                 Events.ReadWindow(preceding).Where(e => e.Kind == "message" && e.Usage is not null).Select(e => e.Usage!).ToArray()) is { } fallback)
             {
