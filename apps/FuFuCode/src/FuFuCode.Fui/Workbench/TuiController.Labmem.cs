@@ -128,8 +128,15 @@ internal sealed partial class TuiController
             Dirty = true;
         }
         if (feed.TakeSnapshot() is not { } snapshot) return;
-        if (!snapshot.IsActivityOnly && LabmemView.UpdateNotices(snapshot.Teams, ref _labmemNotices))
-            NotifyEvent(FuiNotificationEventKind.Attention, "Labmem 收件箱有新消息 · /panel r inbox");
+        if (!snapshot.IsActivityOnly)
+        {
+            var previousNotices = _labmemNotices;
+            if (LabmemView.UpdateNotices(snapshot.Teams, ref _labmemNotices))
+            {
+                var fp = BuildLabmemNoticeFingerprint(snapshot.Teams, previousNotices);
+                NotifyEvent(FuiNotificationEventKind.Attention, "Labmem 收件箱有新消息 · /panel r inbox", fingerprint: fp);
+            }
+        }
         _labmemTeams = snapshot.Teams;
         if (_labmem is null)
         {
@@ -144,6 +151,20 @@ internal sealed partial class TuiController
     {
         if (_labmemFeed is { } feed) await feed.DisposeAsync();
         _labmemFeed = null;
+    }
+
+    private static string BuildLabmemNoticeFingerprint(TeamSnapshot[] teams, HashSet<(string Team, string Id)>? previous)
+    {
+        var keys = LabmemView.NoticeKeys(teams);
+        IEnumerable<(string Team, string Id)> relevant = previous is null
+            ? keys
+            : keys.Where(k => !previous.Contains(k));
+        var ordered = relevant
+            .Select(k => $"{k.Team}/{k.Id}")
+            .OrderBy(s => s, StringComparer.Ordinal)
+            .Take(8)
+            .ToArray();
+        return ordered.Length == 0 ? "labmem:inbox" : "labmem:" + string.Join(',', ordered);
     }
 
     private void EditLabmem(TeamCommand command, string hint, bool isInboxReply = false)

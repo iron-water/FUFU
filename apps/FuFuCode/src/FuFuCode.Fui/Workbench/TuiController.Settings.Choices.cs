@@ -348,7 +348,7 @@ internal sealed partial class TuiController
             case FuFuCode.Core.SettingsSections.Terminal:
                 return $"滚轮 {(s.MouseWheel ? (s.WheelLines == 0 ? "自动" : $"{s.WheelLines}行") : "关")} · 键盘 {s.KeyboardProtocol} · 状态栏 {s.StatusSegments.Count} 段";
             case FuFuCode.Core.SettingsSections.Notifications:
-                return $"声音 {(s.NotificationSound ? "开" : "关")} · 完成 {FuiAudioPlayer.LabelFor(s.SoundOnComplete)} · 确认 {FuiAudioPlayer.LabelFor(s.SoundOnAttention)}";
+                return $"声音 {(s.NotificationSound ? "开" : "关")} · 完成 {FuiAudioPlayer.LabelFor(s.SoundOnComplete, _dataRoot)} · 确认 {FuiAudioPlayer.LabelFor(s.SoundOnAttention, _dataRoot)}";
             case FuFuCode.Core.SettingsSections.Background:
                 return FuiSettingCatalog.Find("exit-while-running") is { } exitDef ? FuiSettingCatalog.GroupValue(s, exitDef) : "";
             case FuFuCode.Core.SettingsSections.Config:

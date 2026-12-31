@@ -201,13 +201,13 @@ internal sealed partial class TuiController
                 next = definition.Apply(_settings, targetBool ? "true" : "false");
                 break;
 
-            case FuiSettingKind.Choice when definition.Options.Count > 0:
+            case FuiSettingKind.Choice when FuiSettingCatalog.OptionsFor(definition, _dataRoot) is { Count: > 0 } choiceOptions:
                 var curVal = definition.Read(_settings);
-                var idx = definition.Options.FindIndex(o => o.Value == curVal);
+                var idx = choiceOptions.FindIndex(o => string.Equals(o.Value, curVal, StringComparison.OrdinalIgnoreCase));
                 if (idx < 0) idx = 0;
                 var delta = direction == 0 ? 1 : Math.Sign(direction);
-                var nextIdx = (idx + delta + definition.Options.Count) % definition.Options.Count;
-                next = definition.Apply(_settings, definition.Options[nextIdx].Value);
+                var nextIdx = (idx + delta + choiceOptions.Count) % choiceOptions.Count;
+                next = definition.Apply(_settings, choiceOptions[nextIdx].Value);
                 break;
 
             case FuiSettingKind.Number when BuildSettingControl(_settings, definition) is { Kind: FuiChoiceControlKind.Slider } slider:

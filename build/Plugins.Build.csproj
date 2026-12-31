@@ -31,6 +31,7 @@
     <ProjectReference Include="..\extensions\fufucode\sidebar-context\FuFuCode.Extensions.SidebarContext.csproj" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\extensions\fufucode\sidebar-plan\FuFuCode.Extensions.SidebarPlan.csproj" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\extensions\fufucode\island-token-meter\FuFuCode.Extensions.IslandTokenMeter.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\extensions\fufucode\sound\FuFuCode.Extensions.Sound.csproj" ReferenceOutputAssembly="false" Private="false" />
   </ItemGroup>
 
   <Target Name="WritePluginOutputMap" AfterTargets="Build" Condition="'$(PluginOutputMapFile)' != ''">

@@ -129,7 +129,9 @@ internal sealed partial class TerminalLayout
         return StyledSpanList.From(result);
     }
 
-    private static string Spinner() => (Environment.TickCount64 / 80 % 8) switch
+    private static string Spinner() => Spinner((int)(Environment.TickCount64 / 80 % 8));
+
+    private static string Spinner(int frame) => (frame & 7) switch
     {
         0 => "⠋", 1 => "⠙", 2 => "⠹", 3 => "⠸", 4 => "⠼", 5 => "⠴", 6 => "⠦", _ => "⠧"
     };

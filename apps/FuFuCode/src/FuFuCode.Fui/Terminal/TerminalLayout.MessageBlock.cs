@@ -22,6 +22,7 @@ internal sealed partial class TerminalLayout
         private long _imageGeneration;
         private long _diagramGeneration = -1;
         private int _spinnerFrame = -1;
+        private int _toolHeadRowIndex = -1;
         private ToolGroupContext _toolGroup;
         private TuiLine[]? _cachedRunMembers;
         private string? _cachedRunSummary;
@@ -168,14 +169,17 @@ internal sealed partial class TerminalLayout
             bool spaced, bool live, ImageCells? cell, Func<string, ResolvedImage?>? resolveImage, long imageGeneration = 0,
             ToolGroupContext toolGroup = default, bool showRoleHeader = true,
             MarkdownRenderOptions? markdownOptions = null, FormulaRenderOptions? mathOptions = null, string? projectRoot = null,
-            bool showAssistantRail = false, List<ScreenRow>? scratchRows = null, IReadOnlyList<string>? additionalRoots = null)
+            bool showAssistantRail = false, List<ScreenRow>? scratchRows = null, IReadOnlyList<string>? additionalRoots = null,
+            int currentSpinnerFrame = -1)
         {
             scratchRows ??= [];
             var hidden = suppressed || line.Kind == "thinking" && !showThinking;
             var collapsed = line.Kind == "tool" && !expandTools;
             var detailed = line.Kind == "tool" && detailedTools;
             var toolRunning = line.Kind == "tool" && line.Tool?.Status == ToolCallStatus.Running;
-            var spinnerFrame = toolRunning ? (int)(Environment.TickCount64 / 80 % 8) : -1;
+            var spinnerFrame = toolRunning
+                ? (currentSpinnerFrame >= 0 ? (currentSpinnerFrame & 7) : (int)(Environment.TickCount64 / 80 % 8))
+                : -1;
             var diagramGen = FuiDiagramHost.Default.Generation;
             var sameLine = _line is not null &&
                 (ReferenceEquals(line, _line) ||
@@ -222,6 +226,7 @@ internal sealed partial class TerminalLayout
             if (_hidden != hidden || _collapsed != collapsed || _detailed != detailed) _plain = false;
             (_hidden, _collapsed, _detailed) = (hidden, collapsed, detailed);
             _rows.Clear();
+            _toolHeadRowIndex = -1;
             _kind = line.Kind;
             _roleInk = RoleInk(_kind);
             if (hidden)
@@ -236,7 +241,7 @@ internal sealed partial class TerminalLayout
             if (_kind == "tool")
             {
                 Pieces.Clear();
-                BuildTool(line, columns, collapsed, detailed, cell, resolveImage, toolGroup, markdownOptions, mathOptions, projectRoot);
+                BuildTool(line, columns, collapsed, detailed, cell, resolveImage, toolGroup, markdownOptions, mathOptions, projectRoot, spinnerFrame);
                 return;
             }
 

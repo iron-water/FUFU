@@ -12,9 +12,25 @@ internal sealed partial class TerminalLayout
 {
     private sealed partial class MessageBlock
     {
+        internal void RefreshRunningSpinner(int spinnerFrame)
+        {
+            if (_hidden || _kind != "tool" || _line?.Tool?.Status != ToolCallStatus.Running)
+                return;
+            var frame = spinnerFrame & 7;
+            if (_spinnerFrame == frame || (uint)_toolHeadRowIndex >= (uint)_rows.Count)
+                return;
+            var tool = _collapsed
+                ? GetOrProjectCompactCard(_line)
+                : ToolCallProjection.Project(_line.Tool, includeSections: true);
+            var safeCols = Math.Max(1, _columns - 1);
+            _spinnerFrame = frame;
+            _rows[_toolHeadRowIndex] = BuildToolHeadRow(tool, _collapsed, _detailed, safeCols, _toolGroup, frame);
+        }
+
         private void BuildTool(TuiLine line, int columns, bool collapsed, bool detailed,
             ImageCells? cell, Func<string, ResolvedImage?>? resolveImage, ToolGroupContext group,
-            MarkdownRenderOptions? markdownOptions = null, FormulaRenderOptions? mathOptions = null, string? projectRoot = null)
+            MarkdownRenderOptions? markdownOptions = null, FormulaRenderOptions? mathOptions = null, string? projectRoot = null,
+            int spinnerFrame = -1)
         {
             var tool = collapsed
                 ? GetOrProjectCompactCard(line)
@@ -30,11 +46,13 @@ internal sealed partial class TerminalLayout
             {
                 if (group.InRun && group.IsFirst && group.RunCount >= 2)
                     _rows.Add(BuildToolGroupHeaderRow(group, safeCols));
-                _rows.Add(BuildToolHeadRow(tool, collapsed: true, detailed: false, safeCols, group));
+                _toolHeadRowIndex = _rows.Count;
+                _rows.Add(BuildToolHeadRow(tool, collapsed: true, detailed: false, safeCols, group, spinnerFrame));
                 return;
             }
 
-            _rows.Add(BuildToolHeadRow(tool, collapsed: false, detailed, safeCols, group));
+            _toolHeadRowIndex = _rows.Count;
+            _rows.Add(BuildToolHeadRow(tool, collapsed: false, detailed, safeCols, group, spinnerFrame));
             var innerWidth = Math.Max(1, safeCols - 3);
             if (detailed)
             {
@@ -101,7 +119,7 @@ internal sealed partial class TerminalLayout
         }
 
         private static ScreenRow BuildToolHeadRow(ToolCardView tool, bool collapsed, bool detailed, int columns,
-            ToolGroupContext group)
+            ToolGroupContext group, int spinnerFrame = -1)
         {
             var inTree = collapsed && group.InRun;
             var spans = new List<StyledSpan>(14);
@@ -129,7 +147,7 @@ internal sealed partial class TerminalLayout
                 Push("╭── ", railInk);
             }
 
-            var summary = BuildToolSummarySpans(tool, collapsed, detailed, remaining, group, inTree);
+            var summary = BuildToolSummarySpans(tool, collapsed, detailed, remaining, group, inTree, spinnerFrame);
             spans.AddRange(summary);
             var spanList = StyledSpanList.From(spans);
             return new(TerminalText.Clip(spanList.Text, columns), tool.IsError ? Ink.Error : Ink.Tool,
@@ -137,7 +155,7 @@ internal sealed partial class TerminalLayout
         }
 
         private static List<StyledSpan> BuildToolSummarySpans(ToolCardView tool, bool collapsed, bool detailed,
-            int budget, ToolGroupContext group, bool inTree)
+            int budget, ToolGroupContext group, bool inTree, int spinnerFrame = -1)
         {
             var spans = new List<StyledSpan>(12);
             var remaining = Math.Max(0, budget);
@@ -168,7 +186,7 @@ internal sealed partial class TerminalLayout
             }
             else if (tool.Status == ToolCallStatus.Running)
             {
-                Push(Spinner() + " ", Ink.ToolRunning);
+                Push((spinnerFrame >= 0 ? Spinner(spinnerFrame) : Spinner()) + " ", Ink.ToolRunning);
             }
             else if (tool.Status == ToolCallStatus.Pending)
             {

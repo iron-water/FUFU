@@ -179,11 +179,11 @@ public static partial class CapabilityRegistry
         AddFui("sound-complete", "通知与提示音", "完成提示音", "回合完成提示音音色",
             EntrySchema.Text(), "chime", "text");
         AddFui("sound-attention", "通知与提示音", "问答与审批提示音", "ask_user 或审批请求提示音音色",
-            EntrySchema.Text(), "bell", "text");
+            EntrySchema.Text(), "pulse", "text");
         AddFui("sound-error", "通知与提示音", "报错与崩溃提示音", "报错或异常提示音音色",
-            EntrySchema.Text(), "error", "text");
+            EntrySchema.Text(), "alert", "text");
         AddFui("sound-background", "通知与提示音", "后台任务提示音", "后台命令完成提示音音色",
-            EntrySchema.Text(), "soft", "text");
+            EntrySchema.Text(), "ping", "text");
 
         // FUI 快捷键（16 项）
         (string Id, string Label, string DefaultChord)[] keyActions =

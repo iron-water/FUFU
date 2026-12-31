@@ -182,6 +182,7 @@ internal sealed class FuiSettingsStore
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(dataRoot);
         var root = System.IO.Path.GetFullPath(dataRoot);
+        FuiAudioPlayer.ConfigureDataRoot(root);
         var path = System.IO.Path.Combine(root, RelativePath.Replace('/', System.IO.Path.DirectorySeparatorChar));
         var current = FuiSettings.Default;
         string? issue = null;
@@ -190,7 +191,7 @@ internal sealed class FuiSettingsStore
         {
             try
             {
-                current = Parse(File.ReadAllText(path), out migrated);
+                current = Parse(File.ReadAllText(path), root, out migrated);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or
                                           InvalidDataException or ArgumentException)
@@ -230,7 +231,7 @@ internal sealed class FuiSettingsStore
             FuiSettings next;
             try
             {
-                next = Normalize(change(Current));
+                next = Normalize(change(Current), _persistent ? DataRoot : null);
             }
             catch (Exception error) when (error is ArgumentException or InvalidDataException)
             {
@@ -284,7 +285,7 @@ internal sealed class FuiSettingsStore
             }
             try
             {
-                Current = Parse(File.ReadAllText(Path), out _);
+                Current = Parse(File.ReadAllText(Path), DataRoot, out _);
                 LoadIssue = null;
                 return FuiSettingsUpdateResult.Success;
             }
@@ -296,7 +297,7 @@ internal sealed class FuiSettingsStore
         }
     }
 
-    private static FuiSettings Parse(string json, out bool migrated)
+    private static FuiSettings Parse(string json, string? dataRoot, out bool migrated)
     {
         migrated = false;
         using var document = JsonDocument.Parse(json, new JsonDocumentOptions
@@ -438,10 +439,10 @@ internal sealed class FuiSettingsStore
         var autoTitleInterval = ReadInt(root, "autoTitleInterval", 1);
         var exitWhileRunning = ReadString(root, "exitWhileRunning", "ask");
         RequireOneOf(exitWhileRunning, "exitWhileRunning", FuiSettingCatalog.ExitWhileRunningValues);
-        var soundComplete = FuiAudioPlayer.NormalizeId(ReadString(root, "soundOnComplete", FuiAudioPlayer.DefaultCompleteId), FuiAudioPlayer.DefaultCompleteId);
-        var soundAttention = FuiAudioPlayer.NormalizeId(ReadString(root, "soundOnAttention", FuiAudioPlayer.DefaultAttentionId), FuiAudioPlayer.DefaultAttentionId);
-        var soundError = FuiAudioPlayer.NormalizeId(ReadString(root, "soundOnError", FuiAudioPlayer.DefaultErrorId), FuiAudioPlayer.DefaultErrorId);
-        var soundBackground = FuiAudioPlayer.NormalizeId(ReadString(root, "soundOnBackground", FuiAudioPlayer.DefaultBackgroundId), FuiAudioPlayer.DefaultBackgroundId);
+        var soundComplete = FuiAudioPlayer.NormalizeId(ReadString(root, "soundOnComplete", FuiAudioPlayer.DefaultCompleteId), FuiAudioPlayer.DefaultCompleteId, dataRoot);
+        var soundAttention = FuiAudioPlayer.NormalizeId(ReadString(root, "soundOnAttention", FuiAudioPlayer.DefaultAttentionId), FuiAudioPlayer.DefaultAttentionId, dataRoot);
+        var soundError = FuiAudioPlayer.NormalizeId(ReadString(root, "soundOnError", FuiAudioPlayer.DefaultErrorId), FuiAudioPlayer.DefaultErrorId, dataRoot);
+        var soundBackground = FuiAudioPlayer.NormalizeId(ReadString(root, "soundOnBackground", FuiAudioPlayer.DefaultBackgroundId), FuiAudioPlayer.DefaultBackgroundId, dataRoot);
 
         Dictionary<string, string>? extraJson = null;
         foreach (var property in root.EnumerateObject())
@@ -507,7 +508,7 @@ internal sealed class FuiSettingsStore
             MarkdownNumberedHeadings = ReadBool(root, "markdownNumberedHeadings", false),
             Keybindings = normalizedKeys,
             ExtraJsonFields = extraJson
-        });
+        }, dataRoot);
     }
 
     private static readonly HashSet<string> KnownJsonProperties = new(StringComparer.Ordinal)
@@ -525,7 +526,7 @@ internal sealed class FuiSettingsStore
         "markdownTypographer", "markdownNumberedHeadings", "markdownCodeLineNumbers", "keybindings"
     };
 
-    private static FuiSettings Normalize(FuiSettings settings)
+    private static FuiSettings Normalize(FuiSettings settings, string? dataRoot = null)
     {
         if (settings.Version < 1)
             throw new InvalidDataException($"不支持的 FUI 设置版本：{settings.Version}。");
@@ -568,13 +569,13 @@ internal sealed class FuiSettingsStore
             throw new ArgumentException($"无效自动命名模式：{settings.AutoTitleMode}。");
         if (!FuiSettingCatalog.ExitWhileRunningValues.Contains(settings.ExitWhileRunning, StringComparer.Ordinal))
             throw new ArgumentException($"无效退出策略：{settings.ExitWhileRunning}。");
-        if (!FuiAudioPlayer.TryNormalizeId(settings.SoundOnComplete, out var normComplete))
+        if (!FuiAudioPlayer.TryNormalizeId(settings.SoundOnComplete, out var normComplete, dataRoot))
             throw new ArgumentException($"无效完成提示音：{settings.SoundOnComplete}。");
-        if (!FuiAudioPlayer.TryNormalizeId(settings.SoundOnAttention, out var normAttention))
+        if (!FuiAudioPlayer.TryNormalizeId(settings.SoundOnAttention, out var normAttention, dataRoot))
             throw new ArgumentException($"无效确认提示音：{settings.SoundOnAttention}。");
-        if (!FuiAudioPlayer.TryNormalizeId(settings.SoundOnError, out var normError))
+        if (!FuiAudioPlayer.TryNormalizeId(settings.SoundOnError, out var normError, dataRoot))
             throw new ArgumentException($"无效错误提示音：{settings.SoundOnError}。");
-        if (!FuiAudioPlayer.TryNormalizeId(settings.SoundOnBackground, out var normBackground))
+        if (!FuiAudioPlayer.TryNormalizeId(settings.SoundOnBackground, out var normBackground, dataRoot))
             throw new ArgumentException($"无效后台任务提示音：{settings.SoundOnBackground}。");
 
         var segments = new List<string>();

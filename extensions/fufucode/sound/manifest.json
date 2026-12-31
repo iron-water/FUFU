@@ -1,0 +1,15 @@
+{
+  "sdk": 2,
+  "id": "tool.sound",
+  "version": "1.0.0",
+  "name": "音效与提示音",
+  "description": "向模型提供可自由挑选音色的提示音工具（sound）：统一内置合成音色与用户自定义音色目录（<dataRoot>/sounds/ 下的 .wav 与 .json 配方，热加载免重编），服从总静音开关与跨窗口防刷屏冷却。",
+  "category": "tool",
+  "author": "FuFuCode Team",
+  "enabledByDefault": true,
+  "permissions": [
+    "本机音频输出（播放合成或用户自定义提示音）",
+    "读取数据目录下自定义音色目录（<dataRoot>/sounds）"
+  ],
+  "fumo": "FuFuCode.Extensions.Sound.dll"
+}

@@ -56,6 +56,7 @@
     <Project Path="extensions/fufucode/sidebar-plan/FuFuCode.Extensions.SidebarPlan.csproj" />
     <Project Path="extensions/fufucode/sidebar-sessions/Avalonia/FuFuCode.Extensions.SidebarSessions.Avalonia.csproj" />
     <Project Path="extensions/fufucode/sidebar-sessions/Core/FuFuCode.Extensions.SidebarSessions.csproj" />
+    <Project Path="extensions/fufucode/sound/FuFuCode.Extensions.Sound.csproj" />
   </Folder>
   <Folder Name="/third_party/">
     <Project Path="third_party/Starry/src/Starry/Starry.csproj" />

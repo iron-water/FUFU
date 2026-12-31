@@ -20,6 +20,7 @@ internal enum ToolCardKind
     Team,
     MemberReport,
     BackgroundCommand,
+    Sound,
     Extension,
     WebSearch,
     Fetch,
@@ -129,6 +130,9 @@ internal static class ToolCardRegistry
             [BackgroundCommandNotificationParser.HostNoticeToolName] = ToolCardKind.MemberReport,
             [BackgroundCommandNotificationParser.OperatorInstructionToolName] = ToolCardKind.MemberReport,
             ["background_command_completed"] = ToolCardKind.BackgroundCommand,
+
+            ["sound"] = ToolCardKind.Sound,
+            ["tool.sound"] = ToolCardKind.Sound,
 
             ["web_search"] = ToolCardKind.WebSearch,
             ["websearch"] = ToolCardKind.WebSearch,
@@ -514,6 +518,15 @@ internal static class ToolCallProjection
                 AddTextSection(sections, "来源", meta);
                 break;
             }
+            case ToolCardKind.Sound:
+            {
+                var parameters = new List<ToolCardText>();
+                AddFact(parameters, "动作", StringArg(value, "action"));
+                AddFact(parameters, "音色", StringArg(value, "timbre", "sound", "id"));
+                AddFact(parameters, "原因", StringArg(value, "reason", "message"));
+                AddTextSection(sections, "参数", parameters);
+                break;
+            }
             default:
                 AddRawArguments(sections, args, value);
                 break;
@@ -546,6 +559,12 @@ internal static class ToolCallProjection
         if (kind == ToolCardKind.AskUser)
         {
             if (TryAddAskUserResultSection(sections, output))
+                return;
+        }
+
+        if (kind == ToolCardKind.Sound)
+        {
+            if (TryAddSoundResultSection(sections, output))
                 return;
         }
 
@@ -627,6 +646,7 @@ internal static class ToolCallProjection
             ToolCardKind.AskUser => ReadAskUserTarget(root),
             ToolCardKind.Team => root is { } r ? ReadTeamTarget(r) : null,
             ToolCardKind.MemberReport => ReadMemberReportTarget(root, output),
+            ToolCardKind.Sound => ReadSoundTarget(root, output),
             ToolCardKind.WebSearch => root is { } r
                 ? FirstLine(StringArg(r, "query", "q", "search_query"))
                 : null,
@@ -751,6 +771,9 @@ internal static class ToolCallProjection
                     TryArrayLength(teamRoot, "tasks", out var taskCount) && taskCount > 1)
                     stats.Add($"{taskCount} 成员");
                 if (output is not null) stats.Add($"输出 {LineCount(output)} 行");
+                break;
+            case ToolCardKind.Sound:
+                AddSoundStats(stats, output);
                 break;
             case ToolCardKind.WebSearch:
             case ToolCardKind.Fetch:
@@ -1278,6 +1301,7 @@ internal static class ToolCallProjection
             _ => "报告"
         },
         ToolCardKind.BackgroundCommand => "后台",
+        ToolCardKind.Sound => "音效",
         ToolCardKind.Extension => "扩展",
         ToolCardKind.WebSearch => "搜网",
         ToolCardKind.Fetch => "抓取",
@@ -1309,6 +1333,133 @@ internal static class ToolCallProjection
             return trimmed;
         }
         return null;
+    }
+
+    private static string? ReadSoundTarget(JsonElement? root, string? output)
+    {
+        var action = root is { } r ? FirstLine(StringArg(r, "action"))?.ToLowerInvariant() : null;
+        var reqTimbre = root is { } r2 ? FirstLine(StringArg(r2, "timbre", "sound", "id")) : null;
+        var reqReason = root is { } r3 ? FirstLine(StringArg(r3, "reason", "message")) : null;
+
+        string? outTimbre = null;
+        string? outLabel = null;
+        string? outReason = null;
+        var isListResult = false;
+        if (!string.IsNullOrWhiteSpace(output))
+        {
+            using var doc = ParseJson(output);
+            if (doc?.RootElement is { ValueKind: JsonValueKind.Object } obj)
+            {
+                outTimbre = FirstLine(StringArg(obj, "timbre"));
+                outLabel = FirstLine(StringArg(obj, "label"));
+                outReason = FirstLine(StringArg(obj, "reason"));
+                if (obj.TryGetProperty("timbres", out var arr) && arr.ValueKind == JsonValueKind.Array)
+                    isListResult = true;
+            }
+        }
+
+        if (action is "list" or "catalog" or "ls" || (isListResult && string.IsNullOrWhiteSpace(reqTimbre)))
+            return "列出音色库";
+
+        var timbre = outTimbre ?? reqTimbre;
+        var label = outLabel;
+        var reason = outReason ?? reqReason;
+        var head = !string.IsNullOrWhiteSpace(label) && !string.IsNullOrWhiteSpace(timbre) &&
+                   !string.Equals(label, timbre, StringComparison.OrdinalIgnoreCase)
+            ? $"{label} ({timbre})"
+            : (label ?? timbre);
+        if (!string.IsNullOrWhiteSpace(head) && !string.IsNullOrWhiteSpace(reason))
+            return $"{head} · {reason}";
+        return head ?? reason ?? "提示音";
+    }
+
+    private static void AddSoundStats(List<string> stats, string? output)
+    {
+        if (string.IsNullOrWhiteSpace(output)) return;
+        using var doc = ParseJson(output);
+        if (doc?.RootElement is not { ValueKind: JsonValueKind.Object } obj) return;
+        var status = StringArg(obj, "status")?.ToLowerInvariant();
+        if (obj.TryGetProperty("count", out var countElem) && countElem.ValueKind == JsonValueKind.Number &&
+            countElem.TryGetInt32(out var count))
+        {
+            var customCount = obj.TryGetProperty("customCount", out var cc) && cc.ValueKind == JsonValueKind.Number &&
+                              cc.TryGetInt32(out var c)
+                ? c
+                : 0;
+            stats.Add(customCount > 0 ? $"{count} 种 (自定义 {customCount})" : $"{count} 种");
+            return;
+        }
+        switch (status)
+        {
+            case "played": stats.Add("已播放"); break;
+            case "muted": stats.Add("已静音"); break;
+            case "throttled": stats.Add("冷却跳过"); break;
+            case "unavailable": stats.Add("不可用"); break;
+        }
+    }
+
+    private static bool TryAddSoundResultSection(List<ToolCardSection> sections, string output)
+    {
+        using var doc = ParseJson(output);
+        if (doc?.RootElement is not { ValueKind: JsonValueKind.Object } obj) return false;
+        if (obj.TryGetProperty("timbres", out var arr) && arr.ValueKind == JsonValueKind.Array)
+        {
+            var lines = new List<ToolCardText>();
+            if (StringArg(obj, "soundsDirectory") is { Length: > 0 } dir)
+                lines.Add(new($"目录 · {TerminalText.SingleLine(dir)}", Ink.ToolPath));
+            foreach (var item in arr.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object) continue;
+                var id = StringArg(item, "id") ?? "";
+                var label = StringArg(item, "label") ?? id;
+                var desc = StringArg(item, "description") ?? "";
+                var source = StringArg(item, "source");
+                var customTag = source is not null && !string.Equals(source, "builtin", StringComparison.OrdinalIgnoreCase)
+                    ? " [自定义]"
+                    : "";
+                lines.Add(new($"- {label} ({id}){customTag}：{TerminalText.SingleLine(desc)}", Ink.ToolTarget));
+            }
+            if (lines.Count > 0)
+            {
+                sections.Add(new("音色库", lines));
+                return true;
+            }
+            return false;
+        }
+
+        var status = StringArg(obj, "status")?.ToLowerInvariant();
+        if (status is not null)
+        {
+            var lines = new List<ToolCardText>();
+            var label = StringArg(obj, "label");
+            var timbre = StringArg(obj, "timbre");
+            var reason = StringArg(obj, "reason");
+            var detail = StringArg(obj, "detail");
+            var statusLabel = status switch
+            {
+                "played" => "已播放",
+                "muted" => "已静音（未发声）",
+                "throttled" => "冷却跳过",
+                "unavailable" => "不可用",
+                _ => status
+            };
+            var statusInk = status switch
+            {
+                "played" => Ink.ToolSuccess,
+                "unavailable" => Ink.ToolWarn,
+                _ => Ink.ToolPath
+            };
+            lines.Add(new($"状态 · {statusLabel}", statusInk));
+            if (!string.IsNullOrWhiteSpace(label) || !string.IsNullOrWhiteSpace(timbre))
+                lines.Add(new($"音色 · {(string.IsNullOrWhiteSpace(label) ? timbre : $"{label} ({timbre})")}", Ink.ToolTarget));
+            if (!string.IsNullOrWhiteSpace(reason))
+                lines.Add(new($"原因 · {TerminalText.SingleLine(reason)}", Ink.ToolTarget));
+            if (!string.IsNullOrWhiteSpace(detail))
+                lines.Add(new($"说明 · {TerminalText.SingleLine(detail)}", Ink.ToolPath));
+            sections.Add(new("结果", lines));
+            return true;
+        }
+        return false;
     }
 
     private static string? ReadAskUserTarget(JsonElement? root)

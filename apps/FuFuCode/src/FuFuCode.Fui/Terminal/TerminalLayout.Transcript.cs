@@ -27,7 +27,9 @@ internal sealed partial class TerminalLayout
             mdOpts != _markdownOptions || fmOpts != _mathOptions)
         {
             _blocks.Clear();
+            _runningToolBlocks.Clear();
             _cachedTranscriptGeneration = -1;
+            _cachedSpinnerFrame = -1;
             _columns = columns;
             _cell = cell;
             _cards = cards;
@@ -39,6 +41,7 @@ internal sealed partial class TerminalLayout
         var approvalText = approval is null ? "" : TerminalText.Clean(approval).Trim();
         var hotTailCount = Math.Max(1, HotBlockCountOverrideForTesting ?? AdaptiveResourceProfile.FuiHotMessageBlockCount());
         var diagramGen = FuiDiagramHost.Default.Generation;
+        var spinnerFrame = CurrentSpinnerFrame();
         if (transcriptGeneration >= 0 &&
             transcriptGeneration == _cachedTranscriptGeneration &&
             ReferenceEquals(lines, _cachedLinesRef) &&
@@ -53,10 +56,21 @@ internal sealed partial class TerminalLayout
             hotTailCount == _cachedHotBlockCount &&
             string.Equals(approvalText, _cachedApprovalText, StringComparison.Ordinal))
         {
+            if (_runningToolBlocks.Count > 0 && spinnerFrame != _cachedSpinnerFrame)
+            {
+                for (var r = 0; r < _runningToolBlocks.Count; r++)
+                {
+                    var idx = _runningToolBlocks[r];
+                    if ((uint)idx < (uint)_blocks.Count)
+                        _blocks[idx].RefreshRunningSpinner(spinnerFrame);
+                }
+                _cachedSpinnerFrame = spinnerFrame;
+            }
             return _cachedTranscriptTotal;
         }
         FuiDiagramHost.Default.BeginLayout();
         TranscriptFullPassCountForTesting++;
+        _runningToolBlocks.Clear();
         if (_blocks.Count > lines.Count) _blocks.RemoveRange(lines.Count, _blocks.Count - lines.Count);
         while (_blocks.Count < lines.Count) _blocks.Add(new());
         var row = 0;
@@ -210,9 +224,11 @@ internal sealed partial class TerminalLayout
             }
 
             var showAssistantRail = line.Kind == "assistant" && _assistantRails[i];
+            if (line.Kind == "tool" && !suppressed && line.Tool?.Status == ToolCallStatus.Running)
+                _runningToolBlocks.Add(i);
             block.Update(line, columns, blockExpand, blockDetailed, showThinking, cards, suppressed, spaced, live,
                 cell, resolveImage, imageGeneration, toolGroup, showRoleHeader, mdOpts, fmOpts, project,
-                showAssistantRail, _blockScratchRows, _additionalRoots);
+                showAssistantRail, _blockScratchRows, _additionalRoots, spinnerFrame);
             if (i < coldCutoff) block.TrimColdCaches();
             block.First = row;
             row += block.RowCount;
@@ -231,6 +247,7 @@ internal sealed partial class TerminalLayout
         _cachedImageGeneration = imageGeneration;
         _cachedDiagramGeneration = diagramGen;
         _cachedHotBlockCount = hotTailCount;
+        _cachedSpinnerFrame = spinnerFrame;
         _cachedTranscriptTotal = row;
         return row;
     }
@@ -275,6 +292,7 @@ internal sealed partial class TerminalLayout
                 ToolCardKind.Write => "写入",
                 ToolCardKind.Team => "团队",
                 ToolCardKind.BackgroundCommand => "后台",
+                ToolCardKind.Sound => "音效",
                 ToolCardKind.WebSearch or ToolCardKind.Fetch => "网络",
                 _ => tool.Verb
             };

@@ -12,6 +12,7 @@ internal static class Program
         [
             new("capabilities", Heavy: false, UiThread: false, ParallelSafe: true, async c => { await PluginCapabilityTests.RunAsync(c); return 0; }),
             new("browser-use", Heavy: false, UiThread: false, ParallelSafe: true, async c => { await BrowserUseExtensionTests.RunAsync(c); return 0; }),
+            new("sound", Heavy: false, UiThread: false, ParallelSafe: false, async c => { await SoundExtensionTests.RunAsync(c); return 0; }),
             new("antifufu", Heavy: false, UiThread: false, ParallelSafe: true, async c => { await AntiFuFuBridgeTests.RunAsync(c); return 0; }),
             new("install", Heavy: true, UiThread: false, ParallelSafe: false, async c => { await PluginDistributionInstallTests.RunAsync(c); return 0; }), // EnvMut
             new("runtime", Heavy: true, UiThread: false, ParallelSafe: false, _ => ExtensionRuntimeTests.RunAsync()),

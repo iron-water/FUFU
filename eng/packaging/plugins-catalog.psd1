@@ -110,6 +110,15 @@
             Keep = @()
         }
         @{
+            Id = 'tool.sound'
+            Project = 'extensions/fufucode/sound/FuFuCode.Extensions.Sound.csproj'
+            Dll = 'FuFuCode.Extensions.Sound.dll'
+            StageSubdir = 'ext/tool.sound'
+            BundledInNativeSetup = $true
+            AlsoDistZip = $true
+            Keep = @()
+        }
+        @{
             Id = 'preview.enhanced'
             Project = 'extensions/fufucode/enhanced-preview.local/FuFuCode.Extensions.EnhancedPreview.csproj'
             Dll = 'FuFuCode.Extensions.EnhancedPreview.dll'

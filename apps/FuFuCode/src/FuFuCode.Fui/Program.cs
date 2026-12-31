@@ -79,7 +79,7 @@ internal static class Program
                     notification: (current, title, body) => surface.Notify(current, title, body),
                     osc52Copy: surface.WriteOsc52Copy,
                     wake: SignalWake,
-                    soundPlayer: (timbre, sync) => FuiAudioPlayer.Play(timbre, synchronous: sync),
+                    soundPlayer: (timbre, sync) => FuiAudioPlayer.Play(timbre, synchronous: sync, dataRoot: layout.Root),
                     checkpointsMode: options.CheckpointsMode,
                     terminalStateProvider: () => surface.DiagnosticsState(layout.Root));
                 try
@@ -183,7 +183,7 @@ internal static class Program
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { return 130; }
         catch (Exception error)
         {
-            TryPlayCrashSound(loadedSettings?.Current);
+            TryPlayCrashSound(loadedSettings?.Current, loadedSettings?.DataRoot);
             return Fail(Describe(error), 3);
         }
         finally { Console.CancelKeyPress -= cancel; }
@@ -219,7 +219,7 @@ internal static class Program
         return child.ExitCode;
     }
 
-    private static void TryPlayCrashSound(FuiSettings? settings)
+    private static void TryPlayCrashSound(FuiSettings? settings, string? dataRoot = null)
     {
         try
         {
@@ -227,7 +227,7 @@ internal static class Program
             var env = FuiTerminalDetector.EnvironmentDictionary();
             if (FuiTerminalDetector.NotificationsDisabled(env)) return;
             var sound = settings?.SoundOnError ?? FuiAudioPlayer.DefaultErrorId;
-            FuiAudioPlayer.Play(sound, synchronous: true);
+            FuiAudioPlayer.Play(sound, synchronous: true, dataRoot: dataRoot);
         }
         catch
         {

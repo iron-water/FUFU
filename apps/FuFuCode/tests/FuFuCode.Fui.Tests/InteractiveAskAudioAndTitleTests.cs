@@ -17,6 +17,7 @@ internal static class InteractiveAskAudioAndTitleTests
     {
         AudioSynthesizerProducesValidWavForAllPresets();
         await MultiEventNotificationsAndSoundAuditionAsync();
+        await CustomSoundsModelDedupAndMultiWindowGateAsync();
         DynamicTitleBarAndRenameModes();
         await EveryTurnAutoTitleAndManualAiRenameAsync();
         await AskUserPrimitiveAndTuiWidgetEndToEndAsync();
@@ -121,6 +122,121 @@ internal static class InteractiveAskAudioAndTitleTests
         }
         finally
         {
+            root.Delete(true);
+        }
+    }
+
+    private static async Task CustomSoundsModelDedupAndMultiWindowGateAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("fui-sound-ext-dedup-");
+        try
+        {
+            // 1) Custom recipe timbre under <dataRoot>/sounds/ is visible in FUI sound picker and persists to settings.json.
+            var soundsDir = FuFuCode.Extensions.Sdk.SoundLibrary.DefaultCustomSoundsDirectory(root.FullName);
+            Directory.CreateDirectory(soundsDir);
+            File.WriteAllText(Path.Combine(soundsDir, "victory.json"), """
+                {
+                  "id": "victory",
+                  "label": "凯旋",
+                  "description": "用户自定义凯旋音色",
+                  "tags": ["custom", "win"],
+                  "durationSec": 0.30,
+                  "notes": [{ "note": "C6", "start": 0.0, "duration": 0.24, "gain": 0.4, "wave": "bell" }]
+                }
+                """, new UTF8Encoding(false));
+            FuFuCode.Extensions.Sdk.SoundLibrary.InvalidateCache();
+
+            var store = FuiSettingsStore.Load(root.FullName);
+            var playedA = new List<(string Timbre, bool Sync)>();
+            var noticesA = new List<string>();
+            var sessionA = new WaveDialogSession();
+            var uiA = new TuiController(
+                sessionA,
+                CancellationToken.None,
+                dataRoot: root.FullName,
+                settings: store,
+                notification: (_, _, body) => noticesA.Add(body),
+                soundPlayer: (timbre, sync) => playedA.Add((timbre, sync)));
+
+            Type(uiA, "/settings notifications");
+            Submit(uiA);
+            var notifItems = uiA.View().Overlay!.Items;
+            var completeIdx = -1;
+            for (var i = 0; i < notifItems.Count; i++)
+                if (notifItems[i].Value == "sound-complete") { completeIdx = i; break; }
+            Require(completeIdx >= 0, "sound-complete present in notifications submenu");
+            for (var step = 0; step < notifItems.Count && uiA.View().Overlay!.Selected != completeIdx; step++)
+                uiA.Key(new('\0', ConsoleKey.DownArrow, false, false, false), 20, 0);
+            uiA.Key(new('\r', ConsoleKey.Enter, false, false, false), 20, 0);
+            uiA.Update();
+
+            var pickItems = uiA.View().Overlay!.Items;
+            var customIdx = -1;
+            for (var i = 0; i < pickItems.Count; i++)
+                if (pickItems[i].Value == "victory") { customIdx = i; break; }
+            Require(customIdx >= 0, "custom timbre from <dataRoot>/sounds/ appears in FUI sound picker");
+            Require(pickItems[customIdx].Label.Contains("[自定义]", StringComparison.Ordinal),
+                "custom timbre is clearly badged in FUI sound picker");
+            for (var step = 0; step < pickItems.Count && uiA.View().Overlay!.Selected != customIdx; step++)
+                uiA.Key(new('\0', ConsoleKey.DownArrow, false, false, false), 20, 0);
+            uiA.Update();
+            Require(playedA.Any(p => p.Timbre == "victory"), "moving selection onto custom timbre auditions it");
+            uiA.Key(new('\r', ConsoleKey.Enter, false, false, false), 20, 0);
+            uiA.Update();
+            Eq("victory", FuiSettingsStore.Load(root.FullName).Current.SoundOnComplete,
+                "custom timbre persists cleanly across FuiSettingsStore reload");
+            uiA.Key(new('\x1b', ConsoleKey.Escape, false, false, false), 20, 0);
+            uiA.Key(new('\x1b', ConsoleKey.Escape, false, false, false), 20, 0);
+
+            // 2) Model already played a sound in current turn => TurnFinished(Completed) suppresses default complete chime
+            //    (desktop notification still fires!).
+            playedA.Clear();
+            noticesA.Clear();
+            sessionA.Emit(new TuiEvent.Message("u-s1", "user", "帮我跑完测试后响一声"));
+            sessionA.Emit(new TuiEvent.Message("t-s1", "tool", "sound",
+                Tool: new ToolCallSnapshot("sound", """{"action":"play","timbre":"chord","reason":"测试通过"}""",
+                    ToolCallStatus.Completed, null, """{"status":"played","played":true,"timbre":"chord","label":"温暖和弦"}""", false, 12)));
+            sessionA.Emit(new TuiEvent.TurnFinished(FuiTurnOutcome.Completed, "ok"));
+            uiA.Update();
+            Eq(0, playedA.Count, "TurnFinished(Completed) suppresses default complete chime when model played sound in same turn");
+            Require(noticesA.Any(n => n.Contains("回合已完成", StringComparison.Ordinal)),
+                "desktop notification still fires even when complete chime is deduplicated");
+
+            // 3) Model only ran sound(action=list) => TurnFinished(Completed) still plays user's configured complete chime!
+            playedA.Clear();
+            sessionA.Emit(new TuiEvent.Message("u-s2", "user", "看看有哪些音色"));
+            sessionA.Emit(new TuiEvent.Message("t-s2", "tool", "sound",
+                Tool: new ToolCallSnapshot("sound", """{"action":"list"}""",
+                    ToolCallStatus.Completed, null, """{"status":"ok","count":9,"customCount":1,"timbres":[]}""", false, 5)));
+            sessionA.Emit(new TuiEvent.TurnFinished(FuiTurnOutcome.Completed, "ok"));
+            uiA.Update();
+            Require(playedA.Any(p => p.Timbre == "victory"),
+                "sound(list) does not suppress TurnFinished(Completed) user chime");
+
+            // 4) Cross-window dedup: two TuiController instances sharing the same dataRoot receiving the same
+            //    Attention event within 1500ms only ring once total!
+            var playedB = new List<(string Timbre, bool Sync)>();
+            var sessionB = new WaveDialogSession();
+            var uiB = new TuiController(
+                sessionB,
+                CancellationToken.None,
+                dataRoot: root.FullName,
+                settings: store,
+                soundPlayer: (timbre, sync) => playedB.Add((timbre, sync)));
+
+            playedA.Clear();
+            playedB.Clear();
+            sessionA.Emit(new TuiEvent.Approval("ap-shared", "allow tool?"));
+            uiA.Update();
+            sessionB.Emit(new TuiEvent.Approval("ap-shared", "allow tool?"));
+            uiB.Update();
+            Eq(1, playedA.Count + playedB.Count,
+                $"two FUI windows sharing dataRoot deduplicate identical attention sound (A={playedA.Count}, B={playedB.Count})");
+            await Task.CompletedTask;
+        }
+        finally
+        {
+            FuFuCode.Extensions.Sdk.SoundLibrary.InvalidateCache();
             root.Delete(true);
         }
     }

@@ -17,6 +17,7 @@
     <ProjectReference Include="../../../../extensions/fufucode/diagram-plantuml/FuFuCode.Extensions.DiagramPlantUml.csproj" />
     <ProjectReference Include="../../../../extensions/fufucode/diagram-drawio/FuFuCode.Extensions.DiagramDrawio.csproj" />
     <ProjectReference Include="../../../../extensions/fufucode/antifufu/FuFuCode.Extensions.AntiFuFu.csproj" />
+    <ProjectReference Include="../../../../extensions/fufucode/sound/FuFuCode.Extensions.Sound.csproj" />
     <ProjectReference Include="../../../../extensions/fufucode/sidebar-info/FuFuCode.Extensions.SidebarInfo.csproj" />
     <ProjectReference Include="../../../../extensions/fufucode/sidebar-context/FuFuCode.Extensions.SidebarContext.csproj" />
     <ProjectReference Include="../../../../extensions/fufucode/sidebar-plan/FuFuCode.Extensions.SidebarPlan.csproj" />

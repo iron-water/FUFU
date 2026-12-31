@@ -30,6 +30,7 @@ internal static class ToolCardTests
         InboundMemberReportCards();
         ToolRunSummaryCachingAndColdBlockTrimming();
         BatchToolHintsAndRightSideAlignment();
+        SoundToolCardAndRunningSpinnerAnimation();
     }
 
     private static void Registry()
@@ -1263,6 +1264,84 @@ internal static class ToolCardTests
             $"English verb 'workspace' starts target at aligned column 15: [{englishRows[3].Text}]");
         Check(englishRows[4].Text.Contains("super_long_custom_tool_name_xyz  payload", StringComparison.Ordinal),
             $"overly long custom tool name uses normal 2-space gap without blowing out siblings: [{englishRows[4].Text}]");
+    }
+
+    private static void SoundToolCardAndRunningSpinnerAnimation()
+    {
+        // 1. sound tool card projection & 2-char verb ("音效") alignment
+        Eq(ToolCardKind.Sound, ToolCardRegistry.Classify("sound"), "registry maps sound to ToolCardKind.Sound");
+        var playCard = Project("sound",
+            """{"action":"play","timbre":"chord","reason":"构建与全量测试通过"}""",
+            ToolCallStatus.Completed,
+            """{"status":"played","played":true,"timbre":"chord","label":"温暖和弦","reason":"构建与全量测试通过"}""",
+            false, 18);
+        Eq(ToolCardKind.Sound, playCard.Kind, "sound play card kind");
+        Eq("音效", playCard.Verb, "sound card uses uniform 2-char Chinese verb");
+        Eq("温暖和弦 (chord) · 构建与全量测试通过", playCard.Target, "sound card formats label, id and reason");
+        Check(playCard.Stats.Contains("已播放"), "sound play stats show 已播放");
+        Check(playCard.Sections.Any(s => s.Title == "结果" && s.Lines.Any(l => l.Text.Contains("已播放", StringComparison.Ordinal))),
+            "expanded sound card formats structured result section");
+
+        var listCard = Project("sound",
+            """{"action":"list"}""",
+            ToolCallStatus.Completed,
+            """{"status":"ok","count":9,"customCount":1,"soundsDirectory":"C:/data/sounds","timbres":[{"id":"chime","label":"清脆风铃","description":"风铃","source":"builtin"},{"id":"victory","label":"凯旋","description":"自定义","source":"custom_recipe"}]}""",
+            false, 4);
+        Eq("列出音色库", listCard.Target, "sound list target");
+        Check(listCard.Stats.Contains("9 种 (自定义 1)"), "sound list stats show total and custom count");
+        Check(listCard.Sections.Any(s => s.Title == "音色库" && s.Lines.Any(l => l.Text.Contains("[自定义]", StringComparison.Ordinal))),
+            "expanded sound list shows custom timbre badge");
+
+        // 2. Running 6-dot braille spinner MUST animate across frames even when TranscriptGeneration is unchanged
+        //    (the cached transcript fast-path must refresh running tool head rows in O(K) without full re-layout),
+        //    while Pending tool stays static '· '.
+        var layout = new TerminalLayout();
+        var lines = new List<TuiLine>
+        {
+            new("tool", "mcp", new ToolCallSnapshot("mcp", """{"action":"list"}""", ToolCallStatus.Completed, null, "ok", false, 10)),
+            new("tool", "ext", new ToolCallSnapshot("ext", """{"action":"list"}""", ToolCallStatus.Completed, null, "ok", false, 10)),
+            new("tool", "run_command", new ToolCallSnapshot("run_command", """{"command":"dotnet build"}""", ToolCallStatus.Running, null, null, false, null)),
+            new("tool", "kernel", new ToolCallSnapshot("kernel", """{"action":"guide"}""", ToolCallStatus.Pending, null, null, false, null)),
+        };
+        var view = new TuiView(@"C:\Projects\FuFuCode", "S1", "M", "运行中", lines, "", 0, 0, null,
+            Busy: true, TranscriptGeneration: 42);
+
+        layout.SpinnerFrameOverrideForTesting = 0;
+        var frame0 = layout.Arrange(view, 90, 24);
+        var fullPassesAfter0 = layout.TranscriptFullPassCountForTesting;
+        var runRow0 = frame0.Rows.First(r => r.Text.Contains("dotnet build", StringComparison.Ordinal)).Text;
+        var pendingRow0 = frame0.Rows.First(r => r.Text.StartsWith("╰ ", StringComparison.Ordinal) && r.Text.Contains("kernel", StringComparison.Ordinal)).Text;
+        Check(runRow0.Contains("├ ⠋ 命令", StringComparison.Ordinal), $"frame 0 renders braille ⠋: [{runRow0}]");
+        Check(pendingRow0.Contains("╰ · kernel", StringComparison.Ordinal), $"frame 0 pending renders static dot: [{pendingRow0}]");
+
+        layout.SpinnerFrameOverrideForTesting = 1;
+        var frame1 = layout.Arrange(view, 90, 24);
+        var runRow1 = frame1.Rows.First(r => r.Text.Contains("dotnet build", StringComparison.Ordinal)).Text;
+        var pendingRow1 = frame1.Rows.First(r => r.Text.StartsWith("╰ ", StringComparison.Ordinal) && r.Text.Contains("kernel", StringComparison.Ordinal)).Text;
+        Check(runRow1.Contains("├ ⠙ 命令", StringComparison.Ordinal), $"frame 1 advances braille spinner to ⠙ on cached transcript generation: [{runRow1}]");
+        Eq(pendingRow0, pendingRow1, "pending row stays static across spinner frames");
+        Eq(fullPassesAfter0, layout.TranscriptFullPassCountForTesting,
+            "spinner animation refresh stays O(K) without triggering a full transcript re-layout");
+
+        layout.SpinnerFrameOverrideForTesting = 5;
+        var frame5 = layout.Arrange(view, 90, 24);
+        var runRow5 = frame5.Rows.First(r => r.Text.Contains("dotnet build", StringComparison.Ordinal)).Text;
+        Check(runRow5.Contains("├ ⠴ 命令", StringComparison.Ordinal), $"frame 5 advances braille spinner to ⠴: [{runRow5}]");
+
+        // Also verify expanded running tool card animates its spinner without full re-layout.
+        var expandedView = view with { ExpandTools = true, TranscriptGeneration = 43 };
+        layout.SpinnerFrameOverrideForTesting = 2;
+        var expFrame2 = layout.Arrange(expandedView, 90, 30);
+        var expPasses = layout.TranscriptFullPassCountForTesting;
+        var expRow2 = expFrame2.Rows.First(r => r.Text.Contains("dotnet build", StringComparison.Ordinal) && r.Text.Contains("命令", StringComparison.Ordinal)).Text;
+        Check(expRow2.Contains("⠹ 命令", StringComparison.Ordinal), $"expanded running card frame 2 renders ⠹: [{expRow2}]");
+
+        layout.SpinnerFrameOverrideForTesting = 3;
+        var expFrame3 = layout.Arrange(expandedView, 90, 30);
+        var expRow3 = expFrame3.Rows.First(r => r.Text.Contains("dotnet build", StringComparison.Ordinal) && r.Text.Contains("命令", StringComparison.Ordinal)).Text;
+        Check(expRow3.Contains("⠸ 命令", StringComparison.Ordinal), $"expanded running card frame 3 advances to ⠸: [{expRow3}]");
+        Eq(expPasses, layout.TranscriptFullPassCountForTesting,
+            "expanded running tool spinner refresh does not trigger a full transcript re-layout");
     }
 
     private static ToolCardView Project(string name, string arguments, ToolCallStatus? status,

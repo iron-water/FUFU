@@ -145,6 +145,7 @@ internal sealed partial class TuiController
         ArgumentNullException.ThrowIfNull(session);
         this.token = token;
         _dataRoot = dataRoot;
+        if (!string.IsNullOrWhiteSpace(dataRoot)) FuiAudioPlayer.ConfigureDataRoot(dataRoot);
         _checkpointsMode = checkpointsMode;
         _pasteCache = new PasteCacheStore(dataRoot);
         _settingsStore = settings ?? FuiSettingsStore.CreateEphemeral();

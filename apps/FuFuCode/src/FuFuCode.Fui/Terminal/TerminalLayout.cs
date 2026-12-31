@@ -14,9 +14,16 @@ internal sealed partial class TerminalLayout
     private readonly List<int> _timelineUserIndices = [];
     private readonly List<bool> _assistantRails = [];
     private readonly List<int> _toolRunScratch = [];
+    private readonly List<int> _runningToolBlocks = [];
     private readonly List<ScreenRow> _blockScratchRows = [];
     private readonly MarkdownLines _composerPreviewMarkdown = new();
     internal int? HotBlockCountOverrideForTesting { get; set; }
+    internal int? SpinnerFrameOverrideForTesting { get; set; }
+
+    private int CurrentSpinnerFrame() =>
+        SpinnerFrameOverrideForTesting is { } frame
+            ? ((frame % 8) + 8) % 8
+            : (int)(Environment.TickCount64 / 80 % 8);
 
     internal (int TotalBlocks, int BlocksWithMarkdown, int BlocksWithRich, int BlocksWithPieces, int ScratchCapacity)
         CacheStatsForTesting()
@@ -53,6 +60,7 @@ internal sealed partial class TerminalLayout
     private long _cachedImageGeneration = -1;
     private long _cachedDiagramGeneration = -1;
     private int _cachedHotBlockCount = -1;
+    private int _cachedSpinnerFrame = -1;
     private int _cachedTranscriptTotal;
     internal long TranscriptFullPassCountForTesting { get; private set; }
     private const long MaxCardThumbCacheBytes = 4L * 1024 * 1024;

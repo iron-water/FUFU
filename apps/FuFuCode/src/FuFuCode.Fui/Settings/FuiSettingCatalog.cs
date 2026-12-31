@@ -211,10 +211,17 @@ internal static class FuiSettingCatalog
                 FuiStatusSegmentCatalog.All.Where(item => settings.StatusSegments.Contains(item.Id, StringComparer.Ordinal))
                     .Select(item => item.Label)),
             _ when definition.Key == "border-color" => FuiBorderColors.FormatLabel(settings.BorderColor),
+            _ when IsSoundKey(definition.Key) => FormatSoundValue(definition.Read(settings)),
             _ => definition.Options.FirstOrDefault(option => option.Value == definition.Read(settings)) is { } option
                 ? $"{option.Label} ({option.Value})"
                 : definition.Read(settings)
         };
+
+    internal static bool IsSoundKey(string key) =>
+        key is "sound-complete" or "sound-attention" or "sound-error" or "sound-background";
+
+    private static string FormatSoundValue(string id) =>
+        $"{FuiAudioPlayer.LabelFor(id)} ({id})";
 
     internal static string Description(FuiSettingDefinition definition)
     {
@@ -232,7 +239,7 @@ internal static class FuiSettingCatalog
         "timeline-page-size" => "侧栏会话刻度每页显示条数（6–40，默认 16；支持直接输入修改）。",
         "hyperlinks" => "自动按终端/复用器能力处理，或强制开启/关闭 OSC 8 链接。",
         "desktop-notifications" => "回合完成、需要人工确认或报错后的终端协议桌面通知。环境变量可强制关闭。",
-        "notification-sound" => "总提示音开关（默认开启）：使用本机 Windows 音频合成播放独立音色，零外部依赖；可按事件分别选择音色或关闭。",
+        "notification-sound" => "总提示音开关（默认开启）：内置 8 种音色且支持将 .wav / .json 配方放入 <dataRoot>/sounds/ 扩充，同时管控模型 sound 扩展播报。",
         "sound-complete" => "模型完成本轮回复时播放的提示音；按 Enter 打开音色试听列表，或按 ←→ 切换并立即试听。",
         "sound-attention" => "模型调用问答工具（ask_user）或请求审批/人工确认时播放的独立提示音；按 Enter 或 ←→ 即可试听并切换。",
         "sound-error" => "回合中途报错或 FUI 发生未捕获崩溃时播放的告警提示音；按 Enter 或 ←→ 即可试听并切换。",
@@ -279,8 +286,10 @@ internal static class FuiSettingCatalog
             : ""
     };
 
-    internal static IReadOnlyList<FuiSettingOption> OptionsFor(FuiSettingDefinition definition)
+    internal static IReadOnlyList<FuiSettingOption> OptionsFor(FuiSettingDefinition definition, string? dataRoot = null)
     {
+        if (IsSoundKey(definition.Key))
+            return SoundOptions(dataRoot);
         if (definition.Kind != FuiSettingKind.MultiSelect) return definition.Options;
         if (definition.Key == "side-panel-tabs")
             return definition.Options;
@@ -543,14 +552,17 @@ internal static class FuiSettingCatalog
         values.Select(value => new FuiSettingOption(value,
             labels.FirstOrDefault(item => item.Value == value).Label ?? value)).ToArray();
 
-    private static FuiSettingOption[] SoundOptions() =>
-        FuiAudioPlayer.Presets.Select(p => new FuiSettingOption(p.Id, p.Label)).ToArray();
+    private static FuiSettingOption[] SoundOptions(string? dataRoot = null) =>
+        FuiAudioPlayer.AllPresets(dataRoot)
+            .Where(p => p.Playable || p.Id == FuiAudioPlayer.OffId)
+            .Select(p => new FuiSettingOption(p.Id, p.IsCustom ? $"{p.Label} [自定义]" : p.Label))
+            .ToArray();
 
     private static string ParseSoundPreset(string raw, string label)
     {
         if (FuiAudioPlayer.TryNormalizeId(raw, out var normalized))
             return normalized;
-        throw new ArgumentException($"{label} 无效音色：{raw}（可选：{string.Join(" / ", FuiAudioPlayer.PresetIds)}）。");
+        throw new ArgumentException($"{label} 无效音色：{raw}（可选：{string.Join(" / ", FuiAudioPlayer.AllPresetIds())}）。");
     }
 
     private static string ParseExitWhileRunning(string raw) => raw.Trim().ToLowerInvariant() switch

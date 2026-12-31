@@ -1,3 +1,7 @@
+using System.Text.Json;
+using FuFuCode.App.Abstractions;
+using FuFuCode.Extensions.Sdk;
+
 namespace FuFuCode.Fui;
 
 internal sealed partial class TuiController
@@ -8,11 +12,21 @@ internal sealed partial class TuiController
     private void OpenSoundPicker(FuiSettingDefinition definition, string? returnCategory)
     {
         var current = definition.Read(_settings);
-        var choices = FuiAudioPlayer.Presets.Select(preset =>
+        var customDir = string.IsNullOrWhiteSpace(_dataRoot)
+            ? "<dataRoot>/sounds"
+            : SoundLibrary.DefaultCustomSoundsDirectory(_dataRoot);
+        var choices = FuiAudioPlayer.AllPresets(_dataRoot).Select(preset =>
         {
             var isCur = string.Equals(preset.Id, current, StringComparison.OrdinalIgnoreCase);
-            var label = isCur ? $"● {preset.Label} ({preset.Id}) · 当前" : $"○ {preset.Label} ({preset.Id})";
-            return new FuiChoice(preset.Id, label, preset.Description, SearchText: $"{preset.Id} {preset.Label} {preset.Description}");
+            var customTag = preset.IsCustom ? " [自定义]" : "";
+            var unavailableTag = !preset.Playable ? " (需解码器)" : "";
+            var label = isCur
+                ? $"● {preset.Label} ({preset.Id}){customTag}{unavailableTag} · 当前"
+                : $"○ {preset.Label} ({preset.Id}){customTag}{unavailableTag}";
+            var detail = preset.IsCustom && !string.IsNullOrWhiteSpace(preset.SourcePath)
+                ? $"{preset.Description} · 来源：{preset.SourcePath}"
+                : $"{preset.Description} · 自定义音色目录：{customDir}";
+            return new FuiChoice(preset.Id, label, detail, SearchText: $"{preset.Id} {preset.Label} {preset.Description} {(preset.IsCustom ? "custom 自定义" : "")}");
         }).ToArray();
         _settingsCategory = returnCategory;
         OpenPicker("sound-pick:" + definition.Key, $"{definition.Label}（点击或移动即可试听）", choices,
@@ -26,10 +40,11 @@ internal sealed partial class TuiController
     private void ApplySoundPickerChoice(string settingKey, string presetId)
     {
         if (FuiSettingCatalog.Find(settingKey) is not { } definition) return;
+        if (!string.IsNullOrWhiteSpace(_dataRoot)) FuiAudioPlayer.ConfigureDataRoot(_dataRoot);
         var next = FuiSettingCatalog.Set(_settings, definition, presetId);
         ApplySettings(next, null);
         PreviewSound(presetId);
-        _status = $"{definition.Label}：{FuiAudioPlayer.LabelFor(presetId)}";
+        _status = $"{definition.Label}：{FuiAudioPlayer.LabelFor(presetId, _dataRoot)}";
         OpenSettings(categoryId: "notifications", selectedValue: settingKey);
     }
 
@@ -57,22 +72,40 @@ internal sealed partial class TuiController
         return string.IsNullOrWhiteSpace(name) ? _active.Project : name;
     }
 
-    private void PlayNotificationSound(FuiNotificationEventKind kind, bool synchronous = false)
+    private void PlayNotificationSound(FuiNotificationEventKind kind, bool synchronous = false, string? fingerprint = null)
     {
-        var timbre = FuiAudioPlayer.SoundIdFor(_settings, kind);
+        var timbre = FuiAudioPlayer.SoundIdFor(_settings, kind, _dataRoot);
         if (timbre == FuiAudioPlayer.OffId) return;
         if (FuiTerminalDetector.NotificationsDisabled(FuiTerminalDetector.EnvironmentDictionary())) return;
         var now = Environment.TickCount64;
         if (_lastSoundTickByKind.TryGetValue(kind, out var last) && now - last < 1200)
             return;
+        if (!string.IsNullOrWhiteSpace(_dataRoot))
+        {
+            var resolvedFp = string.IsNullOrWhiteSpace(fingerprint)
+                ? $"fui:{kind}:{_active.Id}"
+                : fingerprint;
+            if (!SoundPlaybackGate.TryAcquireSlot(
+                    _dataRoot,
+                    channelKey: $"fui:{kind}",
+                    channelCooldownMs: 1200,
+                    fingerprint: resolvedFp,
+                    fingerprintDedupeMs: 1500))
+            {
+                return;
+            }
+        }
         _lastSoundTickByKind[kind] = now;
         try { _soundPlayer?.Invoke(timbre, synchronous); }
         catch (Exception) { }
     }
 
-    private void NotifyEvent(FuiNotificationEventKind kind, string body)
+    private void NotifyEvent(FuiNotificationEventKind kind, string body, string? fingerprint = null)
     {
-        PlayNotificationSound(kind);
+        var resolvedFp = string.IsNullOrWhiteSpace(fingerprint)
+            ? $"evt:{kind}:{_active.Id}:{body}"
+            : fingerprint;
+        PlayNotificationSound(kind, fingerprint: resolvedFp);
         try { _notification?.Invoke(_settings, "FUI", body); }
         catch (Exception)
         {
@@ -88,10 +121,77 @@ internal sealed partial class TuiController
             ? $"{project} · 回合已完成"
             : $"{project} · 回合失败" +
               (string.IsNullOrWhiteSpace(turn.Summary) ? "" : " · " + TerminalText.SingleLine(turn.Summary));
+        if (turn.Outcome == FuiTurnOutcome.Completed && CurrentTurnPlayedModelSound())
+        {
+            // 模型在本轮已通过 sound 扩展主动挑选并播放了音色，跳过默认完成音避免重响，但仍保留桌面通知。
+            try { _notification?.Invoke(_settings, "FUI", body); }
+            catch (Exception) { }
+            return;
+        }
         var kind = turn.Outcome == FuiTurnOutcome.Completed
             ? FuiNotificationEventKind.Complete
             : FuiNotificationEventKind.Error;
-        NotifyEvent(kind, body);
+        NotifyEvent(kind, body, fingerprint: $"turn:{_active.Id}:{turn.Outcome}");
+    }
+
+    private bool CurrentTurnPlayedModelSound()
+    {
+        for (var i = _lines.Count - 1; i >= 0; i--)
+        {
+            var line = _lines[i];
+            if (line.Kind == "user") break;
+            if (line.Kind != "tool" || line.Tool is not { } tool) continue;
+            if (!IsSoundToolName(tool.Name)) continue;
+            if (tool.Status != ToolCallStatus.Completed || tool.IsErrorOutput) continue;
+            if (DidSoundToolActuallyPlay(tool)) return true;
+        }
+        return false;
+    }
+
+    private static bool IsSoundToolName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return false;
+        var trimmed = name.Trim();
+        return string.Equals(trimmed, "sound", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(trimmed, "tool.sound", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool DidSoundToolActuallyPlay(ToolCallSnapshot tool)
+    {
+        if (!string.IsNullOrWhiteSpace(tool.Output))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(tool.Output);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                {
+                    if (doc.RootElement.TryGetProperty("played", out var played))
+                        return played.ValueKind == JsonValueKind.True;
+                    if (doc.RootElement.TryGetProperty("status", out var status) && status.ValueKind == JsonValueKind.String)
+                        return string.Equals(status.GetString(), "played", StringComparison.OrdinalIgnoreCase);
+                }
+            }
+            catch (JsonException) { }
+        }
+        if (!string.IsNullOrWhiteSpace(tool.ArgumentsJson))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(tool.ArgumentsJson);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                {
+                    var action = doc.RootElement.TryGetProperty("action", out var act) && act.ValueKind == JsonValueKind.String
+                        ? act.GetString()?.Trim().ToLowerInvariant()
+                        : null;
+                    if (action is "list" or "catalog" or "ls") return false;
+                    if (action is "play" or "ring" or "chime") return true;
+                    return doc.RootElement.TryGetProperty("timbre", out var t) && t.ValueKind == JsonValueKind.String &&
+                           !string.IsNullOrWhiteSpace(t.GetString());
+                }
+            }
+            catch (JsonException) { }
+        }
+        return false;
     }
 
     private FuiToolBadgeContext CurrentToolBadgeContext()
