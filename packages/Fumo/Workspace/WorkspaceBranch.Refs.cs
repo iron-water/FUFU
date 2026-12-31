@@ -5,13 +5,12 @@ namespace Fumo;
 
 public abstract partial class WorkspaceBranch
 {
-    public virtual ProjectStore Project => throw new NotSupportedException("该后端没有项目存储。");
+    public abstract ProjectStore Project { get; }
 
-    private sealed class StoreBranch(ProjectStore project, string branch) : WorkspaceBranch(project.Store.Root, branch, 32)
+    private sealed class StoreBranch(ProjectStore project, string branch) : WorkspaceBranch(project.Store.Root, branch)
     {
         public override ProjectStore Project => project;
         private SnapshotStore Store => project.Store;
-        public override string Backend => CheckpointBackends.Refs;
         public override string Head => Store.Head(Branch).Value;
         public override RefsDaemonAdapter OpenDaemonAdapter(string? pipeName = null, int connectTimeoutMs = 2000) =>
             RefsDaemonAdapter.Open(Location, Branch, pipeName, connectTimeoutMs);
@@ -21,18 +20,9 @@ public abstract partial class WorkspaceBranch
             else if (!Store.TryHead(name, out _)) throw new InvalidDataException("嵌套工作区分支已丢失。");
             return new StoreBranch(project, name);
         }
-        public override bool SupportsLogicalFork => true;
         public override Lease ForkLogical(string memberId, CancellationToken ct = default) =>
             LogicalLease.Open(project, MemberRoot(memberId), Branch, new GenerationId(Head), ct);
         public override Lease Resume(string memberId) => LogicalLease.Open(project, MemberRoot(memberId), Branch, null, default);
-
-        internal override Lease Create(string root, string generation, bool deferred, CancellationToken ct)
-        {
-            if (WorkspaceFiles.Comparer.Equals(Path.GetDirectoryName(root), views))
-                return LogicalLease.Open(project, root, Branch, new GenerationId(generation), ct);
-            // Only the host's Git export staging area requires a physical snapshot.
-            return new StoreLease(Store.Fork(new GenerationId(generation), root, ct));
-        }
 
         internal override void VerifyRetired()
         {

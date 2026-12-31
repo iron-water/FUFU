@@ -104,7 +104,7 @@ public sealed class RefsDaemonAdapter : IDisposable
     }
 
     /// <summary>
-    /// 打开 Store v3 会话适配器：Windows 且存在配置管道时优先连本地 <c>Starry.Daemon</c> 并带
+    /// 打开 Store v4 会话适配器：Windows 且存在配置管道时优先连本地 <c>Starry.Daemon</c> 并带
     /// <c>fallbackStore</c> 透明回退；否则直接走无服务的纯库 <see cref="SnapshotStore"/>。
     /// </summary>
     public static RefsDaemonAdapter Open(string storePath, string branch = "main",

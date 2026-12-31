@@ -197,7 +197,6 @@ internal static class SessionDirectoriesTests
             // Logical fork: reading a file in an additional bound dir MUST NOT materialize the primary logical fork.
             var storage = Path.Combine(root, "branch-store");
             var branch = WorkspaceBranch.Open(storage, primary, "logical-sdir");
-            if (branch.Backend == CheckpointBackends.Refs)
             {
                 using var lease = branch.ForkLogical("reader");
                 var logicalRoot = lease.Root;

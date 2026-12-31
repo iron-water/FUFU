@@ -399,11 +399,8 @@ internal sealed partial class TuiController
             case "cmd:steer":
                 LabmemKey(new('\0', ConsoleKey.T, false, false, false));
                 return;
-            case "cmd:publish":
+            case "cmd:propose":
                 LabmemKey(new('\0', ConsoleKey.P, false, false, false));
-                return;
-            case "cmd:sync":
-                LabmemKey(new('\0', ConsoleKey.U, false, false, false));
                 return;
             case "cmd:override-toggle":
                 LabmemKey(new('\0', ConsoleKey.G, false, false, false));
@@ -593,11 +590,8 @@ internal sealed partial class TuiController
                 EditLabmem(new(key == ConsoleKey.S ? "send" : "steer", team.Id, member.Id),
                     (key == ConsoleKey.S ? "发送给 " : "插话给 ") + TerminalText.SingleLine(member.Name));
                 break;
-            case ConsoleKey.P when team != null && member is { Workspace: "fork", State: not "ended" }:
-                RequestLabmem(new("publish", team.Id, member.Id));
-                break;
-            case ConsoleKey.U when team != null && member is { Workspace: "fork", State: not "ended" }:
-                RequestLabmem(new("sync", team.Id, member.Id));
+            case ConsoleKey.P when team != null && member is { Workspace: "rw", State: not "ended", OperatorId: not null }:
+                RequestLabmem(new("propose", team.Id, member.Id));
                 break;
             case ConsoleKey.G when team != null && member is { State: not "ended" }:
                 RequestLabmem(BuildHumanOverrideToggle(team.Id, member));
@@ -615,14 +609,14 @@ internal sealed partial class TuiController
     private static TeamCommand BuildHumanOverrideToggle(string teamId, TeamMember member)
     {
         var widened = member.Policy?.Approval == Fumo.Kernel.ApprovalLevel.Full &&
-            member.Workspace is "fork" or "shared_rw";
+            member.Workspace == "rw";
         var patch = widened
             ? new TeamPolicy(
                 Approval: Fumo.Kernel.ApprovalLevel.Human,
-                Effects: member.Workspace == "fork" ? null : (Fumo.Kernel.ToolEffect.Read | Fumo.Kernel.ToolEffect.Session))
+                Effects: Fumo.Kernel.ToolEffect.Read | Fumo.Kernel.ToolEffect.Session)
             {
                 Override = true,
-                Workspace = member.Workspace == "fork" ? null : "shared_ro",
+                Workspace = "ro",
             }
             : new TeamPolicy(
                 Approval: Fumo.Kernel.ApprovalLevel.Full,
@@ -632,7 +626,6 @@ internal sealed partial class TuiController
                 Workspaces: Fumo.Kernel.MemberWorkspaceFlags.All,
                 Enabled: true,
                 AllowAttach: true,
-                AllowFork: true,
                 AllowMcp: true,
                 AllowSkills: true,
                 AllowScripts: true,
@@ -641,7 +634,7 @@ internal sealed partial class TuiController
                 AllowModelOverride: true)
             {
                 Override = true,
-                Workspace = member.Workspace == "fork" ? null : "shared_rw",
+                Workspace = "rw",
             };
         return new("policy", teamId, member.Id, Policy: patch);
     }

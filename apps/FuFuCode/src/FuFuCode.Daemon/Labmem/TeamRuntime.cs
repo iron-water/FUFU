@@ -153,13 +153,14 @@ internal sealed partial class TeamRuntime : IDisposable
         !string.IsNullOrWhiteSpace(value)
             ? value
             : throw new ArgumentException(string.IsNullOrEmpty(fieldName) ? "缺少必要参数。" : $"缺少必要参数 '{fieldName}'。");
-    private TeamSnapshot Save(TeamSnapshot team, string kind, TeamNotice? notice = null, TeamNotice[]? intents = null)
+    private TeamSnapshot Save(TeamSnapshot team, string kind, TeamNotice? notice = null, TeamNotice[]? intents = null,
+        ProposalTrack[]? tracks = null)
     {
         _shutdown.Token.ThrowIfCancellationRequested();
         if (kind is "summon" or "attach" or "policy") team = WithPeerEdges(team);
         var edgeCount = team.Edges.Length;
         if (team.Edges.Any(e => e.Kind == "conflict")) team = team with { Edges = team.Edges.Where(e => e.Kind != "conflict").ToArray() };
-        var saved = _store.Append(team.Id, kind, team with { Updated = DateTimeOffset.UtcNow }, notice, intents);
+        var saved = _store.Append(team.Id, kind, team with { Updated = DateTimeOffset.UtcNow }, notice, intents, tracks);
         if (edgeCount != team.Edges.Length || kind is "connect" or "policy" or "canceled" or "root-stopped" ||
             kind == "intent" && notice?.Delivery is "ask" or "reply")
             ArmRoutesLocked(saved);
@@ -252,7 +253,7 @@ internal sealed partial class TeamRuntime : IDisposable
             case "delete" when actor == null:
                 if (command.MemberId != null || command.TeamId == null) throw new ArgumentException("delete 仅接受团队 ID，不支持按成员删除。");
                 return await DeleteAsync(team.Id, token);
-            case "publish": case "export": case "sync": return await PublishOrExportAsync(team, command, actor, token);
+            case "propose": case "approve_proposal": case "export": return await ProposeOrExportAsync(team, command, actor, token);
             case "retire": return await RetireAsync(team.Id, Require(command.MemberId, "memberId"), actor, token);
             case "batch": return await BatchAsync(team, command, token);
         }
@@ -361,7 +362,7 @@ internal sealed partial class TeamRuntime : IDisposable
         var filteredInbox = t.Inbox.Where(n => actor == null || n.To == actor || n.From == actor).ToList();
         if (compact)
         {
-            // compact 视图保留全部非 result 通知（ask/approval/publish_check/conflict/budget 等），
+            // compact 视图保留全部非 result 通知（ask/approval/proposal_check/conflict/budget 等），
             // 仅保留最近 12 条历史 result 回执并截断正文，避免活跃大团队每帧搬运数百条历史结果。
             var resultSeen = 0;
             for (var i = filteredInbox.Count - 1; i >= 0; i--)
@@ -442,7 +443,7 @@ internal sealed partial class TeamRuntime : IDisposable
     {
         var members = new TeamMember[catalog.MemberIds.Length];
         for (var i = 0; i < catalog.MemberIds.Length; i++)
-            members[i] = new TeamMember(catalog.MemberIds[i], "", "", "idle", i == 0 ? null : catalog.MemberIds[0], "shared_rw");
+            members[i] = new TeamMember(catalog.MemberIds[i], "", "", "idle", i == 0 ? null : catalog.MemberIds[0], "rw");
         return new TeamSnapshot(catalog.Id, catalog.Goal, catalog.Updated, members, [], [], [], catalog.Bill,
             catalog.DoneWhen, catalog.Headless, catalog.KeepAlive)
         {

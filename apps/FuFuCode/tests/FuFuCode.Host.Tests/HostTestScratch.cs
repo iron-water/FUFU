@@ -25,23 +25,15 @@ internal static class HostTestScratch
         {
             try
             {
-                Directory.Delete(path, recursive: true);
+                // Keep retries local. The single worker preserves the original I/O exception,
+                // removes read-only manifests and never follows a fixture's junctions.
+                Starry.Trees.DeleteDirectory(path, maxParallelism: 1);
                 return;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                if (attempt == 0)
-                {
-                    try
-                    {
-                        foreach (var file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
-                        {
-                            try { File.SetAttributes(file, FileAttributes.Normal); } catch { }
-                        }
-                    }
-                    catch { }
-                }
-                Thread.Sleep(30);
+                if (attempt < 2) Thread.Sleep(30);
+                else Console.Error.WriteLine($"Test cleanup failed for {path}: {ex.Message}");
             }
         }
     }

@@ -27,7 +27,7 @@ internal static class TeamRoutingTests
     private static async Task SettlementPoliciesAsync(Checks checks)
     {
         var owner = new TeamMember("root", "private name", "private goal", "idle", null, "none");
-        var member = new TeamMember("child", "private name", "private task", "idle", owner.Id, "fork",
+        var member = new TeamMember("child", "private name", "private task", "idle", owner.Id, "rw",
             Result: "private result", Tokens: 17, Project: "private path", ForkKey: "private key",
             OutputSchema: "private schema", OutputWarning: "private warning", SettledThrough: 9);
         var team = new TeamSnapshot("test", "private team goal", default, [owner, member], [new(owner.Id, member.Id, "operator")],

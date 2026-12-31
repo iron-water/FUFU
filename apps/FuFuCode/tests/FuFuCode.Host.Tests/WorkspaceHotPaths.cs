@@ -45,7 +45,7 @@ internal static class WorkspaceHotPaths
                     Emit(i == 0 ? "cold-fork" : "cached-fork", i, totalMs, meta.RootElement.GetProperty("cloneSeconds").GetDouble() * 1000);
                     if (i == 0)
                     {
-                        var history = new ShadowGitHistory(view.Root, data);
+                        var history = new RefsCheckpointHistory(view.Root, data);
                         await history.CheckpointAsync(default);
                         for (int j = 1; j <= runs; j++)
                         {
@@ -56,7 +56,6 @@ internal static class WorkspaceHotPaths
                     }
                 }
                 await WaitEmpty(service.Pool.Trash);
-                await WaitEmpty(Path.Combine(data, "workspace-history-trash"));
             }
             void Emit(string kind, int sample, double ms, double? cloneMs = null) =>
                 Console.WriteLine(JsonSerializer.Serialize(new { kind, shape, files, sample, ms, cloneMs }));

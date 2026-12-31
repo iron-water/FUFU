@@ -138,12 +138,18 @@ internal sealed partial class HubSession
 
     public Task<HostHistory> HistoryAsync(CancellationToken cancellationToken) => ReadHistoryAsync(cancellationToken);
 
+    // SessionHub already holds a pin. Native forks only read an immutable journal prefix, so the
+    // parent can keep its active turn or suspended request while the child opens on a private Ref.
     public Task<IReadOnlyList<SessionForkPoint>> ForkPointsAsync(CancellationToken cancellationToken) =>
-        MaintainAsync(() => SessionForks.PointsAsync(Session, cancellationToken), cancellationToken);
+        Session.Chat is NativeCSharpChatSession ? SessionForks.PointsAsync(Session, cancellationToken)
+            : MaintainAsync(() => SessionForks.PointsAsync(Session, cancellationToken), cancellationToken);
 
     /// <summary>分叉出的子会话沿用本会话的工具环境与思考 / 权限承接规则；返回已打开的子会话，由中枢接管。</summary>
-    public Task<SessionForkResult> ForkAsync(string entryId, CancellationToken cancellationToken) =>
-        MaintainAsync(async () =>
+    public Task<SessionForkResult> ForkAsync(string entryId, CancellationToken cancellationToken)
+    {
+        return Session.Chat is NativeCSharpChatSession ? ForkCore() : MaintainAsync(ForkCore, cancellationToken);
+
+        async Task<SessionForkResult> ForkCore()
         {
             SessionForkResult? fork = null;
             try
@@ -158,7 +164,8 @@ internal sealed partial class HubSession
                 if (fork is not null) await fork.Session.DisposeAsync().ConfigureAwait(false);
                 throw;
             }
-        }, cancellationToken);
+        }
+    }
 
     /// <summary>能力目录与诊断用的运行时事实：本轮声明的工具、扩展、技能、MCP、项目信任与诊断日志位置。</summary>
     public async Task<HostRuntimeFacts> RuntimeFactsAsync(CancellationToken cancellationToken)
@@ -270,7 +277,7 @@ internal sealed partial class HubSession
             var undo = await timeline.RestoreToAsync(checkpointId.Trim(), cancellationToken).ConfigureAwait(false);
             native.AddUserContextNote(
                 $"用户已把工作区还原到检查点 {Short(checkpointId)}（还原前现场为 {Short(undo)}）。此前读到的文件内容可能已过期，编辑前请重新读取。");
-            return new HostCheckpointRestore(undo, ShadowGitHistory.RestoreNotice);
+            return new HostCheckpointRestore(undo, RefsCheckpointHistory.RestoreNotice);
         }, cancellationToken);
 
         static string Short(string id) => id.Length > 10 ? id[..10] : id;

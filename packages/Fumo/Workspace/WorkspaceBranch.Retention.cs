@@ -12,9 +12,6 @@ public abstract partial class WorkspaceBranch
 
     public Publication PublishRetained(Lease member, string expected, CancellationToken ct = default)
     {
-        // Shadow commits retain both parents through normal Git reachability; Store can reclaim
-        // the payload of a reachable revision beyond KeepLast, so it needs independent roots.
-        if (Backend != CheckpointBackends.Refs) return Publish(member, expected, ct);
         if (!WorkspaceFiles.Comparer.Equals(Path.GetDirectoryName(member.Root), views))
             throw new ArgumentException("Foreign team workspace.", nameof(member));
         using (WorkspaceFiles.LockAsync(RetentionLock, ct).GetAwaiter().GetResult())
@@ -45,7 +42,7 @@ public abstract partial class WorkspaceBranch
     /// <summary>Release only superseded root tips covered by the durable, still-current Git export.</summary>
     public void ReleaseExportedPublications(string exported)
     {
-        if (Backend != CheckpointBackends.Refs || !Branch.StartsWith("team-", StringComparison.Ordinal)) return;
+        if (!Branch.StartsWith("team-", StringComparison.Ordinal)) return;
         using var guard = WorkspaceFiles.LockAsync(RetentionLock, default).GetAwaiter().GetResult();
         // A later publisher or an incomplete export invalidates this cleanup. Keep everything
         // until a later successful export instead of accidentally unpinning a newer generation.

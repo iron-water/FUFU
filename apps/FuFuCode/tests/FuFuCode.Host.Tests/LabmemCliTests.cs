@@ -28,7 +28,8 @@ internal static class LabmemCliTests
             """{"action":"policy","teamId":"t","memberId":"m","policy":{"transferable":"Publish, Introduce","approval":"Rules"}}""");
         checks.Check(policy.Policy?.Transferable == (Fumo.Kernel.AgentGrants.Publish | Fumo.Kernel.AgentGrants.Introduce) &&
             policy.Policy.Approval == Fumo.Kernel.ApprovalLevel.Rules, "human CLI accepts named transfer and approval masks");
-        PublishWiring(checks);
+        ProposalWiring(checks);
+        await MemberProposalAsync(checks);
         checks.Equal("root", CliTeamCommands.Parse(["attach", "t", "s1", "root"]).OtherId, "CLI attach");
         foreach (var action in new[] { "export", "delete" })
         {
@@ -104,9 +105,9 @@ internal static class LabmemCliTests
     private static async Task BatchWaitAsync(Checks checks)
     {
         var summon = new TeamCommand("summon", "t", "parent", Tasks: [new("same"), new("same")], TimeoutSeconds: 45);
-        TeamMember Child(string id, string state = "running", string? result = null) => new(id, "same", "same", state, "parent", "shared_ro", result);
+        TeamMember Child(string id, string state = "running", string? result = null) => new(id, "same", "same", state, "parent", "ro", result);
         var team = new TeamSnapshot("t", "same", DateTimeOffset.UtcNow,
-            [new("parent", "owner", "same", "idle", null, "shared_rw"), Child("older", "failed", "old result"),
+            [new("parent", "owner", "same", "idle", null, "rw"), Child("older", "failed", "old result"),
                 Child("b", "suspended"), Child("a"), Child("concurrent")], [], [], [], new(0, 0, 0, 0, 0, 0, 0, 0, 0));
         var receipt = new TeamResult([team]) { CreatedMemberIds = ["a", "b"] };
         var calls = new List<TeamCommand>();
@@ -150,29 +151,78 @@ internal static class LabmemCliTests
             TextWriter.Null, new CancellationToken(canceled: true)), "Caller cancellation reaches the CLI exit-code handler");
     }
 
-    private static void PublishWiring(Checks checks)
+    private static void ProposalWiring(Checks checks)
     {
-        static TeamCommand Publish(params string[] args) =>
-            CliTeamCommands.Parse(CliOptions.Parse(["team", "publish", .. args, "--json"]).Arguments);
+        static TeamCommand Parse(params string[] args) =>
+            CliTeamCommands.Parse(CliOptions.Parse(["team", .. args, "--json"]).Arguments);
 
+        var help = CliTeamCommands.Usage;
+        checks.Check(help.Contains("team propose") && help.Contains("team approve-proposal") &&
+            !help.Contains("team publish") && !help.Contains("team sync"), "CLI help advertises the current proposal workflow");
+        var sessions = CliHelp.RenderTopic("sessions");
+        checks.Check(sessions.Contains("workspace try") && sessions.Contains("workspace rewind"),
+            "CLI help lists both workspace exploration actions");
+        checks.Equal(new TeamCommand("propose", "t", "m"), Parse("propose", "t", "m"),
+            "A proposal defaults to the member's current scope");
+        var proposal = Parse("propose", "t", "m", "--ref", "team/t/main", "--summary", "ready for review");
+        checks.Equal(new TeamCommand("propose", "t", "m") { Ref = "team/t/main", Summary = "ready for review" }, proposal,
+            "CLI forwards the target and summary");
         const string generation = "0123456789abcdefABCDEF0123456789abcdef01";
-        checks.Equal(new TeamCommand("publish", "t", "m"), Publish("t", "m"), "CLI publish never invents verification");
-        var verified = Publish("t", "m", "--verified-generation", generation);
-        checks.Equal(new TeamCommand("publish", "t", "m", VerifiedGeneration: generation), verified,
-            "CLI passes the entire verified generation unchanged through global and team options");
-        var payload = HostProtocol.SerializeRequest(1, HostProtocol.Ops.Team, verified);
-        var request = JsonSerializer.Deserialize<HostRequest>(payload, HostProtocol.Json)!;
-        checks.Equal(generation, request.Args.GetProperty("verifiedGeneration").GetString(), "Host wire carries the exact generation");
-        checks.Equal(verified, CliTeamCommands.Parse(["invoke"], request.Args.GetRawText()), "CLI invoke accepts the same publish request");
-
-        checks.Throws<ArgumentException>(() => Publish(" ", "m"), "CLI publish requires a team ID");
-        checks.Throws<ArgumentException>(() => Publish("t", "--verified-generation"), "Verification flag cannot stand in for the member ID");
-        checks.Throws<ArgumentException>(() => Publish("t", "m", "--verified-generation"), "CLI publish rejects a missing generation");
-        checks.Throws<ArgumentException>(() => Publish("t", "m", "--verified-generation", " "), "CLI publish rejects a blank generation");
-        checks.Throws<ArgumentException>(() => Publish("t", "m", "--verified-generation", generation, "--verified-generation", generation),
-            "CLI publish rejects duplicate confirmations");
+        var verified = Parse("approve-proposal", "t", "m", "notice", generation);
+        checks.Equal(new TeamCommand("approve_proposal", "t", "m", Id: "notice", VerifiedGeneration: generation), verified,
+            "Approval binds the exact notice and generation");
+        foreach (var command in new[] { proposal, verified })
+        {
+            var payload = HostProtocol.SerializeRequest(1, HostProtocol.Ops.Team, command);
+            var request = JsonSerializer.Deserialize<HostRequest>(payload, HostProtocol.Json)!;
+            checks.Equal(command, CliTeamCommands.Parse(["invoke"], request.Args.GetRawText()), "Proposal round-trips through host JSON");
+        }
+        checks.Throws<ArgumentException>(() => Parse("propose", " ", "m"), "A proposal requires a team ID");
+        checks.Throws<ArgumentException>(() => Parse("propose", "t", "m", "--ref"), "A missing target is rejected");
+        checks.Throws<ArgumentException>(() => Parse("propose", "t", "m", "--summary", "a", "--summary", "b"), "A duplicate summary is rejected");
+        checks.Throws<ArgumentException>(() => Parse("approve-proposal", "t", "m", "notice", " "), "An empty generation is rejected");
+        foreach (var action in new[] { "publish", "sync" })
+        {
+            checks.Throws<ArgumentException>(() => Parse(action, "t", "m"), "Legacy command is rejected");
+            checks.Throws<ArgumentException>(() => CliTeamCommands.Parse(["invoke"], $$"""{"action":"{{action}}","teamId":"t","memberId":"m"}"""),
+                "Legacy action is rejected in JSON");
+        }
         checks.Throws<ArgumentException>(() => CliTeamCommands.Parse(["invoke"],
-            """{"action":"publish","teamId":"t","memberId":"m","verifiedGeneration":" "}"""), "CLI invoke also rejects blank verification");
+            """{"action":"summon","goal":"x","tasks":[{"prompt":"p","workspace":"fork"}]}"""), "Legacy workspace is rejected");
+    }
+
+    private static async Task MemberProposalAsync(Checks checks)
+    {
+        // Requests 3–5 deliberately exercise identity forgery and removed workspace/action names.
+        const string input = """
+            {"jsonrpc":"2.0","id":1,"method":"tools/list"}
+            {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"team","arguments":{"action":"propose","summary":"ready","ref":"team/t/main"}}}
+            {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"team","arguments":{"action":"propose","memberId":"other"}}}
+            {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"team","arguments":{"action":"summon","goal":"x","workspace":"shared_ro"}}}
+            {"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"team","arguments":{"action":"sync"}}}
+            {"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"team","arguments":{"action":"approve_proposal","memberId":"child","id":"notice","verifiedGeneration":"g2"}}}
+            {"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"team","arguments":{"action":"approve_proposal","memberId":"child","id":"notice"}}}
+            """;
+        var calls = new List<TeamCommand>();
+        using var output = new StringWriter();
+        await LabmemMemberMcpServer.RunAsync(new StringReader(input), output, (_, command, _) =>
+        {
+            calls.Add(command);
+            return Task.FromResult(new TeamResult([]));
+        }, CancellationToken.None);
+        var replies = output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(s => JsonSerializer.Deserialize<JsonElement>(s)).ToArray();
+        var fields = replies[0].GetProperty("result").GetProperty("tools")[0].GetProperty("inputSchema").GetProperty("properties");
+        var actions = fields.GetProperty("action").GetProperty("enum").EnumerateArray().Select(x => x.GetString()).ToHashSet();
+        checks.Check(actions.IsSupersetOf(["propose", "approve_proposal"]) && !actions.Overlaps(["publish", "sync"]) && fields.TryGetProperty("summary", out _) && fields.TryGetProperty("ref", out _),
+            "Member MCP advertises proposal arguments");
+        checks.Check(fields.GetProperty("workspace").GetProperty("enum").EnumerateArray().Select(x => x.GetString()).SequenceEqual(["none", "ro", "rw"]),
+            "Member MCP advertises the three access modes");
+        TeamCommand[] expected =
+        [
+            new("propose") { Summary = "ready", Ref = "team/t/main" },
+            new("approve_proposal", MemberId: "child", Id: "notice", VerifiedGeneration: "g2"),
+        ];
+        checks.Check(calls.SequenceEqual(expected), "Member MCP forwards only a self proposal and a fully specified review");
     }
 
     private static async Task IsolatedCommandsAsync(Checks checks)
@@ -210,7 +260,7 @@ internal static class LabmemCliTests
             }
             var settings = new AppSettingsStore(layout);
             var snapshot = new TeamResult([new TeamSnapshot("t", "work", DateTimeOffset.UtcNow,
-                [new("root", "operator", "work", "idle", null, "shared_rw"), new("m", "member", "test", "idle", "root", "fork")],
+                [new("root", "operator", "work", "idle", null, "rw"), new("m", "member", "test", "idle", "root", "rw")],
                 [], [], [], new(0, 0, 0, 0, 0, 0, 0, 0, 0))]);
             checks.Check(CliSettingsCommands.SaveDefaultsIfIndependent(settings, snapshot, "ordinary", "default-model", "high"),
                 "Ordinary session still saves the application default");
@@ -324,7 +374,7 @@ internal static class LabmemCliTests
             {"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"team","arguments":{"action":"wait","teamId":"t"}}}
             {"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"team","arguments":{"action":"wait","teamId":"t","timeoutSeconds":5}}}
             {"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"team","arguments":{"action":"bill","teamId":"t"}}}
-            {"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"team","arguments":{"action":"summon","goal":"x","tasks":[{"prompt":"p","workspace":"fork"}]}}}
+            {"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"team","arguments":{"action":"summon","goal":"x","tasks":[{"prompt":"p","workspace":"rw"}]}}}
             {"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"team","arguments":{"action":"read_result","teamId":"t","memberId":"m"}}}
             {"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"team","arguments":{"action":"observe","teamId":"t"}}}
             {"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"team","arguments":{"action":"board_list","teamId":"t"}}}
@@ -341,7 +391,7 @@ internal static class LabmemCliTests
             """{"action":"summon","goal":"x","memberId":"root"}""",
             """{"action":"summon","goal":"x","tasks":[{"prompt":"p","policy":{"reset":true}}]}""",
             """{"action":"steer","teamId":"t","memberId":"m","body":"yes","inReplyTo":"ask"}""",
-            """{"action":"publish","teamId":"t","memberId":"m"}""",
+            """{"action":"propose","teamId":"t","memberId":"m"}""",
             """{"action":"delete","teamId":"t"}""",
             """{"action":"export","teamId":"t"}""",
             """{"action":"wait","teamId":"t","timeoutSeconds":0}""",
@@ -356,7 +406,7 @@ internal static class LabmemCliTests
             calls.Add(command);
             if (command.Action == "send" && !calls.Any(c => c.Action == "attach"))
                 throw new HostRequestException("team.external", "attach required");
-            var team = new TeamSnapshot("t", "x", DateTimeOffset.UtcNow, [new("m", "test", "x", "idle", "root", "fork")],
+            var team = new TeamSnapshot("t", "x", DateTimeOffset.UtcNow, [new("m", "test", "x", "idle", "root", "rw")],
                 [], [], [], new(0, 0, 0, 0, 0, 0, 0, 0, 0));
             return Task.FromResult(new TeamResult([team]));
         }, CancellationToken.None);
@@ -367,7 +417,7 @@ internal static class LabmemCliTests
         checks.Equal("team", tool.GetProperty("name").GetString(), "MCP tool discovery");
         var actions = tool.GetProperty("inputSchema").GetProperty("properties").GetProperty("action").GetProperty("enum")
             .EnumerateArray().Select(a => a.GetString()).ToHashSet();
-        checks.Check(actions.Contains("list") && actions.Contains("attach") && !actions.Overlaps(["reply", "approve", "policy", "publish", "delete", "export"]),
+        checks.Check(actions.Contains("list") && actions.Contains("attach") && !actions.Overlaps(["reply", "approve", "policy", "propose", "approve_proposal", "delete", "export"]),
             "MCP discovery exposes external operations only");
         var list = JsonSerializer.Deserialize<JsonElement>(replies[3].GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString()!);
         checks.Equal("t", list.GetProperty("teamIds")[0].GetString(), "MCP sees existing teams before summoning any");
@@ -382,6 +432,6 @@ internal static class LabmemCliTests
         checks.Equal(new TeamCommand("attach", "t"), calls.Single(c => c.Action == "attach"), "MCP attaches the connection, not a session");
         checks.Check(calls.Where(c => c.Action == "wait").Select(c => c.TimeoutSeconds).SequenceEqual([null, 5]),
             "MCP never invents a wait deadline");
-        checks.Equal("fork", calls.Single(c => c.Action == "summon").Tasks!.Single().Workspace, "MCP forwards structured task workspace");
+        checks.Equal("rw", calls.Single(c => c.Action == "summon").Tasks!.Single().Workspace, "MCP forwards structured task workspace");
     }
 }

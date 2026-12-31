@@ -40,7 +40,7 @@ internal static class TeamToolsTests
         checks.Throws<ArgumentException>(() => Parse("team", """{"action":"summon","memberId":"other"}"""), "reject operator override");
         checks.Throws<ArgumentException>(() => Parse("team", """{"action":"policy","memberId":"child","policy":{"transferable":"None"}}"""),
             "even narrowing the transfer mask is human-only");
-        checks.Throws<ArgumentException>(() => Parse("team", """{"action":"policy","memberId":"child","policy":{"transferable":null,"allowFork":false}}"""),
+        checks.Throws<ArgumentException>(() => Parse("team", """{"action":"policy","memberId":"child","policy":{"transferable":null,"allowAttach":false}}"""),
             "reject a null transfer mask alongside an otherwise valid patch");
         checks.Throws<ArgumentException>(() => Parse("team", """{"action":"policy","memberId":"child","policy":{"restore":"Tools, Transferable"}}"""),
             "restore cannot bypass the human-only transfer mask");
@@ -50,8 +50,8 @@ internal static class TeamToolsTests
         checks.Throws<JsonException>(() => Parse("team", """{"action":"summon","tasks":[{"prompt":"x","authority":"human"}]}"""),
             "reject forged task authority");
         checks.Throws<UnauthorizedAccessException>(() => TeamTools.Parse(new("id", "board", "{}"), "msg"), "reject route mismatch");
-        var batch = Parse("team", """{"action":"summon","tasks":[{"prompt":"review","workspace":"shared_ro"}]}""");
-        checks.Equal("shared_ro", batch.Tasks!.Single().Workspace, "map team tasks");
+        var batch = Parse("team", """{"action":"summon","tasks":[{"prompt":"review","workspace":"ro"}]}""");
+        checks.Equal("ro", batch.Tasks!.Single().Workspace, "map team tasks");
         var selected = Parse("team", """{"action":"summon","tasks":[{"prompt":"docs","model":"local","effort":"max"}]}""");
         checks.Check(selected.Tasks is [{ Model: "local", Effort: "max" }], "task selection round trips through the model tool");
         checks.Throws<ArgumentException>(() => Parse("team", """{"action":"policy","memberId":"child","policy":{"nonTransferable":{"fields":"Tools"}}}"""),
@@ -66,7 +66,7 @@ internal static class TeamToolsTests
         var list = Parse("board", """{"action":"list"}""");
         checks.Equal("board_list", list.Action, "board list distinct from team list");
         var now = DateTimeOffset.UtcNow;
-        TeamMember child = new("child", "reviewer", "review", "idle", "parent", "shared_ro", "done", Project: "private-root");
+        TeamMember child = new("child", "reviewer", "review", "idle", "parent", "ro", "done", Project: "private-root");
         var result = new TeamResult([new("team", "goal", now, [child], [], [], [new("id", "actor", now, "summary", "secret")],
             new(0, 0, 0, 0, 0, 0, 0, 0, 0))]);
         var report = TeamTools.Render("call-1", wait, result).Content;
@@ -84,13 +84,15 @@ internal static class TeamToolsTests
             boardDesc.PlanSafeFor(new("b1", "board", """{"action":"list"}""")) &&
             boardDesc.PlanSafeFor(new("b2", "board", """{"action":"read","id":"1"}""")) &&
             !teamDesc.PlanSafeFor(new("t4", "team", """{"action":"summon","goal":"x"}""")) &&
-            !teamDesc.PlanSafeFor(new("t5", "team", """{"action":"publish","memberId":"child"}""")) &&
+            !teamDesc.PlanSafeFor(new("t5", "team", """{"action":"propose","memberId":"child"}""")) &&
             !teamDesc.PlanSafeFor(new("t6", "team", """{"action":"reply","inReplyTo":"q1","body":"y"}""")) &&
             !msgDesc.PlanSafeFor(new("m1", "msg", """{"action":"ask","memberId":"root","body":"q"}""")) &&
             !boardDesc.PlanSafeFor(new("b3", "board", """{"action":"post","title":"t","body":"b"}""")),
             "PlanSafeFor distinguishes read-only queries from mutating team/msg/board calls");
         checks.Equal("q1", Parse("team", """{"action":"reply","inReplyTo":"q1","body":"ok"}""").InReplyTo, "team allows root reply");
-        checks.Equal("child", Parse("team", """{"action":"publish","memberId":"child"}""").MemberId, "team allows publish");
+        checks.Check(Parse("team", """{"action":"propose","summary":"ready","ref":"scope"}""") is { Summary: "ready", Ref: "scope" }, "declarative proposal");
+        foreach (var action in new[] { "publish", "sync" })
+            checks.Throws<ArgumentException>(() => Parse("team", JsonSerializer.Serialize(new { action })), "obsolete actions rejected");
 
         // Strict-schema placeholder normalization: empty optional strings / empty arrays / timeoutSeconds=0 are treated as omitted.
         var sendWithPlaceholders = Parse("msg", """{"action":"send","memberId":"child","body":"hi","inReplyTo":"","teamId":"","refs":[]}""");

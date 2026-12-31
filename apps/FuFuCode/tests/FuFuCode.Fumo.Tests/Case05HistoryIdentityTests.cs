@@ -1,6 +1,5 @@
 using global::Fumo;
 using global::Fumo.Kernel;
-using System.Diagnostics;
 using System.Text.Json;
 using FuFuCode.App.Abstractions;
 using FuFuCode.Core;
@@ -8,7 +7,7 @@ using FuFuCode.Core.Backend;
 
 namespace FuFuCode.Fumo.Tests;
 
-/// <summary>用真正的 Chat 宿主、影子 Git 和 shell 验证两份历史；模型只负责给出固定调用。</summary>
+/// <summary>用真正的 Chat 宿主、Starry 和 shell 验证两份历史；模型只负责给出固定调用。</summary>
 internal static class Case05HistoryIdentityTests
 {
     public static async Task RunAsync(Checks check)
@@ -16,16 +15,13 @@ internal static class Case05HistoryIdentityTests
         await WirePrefixTests.RunAsync(check);
         await GenerationPolicy(check);
         await CheckpointBackendTests.RunAsync(check);
-        var temp = TestTemp.Create("dual-log");
-        var previous = Environment.GetEnvironmentVariable(CheckpointBackends.EnvironmentVariable);
+        var temp = TestTemp.Create("history-identity");
         string? manualPool = null;
         try
         {
-            // 下方专测 Git 忽略规则、嵌套仓库降级和 Git 还原，不依赖新会话的默认后端。
-            Environment.SetEnvironmentVariable(CheckpointBackends.EnvironmentVariable, CheckpointBackends.ShadowGit);
             var root = Directory.CreateDirectory(Path.Combine(temp, "work")).FullName;
             var data = new AppDataLayout(Path.Combine(temp, "data"));
-            await ReversibleCompaction(check, root, data.Root);
+            await ReversibleCompaction(check, root, Path.Combine(temp, "compaction-data"));
             if (OperatingSystem.IsWindows() && new DriveInfo(Path.GetPathRoot(root)!).DriveFormat != "ReFS")
             {
                 var support = DevDriveSupport.Probe(root);
@@ -39,13 +35,15 @@ internal static class Case05HistoryIdentityTests
                     !manual.Support.Supported && !manual.Support.IsDevDrive,
                     "NTFS 手动池有效但无法克隆");
             }
-            await Git(root, "init", "-q");
+            // A deliberately opaque index verifies the checkpoint path works independently of Git.
+            var gitDirectory = Directory.CreateDirectory(Path.Combine(root, ".git")).FullName;
+            var index = new byte[1024];
+            Random.Shared.NextBytes(index);
+            await File.WriteAllBytesAsync(Path.Combine(gitDirectory, "index"), index);
             await File.WriteAllTextAsync(Path.Combine(root, ".gitignore"), "ignored.txt\n");
             await File.WriteAllTextAsync(Path.Combine(root, "source.txt"), "before\r\n");
             await File.WriteAllTextAsync(Path.Combine(root, "removed.txt"), "restore me");
             await File.WriteAllTextAsync(Path.Combine(root, "ignored.txt"), "keep");
-            await Git(root, "add", "--", "source.txt");
-            var index = await File.ReadAllBytesAsync(Path.Combine(root, ".git", "index"));
             var manager = new PersistentSessionManager(data);
             manager.SetProjectTrustDecision(root, ProjectTrustDecision.Trust);
             var record = manager.Metadata.CreateSession(manager.Metadata.GetOrCreateProject(root), "kernel", BackendId.NativeCSharp);
@@ -77,40 +75,40 @@ internal static class Case05HistoryIdentityTests
                 "同一代请求前缀与从磁盘重放的消息逐字节相同");
             var fork = await manager.ForkAsync(session, "event:" + after.Sequence);
             await using var child = fork.Session;
-            check.Check(child.Project.Path != root && File.Exists(Path.Combine(child.Project.Path, "created.txt")), "从所选事件分叉独立工作区和对话");
-            if (manualPool is not null)
-            {
-                var childGit = Path.Combine(child.Project.Path, ".git");
-                var childRecord = new WorkspaceService(data.Root).Lookup(child.Project.Path);
-                check.Check(child.Project.Path.StartsWith(Path.GetFullPath(manualPool) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) &&
-                    Directory.Exists(childGit) && File.Exists(Path.Combine(childGit, "HEAD")) &&
-                    File.Exists(Path.Combine(childGit, "objects", "info", "alternates")) &&
-                    childRecord is { Provider: "starry" },
-                    "NTFS 手动池无法克隆时由 starry 直接检出完整 .git 目录");
-            }
-            await chat.ReplayAsync(before.Sequence, default);
-            check.Check(!File.Exists(Path.Combine(root, "created.txt")) && await File.ReadAllTextAsync(Path.Combine(root, "removed.txt")) == "restore me" && await File.ReadAllTextAsync(Path.Combine(root, "source.txt")) == "before\r\n" &&
-                await File.ReadAllTextAsync(Path.Combine(root, "ignored.txt")) == "keep" && File.Exists(Path.Combine(child.Project.Path, "created.txt")),
-                "先还原检查点再重放，保留忽略文件、原始换行及子工作区");
+            var childChat = (NativeCSharpChatSession)child.Chat;
+            var childHistory = childChat.WorkspaceTimeline!.History;
+            check.Check(child.Project.Path == root && childHistory.Project == chat.WorkspaceTimeline.History.Project &&
+                childHistory.LogicalLeaseFactory != null && await childHistory.CheckpointAsync(default) == after.Checkpoint &&
+                childHistory.Project.Store.Manifest(new(after.Checkpoint!)).GetEntry("created.txt") != null,
+                "分叉会话复用项目路径和项目库，拥有独立逻辑状态");
+            if (manualPool != null)
+                check.Check(!Directory.Exists(WorkspacePool.For(data.Root).Views) || !Directory.EnumerateDirectories(WorkspacePool.For(data.Root).Views).Any(), "分叉不分配物理工作区");
+            await childHistory.RestoreAsync(before.Checkpoint!, default);
+            check.Check(await childHistory.CheckpointAsync(default) == before.Checkpoint &&
+                File.Exists(Path.Combine(root, "created.txt")) && !File.Exists(Path.Combine(root, "removed.txt")) &&
+                await File.ReadAllTextAsync(Path.Combine(root, "ignored.txt")) == "keep" &&
+                await chat.WorkspaceTimeline.History.CheckpointAsync(default) == after.Checkpoint,
+                "还原只移动子会话指针，父会话与用户文件不变");
             var finalIndex = await File.ReadAllBytesAsync(Path.Combine(root, ".git", "index"));
             check.Check(index.AsSpan().SequenceEqual(finalIndex), "用户 Git 索引逐字节未变");
             var oldGeneration = chat.KernelEvents.Read()[^1].Generation;
             await Turn(chat, "/reload");
             check.Check(chat.KernelEvents.Read()[^1].Generation > oldGeneration && model.Calls == 3, "手动换代不经过模型");
-            var nested=Directory.CreateDirectory(Path.Combine(root,"nested")); await Git(nested.FullName,"init","-q");
-            await check.ThrowsAsync<NotSupportedException>(() => chat.WorkspaceTimeline.History.CheckpointAsync(default), "不读取嵌套仓库、拒绝不完整检查点");
+            Directory.CreateDirectory(Path.Combine(root, "nested", ".git"));
+            var nestedHead = await chat.WorkspaceTimeline.History.CheckpointAsync(default);
+            check.Check(chat.WorkspaceTimeline.History.Project.Store.Manifest(new(nestedHead))
+                .GetEntry(Path.Combine("nested", ".git")) == null, "不跟踪嵌套仓库元数据");
 
             await DegradedTimelineChecksAsync(check, temp);
             await SlimEventPayloadsAndPrunedGenerationViewsAsync(check, temp);
         }
         finally
         {
-            Environment.SetEnvironmentVariable(CheckpointBackends.EnvironmentVariable, previous);
             if (manualPool is not null)
             {
                 for (var attempt = 0; attempt < 10 && Directory.Exists(manualPool); attempt++)
                 {
-                    try { Directory.Delete(manualPool, recursive: true); }
+                    try { Starry.Trees.DeleteDirectory(manualPool, maxParallelism: 1); }
                     catch (Exception error) when (error is IOException or UnauthorizedAccessException) { Thread.Sleep(50); }
                 }
             }
@@ -256,7 +254,7 @@ internal static class Case05HistoryIdentityTests
             "数据根位于工作区内时启动不崩退，工作区时间线诚实标为不可用");
         await homeChat.ReplaceModelClientAsync(new WriteOnceScript("hello.txt", "ok"), "offline", null, false);
         await homeChat.SetExecutionModeAsync("full");
-        await Turn(homeChat, "write without shadow git");
+        await Turn(homeChat, "write without checkpoints");
         check.Check(File.Exists(Path.Combine(homeLike, "hello.txt")) &&
             homeChat.KernelEvents.Read().Count(e => e.Kind == "history-unavailable") == 1,
             "启动期降级后写工具正常执行，且 history-unavailable 只记一次");
@@ -265,10 +263,9 @@ internal static class Case05HistoryIdentityTests
         check.Check(!wsResult.Success && wsResult.Content.Contains("未启用检查点", StringComparison.Ordinal),
             "降级会话调用 workspace restore 返回结构化不可用提示");
 
-        // 2. 运行期降级：工作区存在未忽略的嵌套 Git 仓库时，EnsureBaseline / RunTrackedAsync 诚实降级而不打爆写工具。
+        // 2. 嵌套仓库的元数据应被策略排除，普通文件仍可采集。
         var nestedWork = Directory.CreateDirectory(Path.Combine(temp, "nested-degraded")).FullName;
-        var nestedSub = Directory.CreateDirectory(Path.Combine(nestedWork, "subrepo")).FullName;
-        await Git(nestedSub, "init", "-q");
+        Directory.CreateDirectory(Path.Combine(nestedWork, "subrepo", ".git"));
         var nestedData = new AppDataLayout(Path.Combine(temp, "nested-degraded-data"));
         var nestedSettings = new AppSettingsStore(nestedData);
         await using var nestedChat = (NativeCSharpChatSession)NativeSessionFactory.Create(nestedSettings, "nested-degraded", nestedWork);
@@ -277,11 +274,11 @@ internal static class Case05HistoryIdentityTests
         await nestedChat.SetExecutionModeAsync("full");
         await Turn(nestedChat, "write in workspace with nested repo");
         check.Check(File.Exists(Path.Combine(nestedWork, "after-degrade.txt")) &&
-            nestedChat.WorkspaceTimeline is { IsAvailable: false } &&
-            nestedChat.KernelEvents.Read().Count(e => e.Kind == "history-unavailable") == 1,
-            "运行期遇嵌套仓库自动降级为无检查点模式，不阻断写工具且不重复记录");
+            nestedChat.WorkspaceTimeline is { IsAvailable: true } &&
+            nestedChat.KernelEvents.Read().All(e => e.Kind != "history-unavailable"),
+            "含嵌套仓库时仍能写入和采集状态");
 
-        // 全局 FumoSettings.Checkpoints=off 时不建影子仓库且写工具照常工作；KernelHost.CheckpointsMode=on 可按次覆盖启用。
+        // 全局关闭时不建库，宿主可按次覆盖。
         var optWork = Directory.CreateDirectory(Path.Combine(temp, "opt-out-work")).FullName;
         var optData = Path.Combine(temp, "opt-out-data");
         var optSettings = new AppSettingsStore(new AppDataLayout(optData));
@@ -290,13 +287,13 @@ internal static class Case05HistoryIdentityTests
         {
             check.Check(offChat.WorkspaceTimeline is { IsAvailable: false } &&
                 offChat.WorkspaceTimeline.UnavailableReason?.Contains("全局设置", StringComparison.Ordinal) == true &&
-                !Directory.Exists(ShadowGitHistory.RepositoryPath(optWork, optData)),
-                "全局 checkpoints=off 时 NativeSessionFactory 跳过影子 Git 且不创建影子库");
+                !Directory.Exists(RefsCheckpointHistory.StorePathFor(optWork, optData)),
+                "全局 checkpoints=off 时 NativeSessionFactory 不创建项目库");
             await offChat.ReplaceModelClientAsync(new WriteOnceScript("off-write.txt", "ok"), "offline", null, false);
             await offChat.SetExecutionModeAsync("full");
-            await Turn(offChat, "write without shadow git");
+            await Turn(offChat, "write without checkpoints");
             check.Check(File.ReadAllText(Path.Combine(optWork, "off-write.txt")) == "ok",
-                "关闭影子 Git 时写工具照常完成");
+                "关闭检查点时写工具照常完成");
         }
         await using (var overrideOnChat = (NativeCSharpChatSession)NativeSessionFactory.Create(
             optSettings, "opt-host-on", optWork, host: new KernelHost("cli", optWork) { CheckpointsMode = FumoSettings.CheckpointsOn }))
@@ -364,13 +361,6 @@ internal static class Case05HistoryIdentityTests
         try { await chat.SendAsync(input); var result = await end.Task.WaitAsync(TimeSpan.FromSeconds(45));
             if (result.Outcome != SessionOutcome.Completed) throw new InvalidOperationException(result.ToString()); }
         finally { chat.Event -= Observe; }
-    }
-    private static async Task Git(string root, params string[] args)
-    {
-        var start = new ProcessStartInfo("git") { WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true };
-        foreach (var arg in args) start.ArgumentList.Add(arg);
-        using var git = Process.Start(start)!; await git.WaitForExitAsync();
-        if (git.ExitCode != 0) throw new IOException("git fixture failed");
     }
     private sealed class Script : IPureModelClient
     {

@@ -24,7 +24,7 @@ public static class RefsColdBatch
         }, cancellationToken);
     }
 
-    /// <summary>从 Store v3 快照代批量读取并校验常规文件（覆盖小于 1 MiB 平坦 SHA-256 与 1 MiB 以上 Merkle 根）。</summary>
+    /// <summary>从 Store v4 快照代批量读取并校验常规文件（覆盖小于 1 MiB 平坦 SHA-256 与 1 MiB 以上 Merkle 根）。</summary>
     public static void VisitSnapshotFiles(string storePath, string generationId, Action<TreeEntry, ReadOnlySpan<byte>> visit,
         Func<TreeEntry, bool>? include = null, int queueDepth = DefaultQueueDepth, bool verifyContents = true,
         CancellationToken cancellationToken = default)

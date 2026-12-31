@@ -357,8 +357,8 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
 
         if (string.Equals(def.Key, CapabilityRegistry.AgentWorkspace, StringComparison.OrdinalIgnoreCase))
         {
-            var ws = _memberWorkspaceProvider?.Invoke() ?? "shared_rw";
-            return ProjectFromDef(def, ws, "shared_rw", subordinate: false);
+            var ws = _memberWorkspaceProvider?.Invoke() ?? "rw";
+            return ProjectFromDef(def, ws, "rw", subordinate: false);
         }
 
         if (string.Equals(def.Key, CapabilityRegistry.AgentGrantsKey, StringComparison.OrdinalIgnoreCase))
@@ -520,7 +520,6 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
         SecurityPolicyKeys.DispatchMaxBatchSize => eff.MaxBatchSize,
         SecurityPolicyKeys.DispatchMaxTurns => eff.MaxTurnsCeiling,
         SecurityPolicyKeys.DispatchAllowAttach => eff.AllowAttach,
-        SecurityPolicyKeys.DispatchAllowFork => eff.AllowFork,
         SecurityPolicyKeys.DispatchAllowModelOverride => eff.AllowModelOverride,
         SecurityPolicyKeys.DispatchDefaultModel => eff.DefaultModel,
         SecurityPolicyKeys.DispatchDefaultEffort => eff.DefaultEffort,

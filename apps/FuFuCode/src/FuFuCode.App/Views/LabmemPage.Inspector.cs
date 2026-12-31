@@ -26,8 +26,7 @@ internal sealed partial class LabmemView
     private readonly Button _inspectorToggleSubteam;
     private readonly Border _inspectorInboxHint = new() { IsVisible = false };
     private readonly TextBlock _inspectorInboxHintText = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap };
-    private readonly Button _publishButton;
-    private readonly Button _syncButton;
+    private readonly Button _proposeButton;
     private readonly Button _overrideButton;
     private readonly Button _retireButton;
     private readonly Button _summonConfirm;
@@ -95,16 +94,14 @@ internal sealed partial class LabmemView
         follow.Classes.Add("accent");
         ToolTip.SetTip(follow, "只打开所选成员的对话，不改变团队成员关系。");
 
-        ToolTip.SetTip(_publishButton, "从所选 fork 工作区发起发布。");
-        ToolTip.SetTip(_syncButton, "将团队/上级分支的最新提交同步到所选 fork 工作区。");
+        ToolTip.SetTip(_proposeButton, "提交所选成员的当前状态，由宿主验证并推进目标 Ref。");
         ToolTip.SetTip(_overrideButton, "以人类权限直接放开或收紧所选成员（热生效，不破坏树状隶属）。");
-        ToolTip.SetTip(_retireButton, "退役空闲的非根成员并回收其隔离工作区，保留账单与事实板引用。");
+        ToolTip.SetTip(_retireButton, "退役空闲的非根成员，保留账单与事实板引用。");
         var stop = CompactActionButton("停止", () => ActAsync("stop"), "labmem-member-stop");
 
         var actionRow = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 6 };
         actionRow.Children.Add(follow);
-        actionRow.Children.Add(_publishButton);
-        actionRow.Children.Add(_syncButton);
+        actionRow.Children.Add(_proposeButton);
         actionRow.Children.Add(_overrideButton);
         actionRow.Children.Add(_inspectorToggleSubteam);
         actionRow.Children.Add(_retireButton);
@@ -292,9 +289,9 @@ internal sealed partial class LabmemView
         var assessment = b.CompletionMet switch { true => " · 评估参考：满足", false => " · 评估参考：未满足", _ => "" };
         Section("验收与评估", $"验收条件：{(string.IsNullOrWhiteSpace(team.DoneWhen) ? "未指定" : team.DoneWhen)}{assessment}", selectable: true);
         _statsBody.Children.Add(Hairline());
-        Section("结果", $"发布核验 {b.PublishChecks} · 已核验发布 {b.VerifiedPublications} · 发布 {b.Publications} · 导出 {b.Exports} · 发布失败 {b.PublicationFailures}");
+        Section("结果", $"提案核验 {b.PublishChecks} · 已核验提案 {b.VerifiedPublications} · 推进 {b.Publications} · 导出 {b.Exports} · 推进失败 {b.PublicationFailures}");
         Section("速度", $"运行槽 {team.ActiveSlots} · 耗时 {b.WallSeconds:F1}s · 活跃 {b.ActiveSeconds:F1}s · 并行度 {b.EffectiveParallelism:F2}× · 关键路径 {b.CriticalSeconds:F1}s · 墙钟差 {b.LossSeconds:F1}s · 等待 {b.WaitSeconds:F1}s");
-        Section("成本", $"{b.TokenDisplay} tokens" + (team.TokenBudget is { } budget ? $" / 预算 {budget:N0}" : "") + (b.UnknownTokenMessages > 0 ? $" · 未报告 {b.UnknownTokenMessages} 条" : "") + $" · 消息 {b.Messages}" + (b.TokensPerPublication is { } per ? $" · 每次发布 {per:N0} tokens" : ""));
+        Section("成本", $"{b.TokenDisplay} tokens" + (team.TokenBudget is { } budget ? $" / 预算 {budget:N0}" : "") + (b.UnknownTokenMessages > 0 ? $" · 未报告 {b.UnknownTokenMessages} 条" : "") + $" · 消息 {b.Messages}" + (b.TokensPerPublication is { } per ? $" · 每次推进 {per:N0} tokens" : ""));
         Section("摩擦", $"失败 {b.Failures} · 取消 {b.Cancellations} · 冲突 {b.Conflicts} · 死锁 {b.Deadlocks}");
         Section("人工", $"等人 {b.HumanWaitSeconds:F1}s · 提问 {b.Questions} · 人工消息 {b.HumanMessages} · 收件 {b.InboxItems}");
     }
@@ -325,7 +322,7 @@ internal sealed partial class LabmemView
         var pendingCount = CountPendingForMember(_team, member.Id);
         if (pendingCount > 0)
         {
-            _inspectorInboxHintText.Text = $"该成员有 {pendingCount} 条待处理收件（提问 / 审批 / 发布核验）。";
+            _inspectorInboxHintText.Text = $"该成员有 {pendingCount} 条待处理收件（提问 / 审批 / 提案核验）。";
             _inspectorInboxHint.IsVisible = true;
         }
 
@@ -345,6 +342,10 @@ internal sealed partial class LabmemView
             _inspectorBody.Children.Add(new StackPanel { Spacing = 2, Children = { caption, text } });
         }
 
+        if (member.HasUnproposedChanges)
+            AddField("提案", "有未提交改动", "AppCriticalForeground");
+        if (member.TargetRef is { Length: > 0 } target)
+            AddField("目标 Ref", target);
         if (_waitTexts.TryGetValue(member.Id, out var waitText) && !string.IsNullOrWhiteSpace(waitText))
             AddField("等待状态", waitText);
         if (node is { Descendants: > 0 })

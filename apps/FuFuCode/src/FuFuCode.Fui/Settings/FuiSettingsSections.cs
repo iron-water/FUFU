@@ -190,7 +190,7 @@ internal static class FuiSettingsSections
             "shortcuts" or "keys" or "key" or "keymap" or "快捷键" or "按键" or "键盘快捷键" => SettingsSections.Shortcuts,
             "security" or "safety" or "安全" or "安全中心" or "安全防护" or "安全策略" => SettingsSections.Security,
             "agent" or "智能体" or "advanced" or "高级" or "fumo" or "kernel" or "fumo 内核" or "内核"
-                or "checkpoints" or "shadow-git" or "检查点" or "影子" => SettingsSections.Agent,
+                or "checkpoints" or "检查点" => SettingsSections.Agent,
             "team" or "团队" or "dispatch" or "派发" or "labmem" => SettingsSections.Team,
             "marketplace" or "extensions" or "extension" or "扩展" or "扩展总览" or "插件" => SettingsSections.Extensions,
             "browser" or "浏览器" or "cdp" or "browser-use" => SettingsSections.Browser,

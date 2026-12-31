@@ -22,7 +22,7 @@ internal sealed partial class TeamRuntime
         var p = MemberIdentity(m).Permissions;
         var d = p.Dispatch;
         return new(p.Approval, d.AllowedEffects, p.Grants, p.Edges, d.AllowedWorkspaces, d.Enabled,
-            d.AllowAttach, d.AllowFork, p.RequirePublishCheck, d.MaxDepth, d.MaxConcurrency, d.MaxBatchSize,
+            d.AllowAttach, p.RequirePublishCheck, d.MaxDepth, d.MaxConcurrency, d.MaxBatchSize,
             m.Tools == null ? null : Array.AsReadOnly(m.Tools.ToArray()), d.AllowMcp, d.AllowSkills, d.AllowScripts, d.AllowExtensions,
             ModelGrants: p.ModelGrants, AllowModelOverride: d.AllowModelOverride, Locks: p.EffectiveLocks,
             DefaultModel: d.DefaultModel, DefaultEffort: d.DefaultEffort, AllowedModels: Array.AsReadOnly(d.AllowedModels.ToArray()),
@@ -74,9 +74,9 @@ internal sealed partial class TeamRuntime
     {
         "none" => dispatch with { AllowedEffects = dispatch.AllowedEffects & ToolEffect.Session,
             AllowedWorkspaces = dispatch.AllowedWorkspaces & MemberWorkspaceFlags.None },
-        "shared_ro" => dispatch with { AllowedEffects = dispatch.AllowedEffects & (ToolEffect.Read | ToolEffect.Session),
-            AllowedWorkspaces = dispatch.AllowedWorkspaces & (MemberWorkspaceFlags.None | MemberWorkspaceFlags.SharedRo) },
-        "shared_rw" or "fork" => dispatch,
+        "ro" => dispatch with { AllowedEffects = dispatch.AllowedEffects & (ToolEffect.Read | ToolEffect.Session),
+            AllowedWorkspaces = dispatch.AllowedWorkspaces & (MemberWorkspaceFlags.None | MemberWorkspaceFlags.Ro) },
+        "rw" => dispatch,
         _ => throw new UnauthorizedAccessException("未知的成员工作区。"),
     };
 
@@ -147,7 +147,6 @@ internal sealed partial class TeamRuntime
                 AllowedEffects = values.Effects ?? d.AllowedEffects,
                 AllowedWorkspaces = values.Workspaces ?? d.AllowedWorkspaces,
                 AllowAttach = values.AllowAttach ?? d.AllowAttach,
-                AllowFork = values.AllowFork ?? d.AllowFork,
                 AllowMcp = values.AllowMcp ?? d.AllowMcp,
                 AllowSkills = values.AllowSkills ?? d.AllowSkills,
                 AllowScripts = values.AllowScripts ?? d.AllowScripts,
@@ -175,7 +174,7 @@ internal sealed partial class TeamRuntime
             requested.NonTransferable.Union(limit.NonTransferable) != requested.NonTransferable ||
             (requested.ModelGrants & ~limit.ModelGrants) != 0 || (requested.Edges & ~limit.Edges) != 0 ||
             (d.AllowedEffects & ~max.AllowedEffects) != 0 || (d.AllowedWorkspaces & ~max.AllowedWorkspaces) != 0 ||
-            d.Enabled && !max.Enabled || d.AllowAttach && !max.AllowAttach || d.AllowFork && !max.AllowFork ||
+            d.Enabled && !max.Enabled || d.AllowAttach && !max.AllowAttach ||
             d.AllowMcp && !max.AllowMcp || d.AllowSkills && !max.AllowSkills || d.AllowScripts && !max.AllowScripts ||
             d.AllowExtensions && !max.AllowExtensions || d.AllowModelOverride && !max.AllowModelOverride ||
             !requested.RequirePublishCheck && limit.RequirePublishCheck || Exceeds(d.MaxDepth, max.MaxDepth) ||
@@ -201,7 +200,7 @@ internal sealed partial class TeamRuntime
         {
             if (exec.BlockAllTools) tools = [];
             else if (exec.AllowedToolNames is { Count: > 0 }) tools = LimitTools(tools, exec.AllowedToolNames);
-            if (exec.PlanSafeOnly) dispatch = InWorkspace(dispatch, "shared_ro");
+            if (exec.PlanSafeOnly) dispatch = InWorkspace(dispatch, "ro");
             dispatch = dispatch with { AllowedEffects = dispatch.AllowedEffects & (exec.AllowedEffects ?? ToolEffect.All) };
             hard = hard with { ModelGrants = hard.ModelGrants & (exec.GrantCeiling ?? ModelGrant.All) };
         }
@@ -230,7 +229,6 @@ internal sealed partial class TeamRuntime
             Workspaces: (current.Workspaces ?? MemberWorkspaceFlags.None) | (granted.Workspaces ?? MemberWorkspaceFlags.None),
             Enabled: (current.Enabled ?? false) || (granted.Enabled ?? false),
             AllowAttach: (current.AllowAttach ?? false) || (granted.AllowAttach ?? false),
-            AllowFork: (current.AllowFork ?? false) || (granted.AllowFork ?? false),
             RequirePublishCheck: (current.RequirePublishCheck ?? true) && (granted.RequirePublishCheck ?? true),
             MaxDepth: MaxBound(current.MaxDepth, granted.MaxDepth),
             MaxConcurrency: MaxBound(current.MaxConcurrency, granted.MaxConcurrency),
@@ -278,24 +276,20 @@ internal sealed partial class TeamRuntime
             var targetWorkspace = m.Workspace;
             if (patch.Workspace is { } requestedWorkspace)
             {
-                if (requestedWorkspace is not ("none" or "shared_ro" or "shared_rw" or "fork"))
-                    throw new ArgumentException("未知的成员工作区，可选：none、shared_ro、shared_rw。");
-                if (m.Workspace == "fork" && requestedWorkspace != "fork")
-                    throw new InvalidOperationException("不能用 policy 剥离活跃的 fork 工作区绑定。");
-                if (m.Workspace != "fork" && requestedWorkspace == "fork")
-                    throw new InvalidOperationException("不能用 policy 将非 fork 成员直接切换为 fork 工作区。");
+                if (requestedWorkspace is not ("none" or "ro" or "rw"))
+                    throw new ArgumentException("未知的成员工作区，可选：none、ro、rw。");
                 targetWorkspace = requestedWorkspace;
             }
-            else if (m.Workspace is "none" or "shared_ro" && patch.Effects is { } requestedEffects &&
+            else if (m.Workspace is "none" or "ro" && patch.Effects is { } requestedEffects &&
                 (requestedEffects & ~(ToolEffect.Read | ToolEffect.Session)) != 0)
             {
-                targetWorkspace = "shared_rw";
+                targetWorkspace = "rw";
             }
 
             var effectivePatch = patch;
-            if (patch.Workspace == "shared_rw" && patch.Effects == null && m.Workspace is "none" or "shared_ro")
+            if (patch.Workspace == "rw" && patch.Effects == null && m.Workspace is "none" or "ro")
                 effectivePatch = effectivePatch with { Effects = ToolEffect.All };
-            else if (patch.Workspace == "shared_ro" && patch.Effects == null && m.Workspace == "none")
+            else if (patch.Workspace == "ro" && patch.Effects == null && m.Workspace == "none")
                 effectivePatch = effectivePatch with { Effects = ToolEffect.Read | ToolEffect.Session };
 
             var overrideBasis = patch.Reset ? ReadValues(p, prefill, snapshot: true) : p;
@@ -320,9 +314,9 @@ internal sealed partial class TeamRuntime
 
             var nextOverride = ReadValues(overrideBasis, effectivePatch);
             var dispatchInWs = InWorkspace(nextOverride.Dispatch, targetWorkspace);
-            if (targetWorkspace == "shared_rw" && effectivePatch.Workspaces is null &&
+            if (targetWorkspace == "rw" && effectivePatch.Workspaces is null &&
                 (dispatchInWs.AllowedWorkspaces == MemberWorkspaceFlags.Empty ||
-                 dispatchInWs.AllowedWorkspaces == (MemberWorkspaceFlags.None | MemberWorkspaceFlags.SharedRo)))
+                 dispatchInWs.AllowedWorkspaces == (MemberWorkspaceFlags.None | MemberWorkspaceFlags.Ro)))
             {
                 dispatchInWs = dispatchInWs with { AllowedWorkspaces = MemberWorkspaceFlags.All };
             }
@@ -334,8 +328,8 @@ internal sealed partial class TeamRuntime
                 overrideLocks.Validate();
                 nextOverride = nextOverride with { Locks = overrideLocks };
             }
-            // 若人类显式放开到全效应或切换至 shared_rw，清除静态 Excluded 封锁以防隐藏墙继续拦截。
-            var nextExcluded = (effectivePatch.Effects == ToolEffect.All || patch.Workspace == "shared_rw")
+            // 若人类显式放开到全效应或切换至 rw，清除静态 Excluded 封锁以防隐藏墙继续拦截。
+            var nextExcluded = (effectivePatch.Effects == ToolEffect.All || patch.Workspace == "rw")
                 ? null : m.Excluded;
             var nextReportDelivery = patch.Reset ? null : patch.ReportDelivery != null ? NormalizeReportDelivery(patch.ReportDelivery) : m.ReportDelivery;
             var nextIdleWake = patch.Reset ? (m.IsPeer ? false : (bool?)null) : patch.IdleWake ?? m.IdleWake;
@@ -364,7 +358,7 @@ internal sealed partial class TeamRuntime
         if (settings != null)
             limit = limit with { Dispatch = limit.Dispatch.Intersect(settings.Dispatch),
                 ModelGrants = limit.ModelGrants & ProjectGrants(settings, m) };
-        if (plan) limit = limit with { Dispatch = InWorkspace(limit.Dispatch, "shared_ro") };
+        if (plan) limit = limit with { Dispatch = InWorkspace(limit.Dispatch, "ro") };
         if (upper != null && settings != null) limit = upper.FilterTransferredDefaults(limit);
         var basis = (patch.Reset ? ReadValues(p, prefill, snapshot: true) : p).Intersect(limit);
         string[]? allowedTools = inherited.Has(AgentPolicyField.Tools) ? [] : LimitTools(original.Tools, parent?.Tools);
@@ -574,11 +568,11 @@ internal sealed partial class TeamRuntime
                 if (!Enum.TryParse<ApprovalLevel>(raw, ignoreCase: true, out var approval) || !Enum.IsDefined(approval))
                     return new("elev", key, ElevationDecisionScope.Session, false, $"无效审批档位：{raw}");
                 // 若成员原先受限于只读/none 工作区且请求升级为 Full，顺带放开执行效应与工作区以便真正具备完全权限。
-                var upgradeFull = approval == ApprovalLevel.Full && member.Workspace is "none" or "shared_ro";
+                var upgradeFull = approval == ApprovalLevel.Full && member.Workspace is "none" or "ro";
                 patch = upgradeFull
                     ? new TeamPolicy(Approval: approval, Effects: ToolEffect.All, ModelGrants: ModelGrant.All,
                         AllowMcp: true, AllowSkills: true, AllowScripts: true, AllowExtensions: true)
-                    { Override = true, Workspace = "shared_rw" }
+                    { Override = true, Workspace = "rw" }
                     : new TeamPolicy(Approval: approval) { Override = true };
                 syncMode = true;
                 exitPlan = approval == ApprovalLevel.Full;
@@ -587,9 +581,9 @@ internal sealed partial class TeamRuntime
             {
                 var enablePlan = raw.Equals("true", StringComparison.OrdinalIgnoreCase);
                 exitPlan = !enablePlan;
-                if (!enablePlan && member.Workspace is "none" or "shared_ro")
+                if (!enablePlan && member.Workspace is "none" or "ro")
                 {
-                    patch = new TeamPolicy(Effects: ToolEffect.All, Approval: ApprovalLevel.Full) { Override = true, Workspace = "shared_rw" };
+                    patch = new TeamPolicy(Effects: ToolEffect.All, Approval: ApprovalLevel.Full) { Override = true, Workspace = "rw" };
                     syncMode = true;
                 }
                 else
@@ -600,15 +594,15 @@ internal sealed partial class TeamRuntime
             else if (string.Equals(key, CapabilityRegistry.AgentEffects, StringComparison.OrdinalIgnoreCase))
             {
                 var effects = string.IsNullOrWhiteSpace(raw) ? ToolEffect.All : FuFuCode.Core.Security.SecurityPolicyKeys.ParseEffects(raw);
-                var needRw = member.Workspace is "none" or "shared_ro" && (effects & ~(ToolEffect.Read | ToolEffect.Session)) != 0;
-                patch = new TeamPolicy(Effects: effects) { Override = true, Workspace = needRw ? "shared_rw" : null };
+                var needRw = member.Workspace is "none" or "ro" && (effects & ~(ToolEffect.Read | ToolEffect.Session)) != 0;
+                patch = new TeamPolicy(Effects: effects) { Override = true, Workspace = needRw ? "rw" : null };
                 exitPlan = needRw;
             }
             else if (string.Equals(key, CapabilityRegistry.AgentWorkspace, StringComparison.OrdinalIgnoreCase))
             {
-                var ws = string.IsNullOrWhiteSpace(raw) ? "shared_rw" : raw.ToLowerInvariant();
-                patch = new TeamPolicy(Effects: ws == "shared_rw" ? ToolEffect.All : null) { Override = true, Workspace = ws };
-                exitPlan = ws == "shared_rw";
+                var ws = string.IsNullOrWhiteSpace(raw) ? "rw" : raw.ToLowerInvariant();
+                patch = new TeamPolicy(Effects: ws == "rw" ? ToolEffect.All : null) { Override = true, Workspace = ws };
+                exitPlan = ws == "rw";
             }
             else if (string.Equals(key, CapabilityRegistry.AgentGrantsKey, StringComparison.OrdinalIgnoreCase))
             {
@@ -715,7 +709,7 @@ internal sealed partial class TeamRuntime
                 }
                 if (_hub.FindLive(id) is { } liveSession)
                     liveSession.ApplyLabmemPolicyOverride(updatedTarget, syncMode: patch.Approval != null,
-                        exitPlan: patch.Approval == ApprovalLevel.Full || patch.Workspace == "shared_rw" || patch.Effects == ToolEffect.All);
+                        exitPlan: patch.Approval == ApprovalLevel.Full || patch.Workspace == "rw" || patch.Effects == ToolEffect.All);
                 return new([View(saved, null)], Policy: Issued(updatedTarget));
             }
 
@@ -783,7 +777,7 @@ internal sealed partial class TeamRuntime
             owner = EffectiveIssuer(team, [owner.Id, .. MemberIdentity(owner).OperatorChain], settings)!;
             var ownerIdentity = MemberIdentity(owner);
             var policy = settings.Dispatch.Intersect(host.EffectiveDispatch).Intersect(ownerIdentity.Permissions.Dispatch);
-            if (!policy.Enabled || !policy.AllowAttach || owner.ForkKey != null || ownerIdentity.TeamId != team.Id)
+            if (!policy.Enabled || !policy.AllowAttach || ownerIdentity.TeamId != team.Id)
                 throw new UnauthorizedAccessException("当前操作者不允许接入。");
             return await _hub.RebindIdleAsync([id], true, live =>
             {
@@ -796,8 +790,8 @@ internal sealed partial class TeamRuntime
                 var workspace = MemberWorkspaceExtensions.TryParse(mode) ?? throw new ArgumentException("无效的接入工作区。");
                 var readOnly = parent.State.ExecutionMode == "plan" || session.State.ExecutionMode == "plan";
                 var dispatch = policy.Intersect(incoming.Dispatch);
-                if (!dispatch.Enabled || workspace == MemberWorkspace.Fork || !dispatch.AllowedWorkspaces.Allows(workspace) ||
-                    readOnly && workspace == MemberWorkspace.SharedRw)
+                if (!dispatch.Enabled || !dispatch.AllowedWorkspaces.Allows(workspace) ||
+                    readOnly && workspace == MemberWorkspace.Rw)
                     throw new UnauthorizedAccessException("接入工作区未获授权。");
                 var issuer = ownerIdentity with { Permissions = ownerIdentity.Permissions.Intersect(host.Agent!.Permissions) with
                     { Dispatch = policy, ModelGrants = ownerIdentity.Permissions.ModelGrants & host.GrantCeiling } };
@@ -807,7 +801,7 @@ internal sealed partial class TeamRuntime
                 if (!delegated.IsModelAllowed(session.State.Model ?? "") || !delegated.AllowModelOverride && session.State.Model != parent.State.Model)
                     throw new UnauthorizedAccessException("接入模型未获授权。");
                 var attached = new TeamMember(id, session.Info.Name ?? "member", command.Goal ?? team.Goal, "idle", owner.Id,
-                    workspace.ToWireName(), Identity: identity, Project: session.Info.ProjectPath, Tools: owner.Tools, Excluded: owner.Excluded)
+                    workspace.ToWireName(), Identity: identity, ForkKey: Key(), Project: session.Info.ProjectPath, Tools: owner.Tools, Excluded: owner.Excluded)
                 {
                     UsageThrough = ((KernelEventLog)((NativeCSharpChatSession)session.Session.Chat).KernelEvents).Count,
                     Model = session.State.Model,
@@ -815,14 +809,19 @@ internal sealed partial class TeamRuntime
                 };
                 attached = InitializeMember(attached, owner, identity.Permissions, settings, incoming: incoming.Agent.Permissions);
                 attached = ApplyPolicy(attached, command.Policy ?? new(), actor == null, owner, settings, _services.Launches.Of(id), readOnly);
-                lock (_gate)
+                attached = PrepareView(team, attached, owner, token);
+                try
                 {
-                    team = Get(team.Id);
-                    if (IsTerminated(Member(team, owner.Id))) throw new UnauthorizedAccessException("操作者已结束。");
-                    token.ThrowIfCancellationRequested();
-                    team = Save(team with { Members = [.. team.Members, attached], Edges = [.. team.Edges, new(owner.Id, id, "operator")] }, "attach");
-                    return new([View(team, actor)], Policy: Issued(attached));
+                    lock (_gate)
+                    {
+                        team = Get(team.Id);
+                        if (IsTerminated(Member(team, owner.Id))) throw new UnauthorizedAccessException("操作者已结束。");
+                        token.ThrowIfCancellationRequested();
+                        team = Save(team with { Members = [.. team.Members, attached], Edges = [.. team.Edges, new(owner.Id, id, "operator")] }, "attach");
+                        return new([View(team, actor)], Policy: Issued(attached));
+                    }
                 }
+                catch { TryDestroyFork(attached); throw; }
             }, token).ConfigureAwait(false);
         }
     }

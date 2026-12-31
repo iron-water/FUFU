@@ -34,7 +34,7 @@ internal sealed partial class TeamRuntime
     private static readonly HashSet<string> AllowedMemberMcpTeamActions = new(StringComparer.Ordinal)
     {
         "list", "status", "observe", "bill", "read_result", "wait", "send", "steer",
-        "stop", "retire", "summon", "publish", "sync", "connect", "reply",
+        "stop", "retire", "summon", "propose", "approve_proposal", "connect", "reply",
     };
 
     private static readonly HashSet<string> AllowedMemberMcpMsgActions = new(StringComparer.Ordinal)
@@ -248,7 +248,7 @@ internal sealed partial class TeamRuntime
             throw new UnauthorizedAccessException($"成员 MCP 不允许通过 {tool} 执行动作 '{command.Action}'。");
         if (command.TeamId != null && command.TeamId != binding.TeamId)
             throw new UnauthorizedAccessException("成员 MCP 禁止跨团队操作。");
-        if (command.Policy != null || command.VerifiedGeneration != null || command.Steps != null)
+        if (command.Policy != null || command.VerifiedGeneration != null && command.Action != "approve_proposal" || command.Steps != null)
             throw new UnauthorizedAccessException("成员 MCP 不允许修改权限策略、代人类核验或发起前台批次。");
         if (command.Action == "summon" && command.MemberId != null)
             throw new UnauthorizedAccessException("成员 MCP 不允许指定调集者身份。");

@@ -6,14 +6,13 @@ using System.Text.Json;
 namespace Fumo;
 
 /// <summary>在真正派发与返回之间拍照，包括命令写盘后失败或被取消的情况；工作区不支持检查点时诚实降级。</summary>
-public sealed class WorkspaceTimeline : IWorkspaceTimeline
+public sealed partial class WorkspaceTimeline : IWorkspaceTimeline
 {
     private static readonly TimeSpan UnavailableCacheTtl = TimeSpan.FromMinutes(3);
     private static readonly ConcurrentDictionary<string, (string Reason, DateTimeOffset ExpiresUtc, long RootWriteTicksUtc)> UnavailableCache = new(PlatformFs.PathComparer);
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> BaselineProbeGates = new(PlatformFs.PathComparer);
 
-    private readonly IWorkspaceHistory? _history;
-    private readonly ShadowGitHistory? _shadow;
+    private RefsCheckpointHistory? _history;
     private readonly KernelEventLog _log;
     private readonly bool _perRound;
     private readonly Action<string>? _onRound;
@@ -25,46 +24,20 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
 
     internal static void ClearUnavailableCache() => UnavailableCache.Clear();
 
-    public WorkspaceTimeline(ShadowGitHistory history, KernelEventLog log, bool perRound = false, Action<string>? onRound = null)
-        : this(history ?? throw new ArgumentNullException(nameof(history)), history, log, perRound, onRound,
-            ShadowGitHistory.BackendName, unavailableReason: null) { }
+    public WorkspaceTimeline(RefsCheckpointHistory history, KernelEventLog log, bool perRound = false, Action<string>? onRound = null)
+        : this(history ?? throw new ArgumentNullException(nameof(history)), log, perRound, onRound, CheckpointBackends.Refs, null) { }
 
-    /// <summary>
-    /// 任意检查点后端的时间线。<paramref name="shadow"/> 只在影子 Git 可用时非空，供分叉等 Git 专属能力使用；
-    /// refs / dual 模式通过 <see cref="CheckpointHistory"/> 拍照、还原与 diff。
-    /// 用工厂而不是重载构造函数，避免 <c>new WorkspaceTimeline(new(root, data), log)</c> 的 target-typed new 产生歧义。
-    /// </summary>
-    public static WorkspaceTimeline ForBackend(IWorkspaceHistory history, ShadowGitHistory? shadow, KernelEventLog log,
-        bool perRound = false, Action<string>? onRound = null, string backend = ShadowGitHistory.BackendName) =>
-        new(history ?? throw new ArgumentNullException(nameof(history)), shadow, log, perRound, onRound, backend,
-            unavailableReason: null);
-
-    private WorkspaceTimeline(IWorkspaceHistory? history, ShadowGitHistory? shadow, KernelEventLog log,
-        bool perRound, Action<string>? onRound, string backend, string? unavailableReason)
+    private WorkspaceTimeline(RefsCheckpointHistory? history, KernelEventLog log, bool perRound,
+        Action<string>? onRound, string backend, string? unavailableReason)
     {
         _history = history;
-        _shadow = shadow;
         _log = log ?? throw new ArgumentNullException(nameof(log));
         _perRound = perRound;
         _onRound = onRound;
         Backend = backend;
         _unavailableReason = unavailableReason;
-        _workspaceRoot = ResolveHistoryRoot(history, shadow);
+        _workspaceRoot = history?.Root;
         _unavailableCacheKey = _workspaceRoot is null ? null : $"{backend}|{_workspaceRoot}";
-    }
-
-    private static string? ResolveHistoryRoot(IWorkspaceHistory? history, ShadowGitHistory? shadow)
-    {
-        var raw = history switch
-        {
-            RefsCheckpointHistory r => r.Root,
-            ShadowGitHistory s => s.Root,
-            DualCheckpointHistory d => d.PrimaryRoot,
-            _ => shadow?.Root
-        };
-        if (string.IsNullOrWhiteSpace(raw)) return null;
-        try { return Path.GetFullPath(raw); }
-        catch { return null; }
     }
 
     private static long TryGetRootWriteTicks(string? root)
@@ -95,8 +68,8 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
     }
 
     public static WorkspaceTimeline Unavailable(KernelEventLog log, string reason, bool perRound = false,
-        Action<string>? onRound = null, string backend = ShadowGitHistory.BackendName) =>
-        new(null, null, log, perRound, onRound, backend,
+        Action<string>? onRound = null, string backend = CheckpointBackends.Refs) =>
+        new(null, log, perRound, onRound, backend,
             string.IsNullOrWhiteSpace(reason) ? "当前工作区未启用检查点。" : reason);
 
     public const string ToolName = CapabilityNames.Workspace;
@@ -104,8 +77,20 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
 
     public static PureToolDefinition WorkspaceDefinition { get; } = new(
         ToolName,
-        "查看、对比或还原工作区检查点（默认 list）：list | diff | restore。",
-        """{"type":"object","properties":{"action":{"type":"string","enum":["list","diff","restore"],"description":"操作（默认 list）：list | diff | restore"},"from":{"type":"string","description":"[diff] 起始检查点 ID（省略取最早）"},"to":{"type":"string","description":"[diff] 结束检查点 ID（省略取最新）"},"id":{"type":"string","description":"[restore] 目标检查点 ID"}}}""");
+        "管理工作区检查点与探索轨迹。list | diff | restore | try | rewind。",
+        """
+        {"type":"object","properties":{
+          "action":{"type":"string","enum":["list","diff","restore","try","rewind"],"description":"默认 list。try 派生并行轨迹或选定赢家，rewind 同时回退模型视图与文件状态"},
+          "from":{"type":"string","description":"[diff] 起始检查点 ID（省略取最早）"},
+          "to":{"type":"string","description":"[diff] 结束检查点 ID（省略取最新）"},
+          "id":{"type":"string","description":"[restore] 检查点 ID，或 [try] 已有批次 ID"},
+          "tasks":{"type":"array","items":{"type":"string"},"description":"[try] 每路一条任务说明，使用当前状态和对话前缀"},
+          "tokens":{"type":"integer","minimum":1,"description":"[try] 所有分身共享的 token 上限，受宿主预算约束"},
+          "winner":{"type":"string","description":"[try] 与 id 一起传入，选取已完成成员 ID 作为候选"},
+          "sequence":{"type":"integer","minimum":1,"description":"[rewind] 本会话未放弃的事件序号"},
+          "reason":{"type":"string","description":"[rewind] 放弃后续尝试的原因"}
+        }}
+        """);
 
     public static PureToolDefinition RecallDefinition { get; } = new(
         RecallToolName,
@@ -118,7 +103,7 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
 
     /// <summary>是否为工作区还原动作（供观察守卫清空已读摘要）。</summary>
     public static bool IsRestoreCall(PureToolCall call) =>
-        TryParseWorkspaceAction(call, out var action) && action == "restore";
+        TryParseWorkspaceAction(call, out var action) && action is "restore" or "rewind" or "try";
 
     private static bool TryParseWorkspaceAction(PureToolCall call, out string action)
     {
@@ -138,16 +123,13 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
 
     public bool IsAvailable => _history is not null && Volatile.Read(ref _unavailableReason) is null;
     public string? UnavailableReason => Volatile.Read(ref _unavailableReason);
-    /// <summary>本次会话生效的检查点后端（shadow-git / refs / dual），仅供诊断与事件记录。</summary>
     public string Backend { get; }
-    /// <summary>当前检查点后端；影子 Git 专属能力请用 <see cref="TryGetHistory"/>。</summary>
-    public IWorkspaceHistory? CheckpointHistory => _history;
-    public ShadowGitHistory History => _shadow ?? throw new NotSupportedException(UnavailableReason ?? "当前工作区未启用影子检查点。");
-    public ShadowGitHistory? TryGetHistory() => _shadow;
+    public RefsCheckpointHistory? CheckpointHistory => _history;
+    public RefsCheckpointHistory History => _history ?? throw new NotSupportedException(UnavailableReason ?? "当前工作区未启用检查点。");
 
     private void MarkUnavailable(string reason)
     {
-        var normalized = string.IsNullOrWhiteSpace(reason) ? "当前工作区未启用影子检查点。" : reason;
+        var normalized = string.IsNullOrWhiteSpace(reason) ? "当前工作区未启用检查点。" : reason;
         Interlocked.CompareExchange(ref _unavailableReason, normalized, null);
         if (Interlocked.Exchange(ref _unavailableLogged, 1) == 0)
         {
@@ -165,7 +147,7 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
         if (_log.CurrentCheckpoint is not null) return;
         if (!IsAvailable)
         {
-            MarkUnavailable(UnavailableReason ?? "当前工作区未启用影子检查点。");
+            MarkUnavailable(UnavailableReason ?? "当前工作区未启用检查点。");
             return;
         }
         if (TryGetCachedUnavailable(out var cachedReason))
@@ -262,7 +244,7 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
         };
     }
 
-    /// <summary>围绕一次父工作区写入动作前后各拍一次影子 Git 检查点；仅在拍照/还原与事件落盘时持 _writes 串行保护，绝不在 action 执行期间持锁以免后台命令或并行写入造成饥饿与自死锁；不可用时降级放行。</summary>
+    /// <summary>围绕一次父工作区写入动作前后各拍一次检查点；仅在拍照/还原与事件落盘时持 _writes 串行保护，绝不在 action 执行期间持锁以免后台命令或并行写入造成饥饿与自死锁；不可用时降级放行。</summary>
     public async Task<PureToolResult> RunTrackedAsync(PureToolCall call, Func<CancellationToken, Task<PureToolResult>> action,
         bool externalEffects = false, CancellationToken ct = default)
     {
@@ -331,12 +313,15 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
     /// </summary>
     public async Task<string> RestoreToAsync(string checkpointId, CancellationToken ct)
     {
-        if (_history is null) throw new NotSupportedException(UnavailableReason ?? "当前工作区未启用影子检查点。");
+        if (_history is null) throw new NotSupportedException(UnavailableReason ?? "当前工作区未启用检查点。");
         var id = OwnedCheckpoint(checkpointId);
         await _writes.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            if (_history.ForegroundActive) throw new InvalidOperationException("前台命令仍在执行，暂时不能还原。");
+            _ = _history.Project.Store.GetStateId(new(id), ct);
             var undo = await _history.CheckpointAsync(ct).ConfigureAwait(false);
+            _ = LogicalSession(undo, ct);
             _log.Append(new("restore-point", Detail: id) { Checkpoint = undo });
             await _history.RestoreAsync(id, ct).ConfigureAwait(false);
             _log.Append(new("restored", Detail: undo) { Checkpoint = id });
@@ -347,15 +332,8 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
 
     private string OwnedCheckpoint(string raw)
     {
-        string id;
-        if (_shadow is not null)
-        {
-            try { id = WorkspaceGit.Oid(raw); }
-            catch (ArgumentException ex) { throw new ArgumentException($"检查点 ID '{raw}' 无效：{ex.Message}", ex); }
-        }
-        // 分代存储的检查点标识不属于 Git 对象 ID；这里只做非空规范化，真正合法性由后端在还原时校验。
-        else if (!string.IsNullOrWhiteSpace(raw)) id = raw.Trim();
-        else throw new ArgumentException("检查点 ID 不能为空。");
+        if (string.IsNullOrWhiteSpace(raw)) throw new ArgumentException("检查点 ID 不能为空。");
+        var id = raw.Trim();
         if (!_log.Read().Any(e => e.Checkpoint == id)) throw new ArgumentException($"此检查点不属于本会话：'{raw}'。");
         return id;
     }
@@ -369,7 +347,9 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
             GuideKey: "timeline",
             GuideTitle: "工作区检查点与事件召回（workspace / recall）",
             BuildGuide: _ =>
-                $"workspace（当前后端：{Backend}，{(IsAvailable ? "可用" : "不可用：" + UnavailableReason)}）：`list` 查检查点，`diff(from, to)` 对比快照，`restore(id)` 会先自动拍撤销点再还原文件。{ShadowGitHistory.RestoreNotice}\n" +
+                $"workspace（当前后端：{Backend}，{(IsAvailable ? "可用" : "不可用：" + UnavailableReason)}）：`list` 查检查点，`diff(from, to)` 对比快照，`restore(id)` 只还原逻辑文件。\n" +
+                "`try(tasks, tokens?)` 从同一状态并行探索，等待成员完成后用 `try(id, winner)` 选择候选，其他方案摘要留在事实板。\n" +
+                "`rewind(sequence, reason)` 单独调用，同时切换逻辑文件和模型视图，保留原始日志与计费。外部副作用不能撤销。\n" +
                 "recall：当工具输出被截断或上下文压缩后需要原始细节时，按折叠提示给出的 `from`/`to` 事件序号（或 `last` + `kind`）配合 `offset`/`limit` 分页取回事件日志全文。");
         yield return new(CapabilityDescriptor.Meta(WorkspaceDefinition, ToolEffect.Write) with
         {
@@ -392,11 +372,14 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
 
                 switch (action)
                 {
+                    case "try":
+                    case "rewind":
+                        return await ExploreAsync(call, action, args, ct).ConfigureAwait(false);
                     case "list":
                     {
                         if (_history is null)
                             return new PureToolResult(call.Id, false, $"当前工作区未启用检查点：{UnavailableReason ?? "不可用"}");
-                        var recorded = _log.Read()
+                        var recorded = KernelEventLog.ActiveTrajectory(_log.Read())
                             .Where(e => !string.IsNullOrWhiteSpace(e.Checkpoint))
                             .ToArray();
                         if (recorded.Length == 0)
@@ -447,9 +430,7 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
                         {
                             // 统一走 RestoreToAsync：持 _writes 串行锁、先拍 restore-point 撤销点再还原并记录 restored 审计事件。
                             var undo = await RestoreToAsync(id!, ct).ConfigureAwait(false);
-                            var notice = _shadow is not null
-                                ? $"{ShadowGitHistory.RestoreNotice}\n（撤销点：{undo}）"
-                                : $"已将工作区还原至检查点 {id}（后端：{Backend}，撤销点：{undo}）。";
+                            var notice = $"已还原到逻辑检查点 {id}（撤销点：{undo}），用户目录保持原样。{RefsCheckpointHistory.RestoreNotice}";
                             return new PureToolResult(call.Id, true, notice);
                         }
                         catch (NotSupportedException ex)
@@ -460,7 +441,7 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
                     }
                     default:
                         return new PureToolResult(call.Id, false,
-                            $"未知 action '{action}'；支持 list / diff / restore。");
+                            $"未知 action '{action}'；支持 list / diff / restore / try / rewind。");
                 }
             });
         yield return new(CapabilityDescriptor.Meta(RecallDefinition, ToolEffect.Read) with

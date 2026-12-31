@@ -69,7 +69,7 @@ internal sealed partial record LabmemView(
     internal int PendingInboxCount => CountPendingInbox(Teams);
 
     internal static bool IsPendingNotice(TeamSnapshot team, TeamNotice notice) =>
-        notice.To == "human" && (notice.Delivery is "ask" or "approval" || team.PublicationConfirmation(notice) is not null);
+        notice.To == "human" && (notice.Delivery is "ask" or "approval" || team.ProposalConfirmation(notice) is not null);
 
     internal static int CountPendingInbox(IEnumerable<TeamSnapshot> teams) =>
         teams.Sum(CountPendingForTeam);
@@ -79,13 +79,13 @@ internal sealed partial record LabmemView(
 
     internal static int CountPendingForMember(TeamSnapshot team, string memberId) =>
         team.Inbox.Count(n => IsPendingNotice(team, n) &&
-            (n.From == memberId || team.PublicationConfirmation(n)?.MemberId == memberId));
+            (n.From == memberId || team.ProposalConfirmation(n)?.MemberId == memberId));
 
     internal static TeamMember? InboxTarget(TeamSnapshot team, TeamNotice notice)
     {
         if (notice.From != "host") return team.Members.FirstOrDefault(m => m.Id == notice.From);
         if (team.Members.FirstOrDefault(m => m.Id == notice.To) is { } recipient) return recipient;
-        if (team.PublicationConfirmation(notice) is { } check) return team.Members.FirstOrDefault(m => m.Id == check.MemberId);
+        if (team.ProposalConfirmation(notice) is { } check) return team.Members.FirstOrDefault(m => m.Id == check.MemberId);
         if (notice.Delivery is "conflict" or "conflict_interrupted" && notice.Refs is { } refs)
         {
             foreach (var id in refs.Skip(1))
@@ -99,7 +99,7 @@ internal sealed partial record LabmemView(
     {
         var keys = NoticeKeys(teams);
         var notify = previous == null
-            ? teams.Any(t => t.Inbox.Any(TeamPresentation.NeedsAction))
+            ? teams.Any(t => t.Inbox.Any(n => IsPendingNotice(t, n)))
             : !keys.IsSubsetOf(previous);
         previous = keys;
         return notify;
@@ -127,7 +127,7 @@ internal sealed partial record LabmemView(
             return "接入需要当前对话是尚未加入团队的普通会话。";
         if (owner is null)
             return "请先选中要担任操作者的成员。";
-        if (owner.ForkKey != null || owner.Workspace == "fork" || owner.Policy?.AllowAttach == false ||
+        if (owner.Policy?.AllowAttach == false ||
             owner.State == "ended" || (owner.OperatorId != null && owner.State == "canceled"))
             return "所选成员不能接入新会话，请选择其他操作者。";
         return null;

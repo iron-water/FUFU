@@ -755,7 +755,7 @@ public static partial class CapabilityRegistry
         AddDispatch(SecurityPolicyKeys.DispatchEnabled, "允许调集团队成员", "是否允许创建或调集团队成员",
             EntrySchema.Bool(), dispatchDefaults.Enabled, AgentPolicyField.Enabled, PolicyAdvisory.Risky, true, 50, "true / false");
         AddDispatch(SecurityPolicyKeys.DispatchWorkspaces, "成员允许的工作区形态", "团队成员可用工作区形态掩码",
-            EntrySchema.Text(), SecurityPolicyKeys.FormatWorkspaces(dispatchDefaults.AllowedWorkspaces), AgentPolicyField.None, PolicyAdvisory.Risky, true, 51, "all, none, shared_ro, shared_rw, fork");
+            EntrySchema.Text(), SecurityPolicyKeys.FormatWorkspaces(dispatchDefaults.AllowedWorkspaces), AgentPolicyField.None, PolicyAdvisory.Risky, true, 51, "all, none, ro, rw");
         AddDispatch(SecurityPolicyKeys.DispatchEffects, "成员工具效应上限", "团队成员允许使用的工具效应掩码",
             EntrySchema.Text(), SecurityPolicyKeys.FormatEffects(dispatchDefaults.AllowedEffects), AgentPolicyField.None, PolicyAdvisory.Risky, true, 52, "all, none, read, write, execute, network, device, session, unknown");
         AddDispatch(SecurityPolicyKeys.DispatchMaxConcurrency, "成员最大并发数", "同一操作者同时活跃子成员上限（null 表示无限制）",
@@ -768,8 +768,6 @@ public static partial class CapabilityRegistry
             EntrySchema.IntRange(1, 10000, 1, nullable: true), dispatchDefaults.MaxTurnsCeiling, AgentPolicyField.MaxTurnsCeiling, PolicyAdvisory.Safe, true, 56, "正整数或 null");
         AddDispatch(SecurityPolicyKeys.DispatchAllowAttach, "允许接入已有会话", "是否允许将同项目普通会话接入团队",
             EntrySchema.Bool(), dispatchDefaults.AllowAttach, AgentPolicyField.AllowAttach, PolicyAdvisory.AskHuman, true, 57, "true / false");
-        AddDispatch(SecurityPolicyKeys.DispatchAllowFork, "允许 fork 工作树", "是否允许创建隔离 fork 工作树成员",
-            EntrySchema.Bool(), dispatchDefaults.AllowFork, AgentPolicyField.AllowFork, PolicyAdvisory.Risky, true, 58, "true / false");
         AddDispatch(SecurityPolicyKeys.DispatchAllowModelOverride, "允许覆写成员模型", "是否允许 summon 指定与上级不同的模型/档位",
             EntrySchema.Bool(), dispatchDefaults.AllowModelOverride, AgentPolicyField.AllowModelOverride, PolicyAdvisory.Safe, true, 59, "true / false");
         AddDispatch(SecurityPolicyKeys.DispatchDefaultModel, "默认成员模型", "未显式指定时成员使用的默认模型 ID",
@@ -891,7 +889,7 @@ public static partial class CapabilityRegistry
 
         list.Add(new(
             Key: SettingKeys.FumoCheckpoints,
-            Aliases: ["checkpoints", "shadow-git", "shadowgit", "fumo.shadow-git", "fumoCheckpoints"],
+            Aliases: ["checkpoints", "fumoCheckpoints"],
             Kind: EntryKind.Setting,
             Category: "fumo",
             Title: "工作区检查点模式",
@@ -1101,12 +1099,12 @@ public static partial class CapabilityRegistry
 
         list.Add(new(
             Key: AgentWorkspace, Aliases: ["member.workspace"], Kind: EntryKind.Policy, Category: "agent",
-            Title: "当前成员工作区权限", Description: "当前团队成员的工作区读写形态（none / shared_ro / shared_rw）",
-            Owner: "kernel", Schema: EntrySchema.Enum("none", "shared_ro", "shared_rw"), Default: J("shared_rw"),
+            Title: "当前成员工作区权限", Description: "当前团队成员的工作区读写形态（none / ro / rw）",
+            Owner: "kernel", Schema: EntrySchema.Enum("none", "ro", "rw"), Default: J("rw"),
             Store: StoreSession, Apply: ApplyMode.Live,
             ModelExposed: true, PromptVisible: false, Lockable: true, Advisory: PolicyAdvisory.AskHuman,
             Ui: new EntryUiBinding(null, UiOwner: "kernel"),
-            AllowedText: "none, shared_ro, shared_rw"));
+            AllowedText: "none, ro, rw"));
 
         list.Add(new(
             Key: AgentGrantsKey, Aliases: [], Kind: EntryKind.Grant, Category: "agent",
@@ -1314,7 +1312,7 @@ public static partial class CapabilityRegistry
             "模型 思考 等级 默认 提供商 model thinking provider",
             "Brain", "Orange");
         AddPage("agent", "智能体", "Basic",
-            "智能体 FUMO 内核 shell 命令解释器 PowerShell pwsh cmd Git Bash 超时 配置文件 run_command 联网 搜索 web_search native 影子 git 检查点 checkpoint checkpoints 审批 模型授权 附加目录 agent kernel approval grant",
+            "智能体 FUMO 内核 shell 命令解释器 PowerShell pwsh cmd Git Bash 超时 配置文件 run_command 联网 搜索 web_search native Starry 检查点 checkpoint checkpoints 审批 模型授权 附加目录 agent kernel approval grant",
             "Sparkle", "Accent");
         AddPage("team", "团队", "Basic",
             "团队 Labmem 派发 并发 深度 汇报 成员 team dispatch labmem",

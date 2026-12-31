@@ -39,7 +39,7 @@ internal static class LabmemReportDeliveryTests
 
         // 1. Default pull mode: children settle without pushing eager full-body passive reports into root's kernel log.
         var team = (await client.TeamAsync(new("summon", MemberId: root, Goal: "pull-test",
-            Tasks: [new("work-read", "reader", "shared_ro"), new("work-unread", "unread", "shared_ro")]), token)).Teams.Single();
+            Tasks: [new("work-read", "reader", "ro"), new("work-unread", "unread", "ro")]), token)).Teams.Single();
         var id = team.Id;
         var readChild = team.Members.Single(m => m.Name == "reader").Id;
         var unreadChild = team.Members.Single(m => m.Name == "unread").Id;
@@ -132,7 +132,7 @@ internal static class LabmemReportDeliveryTests
         var hub = fixture.Runtime.Hub;
         var root = (await CreateAsync(fixture, client, token)).Id;
         var team = (await client.TeamAsync(new("summon", MemberId: root, Goal: "upward-send",
-            Tasks: [new("seed", "worker", "shared_ro")]), token)).Teams.Single();
+            Tasks: [new("seed", "worker", "ro")]), token)).Teams.Single();
         var id = team.Id;
         var worker = team.Members.Single(m => m.OperatorId == root).Id;
         await client.TeamAsync(new("wait", id), token);

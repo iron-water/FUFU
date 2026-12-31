@@ -136,7 +136,7 @@ public sealed partial class TurnFileChangeViewModel : ViewModelBase
 /// 回合结束时的变更总结卡（对齐 Codex）：标题是"已编辑 N 个文件"，
 /// 列出每个文件的增减行数，默认只显示前三条，可展开。
 ///
-/// 撤销使用当前会话的影子检查点，不使用全局的工具调用 ID 作为文件索引。
+/// 撤销使用当前会话的 Starry 检查点，不使用全局的工具调用 ID 作为文件索引。
 /// </summary>
 public sealed partial class TurnChangeSummaryViewModel : ViewModelBase
 {
@@ -236,7 +236,7 @@ public sealed partial class TurnChangeSummaryViewModel : ViewModelBase
         try
         {
             var first = matches[0];
-            if (!await chat.ConfirmExternalActionAsync("还原工作区", "此检查点之后的文件改动都将被还原。" + ShadowGitHistory.RestoreNotice,
+            if (!await chat.ConfirmExternalActionAsync("还原工作区", RefsCheckpointHistory.RestoreNotice,
                     WorkspaceTimeline.ToolName, first.Checkpoint!)) return;
             await chat.ReplayAsync(first.Sequence, CancellationToken.None);
             IsUndone = true;

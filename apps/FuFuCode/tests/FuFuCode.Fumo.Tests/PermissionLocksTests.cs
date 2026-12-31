@@ -710,13 +710,12 @@ internal static class PermissionLocksTests
                     (AgentGrants)(rng.Next(2) == 0 ? 0 : (int)AgentGrants.Publish),
                     (AgentEdges)(rng.Next(2) == 0 ? 0 : (int)AgentEdges.Host),
                     (ToolEffect)(rng.Next(2) == 0 ? 0 : (int)ToolEffect.Write),
-                    (MemberWorkspaceFlags)(rng.Next(2) == 0 ? 0 : (int)MemberWorkspaceFlags.Fork),
+                    (MemberWorkspaceFlags)(rng.Next(2) == 0 ? 0 : (int)MemberWorkspaceFlags.Rw),
                     (ModelGrant)(rng.Next(2) == 0 ? 0 : (int)ModelGrant.SessionScripts)),
                 Dispatch = new()
                 {
                     Enabled = rng.Next(2) == 0,
                     AllowAttach = rng.Next(2) == 0,
-                    AllowFork = rng.Next(2) == 0,
                     AllowSkills = rng.Next(2) == 0,
                     AllowMcp = rng.Next(2) == 0,
                     AllowScripts = rng.Next(2) == 0,
@@ -741,7 +740,6 @@ internal static class PermissionLocksTests
                 {
                     Enabled = rng.Next(2) == 0,
                     AllowAttach = rng.Next(2) == 0,
-                    AllowFork = rng.Next(2) == 0,
                     AllowSkills = rng.Next(2) == 0,
                     AllowMcp = rng.Next(2) == 0,
                     AllowScripts = rng.Next(2) == 0,
@@ -784,7 +782,6 @@ internal static class PermissionLocksTests
         checks.Check((child.ModelGrants & ~parent.ModelGrants) == ModelGrant.None, $"{label}: ModelGrants subset parent");
         checks.Check(!parent.RequirePublishCheck || child.RequirePublishCheck, $"{label}: RequirePublishCheck monotonic");
         checks.Check(!(!parent.Dispatch.AllowAttach && child.Dispatch.AllowAttach), $"{label}: AllowAttach <= parent");
-        checks.Check(!(!parent.Dispatch.AllowFork && child.Dispatch.AllowFork), $"{label}: AllowFork <= parent");
         checks.Check(!(!parent.Dispatch.AllowSkills && child.Dispatch.AllowSkills), $"{label}: AllowSkills <= parent");
         checks.Check(!(!parent.Dispatch.AllowMcp && child.Dispatch.AllowMcp), $"{label}: AllowMcp <= parent");
         checks.Check(!(!parent.Dispatch.AllowScripts && child.Dispatch.AllowScripts), $"{label}: AllowScripts <= parent");

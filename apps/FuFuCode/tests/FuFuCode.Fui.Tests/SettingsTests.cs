@@ -838,7 +838,7 @@ internal static class SettingsTests
         Require(legacyLiveReport.Contains("── 旧格式存储 ──", StringComparison.Ordinal) &&
                 legacyLiveReport.Contains(@"C:\tmp\fui-data\workspace-history-refs-v3", StringComparison.Ordinal) &&
                 legacyLiveReport.Contains("逻辑占用 2.0 KB", StringComparison.Ordinal) &&
-                legacyLiveReport.Contains("旧格式，新版不读取，可手动删除", StringComparison.Ordinal),
+                legacyLiveReport.Contains(WorkspaceLegacyDiagnostics.Message, StringComparison.Ordinal),
             "live doctor renders legacy stores with absolute path, logical usage and old-format notice");
         var legacySyncLocal = localCtx with { LegacyStores = [legacyStore with { SkippedEntries = 2 }] };
         var legacySyncReport = FuiDoctor.Format(FuiSettings.Default, wt, runtime, wtEnv, @"C:\Projects\FuFuCode",
@@ -846,7 +846,7 @@ internal static class SettingsTests
         Require(legacySyncReport.Contains(@"C:\tmp\fui-data\workspace-history-refs-v3", StringComparison.Ordinal) &&
                 legacySyncReport.Contains("逻辑占用 2.0 KB", StringComparison.Ordinal) &&
                 legacySyncReport.Contains("跳过 2", StringComparison.Ordinal) &&
-                legacySyncReport.Contains("旧格式，新版不读取，可手动删除", StringComparison.Ordinal),
+                legacySyncReport.Contains(WorkspaceLegacyDiagnostics.Message, StringComparison.Ordinal),
             "sync doctor renders legacy stores and skipped entries");
 
         var legacyRoot = NewRoot();
@@ -859,7 +859,7 @@ internal static class SettingsTests
             Type(legacyUi, "/doctor");
             Key(legacyUi, ConsoleKey.Enter, ctrl: true);
             Require(legacyUi.View().Lines.Any(line => line.Kind == "info" &&
-                    line.Text.Contains("旧格式，新版不读取，可手动删除", StringComparison.Ordinal) &&
+                    line.Text.Contains(WorkspaceLegacyDiagnostics.Message, StringComparison.Ordinal) &&
                     line.Text.Contains(legacyPath, StringComparison.Ordinal) &&
                     line.Text.Contains("逻辑占用 1.0 KB", StringComparison.Ordinal)),
                 "doctor command renders legacy storage diagnostics from the data root");
@@ -952,7 +952,7 @@ internal static class SettingsTests
                 "merely viewing /settings hub does not create global settings.json");
             Key(ui, ConsoleKey.Escape);
 
-            // Enter 智能体 category via alias /settings fumo and cycle 影子 Git 检查点 (auto -> on -> off).
+            // Enter 智能体 category via alias /settings fumo and cycle Starry 检查点 (auto -> on -> off).
             Type(ui, "/settings fumo");
             Key(ui, ConsoleKey.Enter, ctrl: true);
             var sub = ui.View().Overlay!;

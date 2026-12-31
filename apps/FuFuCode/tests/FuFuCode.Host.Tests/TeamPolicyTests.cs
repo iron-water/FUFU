@@ -30,10 +30,10 @@ internal static class TeamPolicyTests
                 ModelGrants = ModelGrant.SessionScripts,
                 RequirePublishCheck = true,
                 Dispatch = new() { AllowAttach = false, MaxDepth = 1, MaxConcurrency = 1, AllowedEffects = ToolEffect.Read },
-                Locks = new(AgentPolicyField.AllowAttach | AgentPolicyField.AllowFork | AgentPolicyField.Approval |
+                Locks = new(AgentPolicyField.AllowAttach | AgentPolicyField.Approval |
                     AgentPolicyField.MaxDepth | AgentPolicyField.RequirePublishCheck | AgentPolicyField.Tools,
                     AgentGrants.Publish | AgentGrants.Introduce, AgentEdges.Operator | AgentEdges.Host,
-                    ToolEffect.Read | ToolEffect.Write, MemberWorkspaceFlags.Fork, ModelGrant.SessionScripts | ModelGrant.Parameters),
+                    ToolEffect.Read | ToolEffect.Write, MemberWorkspaceFlags.Rw, ModelGrant.SessionScripts | ModelGrant.Parameters),
             };
             var projectMask = ModelGrant.Defaults | ModelGrant.Parameters;
             store.Update(s => s with { MemberDefaults = defaults, MemberTools = ["read_file"],
@@ -49,22 +49,22 @@ internal static class TeamPolicyTests
                 Dispatch = new() { MaxDepth = 4, MaxConcurrency = 6, AllowedModels = ["fast-*"] },
                 Transferable = AgentGrants.All & ~AgentGrants.EditTemplates,
             } };
-            var parent = new TeamMember("root", "operator", "goal", "idle", null, "shared_rw", Identity: root,
+            var parent = new TeamMember("root", "operator", "goal", "idle", null, "rw", Identity: root,
                 Tools: ["read_file", "write_file"], Project: project);
-            var raw = new TeamMember("child", "member", "goal", "idle", "root", "shared_rw",
+            var raw = new TeamMember("child", "member", "goal", "idle", "root", "rw",
                 Identity: root.Delegate("child", "team", "role"), Tools: parent.Tools, Project: project);
             TeamMember Issue(TeamMember member) => TeamRuntime.InitializeMember(member, parent, root.Permissions.Delegate(), settings);
             TeamMember Patch(TeamMember member, TeamPolicy patch, bool human = false) => TeamRuntime.ApplyPolicy(member, patch, human, parent);
             var child = Issue(raw);
             checks.Check(MemberWorkspaceExtensions.TryParse("worktree") is null &&
-                         MemberWorkspaceExtensions.TryParse("fork") == MemberWorkspace.Fork &&
-                         MemberWorkspaceExtensions.TryParse("isolated") == MemberWorkspace.Fork &&
-                         MemberWorkspaceExtensions.TryParse("patch", acceptModeAliases: true) == MemberWorkspace.Fork,
-                "retired worktree alias is rejected while fork and its other aliases remain");
+                         MemberWorkspaceExtensions.TryParse("fork") is null &&
+                         MemberWorkspaceExtensions.TryParse("isolated") is null &&
+                         MemberWorkspaceExtensions.TryParse("patch", acceptModeAliases: true) == MemberWorkspace.Rw,
+                "legacy branch modes are rejected and template aliases resolve to permissions");
             checks.Throws<UnauthorizedAccessException>(() => Issue(raw with { Workspace = "worktree" }),
                 "retired worktree member workspace is rejected by policy");
             checks.Check(child.PolicyCeiling is { Approval: ApprovalLevel.Full, MaxDepth: 3 } &&
-                child.PolicyPrefill is { Approval: ApprovalLevel.Rules, MaxDepth: 1, AllowAttach: false, AllowFork: true },
+                child.PolicyPrefill is { Approval: ApprovalLevel.Rules, MaxDepth: 1, AllowAttach: false },
                 "dispatch budget deducted once and prefill separated from host ceiling");
             var roundTrip = JsonSerializer.Deserialize<TeamMember>(JsonSerializer.Serialize(child))!;
             checks.Equal(defaults.Locks, TeamRuntime.Issued(roundTrip).Locks, "current lock mask survives a team journal round trip");
@@ -73,19 +73,19 @@ internal static class TeamPolicyTests
                 "transfer mask survives the journal in current, hard and prefill policies");
             foreach (var (name, patch) in new (string Name, TeamPolicy Patch)[]
             {
-                ("locked-off attach", new(AllowAttach: true)), ("locked-on fork", new(AllowFork: false)),
+                ("locked-off attach", new(AllowAttach: true)),
                 ("approval tighten", new(Approval: ApprovalLevel.Human)), ("approval loosen", new(Approval: ApprovalLevel.Full)),
                 ("depth reduction", new(MaxDepth: 0)), ("depth restoration", new(Restore: AgentPolicyField.MaxDepth)),
                 ("publish check", new(RequirePublishCheck: false)), ("tools", new(Tools: [])),
                 ("grant removal", new(Grants: AgentGrants.DynamicTools)), ("grant addition", new(Grants: defaults.Grants | AgentGrants.Introduce)),
                 ("edge removal", new(Edges: AgentEdges.None)), ("edge addition", new(Edges: AgentEdges.Operator | AgentEdges.Host)),
                 ("effect removal", new(Effects: ToolEffect.None)), ("effect addition", new(Effects: ToolEffect.Read | ToolEffect.Write)),
-                ("workspace removal", new(Workspaces: MemberWorkspaceFlags.SharedRw)),
+                ("workspace removal", new(Workspaces: MemberWorkspaceFlags.Ro)),
                 ("model grant removal", new(ModelGrants: ModelGrant.None)), ("model grant addition", new(ModelGrants: ModelGrant.SessionScripts | ModelGrant.Parameters)),
                 ("AI lock replacement", new(Locks: new())), ("AI reset", new(Reset: true)),
             })
                 checks.Throws<UnauthorizedAccessException>(() => Patch(roundTrip, patch), "blocked " + name);
-            checks.Check(Patch(child, new(AllowAttach: false, AllowFork: true, Tools: ["read_file"], MaxConcurrency: 5))
+            checks.Check(Patch(child, new(AllowAttach: false, Tools: ["read_file"], MaxConcurrency: 5))
                 .Identity!.Permissions.Dispatch.MaxConcurrency == 5, "identical locked values do not block unrelated changes");
             var unlocked = Patch(child, new(Locks: new()), human: true);
             var expanded = Patch(unlocked, new(AllowAttach: true, Approval: ApprovalLevel.Full, MaxDepth: 3, RequirePublishCheck: false,
@@ -106,7 +106,7 @@ internal static class TeamPolicyTests
             checks.Throws<UnauthorizedAccessException>(() => Patch(unlocked, new(ModelGrants: ModelGrant.All), human: true), "project model ceiling still binds a human patch");
             checks.Throws<UnauthorizedAccessException>(() => Patch(unlocked, new(DefaultModel: "slow-v2")), "model whitelist remains binding");
             checks.Throws<UnauthorizedAccessException>(() => Patch(unlocked, new(AllowedModels: [])), "empty model list cannot remove whitelist");
-            var readOnly = Patch(Issue(raw with { Workspace = "shared_ro" }), new(Locks: new()), human: true);
+            var readOnly = Patch(Issue(raw with { Workspace = "ro" }), new(Locks: new()), human: true);
             checks.Throws<UnauthorizedAccessException>(() => Patch(readOnly, new(Effects: ToolEffect.Write)), "read-only workspace cannot gain write effects");
             var deniedParent = parent with { Identity = root with { Permissions = root.Permissions with { Grants = AgentGrants.None } } };
             checks.Throws<UnauthorizedAccessException>(() => TeamRuntime.ApplyPolicy(child, new(), false, deniedParent),
@@ -118,10 +118,10 @@ internal static class TeamPolicyTests
             checks.Throws<UnauthorizedAccessException>(() => AgentIdentity.Require(root, "other"), "mismatched identity denied");
             checks.Throws<UnauthorizedAccessException>(() => Patch(child with
                 { Identity = child.Identity! with { OperatorChain = ["root", "unrelated"] } }, new()), "forged operator chain denied");
-            checks.Throws<UnauthorizedAccessException>(() => TeamRuntime.InitializeMember(raw with { Workspace = "shared_ro" }, parent,
+            checks.Throws<UnauthorizedAccessException>(() => TeamRuntime.InitializeMember(raw with { Workspace = "ro" }, parent,
                 root.Permissions.Delegate() with { Locks = new(Effects: ToolEffect.Write) }, settings),
                 "workspace choice cannot silently clear a locked effect");
-            checks.Throws<UnauthorizedAccessException>(() => child.Identity!.Delegate("next", "team", "role", new() { Dispatch = new() { AllowFork = false } }),
+            checks.Throws<UnauthorizedAccessException>(() => child.Identity!.Delegate("next", "team", "role", new() { Dispatch = new() { AllowedWorkspaces = MemberWorkspaceFlags.None } }),
                 "template cannot bypass a locked dispatch setting");
 
             AgentIdentity? active = expanded.Identity;
@@ -147,8 +147,8 @@ internal static class TeamPolicyTests
             AgentPolicyField.AllowAttach | AgentPolicyField.AllowSkills | AgentPolicyField.AllowMcp | AgentPolicyField.AllowScripts |
             AgentPolicyField.AllowExtensions | AgentPolicyField.AllowApprovalOverride | AgentPolicyField.AllowMaxDepthOverride |
             AgentPolicyField.AllowModelOverride | AgentPolicyField.DefaultModel | AgentPolicyField.DefaultEffort,
-            AgentGrants.Publish, AgentEdges.Host, ToolEffect.Write, MemberWorkspaceFlags.Fork, ModelGrant.SessionScripts);
-        var local = new AgentPolicyLocks(AgentPolicyField.AllowFork, Grants: AgentGrants.Introduce);
+            AgentGrants.Publish, AgentEdges.Host, ToolEffect.Write, MemberWorkspaceFlags.Rw, ModelGrant.SessionScripts);
+        var local = new AgentPolicyLocks(Grants: AgentGrants.Introduce);
         var issuer = AgentPermissions.UnrestrictedTemplate with
         {
             Transferable = AgentGrants.All & ~AgentGrants.ShareTools, NonTransferable = denied,
@@ -160,7 +160,7 @@ internal static class TeamPolicyTests
         };
         var child = issuer.Delegate(template);
         checks.Check(child is { Approval: ApprovalLevel.Human, RequirePublishCheck: true } && child.Dispatch is
-            { Enabled: true, MaxDepth: 3, AllowAttach: false, AllowFork: true, AllowSkills: false, AllowMcp: false, AllowScripts: false,
+            { Enabled: true, MaxDepth: 3, AllowAttach: false, AllowSkills: false, AllowMcp: false, AllowScripts: false,
               AllowExtensions: false, AllowApprovalOverride: false, AllowMaxDepthOverride: false, AllowModelOverride: false,
               DefaultModel: null, DefaultEffort: null }, "delegation uses restrictive scalar values before applying a role");
         checks.Check(child.NonTransferable == denied.Union(local) && child.Grants == (issuer.Transferable & ~denied.Grants) &&
@@ -169,7 +169,7 @@ internal static class TeamPolicyTests
             child.Dispatch.AllowedWorkspaces == (MemberWorkspaceFlags.All & ~denied.Workspaces),
             "negative masks compose with the original grant allow-mask and independently trim every flag set");
         var grandchild = child.Delegate();
-        checks.Check(grandchild.NonTransferable == child.NonTransferable && !grandchild.Dispatch.AllowFork &&
+        checks.Check(grandchild.NonTransferable == child.NonTransferable &&
             grandchild.Grants == (child.Grants & ~local.Grants) && grandchild.Dispatch.MaxDepth == 2,
             "a template's downstream deny mask starts one generation later and cannot undo inherited restrictions");
         checks.Throws<ArgumentException>(() => (issuer with { NonTransferable = new(Effects: (ToolEffect)1024) }).Delegate(),
@@ -192,9 +192,9 @@ internal static class TeamPolicyTests
             .Delegate(new() { Dispatch = new() { AllowedModels = ["slow-*"] } }),
             "a disjoint role cannot turn a protected allowlist into an empty unrestricted one");
 
-        var owner = new TeamMember("owner", "owner", "goal", "idle", null, "shared_rw", Project: project,
+        var owner = new TeamMember("owner", "owner", "goal", "idle", null, "rw", Project: project,
             Identity: new("owner", "team") { Permissions = issuer });
-        var raw = new TeamMember("child", "child", "goal", "idle", owner.Id, "shared_rw", Project: project,
+        var raw = new TeamMember("child", "child", "goal", "idle", owner.Id, "rw", Project: project,
             Identity: owner.Identity!.Delegate("child", "team", "role", template), Tools: ["read_file"]);
         var settings = new SecuritySettings { ModelGrants = ModelGrant.All, MemberTools = ["read_file"],
             MemberDefaults = AgentPermissions.UnrestrictedTemplate with { Dispatch = template.Dispatch }, Dispatch = template.Dispatch };
@@ -235,13 +235,13 @@ internal static class TeamPolicyTests
         checks.Check(new AgentPermissions() is { Grants: AgentGrants.All, Edges: AgentEdges.All },
             "new AgentPermissions defaults to widest trust-the-model Grants.All and Edges.All");
         // 显式构造含 AgentGrants.Default / 非 Peer 的根身份，验证历史上逐步 opt-in 与回收边界仍严格生效。
-        var root = new TeamMember("root", "root", "goal", "idle", null, "shared_rw",
+        var root = new TeamMember("root", "root", "goal", "idle", null, "rw",
             Identity: new("root", "team") { Permissions = new() { Grants = AgentGrants.Default, Edges = AgentEdges.All & ~AgentEdges.Peer } },
             Project: data);
         TeamMember Issue(TeamMember parent, string id)
         {
             var issuer = parent.Identity!;
-            var member = new TeamMember(id, id, "goal", "idle", parent.Id, "shared_rw",
+            var member = new TeamMember(id, id, "goal", "idle", parent.Id, "rw",
                 Identity: issuer.Delegate(id, "team", "default"), Project: data);
             return TeamRuntime.InitializeMember(member, parent, issuer.Permissions.Delegate(), settings);
         }
@@ -256,8 +256,8 @@ internal static class TeamPolicyTests
             "a missing issuer never turns a subordinate into a root");
         checks.Throws<UnauthorizedAccessException>(() => TeamRuntime.ApplyPolicy(root with { PolicyCeiling = TeamRuntime.Issued(root) }, optIn, true, null),
             "the signed root ceiling overrides the built-in opt-in defaults");
-        checks.Throws<UnauthorizedAccessException>(() => TeamRuntime.ApplyPolicy(root, new(AllowFork: true), true, null,
-            settings with { Dispatch = new() { AllowFork = false } }), "a human cannot override the security dispatch ceiling");
+        checks.Throws<UnauthorizedAccessException>(() => TeamRuntime.ApplyPolicy(root, new(AllowAttach: true), true, null,
+            settings with { Dispatch = new() { AllowAttach = false } }), "a human cannot override the security dispatch ceiling");
         checks.Throws<UnauthorizedAccessException>(() => TeamRuntime.ApplyPolicy(root, new(ModelGrants: ModelGrant.All), true, null, settings),
             "the root cannot override the project model ceiling");
         checks.Throws<UnauthorizedAccessException>(() => TeamRuntime.ApplyPolicy(root, new(Effects: ToolEffect.Write), true, null, settings, plan: true),
@@ -361,10 +361,10 @@ internal static class TeamPolicyTests
             m.Policy.Edges == (AgentEdges.All & ~AgentEdges.Peer)), "root reset atomically revokes peer and extra grants across the entire subtree");
         await checks.ThrowsAsync<UnauthorizedAccessException>(() => Policy("left", optIn, "root"), "the root model cannot restore revoked authority");
 
-        var local = new AgentPolicyLocks(AgentPolicyField.AllowFork, ModelGrants: ModelGrant.SessionCSharp);
+        var local = new AgentPolicyLocks(AgentPolicyField.AllowAttach, ModelGrants: ModelGrant.SessionCSharp);
         var deny = new AgentPolicyLocks(AgentPolicyField.Tools | AgentPolicyField.Approval | AgentPolicyField.RequirePublishCheck |
             AgentPolicyField.MaxDepth | AgentPolicyField.MaxTurnsCeiling, AgentGrants.Publish, AgentEdges.Introduction,
-            ToolEffect.Write, MemberWorkspaceFlags.SharedRw, ModelGrant.SessionScripts);
+            ToolEffect.Write, MemberWorkspaceFlags.Rw, ModelGrant.SessionScripts);
         await checks.ThrowsAsync<UnauthorizedAccessException>(() => Policy("left", new(NonTransferable: local), "root"),
             "a model cannot change even an unlocked downstream deny mask");
         await Policy("left", new(NonTransferable: local));
@@ -375,11 +375,11 @@ internal static class TeamPolicyTests
         checks.Check(capped.Members.Where(m => m.OperatorId != null).All(m => m.Policy is
             { Tools.Count: 0, Approval: ApprovalLevel.Human, RequirePublishCheck: true, MaxDepth: 0, MaxTurnsCeiling: 1 } p &&
             p.Grants == (AgentGrants.Default & ~AgentGrants.Publish) && (p.Effects & ToolEffect.Write) == ToolEffect.None &&
-            (p.Edges & AgentEdges.Introduction) == AgentEdges.None && (p.Workspaces & MemberWorkspaceFlags.SharedRw) == MemberWorkspaceFlags.Empty &&
+            (p.Edges & AgentEdges.Introduction) == AgentEdges.None && (p.Workspaces & MemberWorkspaceFlags.Rw) == MemberWorkspaceFlags.Empty &&
             (p.ModelGrants & ModelGrant.SessionScripts) == ModelGrant.None && p.NonTransferable == (m.Id == "right" ? deny : deny.Union(local))),
             "one idle-tree transition cuts all dimensions and unions locally added restrictions through depth zero");
-        checks.Check(capped.Members.Single(m => m.Id == "left").Policy!.AllowFork == true &&
-            capped.Members.Single(m => m.Id == "leaf").Policy is { AllowFork: false, ModelGrants: ModelGrant.None },
+        checks.Check(capped.Members.Single(m => m.Id == "left").Policy!.AllowAttach == true &&
+            capped.Members.Single(m => m.Id == "leaf").Policy is { AllowAttach: false, ModelGrants: ModelGrant.None },
             "an intermediate restriction applies only to the next generation");
         await checks.ThrowsAsync<UnauthorizedAccessException>(() => Policy("left", new(NonTransferable: local)),
             "a human cannot remove the live ancestor mask from a child");
@@ -394,7 +394,7 @@ internal static class TeamPolicyTests
         {
             Permissions = new() { Dispatch = new() { MaxDepth = 4 } }
         };
-        var unlockParent = new TeamMember("unlock-root", "operator", "goal", "idle", null, "shared_rw",
+        var unlockParent = new TeamMember("unlock-root", "operator", "goal", "idle", null, "rw",
             Identity: unlockIdentity, Tools: ["read_file"], Project: data);
         var unlockPolicy = new SecuritySettings
         {
@@ -413,7 +413,7 @@ internal static class TeamPolicyTests
             }
         };
         var singleLockChild = TeamRuntime.InitializeMember(
-            new TeamMember("unlock-child", "member", "goal", "idle", "unlock-root", "shared_rw",
+            new TeamMember("unlock-child", "member", "goal", "idle", "unlock-root", "rw",
                 Identity: unlockIdentity.Delegate("unlock-child", "team", "role"), Tools: unlockParent.Tools, Project: data),
             unlockParent,
             unlockIdentity.Permissions.Delegate(),
@@ -435,7 +435,7 @@ internal static class TeamPolicyTests
     {
         var rng = new Random(20261218);
         ApprovalLevel[] approvals = [ApprovalLevel.Full, ApprovalLevel.Automatic, ApprovalLevel.Rules, ApprovalLevel.Human];
-        string[] workspaces = ["shared_rw", "shared_ro", "fork", "none"];
+        string[] workspaces = ["rw", "ro", "none"];
         string[][] toolPools = [["read_file"], ["read_file", "write_file"], ["read_file", "write_file", "run_command"]];
         string[][] modelPools = [[], ["fast-*"], ["fast-a", "fast-b"]];
 
@@ -465,7 +465,7 @@ internal static class TeamPolicyTests
                 {
                     Enabled = true,
                     AllowAttach = rng.Next(2) == 0,
-                    AllowFork = rng.Next(2) == 0,
+
                     AllowSkills = rng.Next(2) == 0,
                     AllowMcp = rng.Next(2) == 0,
                     AllowScripts = rng.Next(2) == 0,
@@ -488,7 +488,7 @@ internal static class TeamPolicyTests
                 {
                     Enabled = rng.Next(2) == 0,
                     AllowAttach = rng.Next(2) == 0,
-                    AllowFork = rng.Next(2) == 0,
+
                     MaxDepth = rng.Next(0, 6),
                     MaxConcurrency = rng.Next(1, 8),
                     AllowedEffects = (ToolEffect)rng.Next(0, (int)ToolEffect.All + 1),
@@ -510,7 +510,7 @@ internal static class TeamPolicyTests
             };
             var ws = workspaces[rng.Next(workspaces.Length)];
             var rootId = new AgentIdentity($"m-root-{i}", "team") { Permissions = parentPerms };
-            var parent = new TeamMember(rootId.MemberId, "operator", "goal", "idle", null, "shared_rw",
+            var parent = new TeamMember(rootId.MemberId, "operator", "goal", "idle", null, "rw",
                 Identity: rootId, Tools: parentTools, Project: data);
             var childId = rootId.Delegate($"m-child-{i}", "team", "role", template);
             var rawChild = new TeamMember(childId.MemberId, "member", "goal", "idle", rootId.MemberId, ws,

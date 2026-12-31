@@ -275,7 +275,7 @@ internal sealed record TuiOptions(string Project, string? AppData, string? Sessi
         fui [--project <目录>] [--add-dir <[ro:|rw:][alias=]目录>]... [--app-data <目录>] [--session <ID> | [<名称>] ---#<ID> | --continue] [--checkpoints <auto|on|off> | --no-checkpoints]
 
         默认新建 FUMO 会话；--add-dir 可重复传入，绑定多个附加目录；--continue 恢复本项目最近的 FUMO 会话；[<名称>] ---#<ID> 可直接按会话标记恢复。
-        --no-checkpoints / --checkpoints=<auto|on|off> 仅覆写本次运行的影子 Git 检查点模式。
+        --no-checkpoints / --checkpoints=<auto|on|off> 仅覆写本次运行的Starry 检查点模式。
         Ctrl+P 打开命令面板，F1 查看按键。无界面、管道和 JSON 输出使用独立的 fufucode CLI。
         """;
 

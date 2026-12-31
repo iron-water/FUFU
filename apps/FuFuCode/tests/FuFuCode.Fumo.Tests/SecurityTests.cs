@@ -513,7 +513,7 @@ internal static class SecurityTests
                     AllowedEffects = ToolEffect.Read | ToolEffect.Write | ToolEffect.Network,
                     AllowedModels = ["deepseek-*", "claude-haiku-*", "DEEPSEEK-*"],
                     AllowSkills = false, AllowMcp = false, AllowScripts = false, AllowExtensions = false,
-                    AllowAttach = false, AllowFork = false, DefaultEffort = "持续",
+                    AllowAttach = false, DefaultEffort = "持续",
                 },
             });
             var dispatch = new SecurityPolicyStore(data).Current.Dispatch;
@@ -521,11 +521,11 @@ internal static class SecurityTests
                          dispatch.AllowedEffects == (ToolEffect.Read | ToolEffect.Write | ToolEffect.Network) &&
                          dispatch.AllowedModels.SequenceEqual(["deepseek-*", "claude-haiku-*"]) &&
                          !dispatch.AllowSkills && !dispatch.AllowMcp && !dispatch.AllowScripts && !dispatch.AllowExtensions &&
-                         !dispatch.AllowAttach && !dispatch.AllowFork && dispatch.DefaultEffort == "persistent" &&
+                         !dispatch.AllowAttach && dispatch.DefaultEffort == "persistent" &&
                          saved.Dispatch.DefaultEffort == dispatch.DefaultEffort,
                 "validated member dispatch limits, normalized models and effort survive policy store reload");
             var defaults = JsonSerializer.Deserialize<DispatchPolicy>("""{"Enabled":true}""")!;
-            checks.Check(defaults.AllowAttach && defaults.AllowFork && defaults.AllowSkills && defaults.AllowMcp &&
+            checks.Check(defaults.AllowAttach && defaults.AllowSkills && defaults.AllowMcp &&
                          defaults.AllowScripts && defaults.AllowExtensions && defaults.AllowModelOverride,
                 "missing dispatch toggles take their unrestricted defaults");
             var reset = store.Update(s => s with { Dispatch = defaults }).Dispatch;
@@ -582,7 +582,7 @@ internal static class SecurityTests
         }
         finally
         {
-            // The fixture owns its shadow Git store. Windows will not delete read-only Git objects.
+            // The fixture owns all test files. Clear the Windows read-only attribute before cleanup.
             if (OperatingSystem.IsWindows())
             {
                 foreach (var file in new DirectoryInfo(root).EnumerateFiles("*", new EnumerationOptions
@@ -599,22 +599,22 @@ internal static class SecurityTests
         var path = Path.Combine(Directory.CreateDirectory(data).FullName, "security.json");
         checks.Throws<ArgumentException>(() => SecurityPolicyKeys.ParseWorkspaces("worktree"),
             "retired worktree workspace token is rejected");
-        checks.Check(SecurityPolicyKeys.ParseWorkspaces("fork") == MemberWorkspaceFlags.Fork &&
-                     SecurityPolicyKeys.ParseWorkspaces("isolated") == MemberWorkspaceFlags.Fork &&
-                     SecurityPolicyKeys.FormatWorkspaces(MemberWorkspaceFlags.Fork) == "fork",
-            "fork is the canonical workspace token and keeps its unrelated aliases");
+        foreach (var invalid in new[] { "fork", "isolated", "shared_rw", "shared_ro" })
+            checks.Throws<ArgumentException>(() => SecurityPolicyKeys.ParseWorkspaces(invalid), "retired workspace token is rejected");
+        checks.Check(SecurityPolicyKeys.ParseWorkspaces("rw") == MemberWorkspaceFlags.Rw &&
+                     SecurityPolicyKeys.FormatWorkspaces(MemberWorkspaceFlags.Rw) == "rw", "workspace permission round-trips");
         const string legacy = """
-            "Subagents": { "MaxConcurrency": 2, "MaxDepth": 5, "AllowFork": false, "AllowScripts": false,
-                "AllowedEffects": "Read, Write", "AllowedWorkspaces": "SharedRo, SharedRw", "AllowedModels": ["lab-*", "old"] }
+            "Subagents": { "MaxConcurrency": 2, "MaxDepth": 5, "AllowScripts": false,
+                "AllowedEffects": "Read, Write", "AllowedWorkspaces": "Ro, Rw", "AllowedModels": ["lab-*", "old"] }
             """;
         const string current = """
             "Dispatch": { "MaxConcurrency": 6, "MaxDepth": 1, "AllowAttach": false, "AllowMcp": false,
-                "AllowedEffects": "Read, Execute", "AllowedWorkspaces": "SharedRo, Fork", "AllowedModels": ["lab-small", "new"] }
+                "AllowedEffects": "Read, Execute", "AllowedWorkspaces": "Ro, None", "AllowedModels": ["lab-small", "new"] }
             """;
         static bool HasLegacyLimits(DispatchPolicy d) =>
-            d is { Enabled: true, MaxConcurrency: 2, MaxDepth: 5, AllowFork: false, AllowScripts: false } &&
+            d is { Enabled: true, MaxConcurrency: 2, MaxDepth: 5, AllowScripts: false } &&
             d.AllowedEffects == (ToolEffect.Read | ToolEffect.Write) &&
-            d.AllowedWorkspaces == (MemberWorkspaceFlags.SharedRo | MemberWorkspaceFlags.SharedRw) &&
+            d.AllowedWorkspaces == (MemberWorkspaceFlags.Ro | MemberWorkspaceFlags.Rw) &&
             d.AllowedModels.SequenceEqual(["lab-*", "old"]);
 
         File.WriteAllText(path, "{" + legacy + "}");
@@ -630,8 +630,8 @@ internal static class SecurityTests
             var fields = firstLegacy ? legacy + "," + current : current + "," + legacy;
             File.WriteAllText(path, "{" + fields + "}");
             var merged = store.Current.Dispatch;
-            checks.Check(merged is { Enabled: true, MaxConcurrency: 2, MaxDepth: 1, AllowFork: false, AllowScripts: false,
-                             AllowAttach: false, AllowMcp: false, AllowedEffects: ToolEffect.Read, AllowedWorkspaces: MemberWorkspaceFlags.SharedRo } &&
+            checks.Check(merged is { Enabled: true, MaxConcurrency: 2, MaxDepth: 1, AllowScripts: false,
+                             AllowAttach: false, AllowMcp: false, AllowedEffects: ToolEffect.Read, AllowedWorkspaces: MemberWorkspaceFlags.Ro } &&
                          merged.AllowedModels.SequenceEqual(["lab-small"]),
                 $"Subagents and Dispatch intersect both ceilings regardless of key order (legacy first: {firstLegacy})");
         }

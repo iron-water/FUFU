@@ -94,7 +94,7 @@ public sealed partial class WorkspaceService
     private readonly KernelServices? services;
     public WorkspaceService(string dataRoot, KernelServices? services = null) { Pool = WorkspacePool.For(dataRoot); this.services = services; }
     /// <summary>
-    /// 打开指定 Store v3 目录的可选本地 <c>Starry.Daemon</c> 会话适配器；未配置管道或服务不可达时透明回退纯库直连。
+    /// 打开指定 Store v4 目录的可选本地 <c>Starry.Daemon</c> 会话适配器；未配置管道或服务不可达时透明回退纯库直连。
     /// </summary>
     public RefsDaemonAdapter OpenRefsDaemon(string storePath, string branch = "main",
         string? pipeName = null, int? connectTimeoutMs = null, string? projectRoot = null) =>
@@ -174,7 +174,7 @@ public sealed partial class WorkspaceService
             }
         }
         // The integration transaction requires a clean Git tree. Keep these exact ignore rules private
-        // to this disposable worktree; never change the project's .gitignore or common repo config.
+        // to this disposable view. Never change the project's .gitignore or common repo config.
         await File.WriteAllLinesAsync(gitPath, paths.Select(s => "/" + s.Replace("[", "\\[") + "/"), ct);
     }
     public async Task<WorkspaceView> ForkAsync(WorkspaceRequest request, string from, CancellationToken ct = default)
@@ -199,9 +199,7 @@ public sealed partial class WorkspaceService
         var nested = sourceRecord != null && IsBuiltinProviderName(sourceRecord.Provider) &&
             (request.GitDirectory == null || WorkspaceFiles.Comparer.Equals(WorkspaceFiles.Full(request.GitDirectory),
                 Path.Combine(sourceRecord.Identity.ViewRoot, ".git")));
-        if (sourceRecord != null && !nested && !HasExecutionIntent(sourceRecord) &&
-            (request.GitDirectory == null || !WorkspaceFiles.Comparer.Equals(WorkspaceFiles.Full(request.GitDirectory),
-                ShadowGitHistory.RepositoryPath(sourceRecord.Identity.ViewRoot, Pool.DataRoot))))
+        if (sourceRecord != null && !nested && !HasExecutionIntent(sourceRecord))
             throw new SessionExecutionException("bindingInvalid", "A managed source requires host-owned Git metadata.");
         if (nested) request = request with { Repository = sourceRecord!.Repository, GitDirectory = sourceRecord.SourceGit };
         var git = WorkspaceFiles.Full(request.GitDirectory ?? await WorkspaceGit.Text(null, request.Repository,
@@ -243,7 +241,7 @@ public sealed partial class WorkspaceService
         if (sourceRecord != null && Snapshot(FindOwningRecord(sourceDirectory)) != Snapshot(sourceRecord))
             throw new SessionExecutionException("bindingInvalid", "The source changed before the pool lease was acquired.");
         var view = Path.Combine(pool.Views, WorkspaceFiles.Id());
-        if (File.Exists(Metadata(view)) || Directory.Exists(view) || Directory.Exists(ShadowGitHistory.RepositoryPath(view, pool.DataRoot)) ||
+        if (File.Exists(Metadata(view)) || Directory.Exists(view) ||
             Directory.Exists(CheckpointBackends.StorePathFor(view, pool.DataRoot))) throw new IOException("视图 ID 冲突。");
         string? stage = null;
         StarryViewJournal? journal = null;
@@ -404,7 +402,7 @@ public sealed partial class WorkspaceService
         {
             // Only explicit Chat disposal reaches this path. A session/window closing never disposes a persistent fork.
             var dependents = Directory.GetFiles(pool.Views, "*.json").Where(f => WorkspaceFiles.ShortId(Path.GetFileNameWithoutExtension(f)) && f != Metadata(view)).Select(WorkspaceFiles.Read<WorkspaceRecord>);
-            if (dependents.Any(child => WorkspaceFiles.Within(child.SourceGit, view) || WorkspaceFiles.Comparer.Equals(child.SourceGit, ShadowGitHistory.RepositoryPath(view, pool.DataRoot)))) throw new IOException("其他视图仍引用此 Chat 分叉。");
+            if (dependents.Any(child => WorkspaceFiles.Within(child.SourceGit, view))) throw new IOException("其他视图仍引用此 Chat 分叉。");
         }
         string? retirement = null;
         if (IsBuiltinProviderName(r.Provider) && !bound && r.Ready && !r.Retired)
@@ -443,8 +441,6 @@ public sealed partial class WorkspaceService
             }, default).ConfigureAwait(false);
         }
         if (bound) File.Delete(ExecutionLeaseFile(view));
-        var shadow = ShadowGitHistory.RepositoryPath(view, pool.DataRoot);
-        if (Directory.Exists(shadow)) pool.RetireShadow(shadow);
         // Retain versioned data for recovery. Cleanup of closed histories is a separate, explicit retention operation.
         File.Delete(OwnerFile(view)); File.Delete(Metadata(view));
         if (retirement != null)

@@ -32,7 +32,7 @@ internal static class LabmemCronTests
         var due = DateTimeOffset.UtcNow.AddMinutes(-1);
         var plan = new ScheduledTaskItem("batch", root.Id, due, "scheduled review", AutoRun: true)
         {
-            Tasks = [new("cron-alpha", "reader", "shared_ro"), new("cron-beta", "reader", "shared_ro")],
+            Tasks = [new("cron-alpha", "reader", "ro"), new("cron-beta", "reader", "ro")],
             DoneWhen = "both reviews recorded",
         };
         var legacy = JsonSerializer.Deserialize<ScheduledTaskItem>(JsonSerializer.Serialize(new
@@ -75,7 +75,7 @@ internal static class LabmemCronTests
             team.DoneWhen == plan.DoneWhen && team.Members.Single(m => m.OperatorId is null).Id == root.Id,
             "a trusted cold origin starts a fresh headless team without an interactive client");
         var children = team.Members.Where(m => m.OperatorId == root.Id).ToArray();
-        checks.Check(children.Length == 2 && children.All(m => m.Workspace == "shared_ro") &&
+        checks.Check(children.Length == 2 && children.All(m => m.Workspace == "ro") &&
             receipt.CreatedMemberIds!.SequenceEqual(children.Select(m => m.Id)),
             "the receipt names only this batch, in task order, even with duplicate member names");
         await using var observer = await fixture.ConnectAsync("cron-observer");

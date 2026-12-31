@@ -23,8 +23,8 @@ internal static class LabmemTests
     {
         LabmemHookTests.Run(checks);
         var now = DateTimeOffset.UtcNow;
-        TeamMember root = new("root", "operator", "build", "running", null, "shared_rw");
-        TeamMember child = new("child", "parser", "parse", "suspended", root.Id, "shared_ro");
+        TeamMember root = new("root", "operator", "build", "running", null, "rw");
+        TeamMember child = new("child", "parser", "parse", "suspended", root.Id, "ro");
         TeamSnapshot snapshot = new("one", "test", now, [root, child], [new(root.Id, child.Id, "summon")],
             [new("question", child.Id, "human", "Proceed?", "ask", now)], [], new(2, 3, 1.5, 123, 1, 1, 0, 0, 1));
         var unrelated = snapshot with { Id = "other", Updated = now.AddMinutes(1), Members = [root with { Id = "other-root" }], Edges = [], Inbox = [] };
@@ -89,11 +89,19 @@ internal static class LabmemTests
             "Node keeps its name and activity");
         Click("◌ parser");
         checks.Check(view.IsInspectorOpenForTesting, "Clicking a member node opens the floating inspector card");
+        checks.Check(!ById("labmem-member-propose").IsVisible, "Read-only members cannot submit proposals");
         LabmemTests.Click(ById("labmem-member-follow"));
         checks.Equal(child.Id, opened, "Labmem follows member session from inspector");
         Find<TextBox>().Single(t => t.PlaceholderText == "给选中的成员发消息").Text = "check";
         LabmemTests.Click(ById("labmem-member-steer"));
         checks.Check(commands[^2] is { Action: "steer", TeamId: "one", MemberId: "child", Body: "check" }, "Labmem steers selected member");
+        var writable = child with { Workspace = "rw", HasUnproposedChanges = true, TargetRef = "team/one/main" };
+        view.ReceiveSnapshot([snapshot with { Members = [root, writable] }]);
+        view.FocusTeam(snapshot.Id, child.Id);
+        checks.Check(ById("labmem-member-propose").IsVisible && Find<SelectableTextBlock>().Any(t => t.Text == "有未提交改动") &&
+            Find<SelectableTextBlock>().Any(t => t.Text == writable.TargetRef), "Writable member shows unsubmitted changes and target ref");
+        LabmemTests.Click(ById("labmem-member-propose"));
+        checks.Check(commands[^2] is { Action: "propose", TeamId: "one", MemberId: "child" }, "Inspector submits the selected member's state");
         LabmemTests.Click(ById("labmem-inspector-close"));
         checks.Check(!view.IsInspectorOpenForTesting, "Close button dismisses inspector card");
 
@@ -148,10 +156,10 @@ internal static class LabmemTests
     {
         var root = sample.Members[0] with { WaitCall = "join", UnknownTokenMessages = 1 };
         var branch = sample.Members[1] with { State = "idle" };
-        TeamMember failed = new("leaf", "build failure", "compile", "failed", branch.Id, "shared_ro");
-        TeamMember worker = new("worker", "busy", "check", "running", branch.Id, "shared_ro", Tokens: 45)
+        TeamMember failed = new("leaf", "build failure", "compile", "failed", branch.Id, "ro");
+        TeamMember worker = new("worker", "busy", "check", "running", branch.Id, "ro", Tokens: 45)
             { UnknownTokenMessages = 1, Activity = "执行工具：read_file" };
-        TeamMember peer = new("peer", "reviewer", "review", "running", root.Id, "shared_ro", WaitingFor: failed.Id);
+        TeamMember peer = new("peer", "reviewer", "review", "running", root.Id, "ro", WaitingFor: failed.Id);
         var team = sample with
         {
             Members = [failed, root, branch, peer, worker], Inbox = [], DoneWhen = "green checks",
@@ -181,8 +189,8 @@ internal static class LabmemTests
             "Current team and team picker expose the shared state and effective window policy");
         Click(Find<Button>().Single(b => AutomationProperties.GetAutomationId(b) == "LabmemStats"));
         checks.Check(view.IsStatsOpenForTesting && Has("状态与存活") && Has("结果") && Has("速度") && Has("活跃") &&
-            Has("未报告 1 条") && !Has("每次发布") && Has("验收条件：green checks") && Has("评估参考：未满足") &&
-            Has("发布核验 4") && Has("已核验发布 2") && Has("≥123 tokens"),
+            Has("未报告 1 条") && !Has("每次推进") && Has("验收条件：green checks") && Has("评估参考：未满足") &&
+            Has("提案核验 4") && Has("已核验提案 2") && Has("≥123 tokens"),
             "Stats popover surfaces metric groups, team completion condition and verified bill without fabricating unit cost");
         checks.Check(ToolTip.GetTip(Node(peer.Id)!) is StackPanel card &&
             card.Children.OfType<TextBlock>().Any(t => t.Text == "目标：review") &&
@@ -210,7 +218,7 @@ internal static class LabmemTests
         picker.SelectedIndex = 0;
         Follow();
         checks.Check(followed == root.Id && Node(worker.Id) is null, "Another team does not inherit the selected member or open branches");
-        checks.Check(Has("每次发布 100 tokens"), "The stats popover follows team changes and shows known unit costs");
+        checks.Check(Has("每次推进 100 tokens"), "The stats popover follows team changes and shows known unit costs");
         Click(Find<Button>().Single(b => AutomationProperties.GetAutomationId(b) == "labmem-stats-close"));
         picker.SelectedIndex = 1;
         Follow();
@@ -233,7 +241,7 @@ internal static class LabmemTests
         {
             if (command.Action != "list") sent.Add(command);
             if (command.Action == "attach")
-                team = team with { Members = [.. team.Members, new(command.MemberId!, "connected", "test", "idle", command.OtherId, "shared_ro")] };
+                team = team with { Members = [.. team.Members, new(command.MemberId!, "connected", "test", "idle", command.OtherId, "ro")] };
             return Task.FromResult(new TeamResult([team, other]));
         }, () => origin, _ => { opens++; return Task.CompletedTask; }, () => Task.CompletedTask);
         view.FocusTeam(team.Id, "child");
@@ -262,7 +270,7 @@ internal static class LabmemTests
         checks.Equal(1, sent.Count, "Changing teams invalidates a pending deletion");
         view.FocusTeam(team.Id, "child");
         Click(ActionButton("删除整队"));
-        view.ReceiveSnapshot([team with { Members = [.. team.Members, new("late", "late", "test", "idle", "root", "shared_ro")] }, other]);
+        view.ReceiveSnapshot([team with { Members = [.. team.Members, new("late", "late", "test", "idle", "root", "ro")] }, other]);
         Click(ActionButton("确认删除整队"));
         checks.Equal(1, sent.Count, "A deferred membership change cannot extend an earlier deletion confirmation");
         view.RefreshAsync().GetAwaiter().GetResult();
@@ -399,7 +407,7 @@ internal static class LabmemTests
             checks.Check(center.FilteredItems.Count == 0 && center.PendingActionCount == 0 && center.UnreadCount == 1,
                 "Resolved questions and approvals leave only an unread report");
 
-            // 侧栏收件箱直接承接 ask / approval / conflict / publish_check 四类人工操作。
+            // 侧栏收件箱直接承接 ask / approval / proposal_check 人工操作和 conflict 事实。
             var sent = new List<TeamCommand>();
             var decisions = new List<(string Id, bool Allow)>();
             using var actions = new NotificationCenterViewModel(new NotificationPreferencesViewModel(store))
@@ -409,11 +417,11 @@ internal static class LabmemTests
             };
             actions.SetWindowFocused(true);
             var conflictNotice = new TeamNotice("fact", "host", "human", "shared path", "conflict", snapshot.Updated);
-            var publishNotice = new TeamNotice("check", "host", "human", "核对版本 g2", "publish_check", snapshot.Updated, Refs: ["team", "g1", "g2", sender]);
+            var proposalNotice = new TeamNotice("check", "host", "human", "核对版本 g2", "proposal_check", snapshot.Updated, Refs: ["team", "g1", "g2", sender]);
             var actionTeam = snapshot with
             {
-                Members = snapshot.Members.Select(m => m.Id == sender ? m with { Workspace = "fork" } : m).ToArray(),
-                Inbox = [.. snapshot.Inbox, conflictNotice, publishNotice],
+                Members = snapshot.Members.Select(m => m.Id == sender ? m with { Workspace = "rw" } : m).ToArray(),
+                Inbox = [.. snapshot.Inbox, conflictNotice, proposalNotice],
             };
             actions.SyncTeamInbox([actionTeam]);
             var askRow = actions.Items.Single(i => i.CanReplyToTeam);
@@ -428,29 +436,31 @@ internal static class LabmemTests
             checks.Check(decisions.Last() == ("approval", true) && !approvalRow.CanApproveTeam,
                 "Sidebar inbox approves team request via approval callback");
             var denyNotice = new TeamNotice("approval-deny", sender, "human", "Deny?", "approval", snapshot.Updated);
-            actions.SyncTeamInbox([actionTeam with { Inbox = [denyNotice, conflictNotice, publishNotice] }]);
+            actions.SyncTeamInbox([actionTeam with { Inbox = [denyNotice, conflictNotice, proposalNotice] }]);
             actions.DecideTeamApprovalAsync(actions.Items.Single(i => i.CanApproveTeam), false).GetAwaiter().GetResult();
             checks.Check(decisions.Last() == ("approval-deny", false), "Sidebar inbox denial routes to approval callback");
 
-            var conflictRow = actions.Items.Single(i => i.CanResolveConflict);
-            actions.ResolveTeamConflictAsync(conflictRow).GetAwaiter().GetResult();
-            checks.Equal(new TeamCommand("resolve_conflict", snapshot.Id, Id: "fact"), sent.Last(),
-                "Sidebar inbox acknowledges host conflict fact");
-            checks.Check(!conflictRow.CanResolveConflict, "Resolved conflict hides action button");
+            checks.Check(actions.Items.Any(i => i.Message == conflictNotice.Body && !i.RequiresAction),
+                "The sidebar displays conflict facts without a decision action");
 
-            var publishRow = actions.Items.Single(i => i.CanReviewPublish);
-            actions.BeginTeamPublishReview(publishRow);
-            checks.Check(publishRow.CanConfirmPublish && !sent.Any(c => c.Action == "publish"),
-                "Opening sidebar publication review never submits publish on first click");
-            var replacement = publishNotice with { Id = "replacement" };
+            var proposalRow = actions.Items.Single(i => i.CanReviewProposal);
+            actions.BeginTeamProposalReview(proposalRow);
+            checks.Check(proposalRow.CanConfirmProposal && !sent.Any(c => c.Action == "approve_proposal"),
+                "Opening sidebar proposal review never approves a proposal on first click");
+            var sameId = proposalNotice with { Body = "核对版本 g3", Refs = ["team", "g1", "g3", sender] };
+            actions.SyncTeamInbox([actionTeam with { Inbox = [sameId] }]);
+            checks.Check(proposalRow.CanReviewProposal && proposalRow.Message == sameId.Body,
+                "A changed generation resets the confirmation and refreshes the displayed proposal");
+            actions.BeginTeamProposalReview(proposalRow);
+            var replacement = proposalNotice with { Id = "replacement" };
             actions.SyncTeamInbox([actionTeam with { Inbox = [replacement] }]);
-            actions.ConfirmTeamPublishAsync(publishRow).GetAwaiter().GetResult();
-            checks.Check(!sent.Any(c => c.Action == "publish"), "A stale sidebar publication review cannot confirm its replacement");
-            var latestPublishRow = actions.Items.Single(i => i.CanReviewPublish);
-            actions.BeginTeamPublishReview(latestPublishRow);
-            actions.ConfirmTeamPublishAsync(latestPublishRow).GetAwaiter().GetResult();
-            checks.Equal(new TeamCommand("publish", snapshot.Id, sender, Id: "replacement", VerifiedGeneration: "g2"), sent.Last(),
-                "Confirmed sidebar publication targets the exact verified generation");
+            actions.ConfirmTeamProposalAsync(proposalRow).GetAwaiter().GetResult();
+            checks.Check(!sent.Any(c => c.Action == "approve_proposal"), "A stale sidebar proposal review cannot confirm its replacement");
+            var latestProposalRow = actions.Items.Single(i => i.CanReviewProposal);
+            actions.BeginTeamProposalReview(latestProposalRow);
+            actions.ConfirmTeamProposalAsync(latestProposalRow).GetAwaiter().GetResult();
+            checks.Equal(new TeamCommand("approve_proposal", snapshot.Id, sender, Id: "replacement", VerifiedGeneration: "g2"), sent.Last(),
+                "Confirmed sidebar proposal targets the exact verified generation");
         }
         finally { root.Delete(true); }
     }

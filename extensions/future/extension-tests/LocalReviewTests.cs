@@ -40,12 +40,6 @@ internal static class LocalReviewTests
         Directory.CreateDirectory(root);
         var passed = 0;
         void Check(bool value, string name) { if (!value) throw new Exception("FAIL " + name); passed++; Console.WriteLine("PASS " + name); }
-        async Task Reject(Func<Task> action, string name)
-        { try { await action(); } catch (Exception) { Check(true, name); return; } throw new Exception("FAIL " + name); }
-        static bool PathEquals(string a, string b) =>
-            string.Equals(Path.GetFullPath(a).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
-                Path.GetFullPath(b).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
-                StringComparison.OrdinalIgnoreCase);
         HarnessRuntime FixtureRuntime(string scenario) => new("fixture", "codex", Environment.ProcessPath!,
             ["--fake-reviewer", scenario], "fixture-v1");
 
@@ -64,47 +58,10 @@ internal static class LocalReviewTests
             var seedSha = (await GitRunner.Run(repo, "rev-parse", "HEAD")).Trim();
             var baseBranch = (await GitRunner.Run(repo, "rev-parse", "--abbrev-ref", "HEAD")).Trim();
 
-            // 1) 只读工作树列表：真实仓库解析，空格/中文路径原样可用。
-            var listing = await GitWorktreeService.ListAsync(repo);
-            Check(listing.Reason == GitWorktreeInspectReason.Ok && listing.Worktrees.Count >= 1, "工作树列表：真实仓库解析成功");
-            Check(listing.Worktrees.Any(w => PathEquals(w.Path, repo) && w.HeadCommit == seedSha), "列表包含主工作树且 HEAD 正确");
-            Check(listing.Worktrees.All(w => !w.Bare), "列表无伪 bare 条目");
-
-            // 2) 非 Git / 缺失路径都有可操作诊断，不返回空成功。
-            var plain = Path.Combine(root, "not-git");
-            Directory.CreateDirectory(plain);
-            var plainListing = await GitWorktreeService.ListAsync(plain);
-            Check(plainListing.Reason is GitWorktreeInspectReason.NotGitWorktree or GitWorktreeInspectReason.CommandFailed,
-                "非 Git 目录：显式失败原因");
-            var missing = await GitWorktreeService.StatusAsync(Path.Combine(root, "does-not-exist"));
-            Check(missing.Reason == GitWorktreeInspectReason.PathMissing, "缺失路径：PathMissing 诊断");
-            Check((await GitWorktreeService.StatusAsync(plain)).Reason == GitWorktreeInspectReason.NotGitWorktree,
-                "非 Git 目录状态：NotGitWorktree");
-
-            // 3) 状态只读：修改/未跟踪可列出（含中文+空格路径），不改仓库。
             await File.WriteAllTextAsync(Path.Combine(repo, "seed.txt"), "seed changed\n", new UTF8Encoding(false));
             await File.WriteAllTextAsync(Path.Combine(repo, "新增 未跟踪.txt"), "x\n", new UTF8Encoding(false));
-            var status = await GitWorktreeService.StatusAsync(repo);
-            Check(status.Reason == GitWorktreeInspectReason.Ok && status.HeadCommit == seedSha, "状态：HEAD 正确");
-            Check(status.ChangedPaths.Contains("seed.txt"), "状态列出已跟踪修改");
-            Check(status.ChangedPaths.Any(p => p.EndsWith("新增 未跟踪.txt", StringComparison.Ordinal)),
-                "状态列出中文+空格未跟踪路径（-z 原样不转义）");
-            Check(!status.Detached && status.Branch == baseBranch, "状态识别分支而非 detached");
-
-            // 4) 显式创建：从已提交 HEAD 建，不复制脏改动，不切换当前会话。
-            var target = Path.Combine(root, "created wt 目录");
-            var created = await GitWorktreeService.CreateAsync(repo, target);
-            Check(created.SourceCommit == seedSha, "创建基于已提交 HEAD（非脏工作区）");
-            Check((await GitWorktreeService.StatusAsync(target)).ChangedPaths.Count == 0,
-                "新工作树干净：用户未提交内容没有被复制");
-            Check(Directory.Exists(target), "创建目录存在");
-            Check((await GitRunner.Run(repo, "rev-parse", "HEAD")).Trim() == seedSha &&
-                (await File.ReadAllTextAsync(Path.Combine(repo, "seed.txt"))).Contains("changed"),
-                "创建不改变原工作树：会话未切换，脏改动仍在");
-            await Reject(async () => await GitWorktreeService.CreateAsync(repo, target), "目标已存在：显式拒绝");
-
             // ---------- 审查范围 ----------
-            // 5) 工作区范围：修改 + 未跟踪都在范围内，可用既有共享快照冻结。
+            // 工作区范围：修改 + 未跟踪都在范围内，可用既有共享快照冻结。
             var workspaceScope = await LocalReviewScopeResolver.ResolveAsync(repo, LocalReviewScopeKind.Workspace);
             Check(workspaceScope.Status == LocalReviewScopeStatus.Resolved &&
                 workspaceScope.Files.Any(f => f.Path == "seed.txt"), "工作区范围解析出修改文件");
@@ -303,7 +260,7 @@ internal static class LocalReviewTests
                 Check(result.Snapshot?.HeadCommit == mergeSha, "夹具 " + scenario + "：结果绑定固定快照 HEAD");
             }
 
-            // 11) 被审查仓库不是 harness 写入目录：夹具运行不改动用户工作树。
+            // 11) 夹具运行前后核对被审查仓库的文件与 HEAD。
             {
                 var headBefore = (await GitRunner.Run(repo, "rev-parse", "HEAD")).Trim();
                 var beforeHash = Convert.ToHexString(SHA256.HashData(
@@ -369,25 +326,6 @@ internal static class LocalReviewTests
             Check(history.Load("../evil.json") is null, "历史：路径越界读取被拒绝");
             Check(history.ListRecent(10).Count >= 1, "历史列表可读");
 
-            // ---------- 打开请求与危险操作边界 ----------
-            {
-                var opened = new List<string>();
-                Action<string> requestOpen = path => opened.Add(path);
-                var list = await GitWorktreeService.ListAsync(repo);
-                foreach (var worktree in list.Worktrees.Where(w => !PathEquals(w.Path, repo)))
-                    requestOpen(worktree.Path);
-                Check(opened.Count == list.Worktrees.Count - 1, "打开请求经宿主接口转发（本模块不直接开目录）");
-                var api = typeof(GitWorktreeService)
-                    .GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
-                    .Select(m => m.Name).ToArray();
-                Check(api.All(name => !name.Contains("Remove", StringComparison.OrdinalIgnoreCase) &&
-                    !name.Contains("Force", StringComparison.OrdinalIgnoreCase) &&
-                    !name.Contains("Clean", StringComparison.OrdinalIgnoreCase) &&
-                    !name.Contains("Reset", StringComparison.OrdinalIgnoreCase) &&
-                    !name.Contains("Push", StringComparison.OrdinalIgnoreCase)),
-                    "模块扩展无 remove/force/clean/reset/push 入口：生产工作树不可被误删");
-            }
-
             // 默认离线入口一并执行反例与无头 UI 绑定套件，避免 CI 漏跑。
             // --ui 需要干净主线程初始化 Avalonia Headless（await 后已切线程池），以独立子进程启动避免线程亲和死锁。
             await Counterexamples.RunAsync(Check);
@@ -406,22 +344,6 @@ internal static class LocalReviewTests
         }
         finally
         {
-            // 夹具自有的临时工作树用 git worktree remove 清理（不递归强删目录）。
-            try
-            {
-                var repoPath = Path.Combine(root, "repo 目录");
-                if (Directory.Exists(repoPath))
-                    foreach (var line in (await GitRunner.Run(repoPath, "worktree", "list", "--porcelain"))
-                                 .Replace("\r\n", "\n").Split('\n'))
-                        if (line.StartsWith("worktree ", StringComparison.Ordinal))
-                        {
-                            var path = line["worktree ".Length..];
-                            if (!PathEquals(path, repoPath))
-                                try { await GitRunner.Run(repoPath, "worktree", "remove", "--force", path); }
-                                catch (Exception) { /* 已移除或不可移除：保留证据 */ }
-                        }
-            }
-            catch (Exception) { /* 清理属于尽力而为 */ }
             Console.WriteLine("Evidence root: " + root);
             if (Environment.GetEnvironmentVariable("E1_KEEP_TMP") is null)
             {

@@ -53,11 +53,11 @@ internal static class LabmemSubscriptionTests
 
             var rootIdentity = new AgentIdentity("root", "t");
             var identity = rootIdentity.Delegate("reader", "t", review.Name);
-            var reader = new TeamMember("reader", "reviewer", "review", "idle", "root", "shared_ro",
+            var reader = new TeamMember("reader", "reviewer", "review", "idle", "root", "ro",
                 Identity: identity, Tools: ["read_file"], Excluded: ["write_file"], BoardCursor: 3);
             var team = new TeamSnapshot("t", "review", DateTimeOffset.UnixEpoch,
-                [new("root", "root", "review", "idle", null, "shared_rw", Identity: rootIdentity), reader,
-                    new("peer", "peer", "review", "idle", "root", "shared_ro"), new("guest", "guest", "review", "idle", "peer", "none")],
+                [new("root", "root", "review", "idle", null, "rw", Identity: rootIdentity), reader,
+                    new("peer", "peer", "review", "idle", "root", "ro"), new("guest", "guest", "review", "idle", "peer", "none")],
                 [new("root", "reader", "operator"), new("reader", "peer", "peer"),
                     new("guest", "reader", "introduction", DateTimeOffset.UnixEpoch)], [], [], new(0, 0, 0, 0, 0, 0, 0, 0, 0));
             bool Matches(TeamMember member, string author = "guest", string[]? refs = null, string[]? tags = null) =>

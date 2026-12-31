@@ -97,7 +97,7 @@ public static class WorkbenchActionDefaults
         "window.new" or "window.session" => "WindowNew", "auth.manage" => "Key",
         "project.openWith" or "project.explorer" => "Open",
         "session.export.metadata" or "session.export.pdf" => "Document",
-        "session.fork.workspace" => "Branch", "copy.id" => "Copy",
+        "copy.id" => "Copy",
         "copy.deeplink" => "Share", "copy.markdown" => "Copy", "copy.workdir" or "copy.project" => "Folder",
         "copy.task" => "Document", "copy.log" => "History",
         "help.about" or "help.update" => "Info",

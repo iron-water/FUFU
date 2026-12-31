@@ -204,7 +204,6 @@ public partial class MainWindow : IMainWindowShell
     AppExtensionHost? IMainWindowShell.ExtensionHostState { get => _extensionHost; set => _extensionHost = value; }
     FloatingDocks IMainWindowShell.FloatingDock => FloatingDock;
     SessionFork IMainWindowShell.Fork => Fork;
-    Task IMainWindowShell.ForkIntoWorkspaceAsync() => Fork.ForkIntoWorkspaceAsync();
     Grid IMainWindowShell.GlobalOverlay => GlobalOverlay;
     ContentControl IMainWindowShell.GlobalOverlayHost => GlobalOverlayHost;
     PropertyChangedEventHandler? IMainWindowShell.GlobalVmPropertyChanged { get => _globalVmPropertyChanged; set => _globalVmPropertyChanged = value; }

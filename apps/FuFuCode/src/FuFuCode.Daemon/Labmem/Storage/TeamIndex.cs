@@ -39,7 +39,7 @@ internal sealed record TeamCatalogEntry(
             var m = s.Members[i];
             memberIds[i] = m.Id;
             if (m.State is "running" or "suspended") active++;
-            if (m.Workspace == "fork" && !string.IsNullOrEmpty(m.ForkKey) && m.State is "running" or "waiting" or "suspended" or "idle")
+            if (!string.IsNullOrEmpty(m.ForkKey) && m.State is "running" or "waiting" or "suspended" or "idle")
                 hasForks = true;
             if (m.OperatorId == null && m.State == "canceled")
                 hasCanceledRoot = true;
@@ -48,7 +48,7 @@ internal sealed record TeamCatalogEntry(
         for (var i = 0; i < s.Inbox.Length; i++)
         {
             var n = s.Inbox[i];
-            if (n.To == "human" && n.Delivery is "ask" or "approval" or "publish_check" or "conflict" or "budget")
+            if (n.To == "human" && n.Delivery is "ask" or "approval" or "proposal_check" or "conflict" or "budget")
                 alerts++;
         }
         return new(

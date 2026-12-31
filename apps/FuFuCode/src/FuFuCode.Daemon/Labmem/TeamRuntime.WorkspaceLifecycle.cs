@@ -8,7 +8,7 @@ namespace FuFuCode.Daemon;
 internal sealed partial class TeamRuntime
 {
     private static IEnumerable<TeamMember> ForkOwners(TeamSnapshot team) => team.Members.Where(m =>
-        m.Workspace == "fork" && m.Identity is { } identity && identity.TeamId == team.Id && identity.MemberId == m.Id &&
+        m.Identity is { } identity && identity.TeamId == team.Id && identity.MemberId == m.Id &&
         !string.IsNullOrWhiteSpace(m.ForkKey) && !string.IsNullOrWhiteSpace(m.Project));
 
     private void PinBoardRefs(TeamSnapshot team, BoardEntry entry)
@@ -29,8 +29,7 @@ internal sealed partial class TeamRuntime
     private void ReleaseBoardRefs(TeamSnapshot team, BoardEntry entry)
     {
         if (entry.Refs is not { Length: > 0 } refs) return;
-        // Include older, branch-scoped pins written before the host deduplicated by object store.
-        foreach (var owner in ForkOwners(team).DistinctBy(m => (m.Project, m.ForkBranch)))
+        foreach (var owner in ForkOwners(team).DistinctBy(m => m.Project))
         {
             try
             {
@@ -65,11 +64,10 @@ internal sealed partial class TeamRuntime
     private void TryDestroyFork(TeamMember member) => EnqueueWorkspaceCleanup(() => DestroyFork(member));
     private void DestroyFork(TeamMember member)
     {
-        if (member.Workspace != "fork") return; // Never destroy a shared child's inherited binding.
+        if (member.ForkKey == null) return;
         var workspace = OpenFork(member, default);
         using var fork = workspace.Resume(member.ForkKey!);
         fork.Destroy();
-        if (!string.IsNullOrEmpty(member.ForkBranch)) workspace.RetireChild();
     }
 
     // A terminal turn is not a deletion: leave restartable member bindings and published versions intact.
@@ -84,7 +82,7 @@ internal sealed partial class TeamRuntime
             foreach (var entry in team.Board.Where(e => retire || superseded.Contains(e.Id))) ReleaseBoardRefs(team, entry);
             if (retire)
             {
-                foreach (var member in owners.Where(m => m.State != "ended").OrderByDescending(m => m.ForkBranch?.Length ?? 0))
+                foreach (var member in owners.Where(m => m.State != "ended"))
                 {
                     try { DestroyFork(member); }
                     catch (Exception error) { Trace.TraceWarning($"保留无法回收的工作区 {member.Id}：{error.Message}"); }
@@ -93,7 +91,17 @@ internal sealed partial class TeamRuntime
             foreach (var member in owners.DistinctBy(m => m.Project))
             {
                 var root = LabmemWorkspace.Open(_services.Manager.Layout.Root, member.Project!, team.Id, initialize: false);
-                if (retire) root.RetireStorage();
+                if (retire)
+                {
+                    // All member, proposal and scope refs are namespaced by a host-generated team id.
+                    // Never sweep another team, the project baseline or an independently pinned board entry.
+                    var store = root.Project.Store;
+                    foreach (var reference in store.ListBranches().Where(r => r.Error == null &&
+                        (r.Name.StartsWith(StateRefs(team.Id), StringComparison.Ordinal) ||
+                         r.Name.StartsWith(ScopeRef(team.Id, ""), StringComparison.Ordinal))))
+                        store.TryUpdateRef(new(reference.Name), reference.Head, null);
+                    root.RetireStorage();
+                }
                 else root.CollectGarbage();
             }
         });
@@ -104,7 +112,7 @@ internal sealed partial class TeamRuntime
         if (retiredForks.Length == 0) return;
         EnqueueWorkspaceCleanup(() =>
         {
-            foreach (var member in retiredForks.OrderByDescending(m => m.ForkBranch?.Length ?? 0))
+            foreach (var member in retiredForks)
             {
                 try { DestroyFork(member); }
                 catch (Exception error) { Trace.TraceWarning($"保留无法回收的退役工作区 {member.Id}：{error.Message}"); }
@@ -125,9 +133,9 @@ internal sealed partial class TeamRuntime
     {
         if (actor != null) throw new UnauthorizedAccessException("导出到真实 Git 仓库必须由人类单独发起。");
         team = Get(team.Id);
-        var owners = ForkOwners(team).Where(m => string.IsNullOrEmpty(m.ForkBranch));
+        var owners = ForkOwners(team).Where(m => m.TargetRef?.StartsWith("team-", StringComparison.Ordinal) == true);
         var choices = (memberId == null ? owners.DistinctBy(m => m.Project) : owners.Where(m => m.Id == memberId)).Take(2).ToArray();
-        if (choices.Length != 1) throw new InvalidOperationException("请指定已发布到团队根分支的 fork 成员。");
+        if (choices.Length != 1) throw new InvalidOperationException("请指定目标为团队根引用的成员。");
         var member = choices[0];
         var workspace = OpenFork(member, token);
         var expected = workspace.Head;
@@ -137,7 +145,7 @@ internal sealed partial class TeamRuntime
         {
             var current = Get(team.Id);
             var bound = Member(current, member.Id);
-            if (bound.ForkKey != member.ForkKey || bound.Project != member.Project || bound.ForkBranch != member.ForkBranch)
+            if (bound.ForkKey != member.ForkKey || bound.Project != member.Project || bound.TargetRef != member.TargetRef)
                 throw new InvalidOperationException("工作区已切换，请重新导出。");
             token.ThrowIfCancellationRequested();
             Save(current, "export_intent", intent);

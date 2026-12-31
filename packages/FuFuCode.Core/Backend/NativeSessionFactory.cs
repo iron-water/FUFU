@@ -136,22 +136,32 @@ public static class NativeSessionFactory
         };
         var log = new KernelEventLog { CurrentGenerationOnly = true };
         log.Bind(persistFilePath);
-        // 新会话默认优先 Starry.Store，不可用时回退影子 Git；已有会话保留原检查点格式。
-        // FUFUCODE_CHECKPOINT_BACKEND 或项目 .fumo/workspace.json 的 history 可显式指定 shadow-git / refs / dual。
+        var effectiveSessionId = string.IsNullOrWhiteSpace(sessionId) ? agent.MemberId : sessionId!;
         var checkpoints = executionRoute.RequiresProvider
-            ? new CheckpointBackends.HistorySetup(null, null, "provider", "此工作区不能用宿主检查点后端替代其执行提供者。", null)
+            ? new CheckpointBackends.HistorySetup(null, "provider", "此工作区不能用宿主检查点后端替代其执行提供者。")
             : logicalLeaseFactory != null
-            ? new CheckpointBackends.HistorySetup(new RefsCheckpointHistory(logicalLeaseFactory, workspaces), null, CheckpointBackends.Refs, null, null)
+            ? new CheckpointBackends.HistorySetup(new RefsCheckpointHistory(logicalLeaseFactory, workspaces), CheckpointBackends.Refs, null)
             : CheckpointBackends.Create(workspaceRoot, projectRoot, settings.DataRoot,
-                current.Fumo?.Checkpoints, host.CheckpointsMode, workspaces,
-                report: detail => log.Append(new("history-compare", Detail: detail)), currentCheckpoint: log.CurrentCheckpoint);
-        logicalLeaseFactory ??= (checkpoints.History as RefsCheckpointHistory)?.LogicalLeaseFactory;
-        if (checkpoints.Backend != CheckpointBackends.ShadowGit)
-            log.Append(new("history-backend", Detail: checkpoints.Backend));
-        if (checkpoints.Notice is { } historyNotice)
-            log.Append(new("history-backend", Detail: historyNotice));
-        var timeline = checkpoints.History is { } checkpointHistory
-            ? WorkspaceTimeline.ForBackend(checkpointHistory, checkpoints.Shadow, log, host.CheckpointPerRound, host.RoundCheckpoint, checkpoints.Backend)
+                current.Fumo?.Checkpoints, host.CheckpointsMode, workspaces, currentCheckpoint: log.CurrentCheckpoint);
+        var history = checkpoints.History;
+        if (history is { LogicalLeaseFactory: null } &&
+            WorkspaceTimeline.ResolveSessionRef(history.Project, effectiveSessionId) is { } sessionRef)
+            history = new RefsCheckpointHistory(sessionRef, workspaces);
+        logicalLeaseFactory ??= history?.LogicalLeaseFactory;
+        // Disabling automatic checkpoints does not change where tools may write. Probe only an
+        // existing project store, never initialize one for a fresh chat with checkpoints off.
+        if (history is null && !executionRoute.RequiresProvider && log.CurrentCheckpoint != null)
+        {
+            var format = Path.Combine(RefsCheckpointHistory.StorePathFor(projectRoot, settings.DataRoot), "format");
+            if (File.Exists(format))
+                logicalLeaseFactory ??= WorkspaceTimeline.ResolveSessionRef(ProjectStore.Open(projectRoot, settings.DataRoot), effectiveSessionId);
+            if (logicalLeaseFactory is null && log.Read().Any(e => !e.Inherited &&
+                (e.Rewind != null || e.Kind is "fork" or "restored" or "try-selected")))
+                throw new InvalidDataException("会话的逻辑工作区已丢失，无法安全地打开。");
+        }
+        if (logicalLeaseFactory != null) host = host with { ManagedWorkspace = true };
+        var timeline = history != null
+            ? new WorkspaceTimeline(history, log, host.CheckpointPerRound, host.RoundCheckpoint)
             : WorkspaceTimeline.Unavailable(log, checkpoints.UnavailableReason!, host.CheckpointPerRound, host.RoundCheckpoint, checkpoints.Backend);
         var parameters = KernelParameters.Load(projectRoot);
         var directoryGrants = host.ManagedWorkspace ? null : new Fumo.Security.CommandDirectoryGrants { SessionDirectories = sessionDirectories };
@@ -176,7 +186,6 @@ public static class NativeSessionFactory
             projectTrusted: projectTrusted) { AgentGrantsProvider = CurrentGrants, TeamIdProvider = SharedScriptTeam };
         PureCSharpAgentEngine? activeEngine = null;
         NativeCSharpChatSession? activeChat = null;
-        var effectiveSessionId = string.IsNullOrWhiteSpace(sessionId) ? agent.MemberId : sessionId!;
         var effectiveSurfaceStore = (surfaces as Surfaces.LocalSurfaceController)?.Store ?? new Surfaces.SurfaceStore(settings.DataRoot);
         var ownsLocalSurfaces = surfaces is null;
         var dynamicSources = new List<IEntrySource>
@@ -384,6 +393,7 @@ public static class NativeSessionFactory
             FumoSettingsProvider = governance.EffectiveFumoSettings,
             ProcessEnvironment = host.ProcessEnvironment,
             LogicalLeaseFactory = logicalLeaseFactory,
+            Timeline = timeline,
             CommandExecutionRoute = executionRoute,
             CommandExecutionSessionId = effectiveSessionId,
             RequiresWriteIsolation = call => RequiredIsolation(call) is not null,
@@ -504,7 +514,9 @@ public static class NativeSessionFactory
         var engine = activeEngine = new PureCSharpAgentEngine(dispatcher, client, host.Budget.Rounds)
             { Host = host, Bus = bus, Primitives = builtin, Events = log, Workspace = timeline, Parameters = parameters, CompactionThreshold = parameters.CompactionThreshold };
 
-        // 上下文压缩阈值来自模型目录声明的真实窗口，而不是写死的字符数。
+        timeline.BindTrajectory(engine, workspaces, effectiveSessionId);
+
+        // 上下文压缩阈值来自模型目录声明的真实窗口。
         // 目录不可用时返回 null，引擎退回物理内存保护。
         if (client is not null && current.Endpoint is { } contextEndpoint &&
             !string.IsNullOrWhiteSpace(contextEndpoint.BaseUrl))

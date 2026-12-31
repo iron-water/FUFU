@@ -1,6 +1,9 @@
 using Fumo;
 using Fumo.Kernel;
 using System.Diagnostics;
+using System.Runtime.Versioning;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text.Json;
 using FuFuCode.Core.Backend;
 
@@ -8,12 +11,29 @@ namespace FuFuCode.Host.Tests;
 
 internal static class ProjectionPoolTests
 {
+    [SupportedOSPlatform("windows")]
     internal static async Task<WorkspacePool> PrepareAsync(Fixture fixture, Checks checks)
     {
+        // Elevated processes may create directories owned by BUILTIN\Administrators.
+        // Set just the owner of fresh test roots so the real ownership check still runs.
+        using var identity = WindowsIdentity.GetCurrent();
+        var user = identity.User ?? throw new UnauthorizedAccessException("No current user SID for the projection test.");
+        string CreateOwnedRoot(string name)
+        {
+            var directory = new DirectoryInfo(Path.Combine(fixture.Root, name));
+            if (Path.Exists(directory.FullName)) throw new IOException("Projection fixture already exists.");
+            directory.Create();
+            var security = directory.GetAccessControl(AccessControlSections.Owner);
+            security.SetOwner(user);
+            directory.SetAccessControl(security);
+            var actual = directory.GetAccessControl(AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier));
+            checks.Check(user.Equals(actual), "current user owns test projection root " + name);
+            return directory.FullName;
+        }
         var data = fixture.Layout.Root;
         var normal = WorkspacePool.For(data);
         var service = new WorkspaceService(data);
-        var root = Directory.CreateDirectory(Path.Combine(fixture.Root, "projection")).FullName;
+        var root = CreateOwnedRoot("projection");
         var unregistered = Path.Combine(root, "v", "a000000001");
         checks.Check(service.ReadOwningIdentity(unregistered) is null, "an unregistered NTFS directory is not a managed pool");
 
@@ -36,7 +56,7 @@ internal static class ProjectionPoolTests
             "the projection pool cannot overlap the data root");
 
         var otherData = Path.Combine(fixture.Root, "link-data");
-        var occupied = Directory.CreateDirectory(Path.Combine(fixture.Root, "occupied")).FullName;
+        var occupied = CreateOwnedRoot("occupied");
         File.WriteAllText(Path.Combine(occupied, "workspace.lock"), "existing file");
         await checks.ThrowsAsync<IOException>(() => WorkspacePool.ConfigureProjectionAsync(otherData, occupied),
             "an existing nonempty file cannot be adopted as the pool lock");
@@ -48,18 +68,18 @@ internal static class ProjectionPoolTests
             "a path alias inside the projection pool cannot launch on the host");
         Directory.Delete(alias);
 
-        var linkedLockRoot = Directory.CreateDirectory(Path.Combine(fixture.Root, "linked-lock")).FullName;
+        var linkedLockRoot = CreateOwnedRoot("linked-lock");
         var linkedLock = Path.Combine(linkedLockRoot, "workspace.lock");
         await JunctionAsync(linkedLock, root);
         await checks.ThrowsAsync<IOException>(() => WorkspacePool.ConfigureProjectionAsync(otherData, linkedLockRoot),
             "the projection lock itself may not be linked");
         Directory.Delete(linkedLock);
 
-        var replaced = Path.Combine(fixture.Root, "replaced");
+        var replaced = CreateOwnedRoot("replaced");
         await WorkspacePool.ConfigureProjectionAsync(otherData, replaced);
         var original = replaced + "-original";
         Directory.Move(replaced, original);
-        Directory.CreateDirectory(replaced);
+        _ = CreateOwnedRoot("replaced");
         File.Copy(Path.Combine(original, "projection-owner.json"), Path.Combine(replaced, "projection-owner.json"));
         await checks.ThrowsAsync<IOException>(() => WorkspacePool.ConfigureProjectionAsync(otherData, replaced),
             "copying the owner marker cannot adopt a replacement directory");

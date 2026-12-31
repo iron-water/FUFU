@@ -50,6 +50,7 @@ public sealed class KernelTimelineView : UserControl
         _body.Children.Add(SettingsLayout.Group(generations.ToArray()));
 
         _body.Children.Add(SettingsLayout.GroupHeader("工作区检查点"));
+        _body.Children.Add(SettingsLayout.Note("workspace try 用 tasks 并行探索，用 id 和 winner 选定结果。workspace rewind 用 sequence 和 reason 回退模型视图和文件状态，保留历史记录并列出外部影响。"));
         if (!timeline.CheckpointsAvailable)
             _body.Children.Add(SettingsLayout.Note(timeline.UnavailableReason ?? "工作区检查点不可用。", warning: true));
         if (timeline.Checkpoints.Count == 0) return;

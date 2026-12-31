@@ -17,7 +17,7 @@ internal static class TeamFrameTests
             HostProtocol.ToElement(new Dictionary<string, string> { ["projectPath"] = "project" })),
             "a missing decision cannot silently default to Trust");
         var team = new TeamSnapshot("t", new string('a', HostProtocol.MaxWebSocketFrameBytes + 5), DateTimeOffset.UtcNow,
-            [new("a", "a", "", "idle", null, "shared_rw"), new("b", "b", "", "running", "a", "shared_rw")],
+            [new("a", "a", "", "idle", null, "rw"), new("b", "b", "", "running", "a", "rw")],
             [], [], [], new(0, 0, 0, 0, 0, 0, 0, 0, 0));
         var chunks = HostProtocol.SerializeTeamFrameChunks("stream", 7, new([team]));
         checks.Check(chunks.Length > 1 && chunks.All(c => c.Length <= HostProtocol.MaxWebSocketFrameBytes),

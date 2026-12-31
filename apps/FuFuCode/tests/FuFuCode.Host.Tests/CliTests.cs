@@ -29,6 +29,11 @@ internal static class CliTests
     public static Task RunUiAsync(string root) => CliUiTests.RunAsync(root);
     public static async Task RunContractsAsync(string root)
     {
+        var teamHelp = CliHelp.RenderTopic("team", "en");
+        Check(teamHelp.Contains("team propose") && teamHelp.Contains("team approve-proposal") &&
+              teamHelp.Contains("none, ro or rw"), "CLI advertises proposal review and access modes");
+        Check(CliHelp.RenderTopic("sessions", "zh").Contains("workspace rewind") &&
+              CliHelp.RenderTopic("sessions", "en").Contains("workspace try"), "CLI exposes workspace exploration in both languages");
         SessionUsageQueryTests.Run();
         await ReadOnlyReportTests.RunAsync(root);
         await TestSessionGrantRepliesAsync();

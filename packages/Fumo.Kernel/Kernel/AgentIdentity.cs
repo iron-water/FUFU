@@ -77,7 +77,6 @@ public sealed record AgentPermissions
                 AllowedWorkspaces = workspaces,
                 AllowedEffects = d.AllowedEffects & ~mask.Effects,
                 AllowAttach = d.AllowAttach && !mask.Has(AgentPolicyField.AllowAttach),
-                AllowFork = d.AllowFork && !mask.Has(AgentPolicyField.AllowFork),
                 AllowMcp = d.AllowMcp && !mask.Has(AgentPolicyField.AllowMcp),
                 AllowSkills = d.AllowSkills && !mask.Has(AgentPolicyField.AllowSkills),
                 AllowScripts = d.AllowScripts && !mask.Has(AgentPolicyField.AllowScripts),

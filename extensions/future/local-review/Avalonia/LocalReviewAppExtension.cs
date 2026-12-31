@@ -164,7 +164,6 @@ public sealed class LocalReviewAppExtension : IExtension
 
     private sealed class ReviewHost(IWorkspaceSessionBridge bridge) : ILocalReviewHostRequests
     {
-        public void OpenWorktree(string path) => bridge.OpenExternal(path);
         public void JumpToLocation(string path, int line) =>
             Dispatcher.UIThread.Post(() => _ = bridge.ShowReadOnlyFileAsync(path, line));
         public Task<string?> PickExportPathAsync(string name) =>

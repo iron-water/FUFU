@@ -189,7 +189,7 @@ internal static class ExternalAgentFoundationTests
             var rootPermissions = new AgentPermissions
             {
                 Approval = ApprovalLevel.Full,
-                Dispatch = DispatchPolicy.Default with { Enabled = true, AllowAttach = true, AllowFork = true, MaxDepth = 3, MaxConcurrency = 4, MaxBatchSize = 4 },
+                Dispatch = DispatchPolicy.Default with { Enabled = true, AllowAttach = true, MaxDepth = 3, MaxConcurrency = 4, MaxBatchSize = 4 },
                 Grants = AgentGrants.All,
                 Edges = AgentEdges.All,
             };
@@ -204,7 +204,7 @@ internal static class ExternalAgentFoundationTests
                 Template = "worker",
                 Permissions = rootPermissions.Delegate(),
             };
-            var child = new TeamMember(childId, "agy-worker", "implement feature", "idle", rootId, "shared_ro", Identity: childIdentity, Project: project)
+            var child = new TeamMember(childId, "agy-worker", "implement feature", "idle", rootId, "ro", Identity: childIdentity, Project: project)
             {
                 Backend = "mock-acp",
             };
@@ -319,7 +319,7 @@ internal static class ExternalAgentFoundationTests
             var rootPermissions = new AgentPermissions
             {
                 Approval = ApprovalLevel.Full,
-                Dispatch = DispatchPolicy.Default with { Enabled = true, AllowFork = true, MaxDepth = 2, MaxConcurrency = 4, MaxBatchSize = 4 },
+                Dispatch = DispatchPolicy.Default with { Enabled = true, MaxDepth = 2, MaxConcurrency = 4, MaxBatchSize = 4 },
                 Grants = AgentGrants.All,
                 Edges = AgentEdges.All,
             };
@@ -335,8 +335,8 @@ internal static class ExternalAgentFoundationTests
             };
             var workspace = LabmemWorkspace.Open(layout.Root, project, teamId);
             using (workspace.ForkLogical(childId)) { }
-            SeedMember(layout.Root, teamId, new TeamMember(childId, "ext-worker", "goal", "idle", rootId, "fork", Identity: childIdentity, ForkKey: childId, Project: project)
-            {
+            SeedMember(layout.Root, teamId, new TeamMember(childId, "ext-worker", "goal", "idle", rootId, "rw", Identity: childIdentity, ForkKey: childId, Project: project)
+            { TargetRef = workspace.Branch,
                 Backend = "fake-ext",
             }, rootId);
             await runtime.DisposeAsync();
@@ -369,7 +369,7 @@ internal static class ExternalAgentFoundationTests
             }
             checks.Check(fake.LastRequest?.Prompt.Contains("[宿主通知]") == true, "board digest injected into external prompt");
             checks.Equal("auto", fake.LastRequest?.Mode, "full permission in an isolated writable workspace");
-            checks.Equal("plan", TeamRuntime.MapExternalExecutionMode(teams.Binding(childId)! with { Workspace = "shared_ro" }).Mode,
+            checks.Equal("plan", TeamRuntime.MapExternalExecutionMode(teams.Binding(childId)! with { Workspace = "ro" }).Mode,
                 "read-only mode maps conservatively to plan mode");
             checks.Equal(true, fake.LastRequest?.Sandbox, "sandbox enabled by default");
             checks.Equal("fufucode-labmem", fake.LastRequest?.McpServers?.FirstOrDefault()?.Name, "member MCP spec injected");

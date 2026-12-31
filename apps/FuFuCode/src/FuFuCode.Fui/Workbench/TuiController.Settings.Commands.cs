@@ -58,7 +58,7 @@ internal sealed partial class TuiController
                 if (parts.Length == 1) OpenSettings(categoryId: FuFuCode.Core.SettingsSections.Appearance, selectedValue: RenderPresetPrefix + "max");
                 else ApplyRenderPresetAndNotify(parts[1], reopenCategory: null);
                 return;
-            case "checkpoints" or "shadow-git":
+            case "checkpoints":
                 if (parts.Length == 1) OpenSettings(categoryId: FuFuCode.Core.SettingsSections.Agent, selectedValue: FuFuCode.Core.SettingKeys.FumoCheckpoints);
                 else ApplyConfigSet(FuFuCode.Core.SettingKeys.FumoCheckpoints, parts[1]);
                 return;

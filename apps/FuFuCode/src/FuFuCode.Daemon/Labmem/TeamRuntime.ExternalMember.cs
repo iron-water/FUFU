@@ -68,7 +68,7 @@ internal sealed partial class TeamRuntime
     internal static string ValidateExternalWorkspace(string? workingDirectory, bool isLogical)
     {
         if (isLogical)
-            throw new NotSupportedException("外部代理成员不支持尚未物化的 Starry 逻辑工作区，请先物化或使用物理 shared_rw / fork 目录。");
+            throw new NotSupportedException("外部代理必须先借用执行槽位。");
         if (string.IsNullOrWhiteSpace(workingDirectory) || !Path.IsPathFullyQualified(workingDirectory))
             throw new InvalidOperationException("外部代理成员缺少有效的物理工作目录。");
         if (!Directory.Exists(workingDirectory))
@@ -79,7 +79,7 @@ internal sealed partial class TeamRuntime
     /// <summary>按成员工作区与审批档映射为保守的 CLI 模式与沙箱开关（绝不默认传跳过权限标志）。</summary>
     internal static (string Mode, bool Sandbox) MapExternalExecutionMode(TeamMember member)
     {
-        if (member.Workspace is "none" or "shared_ro")
+        if (member.Workspace is "none" or "ro")
             return ("plan", true);
         var approval = member.Identity?.Permissions.Approval ?? ApprovalLevel.Human;
         return approval == ApprovalLevel.Full
@@ -150,6 +150,8 @@ internal sealed partial class TeamRuntime
                 digest = "[宿主通知]\n" + string.Join("\n", notes);
         }
 
+        if (ReceiveWorkspaceChanges(memberId, _externalSlots.GetValueOrDefault(memberId)?.Observations) is { } changes)
+            digest = digest == null ? "[宿主通知]\n" + changes : digest + "\n" + changes;
         var binding = WorkspaceBinding(member);
         factory = binding.LogicalLease;
         workingDir = binding.Directory ?? projectPath;
@@ -382,7 +384,7 @@ internal sealed partial class TeamRuntime
             try
             {
                 Checkpoint(memberSnapshot);
-                if (observedGeneration is not null && memberSnapshot.Workspace is "fork" or "shared_rw")
+                if (observedGeneration is not null && memberSnapshot.Workspace == "rw")
                     stateAfter = ExternalGeneration(memberSnapshot);
             }
             catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)

@@ -22,7 +22,8 @@ public sealed class ProjectStore
     public static ProjectStore Open(string projectRoot, string dataRoot, CancellationToken ct = default) =>
         Open(projectRoot, dataRoot, null, ct);
 
-    internal static ProjectStore Open(string projectRoot, string dataRoot, ShadowCheckpointLimits? limits, CancellationToken ct)
+    internal static ProjectStore Open(string projectRoot, string dataRoot, CheckpointLimits? limits, CancellationToken ct,
+        WorkspaceDependencyKey[]? dependencies = null)
     {
         var source = WorkspaceFiles.Full(projectRoot);
         var path = CheckpointBackends.StorePathFor(source, dataRoot);
@@ -33,19 +34,19 @@ public sealed class ProjectStore
         using var guard = WorkspaceFiles.LockAsync(path + ".init.lock", ct).GetAwaiter().GetResult();
         if (Opened.TryGetValue(path, out var weak) && weak.TryGetTarget(out var active) && File.Exists(Path.Combine(path, "format")))
             return active;
-        var project = new ProjectStore(source, path, limits ?? ShadowCheckpointLimits.Unlimited, ct);
+        var project = new ProjectStore(source, path, limits ?? CheckpointLimits.Unlimited, ct, dependencies);
         Opened[path] = new(project);
         return project;
     }
 
     internal static void Forget(string path) => Opened.TryRemove(path, out _);
 
-    private ProjectStore(string source, string path, ShadowCheckpointLimits limits, CancellationToken ct)
+    private ProjectStore(string source, string path, CheckpointLimits limits, CancellationToken ct, WorkspaceDependencyKey[]? dependencies)
     {
         ProjectRoot = source;
         var fresh = !Path.Exists(path);
         if (!fresh && !File.Exists(Path.Combine(path, "format"))) throw new InvalidDataException("项目存储缺少格式标识。");
-        policy = new(source, path, fresh);
+        policy = new(source, path, fresh, dependencies);
         Configuration = policy.Configuration;
         if (fresh)
         {
@@ -61,7 +62,7 @@ public sealed class ProjectStore
                 throw;
             }
         }
-        Store = OpenDatabase(ShadowCheckpointLimits.Unlimited, []);
+        Store = OpenDatabase(CheckpointLimits.Unlimited, []);
         _ = Store.Head(UserRef);
         void Seed(string root) => policy.InjectSeeds(root, CancellationToken.None);
         slots = new(() => Configuration.ProjectFiles is { Length: > 0 } files
@@ -69,17 +70,18 @@ public sealed class ProjectStore
             : new SlotPool(Store, path + ".slots", Configuration.SlotCapacity, Seed));
     }
 
-    private SnapshotStore OpenDatabase(ShadowCheckpointLimits limits, HashSet<string> skipped) => SnapshotStore.Open(policy.Location, new()
+    private SnapshotStore OpenDatabase(CheckpointLimits limits, HashSet<string> skipped) => SnapshotStore.Open(policy.Location, new()
     {
         PolicyVersion = "project-v4:" + WorkspaceFiles.Hash(string.Join('\n', skipped.Order(StringComparer.Ordinal))),
         Policy = path => skipped.Contains(path.Replace('\\', '/')) ? EntryPolicy.Exclude : policy.Classify(path),
+        UseTreeSnapshots = OperatingSystem.IsLinux(),
         MaxFiles = limits.MaxFiles,
         MaxLogicalBytes = limits.MaxTotalBytes
     });
 
     // Never relax policy for a slot because a user's editor locked a file. A distinct policy version
     // forces the next user scan to revisit temporarily excluded files, even with a working journal.
-    private GenerationId CaptureWithRetries(ShadowCheckpointLimits limits, CancellationToken ct,
+    private GenerationId CaptureWithRetries(CheckpointLimits limits, CancellationToken ct,
         Func<SnapshotStore, CancellationToken, GenerationId> capture)
     {
         HashSet<string> skipped = new(WorkspaceFiles.Comparer);
@@ -93,8 +95,8 @@ public sealed class ProjectStore
         }
     }
 
-    public GenerationId Collect(CancellationToken ct = default) => Collect(ShadowCheckpointLimits.Unlimited, ct);
-    internal GenerationId Collect(ShadowCheckpointLimits limits, CancellationToken ct)
+    public GenerationId Collect(CancellationToken ct = default) => Collect(CheckpointLimits.Unlimited, ct);
+    internal GenerationId Collect(CheckpointLimits limits, CancellationToken ct)
     {
         using var guard = WorkspaceFiles.LockAsync(Store.Root + ".user.lock", ct).GetAwaiter().GetResult();
         return CaptureWithRetries(limits, ct, (store, token) =>

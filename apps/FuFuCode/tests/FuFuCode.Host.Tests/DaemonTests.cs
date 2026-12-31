@@ -121,11 +121,19 @@ internal static class DaemonTests
         await Case("labmem: retirement after delete", LabmemRetirementTests.DeleteAfterStopAsync);
         await Case("labmem: window lifetime cancellation", LabmemRetirementTests.WaitAndCloseWindowAsync);
         await Case("labmem: root reusable after interrupt, stop and replay", LabmemRetirementTests.RootRemainsReusableAsync);
-        await Case("labmem: publication verification", LabmemPublishCheckTests.RunAsync);
+        await Case("labmem: exploration", ExplorationTests.RunAsync);
+        await Case("labmem: proposal verification", LabmemPublishCheckTests.RunAsync);
+        await Case("labmem: proposal delivery and exploratory changes", () => LabmemProposalTests.DeliveryAsync(new()));
+        await Case("labmem: proposal compile split and WIP", () => LabmemProposalTests.BuildAndWipAsync(new()));
+        await Case("labmem: proposal line ranges and search", () => LabmemProposalTests.LinesAndQueryAsync(new()));
+        await Case("labmem: proposal nested basis", () => LabmemProposalTests.NestedAsync(new(), false));
+        await Case("labmem: proposal retired reader", () => LabmemProposalTests.NestedAsync(new(), true));
+        await Case("labmem: proposal reservation", () => LabmemProposalTests.ReservationAsync(new()));
+        await Case("labmem: proposal revert", () => LabmemProposalTests.RevertAsync(new()));
+        await Case("labmem: proposal check inputs", () => LabmemProposalTests.InputsAsync(new()));
         await Case("labmem: opt-in board scribe", LabmemScribeTests.RunAsync);
         await Case("labmem: workspace lifecycle", LabmemWorkspaceLifecycleTests.RunAsync);
-        await Case("labmem: interrupted export (default)", () => LabmemWorkspaceLifecycleTests.InterruptedExportAsync(true));
-        await Case("labmem: interrupted export (shadow)", () => LabmemWorkspaceLifecycleTests.InterruptedExportAsync(false));
+        await Case("labmem: interrupted export (default)", LabmemWorkspaceLifecycleTests.InterruptedExportAsync);
         await Case("labmem: headless human interactions", HumanInteractionTests.RunAsync);
         await Case("labmem: team frame wire and hook migration", TeamFrameTests.WireAndMigrationAsync);
         await Case("labmem: team stream reconnect and read-only observers", TeamClientTests.StreamAndReconnectAsync);
@@ -134,9 +142,9 @@ internal static class DaemonTests
         await Case("labmem: parallel members are distinct, resumable host sessions", LabmemIntegrationTests.ParallelMembersAsync);
         await Case("labmem: board, recipient boundaries and restart", LabmemIntegrationTests.BoardAndRoutingAsync);
         await Case("labmem: root reply, policy tightening, attach and batch rollback", LabmemIntegrationTests.RootReplyPolicyAndAttachAsync);
-        await Case("labmem: stop ask wakeup and nested fork publish", LabmemIntegrationTests.StopAskFailureAndNestedForkPublishAsync);
+        await Case("labmem: stop ask wakeup and nested proposal", LabmemIntegrationTests.StopAskFailureAndNestedProposalAsync);
         await Case("labmem: pull cursor, upward send timing and configurable report policy", LabmemReportDeliveryTests.RunAsync);
-        await Case("labmem: dynamic override, failed recovery, sync and side-chat", LabmemUpgradesTests.RunCoreUpgradesAsync);
+        await Case("labmem: dynamic override, failed recovery, delivery and side-chat", LabmemUpgradesTests.RunCoreUpgradesAsync);
         await Case("labmem: event wakeups, cron heartbeat, token budget, mid-turn tools and compact list", LabmemUpgradesTests.RunLongHorizonUpgradesAsync);
 
         await Case("endpoint: one host per data root, endpoint removed on exit", async () =>
@@ -517,7 +525,16 @@ internal static class DaemonTests
             await a.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(info.Id, "write the file"));
             await ReadUntilSettledAsync(a, info.Id);
             await WaitIdleAsync(a, info.Id);
-            Assert(File.ReadAllText(file) == "written by tool", "工具写入落盘");
+            var chat = (NativeCSharpChatSession)fixture.Runtime.Hub.FindLive(info.Id)!.Session.Chat;
+            string? LogicalContents()
+            {
+                using var lease = chat.WorkspaceTimeline!.History.LogicalLeaseFactory!();
+                var store = lease.Project.Store;
+                if (store.Manifest(new(lease.Current)).GetEntry("timeline.txt") == null) return null;
+                using var reader = new StreamReader(store.OpenRead(new(lease.Current), "timeline.txt"));
+                return reader.ReadToEnd();
+            }
+            Assert(File.ReadAllText(file) == "written by tool", "普通会话的工具写入原始目录");
 
             var timeline = await a.RequestAsync<HostKernelTimeline>(HostProtocol.Ops.KernelTimeline, new HostSessionArgs(info.Id));
             Assert(timeline.CheckpointsAvailable, $"工作区检查点可用（{timeline.UnavailableReason}）");
@@ -528,15 +545,16 @@ internal static class DaemonTests
 
             var restore = await a.RequestAsync<HostCheckpointRestore>(HostProtocol.Ops.RestoreCheckpoint,
                 new HostRestoreCheckpointArgs(info.Id, before!.Id));
-            Assert(!File.Exists(file), "还原到写入前，文件消失");
-            Assert(restore.Notice.Contains("仅还原工作区文件"), "还原应答如实说明范围");
+            Assert(File.ReadAllText(file) == "written by tool" && LogicalContents() == null,
+                "还原到写入前，逻辑视图中的文件消失，用户目录保持原样");
+            Assert(restore.Notice.Contains("只还原逻辑工作区的文件状态"), "还原应答如实说明范围");
             var after = await a.RequestAsync<HostKernelTimeline>(HostProtocol.Ops.KernelTimeline, new HostSessionArgs(info.Id));
             Assert(after.Checkpoints.Any(c => c.Kind == "restore-point" && c.Id == restore.UndoCheckpointId) &&
                    after.Checkpoints.Last().Kind == "restored", "还原前现场与还原都记入时间线");
 
             await a.RequestAsync<HostCheckpointRestore>(HostProtocol.Ops.RestoreCheckpoint,
                 new HostRestoreCheckpointArgs(info.Id, restore.UndoCheckpointId));
-            Assert(File.ReadAllText(file) == "written by tool", "还原到撤销点即撤销这次还原");
+            Assert(File.ReadAllText(file) == "written by tool" && LogicalContents() == "written by tool", "还原到撤销点即撤销这次还原");
 
             var foreign = false;
             try
@@ -2555,7 +2573,6 @@ internal static class DaemonTests
 
         static int CaseScheduleRank(DaemonCase c) => c.Name switch
         {
-            "labmem: interrupted export (shadow)" => 0,
             "labmem: interrupted export (default)" => 0,
             "labmem: workspace lifecycle" => 0,
             "labmem: root reusable after interrupt, stop and replay" => 1,
@@ -3102,10 +3119,8 @@ internal sealed class Fixture : IAsyncDisposable
         {
             try
             {
-                if (!Directory.Exists(root)) return;
-                foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
-                    File.SetAttributes(file, FileAttributes.Normal);
-                Directory.Delete(root, true);
+                // Unlink junctions without traversing their targets. Keep I/O failures unwrapped for retries.
+                if (Directory.Exists(root)) Starry.Trees.DeleteDirectory(root, maxParallelism: 1);
                 return;
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Thread.Sleep(200); }

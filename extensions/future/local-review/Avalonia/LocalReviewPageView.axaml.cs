@@ -47,7 +47,6 @@ public partial class LocalReviewPageView : UserControl
             Grid.SetRow(DetailPanel, 1);
             // 输入行/按钮行本身是 WrapPanel，窄宽度自动换行；这里只压缩列表高度，
             // 避免纵向溢出把下方按钮推出可视区。
-            WorktreeList.MaxHeight = 48;
             HistoryList.MaxHeight = 60;
             // 320 宽下常驻说明会换行数行，把结果区操作按钮推出可视区（与资料库页同一处置）：
             // 隐藏常驻说明，状态行改为单行截断（完整文本仍在结果区与导出中可见）。
@@ -63,7 +62,6 @@ public partial class LocalReviewPageView : UserControl
             ResultsGrid.RowSpacing = 0;
             Grid.SetColumn(DetailPanel, 1);
             Grid.SetRow(DetailPanel, 0);
-            WorktreeList.MaxHeight = 120;
             HistoryList.MaxHeight = 120;
             DescriptionBlock.IsVisible = true;
             StatusBlock.TextWrapping = TextWrapping.Wrap;

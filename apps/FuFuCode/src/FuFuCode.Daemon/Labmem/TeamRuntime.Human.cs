@@ -30,7 +30,7 @@ internal sealed partial class TeamRuntime
                 var id = Key();
                 var liveRoot = _hub.FindLive(info.Id)?.State;
                 var root = new TeamMember(info.Id, info.Name ?? "operator", info.Name ?? "对话", "running", null,
-                    "shared_rw", Identity: identity with { TeamId = id, Permissions = identity.Permissions with
+                    "rw", Identity: identity with { TeamId = id, Permissions = identity.Permissions with
                         { Approval = host.Permissions.Level } }, Project: info.ProjectPath)
                 {
                     UsageThrough = usageThrough,

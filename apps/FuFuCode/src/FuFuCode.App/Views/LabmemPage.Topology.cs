@@ -433,18 +433,16 @@ internal sealed partial class LabmemView
         if (member is not null && _nodes.TryGetValue(member.Id, out var currentNode))
             currentNode.Classes.Set("selected", true);
 
-        var isActiveFork = member is { Workspace: "fork", State: not "ended" };
-        _publishButton.IsEnabled = isActiveFork;
-        _publishButton.IsVisible = isActiveFork;
-        _syncButton.IsEnabled = isActiveFork;
-        _syncButton.IsVisible = isActiveFork;
+        var canPropose = member is { Workspace: "rw", State: not "ended", OperatorId: not null };
+        _proposeButton.IsEnabled = canPropose;
+        _proposeButton.IsVisible = canPropose;
         var canOverride = member is { State: not "ended" };
         _overrideButton.IsEnabled = canOverride;
         _overrideButton.IsVisible = canOverride;
         if (member is not null)
         {
             var widened = member.Policy?.Approval == Fumo.Kernel.ApprovalLevel.Full &&
-                member.Workspace is "fork" or "shared_rw";
+                member.Workspace == "rw";
             _overrideButton.Content = widened ? "收紧权限" : "放开全权";
         }
         var canRetire = member is { OperatorId: not null, State: not "ended" };

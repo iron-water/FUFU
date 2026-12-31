@@ -57,11 +57,12 @@ internal static partial class CliTeamCommands
                     new TeamCommand("wait", team, member, TimeoutSeconds: secs),
                 ["summon", _, ..] => new TeamCommand("summon", Goal: Text(1)),
                 ["send" or "steer", var team, var member, _, ..] => new TeamCommand(args[0], team, member, Body: Text(3)),
-                ["publish", var team, var member, "--verified-generation", var generation] =>
-                    new TeamCommand("publish", team, member, VerifiedGeneration: generation),
+                ["propose", var team, var member, ..] => ParseProposal(team, member, args.Skip(3).ToArray()),
+                ["approve-proposal", var team, var member, var notice, var generation] =>
+                    new TeamCommand("approve_proposal", team, member, Id: notice, VerifiedGeneration: generation),
                 ["batch", var team, var member] when json != null =>
                     new TeamCommand("batch", team, member) { Steps = ParseBatchSteps(json) },
-                ["stop" or "publish" or "sync" or "retire", var team, var member] => new TeamCommand(args[0], team, member),
+                ["stop" or "retire", var team, var member] => new TeamCommand(args[0], team, member),
                 ["attach", var team, var session] => new TeamCommand("attach", team, session),
                 ["attach", var team, var session, var owner] => new TeamCommand("attach", team, session, OtherId: owner),
                 ["connect", var team, var a, var b] => new TeamCommand("connect", team, a, OtherId: b),
@@ -76,7 +77,6 @@ internal static partial class CliTeamCommands
                 ["board", "read", var team, var id] => new TeamCommand("read", team, Id: id),
                 ["board", "post", var team, var title, _, ..] => new TeamCommand("post", team, Title: title, Body: Text(4)),
                 ["lifetime", var team, "finish" or "suspend" or "cancel" or "auto"] => new TeamCommand("lifetime", team, Body: args[2]),
-                ["resolve-conflict", var team, var id] => new TeamCommand("resolve_conflict", team, Id: id),
                 ["reply", var team, var call, _, ..] => new TeamCommand("reply", team, Body: Text(3), InReplyTo: call),
                 ["invoke"] when json != null => ParseInvocation(json),
                 _ => null
@@ -87,9 +87,20 @@ internal static partial class CliTeamCommands
             if (command.Action == "export" && (string.IsNullOrWhiteSpace(command.TeamId) ||
                 command.MemberId is not null && string.IsNullOrWhiteSpace(command.MemberId)))
                 throw new ArgumentException(Usage);
-            if (command.Action == "publish" && (MissingId(command.TeamId) || MissingId(command.MemberId) ||
-                command.VerifiedGeneration is { } generationId && MissingId(generationId)))
-                throw new ArgumentException("Usage: fufucode team publish <team> <member> [--verified-generation ID]");
+            if (command.Action is "publish" or "sync" or "resolve_conflict" ||
+                command.Action != "propose" && (command.Summary != null || command.Ref != null) ||
+                command.Action != "approve_proposal" && command.VerifiedGeneration != null)
+                throw new ArgumentException(Usage);
+            if (command.Action == "propose" && (MissingId(command.TeamId) || MissingId(command.MemberId) ||
+                command.Id != null || command.Ref is { } target && MissingId(target)))
+                throw new ArgumentException("Usage: fufucode team propose <team> <member> [--summary TEXT] [--ref REF]");
+            if (command.Action == "approve_proposal" && (MissingId(command.TeamId) || MissingId(command.MemberId) ||
+                MissingId(command.Id) || MissingId(command.VerifiedGeneration)))
+                throw new ArgumentException("Usage: fufucode team approve-proposal <team> <member> <noticeId> <generation>");
+            if (command.Workspace is not (null or "none" or "ro" or "rw") ||
+                command.Policy?.Workspace is not (null or "none" or "ro" or "rw") ||
+                command.Tasks?.Any(task => task?.Workspace is not (null or "none" or "ro" or "rw")) == true)
+                throw new ArgumentException("Workspace must be none, ro or rw.");
             if (command.Action == "batch" && (MissingId(command.TeamId) || MissingId(command.MemberId) ||
                 command.Steps is not { Length: > 0 } batchSteps || batchSteps.Any(string.IsNullOrWhiteSpace)))
                 throw new ArgumentException(BatchUsage);
@@ -132,6 +143,25 @@ internal static partial class CliTeamCommands
         if (command?.Action == "delete" && input.EnumerateObject().Any(p => p.Name is not ("action" or "teamId")))
             throw new ArgumentException(DeleteUsage);
         return command;
+    }
+
+    private static TeamCommand ParseProposal(string team, string member, string[] options)
+    {
+        string? summary = null;
+        string? target = null;
+        for (var i = 0; i < options.Length; i += 2)
+        {
+            if (i + 1 == options.Length || string.IsNullOrWhiteSpace(options[i + 1]) ||
+                options[i + 1].StartsWith("--", StringComparison.Ordinal))
+                throw new ArgumentException("Expected a value for --summary or --ref.");
+            switch (options[i])
+            {
+                case "--summary" when summary == null: summary = options[i + 1]; break;
+                case "--ref" when target == null: target = options[i + 1]; break;
+                default: throw new ArgumentException("Specify --summary and --ref at most once each.");
+            }
+        }
+        return new("propose", team, member) { Summary = summary, Ref = target };
     }
 
     private static TeamCommand ParseModelSwitch(string team, string member, string[] rest)

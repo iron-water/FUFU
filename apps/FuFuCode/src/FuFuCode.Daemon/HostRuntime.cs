@@ -200,7 +200,9 @@ internal sealed class HostRuntime : IAsyncDisposable
                         return true;
                     };
                 }
-                WorkspaceIdentity? wi = exec?.Workspace is { TaskId.Length: > 0 } ws
+                WorkspaceIdentity? wi = memberWorkspace.LogicalLease != null
+                    ? new WorkspaceIdentity(project.Path, project.Id, null, member?.ForkKey, workingDir)
+                    : exec?.Workspace is { TaskId.Length: > 0 } ws
                     ? new WorkspaceIdentity(project.Path, project.Id, ws.BaseCommit, ws.TaskId, ws.WorkingDirectory)
                     : null;
                 var kernelHost = new KernelHost(exec?.Identity ?? "host", workingDir, baseAllowed)
@@ -218,6 +220,8 @@ internal sealed class HostRuntime : IAsyncDisposable
                     },
                     LabmemCapabilities = () => new TeamTools(teams, session.Id,
                             !string.IsNullOrWhiteSpace(CurrentMember()?.Identity?.TeamId)).Capabilities,
+                    TryWorkspace = (trial, ct) => teams.TryWorkspaceAsync(session.Id, trial, ct),
+                    BudgetStopReason = () => teams.ExplorationBudgetStop(session.Id),
                     ProcessEnvironment = launch?.Environment,
                     CheckpointsMode = launch?.CheckpointsMode,
                     WorkspaceIdentity = wi,
@@ -246,8 +250,7 @@ internal sealed class HostRuntime : IAsyncDisposable
                 }
                 return extensions.Bind(kernelHost) with
                 {
-                    // 只有持久绑定为逻辑视图的成员才有取租约工厂（每次调用重新 Resume）；
-                    // 会话本身不持有租约，物理/影子 Git 成员为 null。
+                    // 成员按每次工具调用重新获取逻辑租约，宿主不持有长期文件句柄。
                     LogicalLeaseFactory = memberWorkspace.LogicalLease,
                     Surfaces = surfaces,
                 };

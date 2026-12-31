@@ -14,7 +14,7 @@ namespace FuFuCode.Host.Tests;
 /// 覆盖 Labmem 7 项长程动态协作升级的端到端回归：
 /// 1) 人类动态权限覆写（活会话生效 + Shift+Tab 模式持久化 + CLI --override + 模型禁用）；
 /// 2) 非根 failed 成员可恢复（send / 人类直聊复活，canceled/ended 仍终态）；
-/// 3) team sync（fork 分支拉取最新团队提交）；
+/// 3) 宿主送达团队变化；
 /// 4) 人类侧聊回合来源隔离（不覆盖上级交付结果、不劫持 wait-all、被动告知上级）；
 /// 5) 失败唤醒、事实板标签事件唤醒（含冷却）、团队内周期 Cron 心跳；
 /// 6) 单成员 team retire（退役并回收 fork，保留账单与事实板引用）；
@@ -33,7 +33,7 @@ internal static class LabmemUpgradesTests
         var checks = new Checks();
         await HumanOverrideAndModeSyncAsync(checks);
         await FailedRecoveryAndHumanSideChatAsync(checks);
-        await ForkSyncAndSingleMemberRetireAsync(checks);
+        await DeliveryAndSingleMemberRetireAsync(checks);
     }
 
     public static async Task RunLongHorizonUpgradesAsync()
@@ -59,8 +59,8 @@ internal static class LabmemUpgradesTests
     private static async Task HumanOverrideAndModeSyncAsync(Checks checks)
     {
         // CLI --override & model rejection checks.
-        var cliOverride = CliTeamCommands.Parse(["policy", "t1", "m1", "--override"], """{"approval":"Full","workspace":"shared_rw"}""");
-        checks.Check(cliOverride is { Action: "policy", TeamId: "t1", MemberId: "m1", Policy: { Override: true, Approval: ApprovalLevel.Full, Workspace: "shared_rw" } },
+        var cliOverride = CliTeamCommands.Parse(["policy", "t1", "m1", "--override"], """{"approval":"Full","workspace":"rw"}""");
+        checks.Check(cliOverride is { Action: "policy", TeamId: "t1", MemberId: "m1", Policy: { Override: true, Approval: ApprovalLevel.Full, Workspace: "rw" } },
             "CLI --override marks TeamPolicy.Override=true and forwards workspace");
         checks.Throws<ArgumentException>(() => CliTeamCommands.Parse(["policy", "t1", "m1", "--override"], """{"override":true}"""),
             "CLI rejects an empty override-only policy patch");
@@ -68,7 +68,7 @@ internal static class LabmemUpgradesTests
                 """{"action":"policy","memberId":"m1","policy":{"override":true,"approval":"Full"}}"""), CapabilityNames.Team),
             "model TeamTools.Parse strictly rejects policy.override");
         checks.Throws<ArgumentException>(() => TeamTools.Parse(new("c2", CapabilityNames.Team,
-                """{"action":"policy","memberId":"m1","policy":{"workspace":"shared_rw"}}"""), CapabilityNames.Team),
+                """{"action":"policy","memberId":"m1","policy":{"workspace":"rw"}}"""), CapabilityNames.Team),
             "model TeamTools.Parse strictly rejects policy.workspace");
         checks.Throws<ArgumentException>(() => TeamTools.Parse(new("c3", CapabilityNames.Team,
                 """{"action":"policy","memberId":"m1","policy":{"tokenBudget":1000}}"""), CapabilityNames.Team),
@@ -83,7 +83,7 @@ internal static class LabmemUpgradesTests
 
         // Summon a read-only child with strict ApprovalLevel.Human.
         var team = (await client.TeamAsync(new("summon", MemberId: root, Goal: "override-goal",
-            Tasks: [new("read only work", "reader", "shared_ro")]), token)).Teams.Single();
+            Tasks: [new("read only work", "reader", "ro")]), token)).Teams.Single();
         var teamId = team.Id;
         var child = team.Members.Single(m => m.Name == "reader").Id;
         await client.TeamAsync(new("wait", teamId, child), token);
@@ -94,12 +94,12 @@ internal static class LabmemUpgradesTests
             Policy: new TeamPolicy(Approval: ApprovalLevel.Human, Locks: new AgentPolicyLocks(AgentPolicyField.Approval, Effects: ToolEffect.All))), token);
         var tightened = (await client.TeamAsync(new("status", teamId), token)).Teams.Single().Members.Single(m => m.Id == child);
         checks.Equal(ApprovalLevel.Human, tightened.Policy?.Approval, "child starts tightened at Human approval");
-        checks.Equal("shared_ro", tightened.Workspace, "child starts in shared_ro workspace");
+        checks.Equal("ro", tightened.Workspace, "child starts in ro workspace");
 
         // Model cannot apply override via TeamRuntime either.
         await checks.ThrowsAsync<UnauthorizedAccessException>(() =>
             hub.Teams.ExecuteAsync(new("policy", teamId, child,
-                Policy: new TeamPolicy(Approval: ApprovalLevel.Full, Effects: ToolEffect.All) { Override = true, Workspace = "shared_rw" }), root, token),
+                Policy: new TeamPolicy(Approval: ApprovalLevel.Full, Effects: ToolEffect.All) { Override = true, Workspace = "rw" }), root, token),
             "AI operator cannot bypass ceilings via Override=true");
 
         // Start a running turn on child and verify human Override=true widens it LIVE without requiring idle!
@@ -117,10 +117,10 @@ internal static class LabmemUpgradesTests
                 Policy: new TeamPolicy(Approval: ApprovalLevel.Full, Effects: ToolEffect.All, Grants: AgentGrants.All)
                 {
                     Override = true,
-                    Workspace = "shared_rw",
+                    Workspace = "rw",
                 }), token);
             var widened = widenedResult.Teams.Single().Members.Single(m => m.Id == child);
-            checks.Check(widened is { Workspace: "shared_rw", HumanOverridden: true } &&
+            checks.Check(widened is { Workspace: "rw", HumanOverridden: true } &&
                 widened.Policy is { Approval: ApprovalLevel.Full, Effects: ToolEffect.All },
                 "human Override=true widens workspace, approval, and effects LIVE while member is running");
             checks.Equal(ApprovalLevel.Full, nativeChild.Host!.Permissions.Minimum, "live KernelPermissions minimum lowered immediately");
@@ -158,7 +158,7 @@ internal static class LabmemUpgradesTests
 
         fixture.Model.Chunks = ["OPERATOR_DELIVERABLE"];
         var team = (await client.TeamAsync(new("summon", MemberId: root, Goal: "sidechat-goal",
-            Tasks: [new("produce deliverable", "specialist", "shared_ro")]), token)).Teams.Single();
+            Tasks: [new("produce deliverable", "specialist", "ro")]), token)).Teams.Single();
         var teamId = team.Id;
         var specialist = team.Members.Single(m => m.Name == "specialist").Id;
         await client.TeamAsync(new("wait", teamId, specialist), token);
@@ -201,7 +201,7 @@ internal static class LabmemUpgradesTests
         // Now force the non-root specialist to enter "failed" state (strict JSON schema violation) and verify recovery!
         fixture.Model.Chunks = ["NOT_JSON"];
         var strictTeam = (await client.TeamAsync(new("summon", TeamId: teamId, MemberId: root, Goal: "strict-fail",
-            Tasks: [new("return json", "strict-worker", "shared_ro",
+            Tasks: [new("return json", "strict-worker", "ro",
                 OutputSchema: """{"type":"object","required":["ok"],"properties":{"ok":{"type":"boolean"}}}""",
                 SchemaMode: MemberSchemaMode.Strict)]), token)).Teams.Single();
         var worker = strictTeam.Members.Single(m => m.Name == "strict-worker").Id;
@@ -222,25 +222,19 @@ internal static class LabmemUpgradesTests
         checks.Equal("""{"ok":true}""", revived.Result, "recovered member delivers valid new result");
     }
 
-    private static async Task ForkSyncAndSingleMemberRetireAsync(Checks checks)
+    private static async Task DeliveryAndSingleMemberRetireAsync(Checks checks)
     {
         await using var fixture = await Fixture.CreateAsync();
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         var token = deadline.Token;
-        // Initialize a real git repo in fixture.ProjectDirectory so fork/publish/sync/retire run end-to-end.
-        await GitAsync(fixture.ProjectDirectory, "init", "-q");
-        await GitAsync(fixture.ProjectDirectory, "config", "user.email", "test@example.com");
-        await GitAsync(fixture.ProjectDirectory, "config", "user.name", "Test");
         await File.WriteAllTextAsync(Path.Combine(fixture.ProjectDirectory, "base.txt"), "v0\n", token);
-        await GitAsync(fixture.ProjectDirectory, "add", "base.txt");
-        await GitAsync(fixture.ProjectDirectory, "commit", "-qm", "init");
 
         await using var client = await fixture.ConnectAsync("sync-retire");
         var hub = fixture.Runtime.Hub;
         var root = (await CreateAsync(fixture, client, token)).Id;
 
         var team = (await client.TeamAsync(new("summon", MemberId: root, Goal: "fork-sync-retire",
-            Tasks: [new("worker a", "fork-a", "fork"), new("worker b", "fork-b", "fork")]), token)).Teams.Single();
+            Tasks: [new("worker a", "fork-a", "rw"), new("worker b", "fork-b", "rw")]), token)).Teams.Single();
         var teamId = team.Id;
         var forkA = team.Members.Single(m => m.Name == "fork-a").Id;
         var forkB = team.Members.Single(m => m.Name == "fork-b").Id;
@@ -249,30 +243,22 @@ internal static class LabmemUpgradesTests
 
         // Worker A modifies a new file in its fork workspace and publishes it to the team branch.
         var project = LabmemWorkspace.Open(fixture.Layout.Root, fixture.ProjectDirectory, teamId, initialize: false);
-        using (var writer = project.Resume(hub.Teams.Binding(forkA)!.ForkKey!))
-            await File.WriteAllTextAsync(Path.Combine(await writer.GetExecutionRootAsync(token), "from_a.txt"), "hello-from-a\n", token);
+        fixture.Model.ToolCalls.Enqueue(("write_file", """{"path":"from_a.txt","content":"hello-from-a"}"""));
         await client.TeamAsync(new("send", teamId, forkA, Body: "seal checkpoint"), token);
         await client.TeamAsync(new("wait", teamId, forkA), token);
         await UntilAsync(() => !hub.AnyBusy, token);
 
-        var pub = await client.TeamAsync(new("publish", teamId, forkA), token);
-        checks.Check(pub.Message?.Contains("已发布到分支", StringComparison.Ordinal) == true, $"forkA published cleanly: {pub.Message}");
+        var proposal = await client.TeamAsync(new("propose", teamId, forkA), token);
         using (var peer = project.Resume(hub.Teams.Binding(forkB)!.ForkKey!))
-            checks.Check(!File.Exists(Path.Combine(await peer.GetExecutionRootAsync(token), "from_a.txt")), "forkB is isolated before sync");
-
-        // Sync forkB from team branch (via CLI command contract + daemon execution).
-        checks.Equal(new TeamCommand("sync", teamId, forkB), CliTeamCommands.Parse(["sync", teamId, forkB]), "CLI parses team sync");
-        var syncRes = await client.TeamAsync(new("sync", teamId, forkB), token);
-        checks.Check(syncRes.Message?.Contains("已将分支", StringComparison.Ordinal) == true, $"forkB synced cleanly: {syncRes.Message}");
-        using var synced = project.Resume(hub.Teams.Binding(forkB)!.ForkKey!);
-        var dirB = await synced.GetExecutionRootAsync(token);
-        checks.Check(File.Exists(Path.Combine(dirB, "from_a.txt")) &&
-            (await File.ReadAllTextAsync(Path.Combine(dirB, "from_a.txt"), token)).Contains("hello-from-a", StringComparison.Ordinal),
-            "forkB receives forkA's published file after team sync");
-
-        synced.Dispose();
-        var noopSync = await client.TeamAsync(new("sync", teamId, forkB), token);
-        checks.Check(noopSync.Message?.Contains("无需同步", StringComparison.Ordinal) == true, "re-syncing an up-to-date fork is a clean no-op");
+            checks.Check(!File.Exists(Path.Combine(await peer.GetExecutionRootAsync(token), "from_a.txt")), "peer remains isolated until approval");
+        var accepted = await LabmemProposalTests.ApproveAsync(client, proposal, forkA);
+        checks.Check(accepted.Message?.Contains("已推进", StringComparison.Ordinal) == true, "candidate advanced");
+        await checks.ThrowsAsync<HostRequestException>(() => client.TeamAsync(new("sync", teamId, forkB), token), "manual sync is retired");
+        await client.TeamAsync(new("send", teamId, forkB, Body: "receive changes"), token);
+        await client.TeamAsync(new("wait", teamId, forkB), token);
+        using (var synced = project.Resume(hub.Teams.Binding(forkB)!.ForkKey!))
+            checks.Check(File.ReadAllText(Path.Combine(await synced.GetExecutionRootAsync(token), "from_a.txt")).Trim() == "hello-from-a",
+                "peer receives the accepted change on its next turn");
 
         // Retire forkA individually; verify bill/tokens retained, forkA becomes ended & unloaded, forkB stays active, root cannot retire.
         var billBefore = (await client.TeamAsync(new("bill", teamId), token)).Teams.Single().Bill.Tokens;
@@ -313,7 +299,7 @@ internal static class LabmemUpgradesTests
         await using var client = await fixture.ConnectAsync("events-budget");
         var root = (await CreateAsync(fixture, client, token)).Id;
         var team = (await client.TeamAsync(new("summon", MemberId: root, Goal: "event-wakeups",
-            Tasks: [new("worker", "w1", "shared_ro")]), token)).Teams.Single();
+            Tasks: [new("worker", "w1", "ro")]), token)).Teams.Single();
         var teamId = team.Id;
         var worker = team.Members.Single(m => m.Name == "w1").Id;
         await client.TeamAsync(new("wait", teamId, worker), token);
@@ -340,7 +326,7 @@ internal static class LabmemUpgradesTests
         var reqBeforeFail = fixture.Model.Requests.Count;
         fixture.Model.Chunks = ["BAD_SCHEMA"];
         var strictTeam = (await client.TeamAsync(new("summon", TeamId: teamId, MemberId: root, Goal: "fail-wake",
-            Tasks: [new("fail now", "fail-child", "shared_ro",
+            Tasks: [new("fail now", "fail-child", "ro",
                 OutputSchema: """{"type":"object","required":["n"],"properties":{"n":{"type":"integer"}}}""",
                 SchemaMode: MemberSchemaMode.Strict)]), token)).Teams.Single();
         var failChild = strictTeam.Members.Single(m => m.Name == "fail-child").Id;
@@ -382,7 +368,7 @@ internal static class LabmemUpgradesTests
             hub.Teams.ExecuteAsync(new("send", teamId, worker, Body: "autonomous send over budget"), root, token),
             "autonomous agent send is blocked when team TokenBudget is exceeded");
         await checks.ThrowsAsync<InvalidOperationException>(() =>
-            hub.Teams.ExecuteAsync(new("summon", TeamId: teamId, Goal: "over budget summon", Tasks: [new("x", "w2", "shared_ro")]), root, token),
+            hub.Teams.ExecuteAsync(new("summon", TeamId: teamId, Goal: "over budget summon", Tasks: [new("x", "w2", "ro")]), root, token),
             "autonomous agent summon is blocked when team TokenBudget is exceeded");
 
         var withNotice = (await client.TeamAsync(new("status", teamId), token)).Teams.Single();
@@ -414,7 +400,7 @@ internal static class LabmemUpgradesTests
         var root = (await client.RequestAsync<HostSessionInfo>(HostProtocol.Ops.Create,
             new HostCreateArgs(fixture.ProjectDirectory, Trust: true, ExecutionMode: "full"), token)).Id;
         var reqStart = fixture.Model.Requests.Count;
-        fixture.Model.ToolCalls.Enqueue(("team", """{"action":"summon","goal":"mid-turn board","tasks":[{"prompt":"quick check","name":"scout","workspace":"shared_ro"}]}"""));
+        fixture.Model.ToolCalls.Enqueue(("team", """{"action":"summon","goal":"mid-turn board","tasks":[{"prompt":"quick check","name":"scout","workspace":"ro"}]}"""));
         fixture.Model.ToolCalls.Enqueue(("board", """{"action":"post","title":"Contract G1","body":"frozen in turn 1","tags":["g1"]}"""));
         await client.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(root, "summon then post on board in turn 1"), token);
         await UntilAsync(() => hub.Teams.List().Length == 1 && !hub.AnyBusy, token);
@@ -452,7 +438,7 @@ internal static class LabmemUpgradesTests
             var midFlightBudget = team.Bill.Tokens + 1;
             await client.TeamAsync(new("policy", team.Id, root, Policy: new TeamPolicy { TokenBudget = midFlightBudget }), token);
             await checks.ThrowsAsync<InvalidOperationException>(() =>
-                hub.Teams.ExecuteAsync(new("summon", TeamId: team.Id, Goal: "over live budget", Tasks: [new("x", "extra", "shared_ro")]), root, token),
+                hub.Teams.ExecuteAsync(new("summon", TeamId: team.Id, Goal: "over live budget", Tasks: [new("x", "extra", "ro")]), root, token),
                 "TokenBudget guard enforces live in-flight tokens before running turns settle");
             await client.TeamAsync(new("policy", team.Id, root, Policy: new TeamPolicy { TokenBudget = 0 }), token);
         }
@@ -652,8 +638,8 @@ internal static class LabmemUpgradesTests
         var team = (await hub.Teams.ExecuteAsync(new("summon", Goal: "root-goal",
             Tasks:
             [
-                new("manage sub-workers", Name: "mid", Workspace: "shared_rw") { Tier = "fast" },
-                new("peer architect review", Name: "peer-arch", Workspace: "shared_rw") { Relation = "peer" },
+                new("manage sub-workers", Name: "mid", Workspace: "rw") { Tier = "fast" },
+                new("peer architect review", Name: "peer-arch", Workspace: "rw") { Relation = "peer" },
             ]), root, token)).Teams.Single();
         var teamId = team.Id;
         var mid = team.Members.Single(m => m.Name == "mid").Id;
@@ -705,8 +691,8 @@ internal static class LabmemUpgradesTests
         var withLeaves = (await hub.Teams.ExecuteAsync(new("summon", teamId, Goal: "sub-work",
             Tasks:
             [
-                new("leaf A work", Name: "leafA", Workspace: "shared_rw", Model: "@fast"),
-                new("leaf B work", Name: "leafB", Workspace: "shared_rw", Model: "@fast"),
+                new("leaf A work", Name: "leafA", Workspace: "rw", Model: "@fast"),
+                new("leaf B work", Name: "leafB", Workspace: "rw", Model: "@fast"),
             ]), mid, token)).Teams.Single();
         var leafA = withLeaves.Members.Single(m => m.Name == "leafA").Id;
         var leafB = withLeaves.Members.Single(m => m.Name == "leafB").Id;

@@ -46,7 +46,11 @@ internal sealed partial class TeamRuntime
     // load or wake readers. Commit cursors after inbound delivery so deterministic IDs deduplicate crashes.
     internal void PrepareTurn(HubSession session)
     {
-        if (session.Session.Chat is not NativeCSharpChatSession { KernelEvents: KernelEventLog log }) return;
+        if (session.Session.Chat is not NativeCSharpChatSession { KernelEvents: KernelEventLog log } native) return;
+        var id = session.Info.Id;
+        native.ReceiveWorkspaceChanges = () => ReceiveWorkspaceChanges(id, log);
+        if (ReceiveWorkspaceChanges(id, log) is { } changes)
+            log.DeliverInbound(new(Key(), "host", changes, InboundAuthority.Host, InboundDelivery.Passive));
         lock (_gate)
         {
             if (_shutdown.IsCancellationRequested || _store.ForMember(session.Info.Id) is not { } team) return;

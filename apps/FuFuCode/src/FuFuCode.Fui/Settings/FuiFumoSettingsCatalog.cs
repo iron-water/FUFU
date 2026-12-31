@@ -29,9 +29,6 @@ internal static class FuiFumoSettingsCatalog
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["checkpoints"] = SettingKeys.FumoCheckpoints,
-            ["shadow-git"] = SettingKeys.FumoCheckpoints,
-            ["shadowgit"] = SettingKeys.FumoCheckpoints,
-            ["fumo.shadow-git"] = SettingKeys.FumoCheckpoints,
             ["fumoCheckpoints"] = SettingKeys.FumoCheckpoints,
             ["fumoShell"] = "fumo.shell",
             ["fumoShellProfile"] = "fumo.shell-profile",

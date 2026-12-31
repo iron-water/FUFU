@@ -18,7 +18,7 @@ internal static class LabmemHookTests
         CheckWindowTransitions(checks);
         CheckHostFacts(checks);
         CheckPending(checks);
-        CheckPublicationPrompts(checks);
+        CheckProposalPrompts(checks);
     }
 
     private static void CheckWindowTransitions(Checks checks)
@@ -65,7 +65,7 @@ internal static class LabmemHookTests
     }
 
     private static TeamSnapshot Snapshot(params TeamNotice[] inbox) => new(Team, "Review", Now,
-        [new(Root, "operator", "review", "running", null, "shared_rw"), new(Child, "worker", "check", "idle", Root, "fork")],
+        [new(Root, "operator", "review", "running", null, "rw"), new(Child, "worker", "check", "idle", Root, "rw")],
         [], inbox, [], new(0, 0, 0, 0, 0, 0, 0, 0, 0));
 
     private static void CheckHostFacts(Checks checks)
@@ -109,23 +109,23 @@ internal static class LabmemHookTests
             "Reopening a window rehydrates history silently even under the Always notification policy");
     }
 
-    private static void CheckPublicationPrompts(Checks checks)
+    private static void CheckProposalPrompts(Checks checks)
     {
         using var center = new NotificationCenterViewModel(new NotificationPreferencesViewModel());
         center.SetWindowFocused(false);
-        var request = new TeamNotice("check", "host", "human", "review generation", "publish_check", Now,
+        var request = new TeamNotice("check", "host", "human", "review generation", "proposal_check", Now,
             Refs: ["team", "old", "sealed", Child]);
-        var invalid = request with { Id = "invalid", Refs = ["team", "old", "sealed", Root] };
+        var invalid = request with { Id = "invalid", Refs = ["team", "old", "sealed", "missing"] };
         var other = request with { Id = "internal", To = Child };
         var review = new TeamNotice("review", "host", "human", "complete", "review", Now);
         var history = Snapshot(request, invalid, other, review);
         center.SyncTeamInbox([history]);
         checks.Check(center.TotalCount == 4 && center.PendingActionCount == 1 && center.Items.Count(i => i.IsProactive) == 1 &&
             center.LatestPrompt is { SessionId: Child, RequiresAction: true, IsToolApproval: false },
-            "Only a valid human-directed host publication check prompts on hydration, not historical facts or malformed checks");
+            "Only a valid human-directed host proposal check prompts on hydration, not historical facts or malformed checks");
         center.SyncTeamInbox([Snapshot(invalid, other, review)]);
         checks.Check(center.PendingActionCount == 0 && center.LatestPrompt is null,
-            "When the publication check is resolved its pending human prompt clears");
+            "When the proposal check is resolved its pending human prompt clears");
     }
 
     private static void CheckPending(Checks checks)

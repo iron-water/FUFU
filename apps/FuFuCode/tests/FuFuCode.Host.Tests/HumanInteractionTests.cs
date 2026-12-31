@@ -161,7 +161,7 @@ internal static class HumanInteractionTests
         var root = await fixture.CreateSessionAsync(client);
         fixture.Model.ToolCalls.Enqueue(("ask_user", Question));
         var team = (await client.TeamAsync(new("summon", MemberId: root.Id,
-            Tasks: [new("ask operator", Workspace: "shared_ro")]))).Teams.Single();
+            Tasks: [new("ask operator", Workspace: "ro")]))).Teams.Single();
         var child = team.Members.Single(m => m.OperatorId == root.Id);
         await UntilAsync(() => fixture.Runtime.Hub.Teams.List().Single().Inbox.Any(n => n.Delivery == "ask"));
         var question = fixture.Runtime.Hub.Teams.List().Single().Inbox.Single(n => n.Delivery == "ask");

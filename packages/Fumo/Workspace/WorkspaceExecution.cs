@@ -64,7 +64,9 @@ public sealed class WorkspaceExecution : IAsyncDisposable
     internal IReadOnlyDictionary<string, string> EnvironmentWithPorts(IReadOnlyDictionary<string, string>? source) =>
         EnvironmentFor(slot, source);
 
-    internal static bool Active(string root) => Live.Keys.Any(e => WorkspaceFiles.Comparer.Equals(root, e.LogicalRoot));
+    // Independent session refs may use the same declared project root.
+    internal static bool Active(ProjectStore project, string branch, bool foregroundOnly = false) =>
+        Live.Keys.Any(e => e.project == project && e.branch == branch && (!foregroundOnly || !Volatile.Read(ref e.following)));
     public static bool ForegroundActive(string root) => Live.Keys.Any(e => !Volatile.Read(ref e.following) &&
         WorkspaceFiles.Comparer.Equals(root, e.LogicalRoot));
     public void FollowChanges()
@@ -76,11 +78,12 @@ public sealed class WorkspaceExecution : IAsyncDisposable
             Push(project.Store.Head(branch));
         }
     }
-    internal static void Follow(string root, GenerationId next, WorkspaceExecution? except = null)
+    internal static void Follow(string root, GenerationId next, WorkspaceExecution? except = null, string? branch = null)
     {
         foreach (var item in Live.Keys)
         {
-            if (item == except || !WorkspaceFiles.Comparer.Equals(root, item.LogicalRoot)) continue;
+            if (item == except || !WorkspaceFiles.Comparer.Equals(root, item.LogicalRoot) ||
+                (except?.branch ?? branch) is { } expected && item.branch != expected) continue;
             lock (item.gate)
                 if (item.following && !item.disposed && item.project.Store.Head(item.branch) == next) item.Push(next);
         }

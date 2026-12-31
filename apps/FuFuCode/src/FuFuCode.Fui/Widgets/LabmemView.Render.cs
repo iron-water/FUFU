@@ -498,21 +498,17 @@ internal sealed partial record LabmemView
         var meta = $"{TeamPresentation.Activity(member)} · {member.Workspace} · {member.TokenDisplay} tok · 上级 {opName}";
         screen.Draw(rect.Top + 1, innerX, innerW, meta, Ink.Quiet, "card-bg");
 
-        // Build actions list (matching App: Follow, Send, Steer, fork-only Publish/Sync, Override, Subteam toggle, Retire, Stop)
         var foldable = node is { Column: > 0, Descendants: > 0 };
         var widened = member.Policy?.Approval == Fumo.Kernel.ApprovalLevel.Full &&
-            member.Workspace is "fork" or "shared_rw";
+            member.Workspace == "rw";
         var actions = new List<(string Text, Ink Ink, string Action)>(10)
         {
             ("[F 跟随]", Ink.Header, "cmd:follow"),
             ("[S 发送]", Ink.Info, "cmd:send"),
             ("[T 插话]", Ink.Info, "cmd:steer")
         };
-        if (member.Workspace == "fork" && member.State != "ended")
-        {
-            actions.Add(("[P 发布]", Ink.ToolSuccess, "cmd:publish"));
-            actions.Add(("[U 同步]", Ink.Info, "cmd:sync"));
-        }
+        if (member is { Workspace: "rw", State: not "ended", OperatorId: not null })
+            actions.Add(("[P 提交提案]", Ink.ToolSuccess, "cmd:propose"));
         if (member.State != "ended")
             actions.Add((widened ? "[G 收紧]" : "[G 放开]", widened ? Ink.ToolWarn : Ink.Header, "cmd:override-toggle"));
         if (foldable)
@@ -623,6 +619,11 @@ internal sealed partial record LabmemView
             result.Add(new("[打开侧栏收件箱 (I)]", Ink.Header, "cmd:inbox"));
         }
 
+        if (member.HasUnproposedChanges)
+            AddWrapped("有未提交改动", Ink.ToolWarn);
+        if (member.TargetRef is { Length: > 0 } target)
+            AddWrapped("目标 Ref · " + target, Ink.Info);
+
         // 2. Waiting & deadline
         var links = graph.Edges.Where(e => e.From == member.Id || e.To == member.Id).ToArray();
         if (member.WaitingFor != null)
@@ -689,13 +690,13 @@ internal sealed partial record LabmemView
         Add($"团队 ID · {team.Id}");
         Add("完成条件 · " + (string.IsNullOrWhiteSpace(team.DoneWhen) ? "未指定" : team.DoneWhen));
         if (b.CompletionMet is { } met) Add("完成条件评估（仅供参考） · " + (met ? "已满足" : "尚未满足"));
-        Add($"结果 · 发布 {b.Publications} · 导出 {b.Exports} · 发布失败 {b.PublicationFailures}");
-        Add($"发布核验 {b.PublishChecks} · 已核验发布 {b.VerifiedPublications}");
+        Add($"结果 · 推进 {b.Publications} · 导出 {b.Exports} · 推进失败 {b.PublicationFailures}");
+        Add($"提案核验 {b.PublishChecks} · 已核验提案 {b.VerifiedPublications}");
         Add($"速度 · 墙钟 {b.WallSeconds:F1}s · 活跃 {b.ActiveSeconds:F1}s · 有效并行 {b.EffectiveParallelism:F2}×");
         Add($"关键路径 {b.CriticalSeconds:F1}s · 墙钟差 {b.LossSeconds:F1}s · 等待 {b.WaitSeconds:F1}s");
         Add($"成本 · {b.TokenDisplay} tokens" + (team.TokenBudget is { } budget ? $" / 预算 {budget:N0}" : "") +
             $" · 未报告 {b.UnknownTokenMessages} 条 · 消息 {b.Messages}");
-        if (b.TokensPerPublication is { } per) Add($"每次发布 {per:N0} tokens");
+        if (b.TokensPerPublication is { } per) Add($"每次推进 {per:N0} tokens");
         Add($"摩擦 · 失败 {b.Failures} · 取消 {b.Cancellations} · 冲突 {b.Conflicts} · 死锁 {b.Deadlocks}");
         Add($"人工 · 等人 {b.HumanWaitSeconds:F1}s · 提问 {b.Questions} · 人工消息 {b.HumanMessages} · 收件 {b.InboxItems}");
         return lines;

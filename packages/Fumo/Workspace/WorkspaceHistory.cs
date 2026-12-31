@@ -39,7 +39,7 @@ internal static class WorkspaceGit
             if (OperatingSystem.IsWindows())
             {
                 // Git for Windows caps the spelling of $GIT_DIR during setup, even with core.longpaths.
-                // All pathspecs here are worktree-rooted. An external (including cross-volume) shadow
+                // All pathspecs here are worktree-rooted. An external (including cross-volume)
                 // repository can be addressed by its basename from its parent without moving either tree.
                 if (WorkspaceFiles.Within(git, tree)) git = Path.GetRelativePath(tree, git);
                 else if (Path.GetDirectoryName(git) is { } parent)

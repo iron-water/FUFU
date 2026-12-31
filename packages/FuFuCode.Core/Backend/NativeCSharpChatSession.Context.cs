@@ -138,6 +138,9 @@ public sealed partial class NativeCSharpChatSession
         return result;
     }
 
+    // The daemon supplies changes only after updating the exact view the next tool will read.
+    internal Func<string?>? ReceiveWorkspaceChanges { get; set; }
+
     /// <summary>
     /// 批次收敛安全点：一整批工具结果按序回填完成后、下一次请求模型之前运行。
     /// - 同族工具并发调用只点亮一次 OnDemand 精简手册；
@@ -148,6 +151,7 @@ public sealed partial class NativeCSharpChatSession
         IReadOnlyList<PureToolResult> results)
     {
         if (calls.Count == 0) return null;
+        var changes = ReceiveWorkspaceChanges?.Invoke();
         lock (_gate)
         {
             SyncBaselineFromHistoryLocked();
@@ -198,7 +202,10 @@ public sealed partial class NativeCSharpChatSession
                 }
             }
 
-            return BuildCoalescedTailNoteLocked(triggeredGuides);
+            var note = BuildCoalescedTailNoteLocked(triggeredGuides);
+            if (string.IsNullOrEmpty(changes)) return note;
+            return note == null ? new PureAgentMessage(PureAgentRole.User, changes) { Origin = PureAgentMessage.OriginKernelNote }
+                : note with { Content = note.Content + "\n\n" + changes };
         }
     }
 

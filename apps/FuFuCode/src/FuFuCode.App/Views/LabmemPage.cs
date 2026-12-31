@@ -73,8 +73,7 @@ internal sealed partial class LabmemView : Grid
         _barSettings = barSettings ?? new LabmemCommandBarSettings();
         _transform = new LayoutTransformControl { LayoutTransform = _scaleTransform };
         _overview = new Overview(this);
-        _publishButton = CompactActionButton("发布", () => ActAsync("publish"), "labmem-member-publish");
-        _syncButton = CompactActionButton("同步", () => ActAsync("sync"), "labmem-member-sync");
+        _proposeButton = CompactActionButton("提交提案", () => ActAsync("propose"), "labmem-member-propose");
         _overrideButton = CompactActionButton("放开全权", ToggleMemberOverrideAsync, "labmem-member-override");
         _retireButton = CompactActionButton("退役", () => ActAsync("retire"), "labmem-member-retire");
         _inspectorToggleSubteam = CompactActionButton("展开子团队", () => { ToggleSelectedSubteam(); return Task.CompletedTask; }, "labmem-inspector-toggle-subteam");
@@ -329,8 +328,9 @@ internal sealed partial class LabmemView : Grid
     private Task ActAsync(string action)
     {
         if (_member is null || _team is null) return Task.CompletedTask;
-        var body = action is "stop" or "publish" or "sync" or "retire" ? null : _text.Text;
-        if (action is not ("stop" or "publish" or "sync" or "retire") && string.IsNullOrWhiteSpace(body)) { _status.Text = "请先填写消息。"; return Task.CompletedTask; }
+        if (action == "propose") return ExecuteAsync(new("propose", _team.Id, _member.Id));
+        var body = action is "stop" or "retire" ? null : _text.Text;
+        if (action is not ("stop" or "retire") && string.IsNullOrWhiteSpace(body)) { _status.Text = "请先填写消息。"; return Task.CompletedTask; }
         return ExecuteAsync(new(action, _team.Id, _member.Id, Body: body), () => { if (_text.Text == body) _text.Text = ""; });
     }
 
@@ -338,14 +338,14 @@ internal sealed partial class LabmemView : Grid
     {
         if (_member is null || _team is null || _member.State == "ended") return Task.CompletedTask;
         var widened = _member.Policy?.Approval == Fumo.Kernel.ApprovalLevel.Full &&
-            _member.Workspace is "fork" or "shared_rw";
+            _member.Workspace == "rw";
         var patch = widened
             ? new TeamPolicy(
                 Approval: Fumo.Kernel.ApprovalLevel.Human,
-                Effects: _member.Workspace == "fork" ? null : (Fumo.Kernel.ToolEffect.Read | Fumo.Kernel.ToolEffect.Session))
+                Effects: Fumo.Kernel.ToolEffect.Read | Fumo.Kernel.ToolEffect.Session)
             {
                 Override = true,
-                Workspace = _member.Workspace == "fork" ? null : "shared_ro",
+                Workspace = "ro",
             }
             : new TeamPolicy(
                 Approval: Fumo.Kernel.ApprovalLevel.Full,
@@ -355,7 +355,6 @@ internal sealed partial class LabmemView : Grid
                 Workspaces: Fumo.Kernel.MemberWorkspaceFlags.All,
                 Enabled: true,
                 AllowAttach: true,
-                AllowFork: true,
                 AllowMcp: true,
                 AllowSkills: true,
                 AllowScripts: true,
@@ -364,20 +363,20 @@ internal sealed partial class LabmemView : Grid
                 AllowModelOverride: true)
             {
                 Override = true,
-                Workspace = _member.Workspace == "fork" ? null : "shared_rw",
+                Workspace = "rw",
             };
         return ExecuteAsync(new("policy", _team.Id, _member.Id, Policy: patch));
     }
 
     private static bool IsPendingNotice(TeamSnapshot team, TeamNotice notice) =>
-        notice.To == "human" && (notice.Delivery is "ask" or "approval" || team.PublicationConfirmation(notice) is not null);
+        notice.To == "human" && (notice.Delivery is "ask" or "approval" || team.ProposalConfirmation(notice) is not null);
 
     private static int CountPendingForTeam(TeamSnapshot team) =>
         team.Inbox.Count(n => IsPendingNotice(team, n));
 
     private static int CountPendingForMember(TeamSnapshot team, string memberId) =>
         team.Inbox.Count(n => IsPendingNotice(team, n) &&
-            (n.From == memberId || team.PublicationConfirmation(n)?.MemberId == memberId));
+            (n.From == memberId || team.ProposalConfirmation(n)?.MemberId == memberId));
 
     // 同名、同分钟更新的团队也必须是不同的下拉项，不能按显示字符串相等性选错。
     private sealed record TeamOption(string Id, string Caption)

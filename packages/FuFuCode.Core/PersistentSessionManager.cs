@@ -78,6 +78,11 @@ public sealed partial class PersistentSessionManager
         var project = _metadata.GetOrCreateProject(projectPath);
         RequireTrustDecision(project);
         var session = _metadata.CreateSession(project, name, BackendId.NativeCSharp);
+        if (_pendingFork.Value is { } fork)
+        {
+            _pendingFork.Value = null;
+            SeedTrajectory(project, session, fork, cancellationToken);
+        }
         return await OpenAsync(project, session, cancellationToken);
     }
 
@@ -93,29 +98,14 @@ public sealed partial class PersistentSessionManager
         return await OpenAsync(project, session, cancellationToken);
     }
 
-    /// <summary>在某条记录处分叉：复制事件前缀并以同一检查点建立隔离工作区。父会话保留。</summary>
+    /// <summary>The source may be running. Only an immutable, committed journal prefix is read.</summary>
     public async Task<SessionForkResult> ForkAsync(PersistentSession session, string entryId,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(session);
         ArgumentException.ThrowIfNullOrWhiteSpace(entryId);
-        if (session.Coordinator.Snapshot.Activity != ActivityState.Idle)
-            throw new InvalidOperationException("Cannot fork while a run is active.");
-        return await ForkNativeAsync(session, entryId, cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// FUMO 分叉复制不可变的事件前缀，并以同一检查点创建隔离的工作区。
-    /// </summary>
-    private async Task<SessionForkResult> ForkNativeAsync(PersistentSession session, string entryId, CancellationToken ct,
-        ProjectRecord? destination = null)
-    {
-        if (session.Chat is not NativeCSharpChatSession { WorkspaceTimeline: { } timeline } chat)
-            throw new NotSupportedException("此会话没有工作区历史。");
-        var shadow = timeline.TryGetHistory();
-        var snapshots = timeline.CheckpointHistory as ICheckpointForkHistory;
-        if (shadow == null && snapshots == null) throw new NotSupportedException(timeline.UnavailableReason ?? "未启用工作区分叉。");
-        if (shadow == null && destination != null) throw new NotSupportedException("分代历史只能分叉到新的受管工作区，已有项目需使用影子 Git。");
+        if (session.Chat is not NativeCSharpChatSession { WorkspaceTimeline.CheckpointHistory: { } history } chat)
+            throw new NotSupportedException("此会话没有项目检查点。");
         var events = chat.KernelEvents.ReadFull();
         var messages = ContextRenderer.Transcript(events);
         var index = NativeEntries.ResolveIndex(messages, entryId);
@@ -123,82 +113,24 @@ public sealed partial class PersistentSessionManager
             ? events.FirstOrDefault(e => e.Sequence == sequence)
             : index < 0 ? null : events.FirstOrDefault(e => e.Message?.EntryId == messages[index].EntryId);
         if (at is null) throw new ArgumentOutOfRangeException(nameof(entryId), "没有对应的分叉事件。");
-        if (at.Checkpoint is not { } checkpoint) throw new InvalidOperationException("此事件没有工作区检查点，不能只分叉对话。");
-        IWorkspaceView? view = null;
-        bool registered = false;
-        try
+        if (at.Checkpoint is not { } checkpoint) throw new InvalidOperationException("此事件没有工作区检查点。");
+        var source = SourceProject(history.Project.ProjectRoot);
+        RequireTrustDecision(source);
+        var childId = Guid.NewGuid().ToString("N");
+        var factory = WorkspaceTimeline.CreateSessionRef(history.Project, childId, checkpoint, cancellationToken);
+        SessionRecord child;
+        try { child = _metadata.CreateForkSession(source, session.Session.Id, entryId, childId); }
+        catch { using var lease = factory(); lease.Destroy(); throw; }
+        var inherited = _metadata.ListSessionDirectories(session.Session.Id).Where(d =>
+            !string.Equals(Path.GetFullPath(d.Path), source.Path, PlatformFs.PathComparison)).ToArray();
+        if (inherited.Length > 0) _metadata.SetSessionDirectories(child.Id, inherited);
+        var fork = new NativeFork(source.Id, session.Session.Id, events.TakeWhile(e => e.Sequence <= at.Sequence).ToArray());
+        return await ForkNativeAsync(fork, async () =>
         {
-            if (destination is null)
-            {
-                var source = SourceProject(session.Project.Path);
-                var request = new WorkspaceRequest(session.Project.Path, source.Path, source.Id, GitDirectory: shadow?.Repository,
-                    Trusted: () => GetProjectTrustStatus(source.Path).Decision == ProjectTrustDecision.Trust)
-                {
-                    ExecutionPolicy = chat.WorkspaceExecutionPolicy,
-                    CaptureExecutionPolicy = chat.WorkspaceExecutionPolicySnapshot,
-                };
-                var selected = WorkspaceConfiguration.Load(source.Path).Provider;
-                if (shadow is null && selected is not null && !WorkspaceService.IsBuiltinProviderName(selected))
-                    throw new SessionExecutionException("capabilityUnavailable", "The requested materializer needs a host-owned Git source checkpoint; a local snapshot fork is not a fallback.");
-                view = shadow != null ? await shadow.Workspaces.ForkAsync(request, checkpoint, ct).ConfigureAwait(false)
-                    : await snapshots!.ForkAsync(request, checkpoint, ct).ConfigureAwait(false);
-                destination = _metadata.GetOrCreateProject(view.Root);
-                _metadata.BindChatView(destination.Id,view.Root,source.Id);
-            }
-            else if (shadow!.Workspaces.Lookup(destination.Path)?.Identity.ProjectId is { } originId)
-                _metadata.BindChatView(destination.Id, destination.Path, originId);
-            if (shadow != null && view is not WorkspaceView { Record.ExecutionProviderId: not null })
-            {
-                var childHistory = new ShadowGitHistory(destination.Path, _layout.Root);
-                await childHistory.SeedForkAsync(shadow, checkpoint, ct).ConfigureAwait(false);
-            }
-            var child = _metadata.CreateForkSession(destination, session.Session.Id, entryId);
-            registered = true;
-            var inheritedDirs = _metadata.ListSessionDirectories(session.Session.Id)
-                .Where(d => !string.Equals(
-                    AppDataLayout.NormalizeProjectPath(d.Path),
-                    AppDataLayout.NormalizeProjectPath(destination.Path),
-                    PlatformFs.PathComparison))
-                .ToArray();
-            if (inheritedDirs.Length > 0)
-                _metadata.SetSessionDirectories(child.Id, inheritedDirs);
-            var file = NativeSessionFactory.SessionFilePath(_layout, destination.Id, child.Id);
-            var log = new KernelEventLog(); log.Bind(file);
-            foreach (var e in events.TakeWhile(e => e.Sequence <= at.Sequence)) log.Append(e);
-            log.Append(new("fork", Detail: $"{session.Session.Id}:{at.Sequence}") { Checkpoint = checkpoint });
-            _metadata.UpdateSessionFile(child.Id, file);
-            var opened = await ResumeAsync(child.Id, ct).ConfigureAwait(false);
-            // 子会话拥有持久工作区，不随窗口关闭而移除。
-            return new(opened, session.Session.Id, session.Session.FilePath, true, entryId);
-        }
-        catch
-        {
-            // 创建了会话索引后应保留可恢复的工作区；从不移除用户指定的目标目录。
-            if (view is not null && !registered) await view.DisposeAsync();
-            throw;
-        }
-    }
-
-    /// <summary>把完整的已持久化分支分叉到另一个项目。</summary>
-    public async Task<SessionForkResult> ForkIntoProjectAsync(PersistentSession parent, string projectPath,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(parent);
-        if (parent.Coordinator.Snapshot.Activity != ActivityState.Idle)
-            throw new InvalidOperationException("Cannot fork while a run is active.");
-        await parent.RefreshHistoryAsync(cancellationToken);
-        var source = parent.Session.FilePath;
-        var owned = _metadata.GetSession(parent.Session.Id);
-        if (source is null || !File.Exists(source) || owned.FilePath != source ||
-            !AppDataLayout.IsUnderDirectory(source, _layout.ProjectSessionsDirectory(owned.ProjectId)))
-            throw new InvalidOperationException("The source session has no owned persisted conversation.");
-        var project = _metadata.GetOrCreateProject(projectPath);
-        if (project.Id == owned.ProjectId)
-            throw new InvalidOperationException("An independent project fork requires a different working directory.");
-        if(new WorkspaceService(_layout.Root).Lookup(projectPath)?.Identity.ProjectId is {} sourceId) _metadata.BindChatView(project.Id,project.Path,sourceId);
-        RequireTrustDecision(project);
-        var leaf = parent.History.Cursor ?? throw new InvalidOperationException("The source branch is empty.");
-        return await ForkNativeAsync(parent, leaf, cancellationToken, project).ConfigureAwait(false);
+            SeedTrajectory(source, child, fork, cancellationToken);
+            var opened = await ResumeAsync(child.Id, cancellationToken).ConfigureAwait(false);
+            return new SessionForkResult(opened, session.Session.Id, session.Session.FilePath, true, entryId);
+        }).ConfigureAwait(false);
     }
 
     private async Task<PersistentSession> OpenAsync(ProjectRecord project, SessionRecord session,

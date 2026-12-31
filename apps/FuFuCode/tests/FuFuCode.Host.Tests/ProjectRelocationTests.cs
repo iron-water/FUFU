@@ -77,20 +77,20 @@ internal static class ProjectRelocationTests
             Assert(oldSessions.Count == 1, "seeded 1 direct session");
             var sessionId = oldSessions[0].Id;
 
-            // 造出三类工作区检查点库（Starry v3 / 旧 refs / ShadowGit）与一个托管分叉视图元数据 JSON。
-            var oldRefsV3 = WorkspaceRelocation.RefsV3StorePathFor(oldDir, layout.Root);
-            Directory.CreateDirectory(oldRefsV3);
-            File.WriteAllText(Path.Combine(oldRefsV3, "manifest.txt"), "refs-v3-ok");
+            // 造出工作区检查点库、旧格式目录与一个托管分叉视图元数据 JSON。
+            var oldRefs = RefsCheckpointHistory.StorePathFor(oldDir, layout.Root);
+            var sourceProject = new RefsCheckpointHistory(oldDir, layout.Root).Project;
+            var branchPoint = sourceProject.Collect();
+            _ = WorkspaceTimeline.CreateSessionRef(sourceProject, sessionId, branchPoint.Value, default);
+            File.WriteAllText(Path.Combine(oldDir, "local.txt"), "after fork");
+            var initial = sourceProject.Collect();
+            Assert(initial != branchPoint, "user edits advance independently from the saved session");
 
             string OldStore(string project) => Path.Combine(layout.Root, "workspace-history-refs",
-                Path.GetFileName(WorkspaceRelocation.RefsV3StorePathFor(project, layout.Root)));
+                Path.GetFileName(RefsCheckpointHistory.StorePathFor(project, layout.Root)));
             var oldLegacyRefs = OldStore(oldDir);
             Directory.CreateDirectory(oldLegacyRefs);
             File.WriteAllText(Path.Combine(oldLegacyRefs, "legacy.txt"), "legacy-ok");
-
-            var oldShadowGit = ShadowGitHistory.RepositoryPath(oldDir, layout.Root);
-            Directory.CreateDirectory(oldShadowGit);
-            File.WriteAllText(Path.Combine(oldShadowGit, "HEAD"), "ref: refs/heads/main\n");
 
             var pool = WorkspacePool.For(layout.Root);
             Directory.CreateDirectory(pool.Views);
@@ -99,14 +99,14 @@ internal static class ProjectRelocationTests
             var viewRecord = new WorkspaceRecord(
                 new WorkspaceIdentity(oldDir, oldProject.Id, "deadbeef", "task-1", viewDir),
                 "team",
-                "git-worktree",
+                "snapshot",
                 oldDir,
-                oldRefsV3,
+                oldRefs,
                 new WorkspaceMaterialization(Path.Combine(viewDir, ".git")),
                 [],
                 Ready: true)
             {
-                HistoryStoreKey = Path.GetFileName(oldRefsV3)
+                HistoryStoreKey = Path.GetFileName(oldRefs)
             };
             File.WriteAllText(viewPath, JsonSerializer.Serialize(viewRecord, ViewJsonOptions));
 
@@ -117,7 +117,7 @@ internal static class ProjectRelocationTests
             var inventory = ProjectRelocation.ListProjects(layout, store);
             var oldEntry = inventory.First(p => p.Id == oldProject.Id);
             Assert(!oldEntry.ExistsOnDisk && oldEntry.SessionCount == 1 && oldEntry.AdditionalDirectoryRefCount == 1 &&
-                   oldEntry.HasRefsCheckpoints && oldEntry.HasShadowGitCheckpoints &&
+                   oldEntry.HasRefsCheckpoints &&
                    oldEntry.TrustDecision == ProjectTrustDecision.Trust,
                 "inventory detects missing dir, session count, additional dir ref, checkpoints, and trust");
 
@@ -126,13 +126,12 @@ internal static class ProjectRelocationTests
             Assert(dry.DryRun && dry.Mode == ProjectRelocationMode.InPlace && dry.SessionsCount == 1 &&
                    dry.AdditionalDirectoryBindingsUpdated == 1 && dry.RecentProjectsUpdated &&
                    dry.TrustPreserved && dry.SecurityPolicyUpdated &&
-                   dry.Workspace.RefsV3Status == CheckpointStoreMoveStatus.WouldMove &&
-                   dry.Workspace.ShadowGitStatus == CheckpointStoreMoveStatus.WouldMove &&
+                   dry.Workspace.RefsStatus == CheckpointStoreMoveStatus.WouldMove &&
                    dry.Workspace.ForkViewsUpdated == 1,
                 "dry-run predicts every affected component accurately");
             Assert(store.TryGetProjectByPathWithoutExistence(oldDir) is not null &&
                    store.TryGetProjectByPathWithoutExistence(newDir) is null &&
-                   Directory.Exists(oldRefsV3) && Directory.Exists(oldShadowGit),
+                   Directory.Exists(oldRefs),
                 "dry-run leaves database and disk untouched");
 
             // 2) 正式执行无损重定位。
@@ -141,8 +140,7 @@ internal static class ProjectRelocationTests
                    relocated.OldProjectId == oldProject.Id && relocated.EffectiveProjectId == oldProject.Id &&
                    relocated.AdditionalDirectoryBindingsUpdated == 1 && relocated.RecentProjectsUpdated &&
                    relocated.TrustPreserved && relocated.SecurityPolicyUpdated &&
-                   relocated.Workspace.RefsV3Status == CheckpointStoreMoveStatus.Moved &&
-                   relocated.Workspace.ShadowGitStatus == CheckpointStoreMoveStatus.Moved &&
+                   relocated.Workspace.RefsStatus == CheckpointStoreMoveStatus.Moved &&
                    relocated.Workspace.ForkViewsUpdated == 1,
                 "in-place relocation succeeds and reports all updates");
 
@@ -180,21 +178,21 @@ internal static class ProjectRelocationTests
                    !newSecurity.WritableRoots.Any(r => string.Equals(r, oldDir, StringComparison.OrdinalIgnoreCase)),
                 "security.json ProjectModelGrants and WritableRoots repointed");
 
-            var newRefsV3 = WorkspaceRelocation.RefsV3StorePathFor(newDir, layout.Root);
+            var newRefs = RefsCheckpointHistory.StorePathFor(newDir, layout.Root);
             var newLegacyRefs = OldStore(newDir);
-            var newShadowGit = ShadowGitHistory.RepositoryPath(newDir, layout.Root);
-            Assert(File.ReadAllText(Path.Combine(newRefsV3, "manifest.txt")) == "refs-v3-ok" && !Directory.Exists(oldRefsV3),
-                "Starry v3 checkpoint store moved to new hash");
+            var movedProject = new RefsCheckpointHistory(newDir, layout.Root).Project;
+            Assert(Directory.Exists(newRefs) && !Directory.Exists(oldRefs) && movedProject.Collect() == initial,
+                "Starry v4 checkpoint store reopens at the new path without changing generation");
+            using (var saved = WorkspaceTimeline.ResolveSessionRef(movedProject, sessionId)?.Invoke())
+                Assert(saved?.Current == branchPoint.Value && saved.Root == movedProject.ProjectRoot,
+                    "session state survives relocation and stays distinct from the user directory");
             Assert(File.ReadAllText(Path.Combine(oldLegacyRefs, "legacy.txt")) == "legacy-ok" && !Directory.Exists(newLegacyRefs),
                 "relocation leaves obsolete stores in place");
-            Assert(File.ReadAllText(Path.Combine(newShadowGit, "HEAD")).Contains("main", StringComparison.Ordinal) && !Directory.Exists(oldShadowGit),
-                "ShadowGit checkpoint store moved to new UPPERCASE hash");
-
             var updatedView = JsonSerializer.Deserialize<WorkspaceRecord>(File.ReadAllText(viewPath), ViewJsonOptions)!;
             Assert(string.Equals(updatedView.Identity.ProjectPath, normNewDir, StringComparison.OrdinalIgnoreCase) &&
                    string.Equals(updatedView.Repository, normNewDir, StringComparison.OrdinalIgnoreCase) &&
-                   string.Equals(updatedView.SourceGit, newRefsV3, StringComparison.OrdinalIgnoreCase) &&
-                   string.Equals(updatedView.HistoryStoreKey, Path.GetFileName(newRefsV3), StringComparison.OrdinalIgnoreCase),
+                   string.Equals(updatedView.SourceGit, newRefs, StringComparison.OrdinalIgnoreCase) &&
+                   string.Equals(updatedView.HistoryStoreKey, Path.GetFileName(newRefs), StringComparison.OrdinalIgnoreCase),
                 "fork view metadata JSON rewritten cleanly");
 
             // 验证 SessionAdoption.Reconcile 不会复活旧路径。
@@ -271,8 +269,8 @@ internal static class ProjectRelocationTests
             var sessForkB = store.CreateSession(forkProj, "分叉子会话");
 
             // 同时给 OldB 与 NewB 建 Starry 检查点库，验证冲突时不覆盖目标且发出警告。
-            var oldBCp = WorkspaceRelocation.RefsV3StorePathFor(oldB, layout.Root);
-            var newBCp = WorkspaceRelocation.RefsV3StorePathFor(newB, layout.Root);
+            var oldBCp = RefsCheckpointHistory.StorePathFor(oldB, layout.Root);
+            var newBCp = RefsCheckpointHistory.StorePathFor(newB, layout.Root);
             Directory.CreateDirectory(oldBCp);
             File.WriteAllText(Path.Combine(oldBCp, "sentinel.txt"), "old-cp");
             Directory.CreateDirectory(newBCp);
@@ -291,7 +289,7 @@ internal static class ProjectRelocationTests
                    merged.EffectiveProjectId == projNewB.Id &&
                    merged.SessionFilesMoved == 3 &&
                    merged.ForkProjectsUpdated == 1 &&
-                   merged.Workspace.RefsV3Status == CheckpointStoreMoveStatus.SkippedConflict &&
+                   merged.Workspace.RefsStatus == CheckpointStoreMoveStatus.SkippedConflict &&
                    merged.Warnings.Count > 0,
                 "merge mode moves session file + companion assets/subagents, repoints fork, skips conflicting checkpoint store with warning");
 

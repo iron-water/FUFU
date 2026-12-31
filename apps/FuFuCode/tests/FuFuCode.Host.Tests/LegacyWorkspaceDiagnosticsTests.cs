@@ -67,9 +67,13 @@ internal static class LegacyWorkspaceDiagnosticsTests
         {
             Directory.CreateDirectory(root);
             // 当前 Starry 目录不是旧格式，不能被诊断为旧数据。
-            var current = Directory.CreateDirectory(Path.Combine(root, "workspace-history-starry-v3", "current")).FullName;
+            var current = Directory.CreateDirectory(RefsCheckpointHistory.StorePathFor(Path.Combine(root, "project"), root)).FullName;
             File.WriteAllBytes(Path.Combine(current, "blob.bin"), new byte[1000]);
             Directory.CreateDirectory(Path.Combine(root, "labmem-workspaces-starry-v3"));
+            var oldStarry = Directory.CreateDirectory(Path.Combine(root, "workspace-history-starry-v3", "store")).FullName;
+            File.WriteAllBytes(Path.Combine(oldStarry, "manifest.bin"), new byte[320]);
+            var oldHistory = Directory.CreateDirectory(Path.Combine(root, "workspace-history", "project")).FullName;
+            File.WriteAllBytes(Path.Combine(oldHistory, "index"), new byte[224]);
 
             var refsV3 = Directory.CreateDirectory(Path.Combine(root, "workspace-history-refs-v3", "store-a")).FullName;
             File.WriteAllBytes(Path.Combine(refsV3, "format"), new byte[512]);
@@ -118,9 +122,10 @@ internal static class LegacyWorkspaceDiagnosticsTests
             var scan = WorkspaceLegacyDiagnostics.Inspect(root);
             var refsEntriesAfter = Directory.EnumerateFileSystemEntries(refsV3).OrderBy(path => path, StringComparer.Ordinal).ToArray();
 
-            Check(scan.Count == 4, "legacy diagnostics reports exactly the four existing legacy roots");
+            Check(scan.Count == 7, "legacy diagnostics reports only existing retired data roots");
             Check(scan.Select(item => item.Name).SequenceEqual(
-                    ["workspace-history-refs-v3", "labmem-workspaces-v3", "workspace-history-refs", "labmem-workspaces"]),
+                    ["workspace-history-starry-v3", "labmem-workspaces-starry-v3", "workspace-history",
+                     "workspace-history-refs-v3", "labmem-workspaces-v3", "workspace-history-refs", "labmem-workspaces"]),
                 "legacy diagnostics keeps deterministic legacy root order");
             var v3 = scan.Single(item => item.Name == "workspace-history-refs-v3");
             var v3Path = Path.GetFullPath(Path.Combine(root, "workspace-history-refs-v3"));
@@ -132,15 +137,17 @@ internal static class LegacyWorkspaceDiagnosticsTests
             Check(refs.LogicalBytes == expectedRefsBytes, $"legacy diagnostics handles inaccessible subdirectories ({refs.LogicalBytes}/{expectedRefsBytes})");
             if (deniedVerified) Check(refs.SkippedEntries >= 1, "legacy diagnostics counts inaccessible entries as skipped");
             Check(scan.Single(item => item.Name == "labmem-workspaces").LogicalBytes == 64, "legacy diagnostics measures labmem-workspaces");
-            Check(!scan.Any(item => item.Name.Contains("starry-v3", StringComparison.Ordinal)), "legacy diagnostics ignores current Starry roots");
+            Check(scan.Single(item => item.Name == "workspace-history-starry-v3").LogicalBytes == 320 &&
+                scan.Single(item => item.Name == "workspace-history").LogicalBytes == 224 &&
+                scan.All(item => item.Name != "project-starry-v4"), "retired histories are reported separately from the active project store");
             if (linkMade)
                 Check(v3.LogicalBytes == 2560 && v3.SkippedEntries >= 1, "legacy diagnostics skips nested links without following them");
             Check(refsEntriesBefore.SequenceEqual(refsEntriesAfter), "legacy diagnostics never writes into legacy roots");
             var described = WorkspaceLegacyDiagnostics.Describe(v3);
             Check(described.Contains(v3.Path, StringComparison.Ordinal) &&
                   described.Contains("逻辑占用", StringComparison.Ordinal) &&
-                  described.Contains("旧格式，新版不读取，可手动删除", StringComparison.Ordinal),
-                "legacy diagnostics description contains absolute path, logical usage and manual-delete notice");
+                  described.Contains(WorkspaceLegacyDiagnostics.Message, StringComparison.Ordinal),
+                "legacy diagnostics description contains absolute path, logical usage and retention notice");
             var skipped = WorkspaceLegacyDiagnostics.Describe(v3 with { SkippedEntries = 2 });
             Check(skipped.Contains("跳过 2", StringComparison.Ordinal), "legacy diagnostics description notes skipped links/inaccessible entries");
             Check(WorkspaceLegacyDiagnostics.Inspect(null).Count == 0 &&
@@ -155,6 +162,9 @@ internal static class LegacyWorkspaceDiagnosticsTests
             Check(WorkspaceLegacyDiagnostics.Inspect(linkRoot).Count == 0,
                 topLinkMade ? "legacy diagnostics skips a linked legacy root and non-directory entries"
                             : "legacy diagnostics skips non-directory legacy entries");
+            var alias = Path.Combine(linkRoot, "data-alias");
+            if (TryMakeDirectoryLink(alias, root))
+                Check(WorkspaceLegacyDiagnostics.Inspect(alias).Count == 0, "legacy diagnostics refuses a linked data root");
             var missingRoot = Path.Combine(linkRoot, "missing-root");
             Check(WorkspaceLegacyDiagnostics.Inspect(missingRoot).Count == 0 && !Directory.Exists(missingRoot),
                 "legacy diagnostics never creates the data root or legacy directories");
@@ -200,7 +210,7 @@ internal static class LegacyWorkspaceDiagnosticsTests
             Check(item.GetProperty("name").GetString() == "workspace-history-refs" &&
                   item.GetProperty("path").GetString() == Path.GetFullPath(Path.Combine(root, "workspace-history-refs")) &&
                   item.GetProperty("logicalBytes").GetInt64() == 1536 &&
-                  item.GetProperty("message").GetString() == "旧格式，新版不读取，可手动删除",
+                  item.GetProperty("message").GetString() == WorkspaceLegacyDiagnostics.Message,
                 "CLI status --json legacy entry carries absolute path, logical bytes and notice");
 
             using var textOut = new StringWriter();
@@ -209,7 +219,7 @@ internal static class LegacyWorkspaceDiagnosticsTests
             Check(exit == 0 &&
                   text.Contains(Path.GetFullPath(Path.Combine(root, "workspace-history-refs")), StringComparison.Ordinal) &&
                   text.Contains("逻辑占用 1.5 KB", StringComparison.Ordinal) &&
-                  text.Contains("旧格式，新版不读取，可手动删除", StringComparison.Ordinal),
+                  text.Contains(WorkspaceLegacyDiagnostics.Message, StringComparison.Ordinal),
                 "CLI status text shows legacy path, logical usage and notice");
         }
         finally

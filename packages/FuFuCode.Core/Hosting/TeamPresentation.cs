@@ -37,7 +37,7 @@ public static class TeamPresentation
     // Historical facts stay visible but silent on the first snapshot. Publication commands still
     // require TeamSnapshot.PublicationConfirmation against the current membership and generation.
     public static bool NeedsAction(TeamNotice n) => n.To == "human" &&
-        (n.Delivery is "ask" or "approval" || n is { From: "host", Delivery: "publish_check" });
+        (n.Delivery is "ask" or "approval" || n is { From: "host", Delivery: "proposal_check" });
 
     public static string Lifetime(string keepAlive) => keepAlive switch
     {

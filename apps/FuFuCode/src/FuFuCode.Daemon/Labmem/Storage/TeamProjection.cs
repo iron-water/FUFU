@@ -110,13 +110,14 @@ internal sealed record TeamCompactionState(
     string[] DeliveredIds,
     TeamNotice[] PendingIntents,
     string[] SummonedIds,
-    TeamActivityState Activity);
+    TeamActivityState Activity, ProposalTrack[]? Tracks = null);
 
 internal sealed record TeamEvent(int Version, long Seq, string TeamId, string Kind, DateTimeOffset Time,
     string? Goal, string? DoneWhen, bool DoneWhenChanged, TeamChanges<TeamMember>? Members,
     TeamChanges<TeamEdge>? Edges, TeamChanges<TeamNotice>? Inbox, TeamChanges<BoardEntry>? Board,
     TeamNotice? Notice, bool AfterRestart, bool? Headless = null, string? KeepAlive = null, TeamNotice[]? Intents = null,
-    TeamCompactionState? Checkpoint = null, long? TokenBudget = null, bool TokenBudgetChanged = false);
+    TeamCompactionState? Checkpoint = null, long? TokenBudget = null, bool TokenBudgetChanged = false,
+    ProposalTrack[]? Tracks = null);
 
 internal sealed class TeamProjection
 {
@@ -127,6 +128,8 @@ internal sealed class TeamProjection
     private readonly HashSet<string> _summoned = new(StringComparer.Ordinal);
     public bool WasSummoned(string member) => _summoned.Contains(member);
     private readonly TeamActivity _activity = new();
+    private readonly Dictionary<string, ProposalTrack> _tracks = new(StringComparer.Ordinal);
+    public ProposalTrack Track(string id) => _tracks.GetValueOrDefault(id) ?? new(id);
     private DateTimeOffset _start;
     public TeamSnapshot? Current { get; private set; }
     public long Sequence { get; private set; }
@@ -173,7 +176,7 @@ internal sealed class TeamProjection
             TrimDeliveredForCompaction(current),
             _pending.Values.Select(CloneNotice).ToArray(),
             _summoned.ToArray(),
-            _activity.ExportState());
+            _activity.ExportState(), _tracks.Count == 0 ? null : [.. _tracks.Values]);
         return new(1, Sequence, current.Id, "checkpoint_compact", current.Updated, null, null, false,
             null, null, null, null, null, false, Checkpoint: checkpoint);
     }
@@ -268,6 +271,7 @@ internal sealed class TeamProjection
             if (checkpoint.SummonedIds != null)
                 foreach (var summonedId in checkpoint.SummonedIds) _summoned.Add(summonedId);
             _activity.RestoreState(checkpoint.Activity);
+            foreach (var track in checkpoint.Tracks ?? []) _tracks[track.MemberId] = track;
             var restored = Copy(checkpoint.Snapshot);
             restored = restored with
             {
@@ -282,6 +286,7 @@ internal sealed class TeamProjection
         if (e.Version != 1 || e.Seq != Sequence + 1 || (old != null && old.Id != e.TeamId))
             throw new InvalidDataException($"Invalid Labmem log version, team or sequence at {e.TeamId}/{e.Seq}.");
         if (old is null) _start = e.Time;
+        foreach (var track in e.Tracks ?? []) _tracks[track.MemberId] = track;
         var members = e.Members?.Apply(old?.Members ?? []) ?? old?.Members ?? [];
         if (e.Members is { } changes)
             foreach (int i in changes.Items.Keys) members[i] = FreezeIdentity(members[i], e.TeamId);

@@ -14,6 +14,9 @@ internal static class ProjectStoreTests
         var ct = deadline.Token;
         try
         {
+            var windows = OperatingSystem.IsWindows();
+            var shell = windows ? "pwsh" : "sh";
+            var toolchain = shell + "-fixture";
             var source = temp.CreateSubdirectory("project").FullName;
             var data = temp.CreateSubdirectory("data").FullName;
             string FilePath(string path) => Path.Combine(source, path);
@@ -25,9 +28,11 @@ internal static class ProjectStoreTests
             File.WriteAllText(FilePath("custom.lock"), "version-a");
             File.WriteAllText(FilePath(".fumo/workspace.json"), JsonSerializer.Serialize(new
             {
-                slotCapacity = 1, toolchain = "pwsh-fixture", lockfiles = new[] { "custom.lock" },
+                slotCapacity = 1, toolchain, lockfiles = new[] { "custom.lock" },
                 derived = new[] { "cache/" }, exclude = new[] { "private.txt" }, track = new[] { "keep.ignored" },
-                check = "if ((Get-Content src/index.txt) -ne 'one' -and !(Test-Path cache/reused)) { exit 7 }", checkShell = "pwsh"
+                check = windows ? "if ((Get-Content src/index.txt) -ne 'one' -and !(Test-Path cache/reused)) { exit 7 }"
+                    : "test -f cache/reused || grep -qx one src/index.txt || exit 7",
+                checkShell = shell
             }));
             foreach (var file in new[] { ".vs/header", ".idea/header", "private.txt", "keep.ignored", "skip.ignored", "cache/build" })
                 File.WriteAllText(FilePath(file), "test");
@@ -58,6 +63,21 @@ internal static class ProjectStoreTests
             checks.Check(write.Success && project.KeyFor(new(write.StateAfter!)) != project.KeyFor(new(before)), "configured locks key the dependency cache");
             await chat.RestoreAsync(before, ct);
             checks.Check(await chat.CheckpointAsync(ct) == before, "restore advances only the logical chat reference");
+            var sessionA = WorkspaceTimeline.CreateSessionRef(project, "session-a", before, ct);
+            var sessionB = WorkspaceTimeline.CreateSessionRef(project, "session-b", before, ct);
+            using (var a = sessionA())
+            using (var b = sessionB())
+            {
+                checks.Check(a.Root == source && b.Root == source, "chat views share a declared root");
+                await using (var running = await a.BorrowAsync(ct))
+                {
+                    b.Destroy();
+                    checks.Throws<IOException>(() => a.Destroy(), "retirement checks the running session ref, not the project path");
+                    checks.Check(WorkspaceTimeline.ResolveSessionRef(project, "session-b") == null &&
+                        WorkspaceTimeline.ResolveSessionRef(project, "session-a") != null, "retiring the idle session preserves the active ref");
+                }
+                a.Destroy();
+            }
             var head = new GenerationId(team.Head);
             checks.Check(project.FindCheckEvidence(head, head, true, ct) == null, "missing export evidence does not run a check");
             await using (var warm = await project.Slots.BorrowAsync(head, project.KeyFor(head), ct: ct))
@@ -74,7 +94,7 @@ internal static class ProjectStoreTests
             checks.Check(hot.ExitCode == 0 && hot.SlotId == warmHead.SlotId && !hot.CleanSlot, "one warm slot produces two passing observations");
             var failed = await project.CheckAsync(head, changed, true, ct);
             checks.Check(failed is { CleanSlot: true, ExitCode: 7 } && project.Slots.IsFlaky(failed.Before) &&
-                project.FindCheckEvidence(head, changed, false, ct) == null && project.Slots.EffectivePolicy("pwsh-fixture") == DerivedPolicy.CleanAll,
+                project.FindCheckEvidence(head, changed, false, ct) == null && project.Slots.EffectivePolicy(toolchain) == DerivedPolicy.CleanAll,
                 "a nonzero exit reaches the ledger and invalidates hot evidence while lowering the toolchain policy");
             checks.Check(project.Slots.PendingRechecks().Count == 0 && project.FindCheckEvidence(head, head, true, ct) is { CleanSlot: true, ExitCode: 0 },
                 "after releasing the sole slot the host cleanly rechecks the affected team head once");
@@ -84,15 +104,17 @@ internal static class ProjectStoreTests
             checks.Check(verify == hit && verify.Before == verify.After && verify.ExitCode == 0, "host check reuses passing evidence for an identical environment");
             var result = await Call("run_command", new
             {
-                shell = "pwsh", cwd = "src",
-                command = "Write-Output $pwd.Path; Write-Output ($pwd.Path | ConvertTo-Json); Write-Output ([int]$env:FUMO_PORT_END - [int]$env:FUMO_PORT_START); Set-Content ../from-command.txt written; exit 7"
+                shell, cwd = "src",
+                command = windows
+                    ? "Write-Output $pwd.Path; Write-Output ($pwd.Path | ConvertTo-Json); Write-Output ([int]$env:FUMO_PORT_END - [int]$env:FUMO_PORT_START); Set-Content ../from-command.txt written; exit 7"
+                    : "pwd; echo $((FUMO_PORT_END - FUMO_PORT_START)); echo written > ../from-command.txt; exit 7"
             });
             checks.Check(result is { Success: true, ExitCode: 7, Observed: [{ Kind: ObservationKind.WholeTree }] } &&
                 result.StateAfter != before && result.Content.Contains("63") && result.Content.Contains(ProductionToolDispatcher.LogicalRoot) &&
                 !result.Content.Contains(".slots") && !File.Exists(FilePath("from-command.txt")), "scoped cwd, ports, redaction and capture on nonzero exit " + result.Content);
             checks.Check((await Call("read_file", new { path = "from-command.txt" })).Content.Contains("written") && !Path.Exists(fork.Root),
                 "file tools return to the logical view after a command");
-            var escape = await Call("run_command", new { shell = "pwsh", cwd = "..", command = "exit 0" });
+            var escape = await Call("run_command", new { shell, cwd = "..", command = "exit 0" });
             checks.Check(!escape.Success && !escape.Content.Contains(".slots"), "command cannot escape through cwd");
             if (OperatingSystem.IsWindows())
             {
@@ -110,14 +132,16 @@ internal static class ProjectStoreTests
             tools.HostExecutionAudit = (_, phase, _) => { if (phase == "process-started") started.TrySetResult(); };
             var background = Call("run_command", new
             {
-                shell = "pwsh",
-                command = "$limit=[DateTime]::UtcNow.AddSeconds(8); while (-not (Test-Path signal.txt)) { if ([DateTime]::UtcNow -gt $limit) { exit 9 }; Start-Sleep -Milliseconds 40 }; Copy-Item signal.txt echoed.txt"
+                shell,
+                command = windows
+                    ? "$limit=[DateTime]::UtcNow.AddSeconds(8); while (-not (Test-Path signal.txt)) { if ([DateTime]::UtcNow -gt $limit) { exit 9 }; Start-Sleep -Milliseconds 40 }; Copy-Item signal.txt echoed.txt"
+                    : "i=0; until test -f signal.txt; do i=$((i+1)); test $i -lt 200 || exit 9; sleep 0.04; done; cp signal.txt echoed.txt"
             }, "watch");
             await started.Task.WaitAsync(ct);
             checks.Check(WorkspaceExecution.ForegroundActive(fork.Root), "in-flight command owns a foreground lease");
             tools.SuspendCommand("watch");
             checks.Check(!WorkspaceExecution.ForegroundActive(fork.Root), "suspension transfers ownership to the background");
-            var queued = Call("run_command", new { shell = "pwsh", command = "Write-Output $env:FUMO_PORT_START" });
+            var queued = Call("run_command", new { shell, command = windows ? "Write-Output $env:FUMO_PORT_START" : "echo $FUMO_PORT_START" });
             checks.Check(!queued.IsCompleted, "a second process waits for the only slot");
             var signal = await Call("write_file", new { path = "signal.txt", content = "followed" });
             var done = await background;

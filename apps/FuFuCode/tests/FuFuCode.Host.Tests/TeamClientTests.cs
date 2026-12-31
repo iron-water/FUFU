@@ -174,7 +174,7 @@ internal static class TeamClientTests
             new HostCreateArgs(fixture.ProjectDirectory, Trust: true)), "MCP cannot decide trust by creating an origin");
         await checks.ThrowsAsync<HostRequestException>(() => external.TeamExternalAsync(new("list", Policy: new(Reset: true))),
             "a permitted request cannot carry an external policy override");
-        foreach (var action in new[] { "reply", "approve", "policy", "publish", "delete", "connect", "post" })
+        foreach (var action in new[] { "reply", "approve", "policy", "propose", "approve_proposal", "delete", "connect", "post" })
         {
             var error = await checks.CapturesAsync<HostRequestException>(() => external.TeamExternalAsync(new(action)));
             checks.Check(error?.Error.Contains("不向外部操作者开放", StringComparison.Ordinal) == true,

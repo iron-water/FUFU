@@ -39,9 +39,12 @@ internal static class LabmemMemberMcpServer
         string? Workspace = null,
         string? DoneWhen = null,
         bool? Blocking = null,
-        int? TimeoutSeconds = null);
+        int? TimeoutSeconds = null,
+        string? Summary = null,
+        string? Ref = null,
+        string? VerifiedGeneration = null);
 
-    private static readonly string[] Workspaces = ["none", "shared_ro", "shared_rw", "fork"];
+    private static readonly string[] Workspaces = ["none", "ro", "rw"];
     private static readonly object WorkspaceSchema = new { type = "string", @enum = Workspaces };
 
     private static readonly object[] Tools =
@@ -50,8 +53,8 @@ internal static class LabmemMemberMcpServer
         {
             name = "team",
             description = "Member-scoped Labmem team tool. Inspect status/bill/results, send/steer/stop/retire direct children, " +
-                "wait for children (blocks inside this call), summon children if authorized, publish/sync fork, connect or reply. " +
-                "Cannot approve, override policies, attach sessions, or delete teams.",
+                "wait for children (blocks inside this call), summon children if authorized, propose your current state with optional summary and target ref, connect or reply. " +
+                "Approve a direct child's proposal using the host's notice ID and candidate generation when authorized.",
             inputSchema = new
             {
                 type = "object",
@@ -59,10 +62,14 @@ internal static class LabmemMemberMcpServer
                 required = new[] { "action" },
                 properties = new
                 {
-                    action = new { type = "string", @enum = new[] { "list", "status", "observe", "bill", "read_result", "wait", "send", "steer", "stop", "retire", "summon", "publish", "sync", "connect", "reply" } },
+                    action = new { type = "string", @enum = new[] { "list", "status", "observe", "bill", "read_result", "wait", "send", "steer", "stop", "retire", "summon", "propose", "approve_proposal", "connect", "reply" } },
                     teamId = new { type = "string" },
                     memberId = new { type = "string" },
                     goal = new { type = "string" },
+                    summary = new { type = "string" },
+                    @ref = new { type = "string" },
+                    id = new { type = "string", description = "Host proposal approval notice ID" },
+                    verifiedGeneration = new { type = "string", description = "Full candidate generation from the notice" },
                     body = new { type = "string" },
                     inReplyTo = new { type = "string" },
                     otherId = new { type = "string" },
@@ -223,6 +230,8 @@ internal static class LabmemMemberMcpServer
     {
         if (string.IsNullOrWhiteSpace(args.Action)) return null;
         if (args.TimeoutSeconds is <= 0) return null;
+        if ((tool != "team" || args.Action != "propose") && (args.Summary != null || args.Ref != null)) return null;
+        if ((tool != "team" || args.Action != "approve_proposal") && args.VerifiedGeneration != null) return null;
 
         if (tool == "board")
         {
@@ -266,7 +275,8 @@ internal static class LabmemMemberMcpServer
         }
 
         // tool == "team"
-        if (args.Title != null || args.Id != null || args.Tags != null || args.Supersedes != null || args.Blocking != null)
+        if (args.Title != null || args.Id != null && args.Action != "approve_proposal" ||
+            args.Tags != null || args.Supersedes != null || args.Blocking != null)
             return null;
         if (args.Action == "summon")
         {
@@ -300,7 +310,15 @@ internal static class LabmemMemberMcpServer
                 => new(args.Action, args.TeamId, args.MemberId, Body: args.Body, Refs: args.Refs),
             "stop" when args.Body == null && args.InReplyTo == null && args.OtherId == null && args.TimeoutSeconds == null
                 => new("stop", args.TeamId, args.MemberId),
-            "retire" or "publish" or "sync" when !string.IsNullOrWhiteSpace(args.MemberId) &&
+            "propose" when args.MemberId == null && args.Body == null && args.InReplyTo == null &&
+                args.OtherId == null && args.TimeoutSeconds == null && args.Refs == null &&
+                (args.Ref == null || !string.IsNullOrWhiteSpace(args.Ref))
+                => new("propose", args.TeamId) { Summary = args.Summary, Ref = args.Ref },
+            "approve_proposal" when !string.IsNullOrWhiteSpace(args.MemberId) && !string.IsNullOrWhiteSpace(args.Id) &&
+                !string.IsNullOrWhiteSpace(args.VerifiedGeneration) && args.Body == null && args.InReplyTo == null &&
+                args.OtherId == null && args.TimeoutSeconds == null && args.Refs == null
+                => new("approve_proposal", args.TeamId, args.MemberId, Id: args.Id, VerifiedGeneration: args.VerifiedGeneration),
+            "retire" when !string.IsNullOrWhiteSpace(args.MemberId) &&
                 args.Body == null && args.InReplyTo == null && args.OtherId == null && args.TimeoutSeconds == null
                 => new(args.Action, args.TeamId, args.MemberId),
             "connect" when !string.IsNullOrWhiteSpace(args.MemberId) && !string.IsNullOrWhiteSpace(args.OtherId) &&

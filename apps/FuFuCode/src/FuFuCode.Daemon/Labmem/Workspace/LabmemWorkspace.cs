@@ -8,7 +8,7 @@ namespace FuFuCode.Daemon;
 internal static class LabmemWorkspace
 {
     internal static WorkspaceBranch Open(string dataRoot, string projectRoot, string teamId, CancellationToken ct = default,
-        bool initialize = true, bool storeAvailable = true) =>
+        bool initialize = true) =>
         WorkspaceBranch.Open(Path.GetFullPath(dataRoot), projectRoot, teamId,
-            ct, initialize, storeAvailable);
+            ct, initialize);
 }

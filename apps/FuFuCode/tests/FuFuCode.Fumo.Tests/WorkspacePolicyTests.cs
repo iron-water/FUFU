@@ -61,7 +61,7 @@ internal static class WorkspacePolicyTests
             // A changed project .gitignore must not silently change a live team's policy.
             Write(".gitignore", "");
             branch = WorkspaceBranch.Open(storage, project.FullName, "team", initialize: false);
-            using var first = branch.Fork("first", deferred: true);
+            using var first = branch.ForkLogical("first");
             using var second = branch.ForkLogical("second");
             checks.Check(!Directory.Exists(second.Root), "logical fork has no seed directory");
             async Task Compile(WorkspaceBranch.Lease lease, string name)
@@ -100,7 +100,7 @@ internal static class WorkspacePolicyTests
             }
             first.Destroy();
             second.Destroy();
-            using var merged = branch.Fork("merged");
+            using var merged = branch.ForkLogical("merged");
             foreach (var path in new[] { "A.cs", "B.cs" })
                 checks.Check(File.ReadAllText(Path.Combine(await merged.GetExecutionRootAsync(), path)).Contains("Edited"), "published " + path);
             checks.Check(File.ReadAllText(Path.Combine(project.FullName, ".env")) == secret &&
@@ -116,7 +116,7 @@ internal static class WorkspacePolicyTests
             catch (UnauthorizedAccessException) when (OperatingSystem.IsWindows()) { }
             if (File.Exists(link))
             {
-                using var linked = branch.Fork("linked");
+                using var linked = branch.ForkLogical("linked");
                 await checks.ThrowsAsync<IOException>(() => linked.GetExecutionRootAsync().AsTask(), "refuse a replaced seed link");
                 linked.Destroy();
                 checks.Check(!Directory.Exists(branch.MemberRoot("linked")), "failed injection cleans up its new view");

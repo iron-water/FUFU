@@ -115,14 +115,19 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
             _history.AddRange(_renderer.Render(Events.ReadWindow()));
         }
     }
-    private KernelEvent NewGeneration(string reason, IReadOnlyList<PureAgentMessage> view, GenerationFrame? frame = null, string? summary = null)
+    private KernelEvent NewGeneration(string reason, IReadOnlyList<PureAgentMessage> view, GenerationFrame? frame = null,
+        string? summary = null, WorkspaceRewind? rewind = null, string? checkpoint = null)
     {
         var chosen = reason is "compact" or "reload" ? Rendering.AtBoundary(Events, view, Host?.ApplicationServices?.Get<IContextRenderer>(), reason, summary) : view;
         // 新会话可能从首帧、导入历史或手动重载开始。首次只标记种子代，不跳到第二代。
         var generation = Events.CurrentGeneration;
         if (generation != 1 || Events.HasGeneration || Events.Frame is not null) generation++;
         var entry = Events.Append(new("generation", Detail: reason)
-            { Generation = generation, View = chosen.ToArray(), Frame = frame, Agent = Host?.EffectiveAgent, Payload = GenerationState?.Invoke() });
+        {
+            Generation = generation, View = chosen.ToArray(), Frame = frame, Agent = Host?.EffectiveAgent,
+            Payload = GenerationState?.Invoke(), Checkpoint = checkpoint, Rewind = rewind,
+            Refs = rewind is null ? null : [rewind.TargetSequence]
+        });
         if (!ReferenceEquals(chosen, view)) { _history.Clear(); _history.AddRange(chosen); }
         return entry;
     }
@@ -360,6 +365,37 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
     public string? CurrentPlanSnippet => ResolvePrimitives()?.FormatPlanSnippet();
 
     public KernelEventLog Events { get; init; } = new();
+    /// <summary>Rewind from inside an admitted workspace call. The loop will pair that call with its receipt.</summary>
+    public void RollbackGeneration(WorkspaceRewind cut, string checkpoint, PureToolCall call)
+    {
+        lock (_gate)
+        {
+            var prefix = Events.ReadRange(1, cut.TargetSequence);
+            if (prefix.LastOrDefault() is not { } at || at.Sequence != cut.TargetSequence || at.Checkpoint != checkpoint)
+                throw new InvalidOperationException("回退位置与检查点不匹配。");
+            var restored = _renderer.Render(prefix);
+            var last = NativeHistoryGroups.Enumerate(restored).TakeWhile(g => g.Complete).LastOrDefault();
+            var view = restored.Take(last.End).ToList();
+            // Keep the current host's controls. An earlier model frame cannot grant tools or restore permissions.
+            if (_history.FirstOrDefault() is { Role: PureAgentRole.System } system)
+            {
+                if (view.FirstOrDefault()?.Role == PureAgentRole.System) view[0] = system;
+                else view.Insert(0, system);
+            }
+            if (_isRunning)
+            {
+                if (_history.LastOrDefault() is not { Role: PureAgentRole.Assistant, ToolCalls: [var pending] } request ||
+                    pending.Id != call.Id || pending.Name != call.Name)
+                    throw new InvalidOperationException("rewind 必须单独占用一个工具批次。");
+                view.Add(request);
+            }
+            NewGeneration("rewind", view, Events.Frame, rewind: cut, checkpoint: checkpoint);
+            _history.Clear();
+            _history.AddRange(view);
+            _lastPromptTokens = 0;
+        }
+    }
+
     public string RollbackGeneration()
     {
         lock (_gate)
@@ -373,6 +409,7 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
             var all = Events.ReadFull(Events.PriorWindowStart);
             var index = Array.FindLastIndex(all.ToArray(), e => e.Kind == "generation");
             if (index < 0 || all[index].Generation == 1) return "当前为种子代，没有可退回的上一代。";
+            if (all[index].Rewind != null) return "此次换代包含工作区回退，不能单独恢复已放弃的上下文。";
             var previous = all.Take(index).ToArray();
             var view = _renderer.Render(previous).Concat(ContextRenderer.Transcript(all.Skip(index + 1))).ToArray();
             NewGeneration("rollback", view, previous.LastOrDefault(e => e.Frame is not null)?.Frame);
@@ -591,6 +628,7 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
                 Describe = Describe,
                 Workspace = Host?.Workspace ?? Primitives?.WorkspaceRoot ?? Environment.CurrentDirectory,
                 Budget = Host?.Budget ?? new(),
+                BudgetStopReason = Host?.BudgetStopReason,
                 RecordEvent = e => Events.Append(e).Sequence,
                 HistorySync = _gate,
                 OnAfterToolBatch = OnAfterToolBatch

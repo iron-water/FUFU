@@ -47,7 +47,7 @@ internal static class LabmemWorkspaceBatchTests
         var root = await client.RequestAsync<HostSessionInfo>(HostProtocol.Ops.Create,
             new HostCreateArgs(fixture.ProjectDirectory, Trust: true, ExecutionMode: "full"));
         var team = (await client.TeamAsync(new("summon", MemberId: root.Id, Goal: "foreground batch",
-            Tasks: [new("prepare workspace", "writer", "fork")]))).Teams.Single();
+            Tasks: [new("prepare workspace", "writer", "rw")]))).Teams.Single();
         var writer = team.Members.Single(m => m.OperatorId == root.Id).Id;
         await client.TeamAsync(new("wait", team.Id, writer));
 
@@ -83,17 +83,17 @@ internal static class LabmemWorkspaceBatchTests
         {
             checks.Check(await Task.Run(() => started.WaitOne(TimeSpan.FromSeconds(20))), "batch entered the first step");
             var denial = await checks.CapturesAsync<InvalidOperationException>(() => fixture.Runtime.Hub.Teams.ExecuteAsync(
-                new TeamCommand("summon", team.Id, writer, Tasks: [new("competing writer", "peer", "shared_rw")]),
+                new TeamCommand("summon", team.Id, writer, Tasks: [new("competing writer", "peer", "rw")]),
                 null, default).WaitAsync(TimeSpan.FromSeconds(5)));
             checks.Check(denial?.Message.Contains("前台批次") == true, "no new shared writer while this fork is reserved");
         }
         finally { resume.Set(); }
         var result = await pending;
         var sealedGenerations = Generations();
-        checks.Check(result.Message is { } sealedText && sealedText.Contains("完成 2/2 步") && sealedText.Contains("未发布") &&
+        checks.Check(result.Message is { } sealedText && sealedText.Contains("完成 2/2 步") && sealedText.Contains("未提交") &&
             sealedGenerations.Length == before + 2 && sealedGenerations[^2] != sealedGenerations[^1],
             "two steps seal two ordered checkpoints and nothing is published");
-        checks.Check(!Events().Any(e => e.Kind is "publish" or "publish_intent" or "publish_check_requested") &&
+        checks.Check(!Events().Any(e => e.Kind is "advance" or "advance_intent" or "proposal_check_requested") &&
             workspace.Head == head,
             "a foreground batch never advances the team branch");
         using (var fork = workspace.Resume(fixture.Runtime.Hub.Teams.Binding(writer)!.ForkKey!))
@@ -116,8 +116,9 @@ internal static class LabmemWorkspaceBatchTests
                 "the failed batch keeps the earlier sealed step and never runs the remaining one");
 
         var sealedLast = Generations()[^1];
-        var published = await client.TeamAsync(new("publish", team.Id, writer));
-        checks.Check(published.Message is { } publishText && publishText.Contains("已发布") && publishText.Contains(sealedLast) &&
+        var proposal = await client.TeamAsync(new("propose", team.Id, writer));
+        var published = await LabmemProposalTests.ApproveAsync(client, proposal, writer);
+        checks.Check(published.Message is { } publishText && publishText.Contains("已推进") && publishText.Contains(sealedLast) &&
             workspace.Head != head,
             "a human publishes the sealed batch generations afterwards");
     }

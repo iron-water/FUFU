@@ -106,12 +106,13 @@ public sealed class NativeAgentLoop
 
             var hitTurnBudget = _maxIterations is { } budget && iterations > budget;
             var hitTokenBudget = options.Budget.Tokens is { } limit && tokens >= limit;
-            if (hitTurnBudget || hitTokenBudget)
+            var budgetStop = options.BudgetStopReason?.Invoke();
+            if (hitTurnBudget || hitTokenBudget || budgetStop is not null)
             {
                 var completedTurns = Math.Max(0, iterations - 1);
-                var causeReason = hitTurnBudget
+                var causeReason = budgetStop ?? (hitTurnBudget
                     ? $"已达最大轮次限制（{completedTurns}/{_maxIterations!.Value} 轮）"
-                    : $"已达 Token 预算上限（{tokens}/{options.Budget.Tokens!.Value}）";
+                    : $"已达 Token 预算上限（{tokens}/{options.Budget.Tokens!.Value}）");
                 var budgetText = $"[{causeReason}。当前执行在工具调用后停止，结果可能未完成；请检查已完成结果后继续。]";
                 var budgetResponse = PureModelResponse.FromText(budgetText);
                 var budgetMsg = new PureAgentMessage(PureAgentRole.Assistant, budgetText);

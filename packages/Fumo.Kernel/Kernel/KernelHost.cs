@@ -87,6 +87,10 @@ public sealed record KernelHost(string Identity, string Workspace, ToolEffect Al
     /// <summary>只供宿主为当前会话签发协作能力，绝不交给团队成员复用。</summary>
     public Func<IEnumerable<Capability>>? LabmemCapabilities { get; init; }
     public KernelBudget Budget { get; init; } = new();
+    /// <summary>Only a host that admits and accounts for child trajectories can issue this capability.</summary>
+    public Func<WorkspaceTrial, CancellationToken, Task<WorkspaceTrialResult>>? TryWorkspace { get; init; }
+    /// <summary>Re-evaluate shared, live quotas at every model round, including after a suspended turn.</summary>
+    public Func<string?>? BudgetStopReason { get; init; }
     public WorkspaceIdentity? WorkspaceIdentity { get; init; }
     /// <summary>会话多目录集合（1 主目录 + N 有序附加目录，支持运行期热增删）；null 时仅锚定主目录 <see cref="Workspace"/>。</summary>
     public SessionDirectorySet? SessionDirectories { get; init; }
@@ -94,7 +98,7 @@ public sealed record KernelHost(string Identity, string Workspace, ToolEffect Al
     public bool ManagedWorkspace { get; init; }
     public bool CheckpointPerRound { get; init; }
     public Action<string>? RoundCheckpoint { get; init; }
-    /// <summary>宿主单次运行的影子 Git 检查点覆写（auto / on / off）；null 时按项目 .fumo/workspace.json 与全局设置解析。</summary>
+    /// <summary>宿主单次运行的检查点覆写（auto / on / off）；null 时按项目 .fumo/workspace.json 与全局设置解析。</summary>
     public string? CheckpointsMode { get; init; }
     /// <summary>
     /// 本会话工具命令进程的环境变量；null 继承宿主进程。会话宿主一个进程服务多端，

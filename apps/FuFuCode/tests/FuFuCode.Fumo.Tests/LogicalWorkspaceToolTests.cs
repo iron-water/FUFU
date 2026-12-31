@@ -31,7 +31,6 @@ internal static class LogicalWorkspaceToolTests
             for (var i = 0; i < 24; i++)
                 File.WriteAllText(Path.Combine(bulkDir, $"item_{i:00}.txt"), i % 4 == 0 ? $"bulk_needle_{i}\n" : $"filler_{i}\n");
             var branch = WorkspaceBranch.Open(storage, source, "logical");
-            if (branch.Backend != CheckpointBackends.Refs) { Console.WriteLine("SKIP logical-workspace needs Store"); return; }
             var basis = branch.Head;
             var a = Create("writer");
             var b = Create("peer");
@@ -51,7 +50,7 @@ internal static class LogicalWorkspaceToolTests
                 };
             }
             checks.Throws<IOException>(() => branch.RetireStorage(), "no retirement while logical branches remain");
-            checks.Throws<IOException>(() => branch.Fork("writer").Dispose(), "ordinary fork cannot steal a logical root");
+            checks.Throws<IOException>(() => branch.ForkLogical("writer").Dispose(), "a duplicate member cannot claim an existing logical root");
             async Task<PureToolResult> Call(ProductionToolDispatcher tools, string name, object args, bool ok = true)
             {
                 var call = new PureToolCall(Guid.NewGuid().ToString("N"), name, JsonSerializer.Serialize(args));
@@ -120,7 +119,7 @@ internal static class LogicalWorkspaceToolTests
                     !Path.Exists(conflict.Root), "competing path leaves both heads untouched");
                 conflict.Destroy();
             }
-            using (var copy = branch.Fork("ordinary"))
+            using (var copy = branch.ForkLogical("ordinary"))
             {
                 checks.Check(File.ReadAllText(Path.Combine(await copy.GetExecutionRootAsync(), "seed.txt")) == "writer\r\nsecond\r\n" &&
                     File.ReadAllText(Path.Combine(await copy.GetExecutionRootAsync(), "new", "deep.txt")) == "done" &&
@@ -153,7 +152,7 @@ internal static class LogicalWorkspaceToolTests
                 checks.Check(writer.Base != writer.Current && writer.IsLogical, "return captures later edits without moving the publication marker");
                 writer.Destroy();
             }
-            using (var verify = branch.Fork("verify"))
+            using (var verify = branch.ForkLogical("verify"))
             {
                 checks.Check(File.ReadAllText(Path.Combine(await verify.GetExecutionRootAsync(), "checkpoint.txt")) == "sealed", "no unsealed publication");
                 verify.Destroy();
@@ -167,11 +166,6 @@ internal static class LogicalWorkspaceToolTests
             using (var orphan = branch.Resume("orphan")) orphan.Destroy();
             branch.RetireStorage();
         }
-        finally
-        {
-            foreach (var path in Directory.EnumerateFiles(home.FullName, "*", SearchOption.AllDirectories))
-                File.SetAttributes(path, FileAttributes.Normal);
-            home.Delete(true);
-        }
+        finally { TestTemp.Delete(home.FullName); }
     }
 }

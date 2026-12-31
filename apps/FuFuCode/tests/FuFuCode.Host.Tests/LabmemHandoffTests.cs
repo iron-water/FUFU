@@ -35,7 +35,7 @@ internal static class LabmemHandoffTests
         string teamId;
         try
         {
-            var team = (await client.TeamAsync(new("summon", MemberId: root.Id, Goal: "stream", Workspace: "shared_ro"), ct)).Teams.Single();
+            var team = (await client.TeamAsync(new("summon", MemberId: root.Id, Goal: "stream", Workspace: "ro"), ct)).Teams.Single();
             teamId = team.Id;
             var child = team.Members.Single(m => m.OperatorId == root.Id).Id;
             await fixture.Model.FirstChunkSent.Task.WaitAsync(ct);
@@ -72,7 +72,7 @@ internal static class LabmemHandoffTests
         var root = await client.RequestAsync<HostSessionInfo>(HostProtocol.Ops.Create,
             new HostCreateArgs(fixture.ProjectDirectory, Trust: true, ExecutionMode: "full"), ct);
         var team = (await client.TeamAsync(new("summon", MemberId: root.Id, Goal: "siblings",
-            Tasks: [new("ask", "left", "shared_ro"), new("answer", "right", "shared_ro")]), ct)).Teams.Single();
+            Tasks: [new("ask", "left", "ro"), new("answer", "right", "ro")]), ct)).Teams.Single();
         var left = team.Members.Single(m => m.Name == "left").Id;
         var right = team.Members.Single(m => m.Name == "right").Id;
         await client.TeamAsync(new("wait", team.Id), ct);
@@ -108,7 +108,7 @@ internal static class LabmemHandoffTests
         {
             root = (await client.RequestAsync<HostSessionInfo>(HostProtocol.Ops.Create,
                 new HostCreateArgs(fixture.ProjectDirectory, Trust: true, ExecutionMode: "full"), ct)).Id;
-            var team = (await client.TeamAsync(new("summon", MemberId: root, Goal: "seed", Workspace: "shared_ro"), ct)).Teams.Single();
+            var team = (await client.TeamAsync(new("summon", MemberId: root, Goal: "seed", Workspace: "ro"), ct)).Teams.Single();
             id = team.Id;
             child = team.Members.Single(m => m.OperatorId == root).Id;
             await client.TeamAsync(new("wait", id), ct);
@@ -171,7 +171,7 @@ internal static class LabmemHandoffTests
         await using var client = await fixture.ConnectAsync("nonblocking-question");
         var root = await client.RequestAsync<HostSessionInfo>(HostProtocol.Ops.Create,
             new HostCreateArgs(fixture.ProjectDirectory, Trust: true, ExecutionMode: "full"), ct);
-        var team = (await client.TeamAsync(new("summon", MemberId: root.Id, Goal: "helper", Workspace: "shared_ro"), ct)).Teams.Single();
+        var team = (await client.TeamAsync(new("summon", MemberId: root.Id, Goal: "helper", Workspace: "ro"), ct)).Teams.Single();
         var child = team.Members.Single(m => m.OperatorId != null).Id;
         await client.TeamAsync(new("wait", team.Id), ct);
         fixture.Model.ToolCalls.Enqueue(("msg", JsonSerializer.Serialize(new { action = "ask", memberId = child, body = "async-q", blocking = false })));

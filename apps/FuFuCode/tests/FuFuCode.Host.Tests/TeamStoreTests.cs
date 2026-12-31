@@ -17,7 +17,7 @@ internal static class TeamStoreTests
             var check = new Checks();
             var start = DateTimeOffset.UnixEpoch;
             var initial = new TeamSnapshot("t", "review", start,
-                [new("a", "A", "read", "running", null, "shared_ro", Identity: new AgentIdentity("a")), new("b", "B", "read", "running", "a", "shared_ro",
+                [new("a", "A", "read", "running", null, "ro", Identity: new AgentIdentity("a")), new("b", "B", "read", "running", "a", "ro",
                     Identity: new AgentIdentity("a", "t").Delegate("b", "t", "reviewer", new AgentPermissions { Grants = AgentGrants.None }), Tools: ["read_file"])],
                 [new("a", "b", "summon")], [], [new("p", "a", start, "facts", "original body", ["foo.cs"])],
                 new(0, 0, 0, 999, 0, 0, 0, 0, 0), "finish");
@@ -193,7 +193,7 @@ internal static class TeamStoreTests
             var start = initial.Updated;
             var prior = store.Append("t", "created", initial with
             {
-                Members = [.. initial.Members, .. Enumerable.Range(0, 64).Select(i => new TeamMember($"m{i}", "M", "read", "idle", "a", "shared_ro"))],
+                Members = [.. initial.Members, .. Enumerable.Range(0, 64).Select(i => new TeamMember($"m{i}", "M", "read", "idle", "a", "ro"))],
                 Board = Enumerable.Range(0, 128).Select(i => new BoardEntry($"p{i}", "a", start, $"title{i}", $"body{i}")).ToArray(),
                 Inbox = Enumerable.Range(0, 64).Select(i => new TeamNotice($"n{i}", "a", "b", "msg", "passive", start)).ToArray()
             });
@@ -292,8 +292,8 @@ internal static class TeamStoreTests
             var rootId = new AgentIdentity("root", "t-compact");
             var childId = new AgentIdentity("child", "t-compact") { OperatorChain = ["root"] };
             var startSnap = new TeamSnapshot("t-compact", "long run", t0,
-                [new("root", "Root", "long run", "idle", null, "shared_rw", Identity: rootId),
-                 new("child", "Child", "work", "running", "root", "fork", Identity: childId)],
+                [new("root", "Root", "long run", "idle", null, "rw", Identity: rootId),
+                 new("child", "Child", "work", "running", "root", "rw", Identity: childId)],
                 [new("root", "child", "operator")],
                 [], [], new(0, 0, 0, 0, 0, 0, 0, 0, 0))
             { TokenBudget = 50_000 };
@@ -406,7 +406,7 @@ internal static class TeamStoreTests
                 .Select(i => new TeamNotice($"r-{i}", $"m-{i}", "root", $"成员 {i} 已完成中文验收报告：" + new string('测', 160), "result", t0.AddSeconds(i)))
                 .ToArray();
             var snap = new TeamSnapshot("t-evict", "200 条收件箱滚动淘汰测试", t0,
-                [new("root", "Root", "goal", "running", null, "shared_rw", Identity: rootId)],
+                [new("root", "Root", "goal", "running", null, "rw", Identity: rootId)],
                 [], initialInbox, [], new(0, 0, 0, 0, 0, 0, 0, 0, 0));
 
             string expectedJson;

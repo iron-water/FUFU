@@ -13,8 +13,7 @@ internal sealed partial class TeamRuntime
     // Human opt-in only: the CLI's `team batch` is the sole caller (actor == null) and the
     // model-visible team surface has neither the action nor the steps field. One complete
     // PowerShell 7 script runs as a single run_command through the member's own guarded
-    // dispatcher. Every finished step seals a checkpoint on the member's fork lease and nothing
-    // is ever published: the existing human `team publish` remains the only publication path.
+    // dispatcher. Checkpoint each finished step and leave delivery to an explicit proposal.
     private async Task<TeamResult> BatchAsync(TeamSnapshot team, TeamCommand command, CancellationToken token)
     {
         if (!OperatingSystem.IsWindows())
@@ -50,7 +49,7 @@ internal sealed partial class TeamRuntime
             if (session.Session.Chat is not NativeCSharpChatSession chat)
                 throw new InvalidOperationException("成员会话不是原生内核会话，无法执行前台批次。");
             var current = BatchTarget(Get(teamId), member.Id);
-            if (current.ForkKey != member.ForkKey || current.Project != member.Project || current.ForkBranch != member.ForkBranch)
+            if (current.ForkKey != member.ForkKey || current.Project != member.Project || current.TargetRef != member.TargetRef)
                 throw new InvalidOperationException("工作区已切换，请重新执行批次。");
             var workspace = OpenFork(member, ct);
             using var lease = workspace.Resume(member.ForkKey!);
@@ -66,19 +65,19 @@ internal sealed partial class TeamRuntime
                     stepToken.ThrowIfCancellationRequested();
                     // The owning session is reserved for this batch. Revalidate its team binding too.
                     var live = BatchTarget(Get(teamId), member.Id);
-                    if (live.ForkKey != member.ForkKey || live.Project != member.Project || live.ForkBranch != member.ForkBranch ||
+                    if (live.ForkKey != member.ForkKey || live.Project != member.Project || live.TargetRef != member.TargetRef ||
                         session.State.BackgroundCommands.Count != 0)
                         throw new InvalidOperationException("成员绑定或后台任务已变化，后续步骤已停止。");
                     last = lease.Checkpoint(stepToken);
-                    RecordCheckpoint(member, workspace.Branch, last);
+                    RecordCheckpoint(member, Require(member.TargetRef), last, workspace.Project.Store, lease.Base);
                     completed = step;
                     return Task.CompletedTask;
                 }, ct).ConfigureAwait(false);
 
             var ok = result.Success && !result.Cancelled && result.ExitCode == 0;
             var message = (ok
-                ? $"前台批次完成 {completed}/{steps.Length} 步，已封存检查点 {last}（未发布；发布仍由人类 team publish 决定）。"
-                : $"前台批次未完成：已封存 {completed}/{steps.Length} 步，最后检查点 {last}，未发布。")
+                ? $"前台批次完成 {completed}/{steps.Length} 步，已封存检查点 {last}（未提交；完成后可用 team propose 交付）。"
+                : $"前台批次未完成：已封存 {completed}/{steps.Length} 步，最后检查点 {last}，未提交。")
                 + "\n" + Head(result.Content, 4000);
             var notice = new TeamNotice(Key(), "host", "human", Head(message, 4000), "passive", DateTimeOffset.UtcNow,
                 Refs: [workspace.Branch, last]);
@@ -89,18 +88,18 @@ internal sealed partial class TeamRuntime
         }
     }
 
-    // The target must be a host-issued fork member with no other writer on the same fork view.
+    // The target must be the sole writer of a host-issued logical view.
     private static TeamMember BatchTarget(TeamSnapshot team, string memberId)
     {
         var member = Member(team, memberId);
-        if (member.Workspace != "fork" || member.ForkKey == null || member.Identity is not { } identity ||
+        if (member.Workspace != "rw" || member.ForkKey == null || member.Identity is not { } identity ||
             identity.MemberId != member.Id || identity.TeamId != team.Id ||
             string.IsNullOrWhiteSpace(member.Project) || !Path.IsPathFullyQualified(member.Project))
-            throw new UnauthorizedAccessException("只能对宿主签发的 fork 成员执行前台批次。");
+            throw new UnauthorizedAccessException("只能对宿主签发的读写成员执行前台批次。");
         if (member.State != "idle") throw new InvalidOperationException("只有空闲成员可以执行前台批次。");
         // An idle shared writer can start a turn outside the reserved member's coordinator.
         if (team.Members.Any(m => m.Id != member.Id && m.ForkKey == member.ForkKey &&
-            !IsTerminated(m) && (m.Workspace == "shared_rw" || m.State == "running")))
+            !IsTerminated(m) && (m.Workspace == "rw" || m.State == "running")))
             throw new InvalidOperationException("该工作区还有其他写入者，不能独占运行批次。");
         return member;
     }

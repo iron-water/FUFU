@@ -26,7 +26,8 @@ public sealed record TeamTopology(TeamTopologyNode[] Nodes, TeamEdge[] Edges)
             if (notice.Delivery == "deadlock") attention.Add(notice.To);
             if (notice.Delivery is "conflict" or "conflict_interrupted" && notice.Refs is { } refs)
                 attention.UnionWith(refs.Skip(1)); // first reference is the affected path
-            if (notice.Delivery == "publish_check" && notice.Refs is [_, _, _, var target]) attention.Add(target);
+            if (notice.Delivery == "proposal_check" && notice.Refs is [_, _, _, var target]) attention.Add(target);
+            if (notice.Delivery is "basis_review" or "unproposed") attention.Add(notice.To);
         }
 
         // No fixed maximum nesting depth. Iterative pre/post order also copes with children

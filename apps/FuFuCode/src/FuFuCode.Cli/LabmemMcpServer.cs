@@ -14,14 +14,14 @@ internal static class LabmemMcpServer
         TaskInput[]? Tasks = null, string? Workspace = null, string? DoneWhen = null, int? TimeoutSeconds = null,
         string? Id = null);
 
-    private static readonly string[] Workspaces = ["none", "shared_ro", "shared_rw", "fork"];
+    private static readonly string[] Workspaces = ["none", "ro", "rw"];
     private static readonly object WorkspaceSchema = new { type = "string", @enum = Workspaces };
 
     private static readonly object Tool = new
     {
         name = "team",
         description = "List and inspect existing teams. Use attach with teamId only, or summon a new team in the configured project. " +
-            "Then send, steer or stop a direct child of the root if permitted. This connection cannot approve, reply as a human, change permissions or publish.",
+            "Then send, steer or stop a direct child of the root if permitted. This connection cannot approve, reply as a human, change permissions or submit proposals.",
         inputSchema = new
         {
             type = "object", additionalProperties = false, required = new[] { "action" },

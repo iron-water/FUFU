@@ -48,7 +48,7 @@ internal static class Case07FactoryChainTests
             tools: [read_file, team]
             effects: [Read, Session]
             maxConcurrency: 1
-            workspace: shared_ro
+            workspace: ro
             ---
             Organize research
             """);

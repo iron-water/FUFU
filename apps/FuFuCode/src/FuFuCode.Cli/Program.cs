@@ -1195,7 +1195,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
     bool NewSession = false,
     /// <summary>用户是否显式给了 --project；默认项目目录不能当成显式指定。</summary>
     bool ProjectSpecified = false,
-    /// <summary>本次运行的影子 Git 检查点覆写（auto / on / off）。</summary>
+    /// <summary>本次运行的Starry 检查点覆写（auto / on / off）。</summary>
     string? CheckpointsMode = null,
     /// <summary>提交提示后立即退出，让 <c>FumoHost</c> 在后台继续执行回合。</summary>
     bool Detach = false,

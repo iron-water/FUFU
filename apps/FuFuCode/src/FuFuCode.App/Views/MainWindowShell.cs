@@ -105,7 +105,6 @@ internal interface IMainWindowShell
     AppExtensionHost? ExtensionHostState { get; set; }
     FloatingDocks FloatingDock { get; }
     SessionFork Fork { get; }
-    Task ForkIntoWorkspaceAsync();
     Grid GlobalOverlay { get; }
     ContentControl GlobalOverlayHost { get; }
     PropertyChangedEventHandler? GlobalVmPropertyChanged { get; set; }

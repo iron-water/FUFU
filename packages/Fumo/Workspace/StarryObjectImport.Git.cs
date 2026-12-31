@@ -9,7 +9,7 @@ internal static partial class StarryObjectImport
     {
         private static MemoryStream Lines(IEnumerable<string> values) => new(Utf8.GetBytes(string.Join('\n', values) + "\n"), false);
 
-        // All subprocesses run at the trusted repository, even for an external shadow gitdir.
+        // All subprocesses run at the trusted repository, even for an external gitdir.
         // The only additional object source Git may search is our sanitized private snapshot.
         private async Task GitAsync(string[] args, Stream? input, Stream output, string? snapshot = null,
             bool atomic = false)

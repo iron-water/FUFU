@@ -14,13 +14,13 @@ internal static class ScheduleStoreTests
                 [
                   {"Id":"old","SessionId":"one","DueAt":"2026-01-01T12:00:00Z","Prompt":"ordinary","AutoRun":true},
                   {"id":"batch","sessionId":"two","dueAt":"2026-01-01T12:00:00Z","prompt":"review","autoRun":true,
-                   "tasks":[{"prompt":"read","workspace":"shared_ro","schemaMode":"strict"}],"doneWhen":"report"}
+                   "tasks":[{"prompt":"read","workspace":"ro","schemaMode":"strict"}],"doneWhen":"report"}
                 ]
                 """);
             var first = new WorkbenchScheduleStore(root);
             var second = new WorkbenchScheduleStore(root);
             checks.Check(first.LoadError == null && first.Tasks[0] is { Tasks: null, State: "pending" } &&
-                first.Tasks[1] is { Tasks: [{ Workspace: "shared_ro", SchemaMode: Core.Backend.MemberSchemaMode.Strict }], DoneWhen: "report" },
+                first.Tasks[1] is { Tasks: [{ Workspace: "ro", SchemaMode: Core.Backend.MemberSchemaMode.Strict }], DoneWhen: "report" },
                 "cron accepts legacy tasks and explicit camelCase member definitions together");
             var claimed = 0;
             Parallel.ForEach(new[] { first, second }, store =>

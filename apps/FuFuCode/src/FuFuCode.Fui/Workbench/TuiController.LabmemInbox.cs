@@ -21,7 +21,7 @@ internal sealed partial class TuiController
         Source: SidebarPanelSource.Core,
         Aliases: ["notifications", "收件箱", "通知"]);
 
-    private sealed record InboxArmedAction(string TeamId, string DeliveryId, TeamCommand Command, string Kind);
+    private sealed record InboxArmedAction(string TeamId, string DeliveryId, TeamCommand Command);
     private sealed record InboxEntry(
         string Key,
         TeamSnapshot Team,
@@ -30,8 +30,7 @@ internal sealed partial class TuiController
         string MemberName,
         bool RequiresAction,
         TeamCommand? ReplyCommand,
-        TeamCommand? PublishCommand,
-        TeamCommand? ConflictCommand);
+        TeamCommand? ProposalCommand);
 
     private string? _inboxSelectedKey;
     private InboxArmedAction? _inboxArmed;
@@ -71,16 +70,15 @@ internal sealed partial class TuiController
                 if (!seen.Add(key)) continue;
                 var hostFact = notice.From == "host";
                 var target = LabmemView.InboxTarget(team, notice);
-                var publish = notice.To == "human" ? team.PublicationConfirmation(notice) : null;
-                var conflict = notice.To == "human" ? team.ConflictResolution(notice) : null;
+                var proposal = notice.To == "human" ? team.ProposalConfirmation(notice) : null;
                 var reply = notice is { Delivery: "ask", To: "human" }
                     ? new TeamCommand("reply", team.Id, notice.From, InReplyTo: notice.DeliveryId)
                     : null;
-                var requiresAction = TeamPresentation.NeedsAction(notice) && (!hostFact || publish is not null);
+                var requiresAction = TeamPresentation.NeedsAction(notice) && (!hostFact || proposal is not null);
                 var fromName = hostFact
                     ? "宿主"
                     : members.GetValueOrDefault(notice.From)?.Name ?? target?.Name ?? notice.From;
-                list.Add(new(key, team, notice, target, fromName, requiresAction, reply, publish, conflict));
+                list.Add(new(key, team, notice, target, fromName, requiresAction, reply, proposal));
             }
         }
         list.Sort((a, b) =>
@@ -104,9 +102,7 @@ internal sealed partial class TuiController
             _inboxArmed = null;
             return;
         }
-        var current = armed.Kind == "publish"
-            ? team.PublicationConfirmation(notice)
-            : team.ConflictResolution(notice);
+        var current = team.ProposalConfirmation(notice);
         if (current != armed.Command)
             _inboxArmed = null;
     }
@@ -116,7 +112,9 @@ internal sealed partial class TuiController
         "conflict" => "冲突提示",
         "conflict_interrupted" => "监测中断",
         "deadlock" => "循环等待",
-        "publish_check" => "待核验发布",
+        "proposal_check" => "待审批提案",
+        "unproposed" => "有未提交改动",
+        "basis_review" => "依据待复核",
         "review" => "完成评估",
         "ask" => "提问",
         "approval" => "待审批",
@@ -174,7 +172,7 @@ internal sealed partial class TuiController
         {
             AddRow(new(""));
             AddRow(new("暂无团队收件或待办。", Ink.Quiet));
-            AddRow(new("团队成员提问、审批、发布核验与冲突提示会汇集在此。", Ink.Quiet));
+            AddRow(new("团队成员提问、审批、提案审批与冲突提示会汇集在此。", Ink.Quiet));
             AddRow(new(""));
             AddButtons(("[↻ 刷新]", Ink.Info, InboxActionPrefix + "refresh"),
                 ("[打开拓扑]", Ink.Header, InboxActionPrefix + "open-topo"));
@@ -224,23 +222,13 @@ internal sealed partial class TuiController
             var focusAct = entry.TargetMember is { } tm
                 ? $"{InboxActionPrefix}focus:{entry.Team.Id}|{tm.Id}"
                 : null;
-            var isArmedPublish = _inboxArmed is { Kind: "publish" } ap &&
+            var isArmedProposal = _inboxArmed is { } ap &&
                 ap.TeamId == entry.Team.Id && ap.DeliveryId == entry.Notice.DeliveryId;
-            var isArmedConflict = _inboxArmed is { Kind: "conflict" } ac &&
-                ac.TeamId == entry.Team.Id && ac.DeliveryId == entry.Notice.DeliveryId;
-
-            if (isArmedPublish)
+            if (isArmedProposal)
             {
-                AddRow(new("  仅授权此版本发布到团队分支，不会导出或推送。", Ink.Approval));
+                AddRow(new("  仅批准此封存版本推进目标 Ref。", Ink.Approval));
                 AddButtons(
-                    ("[确认核验并发布]", Ink.Approval, $"{InboxActionPrefix}publish-confirm:{entry.Key}"),
-                    ("[取消]", Ink.Quiet, InboxActionPrefix + "cancel-arm"));
-            }
-            else if (isArmedConflict)
-            {
-                AddRow(new("  仅解除此提示，不会合并文件或更改工作区。", Ink.Approval));
-                AddButtons(
-                    ("[确认解除]", Ink.Approval, $"{InboxActionPrefix}conflict-confirm:{entry.Key}"),
+                    ("[批准提案]", Ink.Approval, $"{InboxActionPrefix}proposal-confirm:{entry.Key}"),
                     ("[取消]", Ink.Quiet, InboxActionPrefix + "cancel-arm"));
             }
             else
@@ -254,10 +242,8 @@ internal sealed partial class TuiController
                     rowBtns.Add(("[拒绝]", Ink.Error, $"{InboxActionPrefix}deny:{entry.Key}"));
                     rowBtns.Add(("[会话]", Ink.Info, $"{InboxActionPrefix}follow:{entry.Notice.From}"));
                 }
-                else if (entry.PublishCommand is not null)
-                    rowBtns.Add(("[核对封存版本]", Ink.Approval, $"{InboxActionPrefix}publish-arm:{entry.Key}"));
-                else if (entry.ConflictCommand is not null)
-                    rowBtns.Add(("[解除冲突提示]", Ink.ToolWarn, $"{InboxActionPrefix}conflict-arm:{entry.Key}"));
+                else if (entry.ProposalCommand is not null)
+                    rowBtns.Add(("[核对封存版本]", Ink.Approval, $"{InboxActionPrefix}proposal-arm:{entry.Key}"));
 
                 if (focusAct is not null)
                     rowBtns.Add(("[拓扑查看]", Ink.Info, focusAct));
@@ -331,8 +317,7 @@ internal sealed partial class TuiController
             var tag = InboxDeliveryLabel(e.Notice.Delivery);
             var actionHint = e.ReplyCommand is not null ? "Enter 回复提问"
                 : e.Notice is { Delivery: "approval", To: "human" } ? "Enter 前往审批"
-                : e.PublishCommand is not null ? "Enter 核对封存版本"
-                : e.ConflictCommand is not null ? "Enter 解除冲突提示"
+                : e.ProposalCommand is not null ? "Enter 核对封存版本"
                 : "Enter 在拓扑中查看";
             choices.Add(new(e.Key, $"[{tag}] {e.MemberName} · {TerminalText.Clip(TerminalText.SingleLine(e.Notice.Body), 36)}",
                 $"{e.Team.Goal}\n{e.Notice.Body}\n\n{actionHint}"));
@@ -384,10 +369,7 @@ internal sealed partial class TuiController
                 TriggerInboxEntryPrimaryAction(entries[idx]);
                 return true;
             case ConsoleKey.Y when _inboxArmed is { } armed:
-                ActivateInboxSidebarAction(
-                    armed.Kind == "publish"
-                        ? $"{InboxActionPrefix}publish-confirm:{armed.TeamId}|{armed.DeliveryId}"
-                        : $"{InboxActionPrefix}conflict-confirm:{armed.TeamId}|{armed.DeliveryId}");
+                ActivateInboxSidebarAction($"{InboxActionPrefix}proposal-confirm:{armed.TeamId}|{armed.DeliveryId}");
                 return true;
             case ConsoleKey.Escape when _inboxArmed is not null:
                 _inboxArmed = null;
@@ -408,9 +390,7 @@ internal sealed partial class TuiController
         _inboxSelectedKey = entry.Key;
         if (_inboxArmed is { } armed && armed.TeamId == entry.Team.Id && armed.DeliveryId == entry.Notice.DeliveryId)
         {
-            ActivateInboxSidebarAction(armed.Kind == "publish"
-                ? $"{InboxActionPrefix}publish-confirm:{entry.Key}"
-                : $"{InboxActionPrefix}conflict-confirm:{entry.Key}");
+            ActivateInboxSidebarAction($"{InboxActionPrefix}proposal-confirm:{entry.Key}");
             return;
         }
         if (entry.ReplyCommand is not null)
@@ -423,14 +403,9 @@ internal sealed partial class TuiController
             ActivateInboxSidebarAction($"{InboxActionPrefix}follow:{entry.Notice.From}");
             return;
         }
-        if (entry.PublishCommand is not null)
+        if (entry.ProposalCommand is not null)
         {
-            ActivateInboxSidebarAction($"{InboxActionPrefix}publish-arm:{entry.Key}");
-            return;
-        }
-        if (entry.ConflictCommand is not null)
-        {
-            ActivateInboxSidebarAction($"{InboxActionPrefix}conflict-arm:{entry.Key}");
+            ActivateInboxSidebarAction($"{InboxActionPrefix}proposal-arm:{entry.Key}");
             return;
         }
         if (entry.TargetMember is { } tm)
@@ -526,58 +501,31 @@ internal sealed partial class TuiController
                 SubmitInboxApproval(approvalNotice, allow: verb == "approve");
                 return true;
 
-            case "publish-arm":
-                if (entry.PublishCommand is not { } pubCmd)
+            case "proposal-arm":
+                if (entry.ProposalCommand is not { } proposalCommand)
                 {
-                    _inboxStatusError = "发布核验请求已过期，请刷新核对。";
+                    _inboxStatusError = "提案审批请求已过期，请刷新核对。";
                     Dirty = true;
                     return true;
                 }
-                _inboxArmed = new(entry.Team.Id, entry.Notice.DeliveryId, pubCmd, "publish");
-                _status = "请核对封存版本后点击「确认核验并发布」";
+                _inboxArmed = new(entry.Team.Id, entry.Notice.DeliveryId, proposalCommand);
+                _status = "请核对封存版本后点击「批准提案」";
                 Dirty = true;
                 return true;
 
-            case "publish-confirm":
-                if (_inboxArmed is not { Kind: "publish" } armedPub ||
-                    armedPub.TeamId != entry.Team.Id ||
-                    armedPub.DeliveryId != entry.Notice.DeliveryId)
+            case "proposal-confirm":
+                if (_inboxArmed is not { } armedProposal ||
+                    armedProposal.TeamId != entry.Team.Id ||
+                    armedProposal.DeliveryId != entry.Notice.DeliveryId)
                     return true;
                 _inboxArmed = null;
-                if (entry.PublishCommand != armedPub.Command)
+                if (entry.ProposalCommand != armedProposal.Command)
                 {
                     _inboxStatusError = "封存版本或请求已变更，已撤销确认，请重新核对。";
                     Dirty = true;
                     return true;
                 }
-                RequestLabmem(armedPub.Command, openView: _labmem is not null);
-                return true;
-
-            case "conflict-arm":
-                if (entry.ConflictCommand is not { } confCmd)
-                {
-                    _inboxStatusError = "冲突提示已失效或已解除。";
-                    Dirty = true;
-                    return true;
-                }
-                _inboxArmed = new(entry.Team.Id, entry.Notice.DeliveryId, confCmd, "conflict");
-                _status = "仅解除提示、不合并文件，点击「确认解除」执行";
-                Dirty = true;
-                return true;
-
-            case "conflict-confirm":
-                if (_inboxArmed is not { Kind: "conflict" } armedConf ||
-                    armedConf.TeamId != entry.Team.Id ||
-                    armedConf.DeliveryId != entry.Notice.DeliveryId)
-                    return true;
-                _inboxArmed = null;
-                if (entry.ConflictCommand != armedConf.Command)
-                {
-                    _inboxStatusError = "冲突事实已变化，已撤销确认。";
-                    Dirty = true;
-                    return true;
-                }
-                RequestLabmem(armedConf.Command, openView: _labmem is not null);
+                RequestLabmem(armedProposal.Command, openView: _labmem is not null);
                 return true;
         }
         return true;

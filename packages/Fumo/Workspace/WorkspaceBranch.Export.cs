@@ -57,6 +57,15 @@ public abstract partial class WorkspaceBranch
         return current.Commit;
     }
 
+    // The head owns the check specification. Export never runs code from a candidate, even on a cache miss.
+    private string RequireExportEvidence(string generation, CancellationToken ct)
+    {
+        var head = new Starry.Store.GenerationId(generation);
+        var evidence = Project.FindCheckEvidence(head, head, requireClean: true, ct)
+            ?? throw new InvalidOperationException("当前 StateId 缺少同命令、同环境的有效 CleanSlot check 通过记录，拒绝导出。");
+        return evidence.Before.Value;
+    }
+
     /// <summary>Only an explicit host-authorized export may advance a real, clean Git branch.</summary>
     public async Task<string> ExportAsync(string project, string expected, CancellationToken ct = default)
     {
@@ -74,7 +83,7 @@ public abstract partial class WorkspaceBranch
         {
             if (actual == pending.Commit)
             {
-                await VerifyExportCommit(pending, ct).ConfigureAwait(false);
+                await VerifyExportCommit(pending, RequireExportEvidence(pending.Generation, ct), ct).ConfigureAwait(false);
                 binding = CompleteExport(pending);
                 // A later publication still needs its own export from the recovered baseline.
                 if (binding.Generation == expected) return actual;
@@ -83,6 +92,7 @@ public abstract partial class WorkspaceBranch
         }
         var target = binding.Target;
         if (binding.Generation == expected) throw new InvalidOperationException("没有新的已发布工作区变更。");
+        var state = RequireExportEvidence(expected, ct);
         var paths = ChangedPaths(binding.Generation, expected, ct).ToHashSet(WorkspaceFiles.Comparer);
         if (paths.Overlaps(target.Dirty)) throw new InvalidOperationException("导出路径含有最初分叉时未提交的用户编辑，拒绝夹带。");
         foreach (var path in paths)
@@ -104,7 +114,7 @@ public abstract partial class WorkspaceBranch
         if (paths.Count == 0) throw new InvalidOperationException("没有可导出的文件变更。");
         var intent = BeginExport(binding, expected);
         var index = ExportIndex(intent);
-        using var snapshot = Create(ExportView(intent), expected, false, ct);
+        using var snapshot = new StoreLease(Project.Store.Fork(new Starry.Store.GenerationId(expected), ExportView(intent), ct));
         string tree, commit;
         try
         {
@@ -121,7 +131,7 @@ public abstract partial class WorkspaceBranch
             if (staged.Any(p => !paths.Contains(p))) throw new InvalidDataException("候选提交超出了已发布的路径集合。");
             tree = WorkspaceGit.Oid(Encoding.UTF8.GetString(await Stage(["write-tree"]).ConfigureAwait(false)).Trim());
             commit = WorkspaceGit.Oid(Encoding.UTF8.GetString(await UserGit(project,
-                ["commit-tree", tree, "-p", target.Commit, "-m", "Labmem: export " + expected], ct).ConfigureAwait(false)).Trim());
+                ["commit-tree", tree, "-p", target.Commit, "-m", "Labmem: export " + expected, "-m", "StateId: " + state], ct).ConfigureAwait(false)).Trim());
         }
         finally { RemoveExportScratch(intent, snapshot); }
 
@@ -131,6 +141,8 @@ public abstract partial class WorkspaceBranch
         AddReference("export-" + Branch + "-" + expected, expected);
         WriteExportIntent(intent);
         await RequireClean(target, ct).ConfigureAwait(false);
+        // Staging can take a while. A flaky result or changed environment may invalidate the earlier hit.
+        _ = RequireExportEvidence(expected, ct);
         if (Head != expected) throw new InvalidOperationException("团队分支已推进，请重新导出。");
         ct.ThrowIfCancellationRequested();
         // Native fast-forward keeps worktree/index/HEAD together. Do not interrupt this boundary,

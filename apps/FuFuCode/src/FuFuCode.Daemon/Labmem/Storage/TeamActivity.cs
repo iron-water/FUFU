@@ -88,20 +88,20 @@ internal sealed class TeamActivity
             {
                 "review_done" => true,
                 "review_pending" => false,
-                "summon" or "attach" or "settled" or "publish" or "human-input" or "workspace_conflict" or "publish_conflict" or "root-stopped" or "root-restored" => null,
+                "summon" or "attach" or "settled" or "advance" or "human-input" or "workspace_conflict" or "proposal_conflict" or "root-stopped" or "root-restored" => null,
                 _ when change.Board != null || change.DoneWhenChanged || totals.Failures != previous.Failures ||
                     totals.Cancellations != previous.Cancellations => null,
                 _ when members.Any(m => m.State is "running" or "waiting" or "suspended") => null,
                 _ => previous.CompletionMet,
             },
             UnknownTokenMessages = members.Sum(m => m.UnknownTokenMessages),
-            PublishChecks = previous.PublishChecks + (change.Kind == "publish_check_requested" ? 1 : 0),
-            VerifiedPublications = previous.VerifiedPublications + (change.Kind == "publish" && change.Notice?.Delivery == "verified" ? 1 : 0),
-            Publications = previous.Publications + (change.Kind == "publish" ? 1 : 0),
+            PublishChecks = previous.PublishChecks + (change.Kind == "proposal_check_requested" ? 1 : 0),
+            VerifiedPublications = previous.VerifiedPublications + (change.Kind == "advance" && change.Notice?.Delivery == "verified" ? 1 : 0),
+            Publications = previous.Publications + (change.Kind == "advance" ? 1 : 0),
             Exports = previous.Exports + (change.Kind == "export" ? 1 : 0),
-            Conflicts = previous.Conflicts + (change.Kind is "publish_conflict" or "workspace_conflict" ? 1 : 0),
+            Conflicts = previous.Conflicts + (change.Kind is "proposal_conflict" or "workspace_conflict" ? 1 : 0),
             Deadlocks = previous.Deadlocks + (change.Kind == "deadlock" ? 1 : 0),
-            PublicationFailures = previous.PublicationFailures + (change.Kind is "publish_error" or "export_error" ? 1 : 0),
+            PublicationFailures = previous.PublicationFailures + (change.Kind is "proposal_error" or "export_error" ? 1 : 0),
         };
     }
 }

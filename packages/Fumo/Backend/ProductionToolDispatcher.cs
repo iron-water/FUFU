@@ -42,8 +42,13 @@ public sealed partial class ProductionToolDispatcher : CodingToolSet, IPureToolD
         finally { ColdBatchGate.Release(); }
     }
 
-    /// <summary>Only a managed host can supply the short lease for an unmaterialized team member.</summary>
-    public Func<WorkspaceBranch.Lease>? LogicalLeaseFactory { get; init; }
+    /// <summary>A managed member starts on a Ref. A standalone chat can activate one at a trajectory boundary.</summary>
+    public Func<WorkspaceBranch.Lease>? LogicalLeaseFactory
+    {
+        get => field ?? Timeline?.CheckpointHistory?.LogicalLeaseFactory;
+        init;
+    }
+    public WorkspaceTimeline? Timeline { get; init; }
     private readonly SemaphoreSlim _logicalGate = new(1, 1);
     private readonly System.Threading.AsyncLocal<WorkspaceExecution?> _execution = new();
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, WorkspaceExecution> _commands = new();

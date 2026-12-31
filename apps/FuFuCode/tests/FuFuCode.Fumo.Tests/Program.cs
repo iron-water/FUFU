@@ -54,7 +54,7 @@ internal static class Program
         new("team-grants", Heavy: false, ParallelSafe: true),
         new("checkpoint-backend", Heavy: true, ParallelSafe: false), // EnvMut
         new("security", Heavy: true, ParallelSafe: false), // EnvMut
-        new("gitsnapshot", Heavy: true, ParallelSafe: true),
+        new("gitsnapshot", Heavy: true, ParallelSafe: false), // Measures process-wide GC.GetTotalAllocatedBytes.
         new("contracts", Heavy: false, ParallelSafe: true),
         new("protocols", Heavy: false, ParallelSafe: true),
         new("sse", Heavy: false, ParallelSafe: true),
@@ -70,6 +70,7 @@ internal static class Program
         new("workspace-batch", Heavy: false, ParallelSafe: true),
         new("logical-workspace", Heavy: false, ParallelSafe: true),
         new("project-store", Heavy: false, ParallelSafe: true),
+        new("workspace-trajectory", Heavy: false, ParallelSafe: true),
         new("observation-replay", Heavy: false, ParallelSafe: true),
         new("workspace-policy", Heavy: true, ParallelSafe: true),
         new("session-directories", Heavy: false, ParallelSafe: true),
@@ -189,14 +190,14 @@ internal static class Program
 
         var isChildWorker = Environment.GetEnvironmentVariable("FUFUCODE_FUMO_WORKER") == "1";
 
-        // Isolate EnvMut & OS-handle-delta suites into dedicated child processes so they
-        // run concurrently with the parallel pool without polluting handle counts or env vars.
+        // Isolate environment mutations, OS handle deltas and process-wide allocation counters.
         Task? serialWorkerTask = null;
         if (!isChildWorker && parallel > 1 && serialCases.Length >= 2)
         {
             var grepGroup = serialCases.Where(c => c.Name == "grep").Select(c => c.Name).ToArray();
-            var envGroup = serialCases.Where(c => c.Name != "grep").Select(c => c.Name).ToArray();
-            var groups = new[] { grepGroup, envGroup }.Where(g => g.Length > 0).ToArray();
+            var allocations = serialCases.Where(c => c.Name == "gitsnapshot").Select(c => c.Name).ToArray();
+            var envGroup = serialCases.Where(c => c.Name is not ("grep" or "gitsnapshot")).Select(c => c.Name).ToArray();
+            var groups = new[] { grepGroup, allocations, envGroup }.Where(g => g.Length > 0).ToArray();
             var exePath = Environment.ProcessPath ?? throw new InvalidOperationException("Cannot determine process path.");
             var entryDll = typeof(Program).Assembly.Location;
             var baseTestRoot = Environment.GetEnvironmentVariable("FUFUCODE_TEST_ROOT") is { Length: > 0 } tr ? tr : Path.GetTempPath();
@@ -345,6 +346,7 @@ internal static class Program
         "workspace-batch" => WorkspacePowerShellBatchTests.RunAsync(checks),
         "logical-workspace" => LogicalWorkspaceToolTests.RunAsync(checks),
         "project-store" => ProjectStoreTests.RunAsync(checks),
+        "workspace-trajectory" => WorkspaceTrajectoryTests.RunAsync(checks),
         "observation-replay" => ObservationReplayTests.RunAsync(checks),
         "workspace-policy" => WorkspacePolicyTests.RunAsync(checks),
         "session-directories" => SessionDirectoriesTests.RunAsync(checks),

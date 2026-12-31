@@ -31,7 +31,7 @@ await CliUpdateTests.RunAsync(); return; }
 if (args.Contains("--idle-maintenance-only")) { await IdleMaintenanceTests.RunAsync(root, fake, dotnet); return; }
 if (args.Contains("--process-exit-only")) { await ProcessExitTests.RunAsync(root, fake, dotnet); return; }
 if (args.Contains("--a13-only")) { await A13ContractTests.RunAsync(root, fake, dotnet); return; }
-if (args.Contains("--worktree-only")) { await ProjectForkTests.RunAsync(root, node, cli); return; }
+if (args.Contains("--project-fork-only")) { await ProjectForkTests.RunAsync(root, node, cli); return; }
 if (args.Contains("--adapter-stop-only")) { await AdapterStopTests.RunAsync(root, fake, dotnet); return; }
 if (args.Contains("--adoption-only")) { SessionAdoptionTests.Run(root); ReviewRegressionTests.Run(root); return; }
 if (args.Contains("--import-only")) { ClaudeImportTests.Run(root); return; }

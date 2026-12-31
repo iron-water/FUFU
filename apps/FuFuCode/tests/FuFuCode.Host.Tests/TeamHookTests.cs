@@ -108,7 +108,7 @@ internal static class TeamHookTests
             actions.Clear();
         }
         TeamSnapshot Snapshot(string state) => new("team", "goal", DateTimeOffset.UnixEpoch,
-            [new("root", "root", "", "idle", null, "shared_rw"), new("child", "child", "", state, "root", "shared_rw")],
+            [new("root", "root", "", "idle", null, "rw"), new("child", "child", "", state, "root", "rw")],
             [], [], [], new(0, 0, 0, 0, 0, 0, 0, 0, 0));
 
         await hooks.SubscribeAsync(first, "one", "root", true);
@@ -324,7 +324,7 @@ internal static class TeamHookTests
 
     private static TeamSnapshot MobileSnapshot(string state = "running", string keepAlive = "auto", bool headless = false) =>
         new("team", "goal", DateTimeOffset.UnixEpoch,
-            [new("root", "root", "", "idle", null, "shared_rw"), new("child", "child", "", state, "root", "shared_rw")],
+            [new("root", "root", "", "idle", null, "rw"), new("child", "child", "", state, "root", "rw")],
             [], [], [], new(0, 0, 0, 0, 0, 0, 0, 0, 0), Headless: headless, KeepAlive: keepAlive);
 
     private static async Task MobileGraceAsync()

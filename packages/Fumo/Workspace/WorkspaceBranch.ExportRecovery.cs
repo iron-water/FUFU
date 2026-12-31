@@ -16,23 +16,16 @@ public abstract partial class WorkspaceBranch
     private string ExportIndex(ExportIntent intent) => Path.Combine(Location, ExportMember(intent) + ".index");
 
     // Git for Windows still caps --work-tree during setup. Do not append two 64-character
-    // Store member keys to this path. Shadow uses shorter keys and needs its native view refs.
-    private string ExportView(ExportIntent intent) => Backend == CheckpointBackends.Refs
-        ? Path.Combine(Location + ".views", ExportMember(intent)) : MemberRoot(ExportMember(intent));
+    // Store member keys to this path.
+    private string ExportView(ExportIntent intent) => Path.Combine(Location + ".views", ExportMember(intent));
     private Lease? ResumeExportView(ExportIntent intent)
     {
         var view = ExportView(intent);
         WorkspaceFiles.NoLinks(view);
         if (!Directory.Exists(view)) return null;
-        if (Backend == CheckpointBackends.Refs) return ResumeStoreExportView(view);
-        return Resume(ExportMember(intent));
-    }
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    private Lease ResumeStoreExportView(string view)
-    {
+
         // Only reopen and destroy the existing owned view; never capture or initialize a tree.
-        var store = Starry.Store.SnapshotStore.Open(Location);
-        return new StoreLease(store.OpenWorkspace(view));
+        return new StoreLease(Project.Store.OpenWorkspace(view));
     }
 
     private static void SaveExportRecord<T>(string path, T value)
@@ -137,14 +130,16 @@ public abstract partial class WorkspaceBranch
         File.Delete(ExportIntentFile);
     }
 
-    private static async Task VerifyExportCommit(ExportIntent intent, CancellationToken ct)
+    private static async Task VerifyExportCommit(ExportIntent intent, string state, CancellationToken ct)
     {
         var target = intent.Previous.Target;
         var raw = await UserGit(target.Project, ["cat-file", "commit", intent.Commit!], ct).ConfigureAwait(false);
         // commit-tree wrote a single parent. Neither an arbitrary direct descendant nor a commit
         // with a familiar subject is evidence that the fast-forward actually happened.
-        if (!Encoding.UTF8.GetString(raw).StartsWith($"tree {intent.Tree}\nparent {target.Commit}\nauthor ", StringComparison.Ordinal))
-            throw new InvalidDataException("Git 导出提交与预写的树或父提交不匹配。");
+        var commit = Encoding.UTF8.GetString(raw);
+        if (!commit.StartsWith($"tree {intent.Tree}\nparent {target.Commit}\nauthor ", StringComparison.Ordinal) ||
+            !commit.EndsWith($"\n\nStateId: {state}\n", StringComparison.Ordinal))
+            throw new InvalidDataException("Git 导出提交与预写的树、父提交或 StateId 不匹配。");
     }
 
     private ExportBinding CompleteExport(ExportIntent intent)

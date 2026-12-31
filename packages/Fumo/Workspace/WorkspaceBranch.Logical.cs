@@ -22,7 +22,10 @@ public abstract partial class WorkspaceBranch
         internal override SnapshotStore BackingStore => Project.Store;
         internal override WorkspaceExecution? Execution => batch;
         internal static string Prefix(string branch) => "view/" + WorkspaceFiles.Hash(branch) + "/";
-        internal static string Name(string root, string branch) => Prefix(branch) + WorkspaceFiles.Hash(WorkspaceFiles.Key(root));
+        // The project store and branch already scope the member ID. Absolute lock paths
+        // change on project relocation and must not be part of a durable state reference.
+        internal static string Name(string root, string branch) =>
+            Prefix(branch) + WorkspaceFiles.Hash(Path.GetFileName(WorkspaceFiles.Key(root)));
 
         private LogicalLease(ProjectStore project, string root, FileStream handle, LogicalWorkspace session, string start, string basis)
         {
@@ -34,7 +37,8 @@ public abstract partial class WorkspaceBranch
             this.basis = basis;
         }
 
-        internal static LogicalLease Open(ProjectStore project, string root, string branch, GenerationId? create, CancellationToken ct)
+        internal static LogicalLease Open(ProjectStore project, string root, string branch, GenerationId? create, CancellationToken ct,
+            string? logicalRoot = null)
         {
             ct.ThrowIfCancellationRequested();
             var store = project.Store;
@@ -58,7 +62,7 @@ public abstract partial class WorkspaceBranch
                 }
                 if (!store.TryHead(start, out var initial) || !store.TryHead(source, out _))
                     throw new InvalidDataException("成员工作区绑定已丢失。");
-                return new(project, root, handle, store.OpenLogicalWorkspace(source), start, initial.Value);
+                return new(project, logicalRoot ?? root, handle, store.OpenLogicalWorkspace(source), start, initial.Value);
             }
             catch { handle.Dispose(); throw; }
         }
@@ -70,7 +74,7 @@ public abstract partial class WorkspaceBranch
             if (!Project.Store.TryUpdateRef(new(session.Branch), session.Head, next, ct)) throw new IOException("成员状态已推进。");
             session.Refresh();
             batch?.FollowChanges();
-            WorkspaceExecution.Follow(Root, next);
+            WorkspaceExecution.Follow(Root, next, branch: session.Branch);
         }
         public override void MarkAccepted(string generation)
         {
@@ -103,7 +107,7 @@ public abstract partial class WorkspaceBranch
         {
             CheckOpen();
             CloseBatch();
-            if (WorkspaceExecution.Active(Root)) throw new IOException("成员仍有运行中的命令。");
+            if (WorkspaceExecution.Active(Project, session.Branch)) throw new IOException("成员仍有运行中的命令。");
             if (!Project.Store.TryUpdateRef(new(session.Branch), session.Refresh(), null) ||
                 !Project.Store.TryUpdateRef(new(start), new(basis), null)) throw new IOException("成员状态发生变化，停止回收。");
             Dispose();

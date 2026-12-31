@@ -1364,20 +1364,28 @@ internal static class OutputToolsTests
         var restoreFile = Path.Combine(restoreWs, "state.txt");
         await File.WriteAllTextAsync(restoreFile, "v1");
         var restoreLog = new KernelEventLog();
-        var restoreHistory = new ShadowGitHistory(restoreWs, restoreData);
+        var sourceHistory = new RefsCheckpointHistory(restoreWs, restoreData);
+        await using var restoreView = await sourceHistory.ForkAsync(new(restoreWs, restoreWs), await sourceHistory.CheckpointAsync(default), default);
+        var restoreHistory = new RefsCheckpointHistory(restoreView.Root, restoreData);
         var timeline = new WorkspaceTimeline(restoreHistory, restoreLog);
-        await timeline.RunTrackedAsync(new("seed-1", "write_file", "{}"), async _ =>
+        var logical = new ProductionToolDispatcher(restoreView.Root) { LogicalLeaseFactory = restoreHistory.LogicalLeaseFactory };
+        async Task<string> ReadStateAsync()
         {
-            await File.WriteAllTextAsync(restoreFile, "v2");
-            return new PureToolResult("seed-1", true, "ok");
-        });
+            var state = await restoreHistory.CheckpointAsync(default);
+            using var stream = restoreHistory.Project.Store.OpenRead(new(state), "state.txt");
+            using var reader = new StreamReader(stream);
+            return await reader.ReadToEndAsync();
+        }
+        await timeline.RunTrackedAsync(new("seed-1", "write_file", "{}"),
+            _ => Call(logical, "write_file", new { path = "state.txt", content = "v2" }));
         var cp1 = restoreLog.Read().First(e => e.Kind == "before").Checkpoint!;
-        await File.WriteAllTextAsync(restoreFile, "v3-uncommitted");
+        var edit = await Call(logical, "write_file", new { path = "state.txt", content = "v3-uncommitted" });
+        checks.Check(edit.Success && await ReadStateAsync() == "v3-uncommitted", "logical edit creates a recoverable pre-restore state");
         var wsTool = timeline.Track(timeline.Tools().Single(t => t.Descriptor.Name == WorkspaceTimeline.ToolName));
         checks.Check(wsTool.Descriptor.TracksOwnCheckpoints, "workspace descriptor declares TracksOwnCheckpoints");
         var restored = await wsTool.Execute(new("w-res", "workspace", JsonSerializer.Serialize(new { action = "restore", id = cp1 })), default);
         checks.Check(restored.Success &&
-                     await File.ReadAllTextAsync(restoreFile) == "v1" &&
+                     await ReadStateAsync() == "v1" &&
                      restored.Content.Contains("撤销点：", StringComparison.Ordinal),
             "workspace(restore) restores target state and reports undo checkpoint: " + restored.Content);
         var timelineEvents = restoreLog.Read();
@@ -1387,7 +1395,8 @@ internal static class OutputToolsTests
                      timelineEvents.Count(e => e.Kind == "before") == 1,
             "workspace(restore) records restore-point + restored via RestoreToAsync without duplicate Track before-checkpoint");
         var undoResult = await wsTool.Execute(new("w-undo", "workspace", JsonSerializer.Serialize(new { action = "restore", id = undoCheckpoint })), default);
-        checks.Check(undoResult.Success && await File.ReadAllTextAsync(restoreFile) == "v3-uncommitted",
+        checks.Check(undoResult.Success && await ReadStateAsync() == "v3-uncommitted" &&
+                     await File.ReadAllTextAsync(restoreFile) == "v1" && !Directory.Exists(restoreView.Root),
             "workspace(restore) undo checkpoint recovers pre-restore uncommitted content");
 
         var recallTool = timeline.Tools().Single(t => t.Descriptor.Name == WorkspaceTimeline.RecallToolName);

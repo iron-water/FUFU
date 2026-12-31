@@ -15,9 +15,9 @@ public partial class MainWindow
         if (_options.Mode == Integration.AppSessionMode.Real) throw new InvalidOperationException("Preview needs a mock session.");
         await NavigateWorkspaceAsync(AppPage.Topology);
         var now = DateTimeOffset.Now;
-        TeamMember root = new("root", "operator", "重构渲染管线", "running", null, "shared_rw", Tokens: 48_210);
-        TeamMember parser = new("parser", "parser", "解析增量 Markdown", "running", root.Id, "shared_ro", Tokens: 12_904);
-        TeamMember review = new("review", "reviewer", "审查 diff", "suspended", root.Id, "shared_ro", WaitingFor: "human");
+        TeamMember root = new("root", "operator", "重构渲染管线", "running", null, "rw", Tokens: 48_210);
+        TeamMember parser = new("parser", "parser", "解析增量 Markdown", "running", root.Id, "ro", Tokens: 12_904);
+        TeamMember review = new("review", "reviewer", "审查 diff", "suspended", root.Id, "ro", WaitingFor: "human");
         TeamMember tests = new("tests", "tester", "补回归测试", "done", parser.Id, "isolated", Result: "12 passed", Tokens: 6_330);
         TeamSnapshot snapshot = new("demo", "渲染管线重构", now, [root, parser, review, tests],
             [new(root.Id, parser.Id, "summon"), new(root.Id, review.Id, "summon"), new(parser.Id, tests.Id, "summon")],

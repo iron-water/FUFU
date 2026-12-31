@@ -16,14 +16,14 @@ internal static class WorkspacePowerShellBatchTests
             Console.WriteLine("SKIP workspace-batch requires Windows and PowerShell 7");
             return;
         }
-        // Keep the native process start directory short, including on legacy Store layouts.
+        // Keep the native process start directory short.
         var home = Directory.CreateTempSubdirectory("fb");
         try
         {
             var source = home.CreateSubdirectory("p").FullName;
             File.WriteAllText(Path.Combine(source, "seed"), "ready");
             var branch = WorkspaceBranch.Open(Path.Combine(home.FullName, "s"), source, "batch");
-            var lease = branch.Fork("writer", deferred: true);
+            var lease = branch.ForkLogical("writer");
             try
             {
                 var starts = new List<int>();
@@ -45,14 +45,7 @@ internal static class WorkspacePowerShellBatchTests
             checks.Check(!Directory.Exists(lease.Root), "execution directory released");
             branch.RetireStorage();
         }
-        finally
-        {
-            // The store owns read-only payloads until retirement. Don't mask the original assertion
-            // or teardown failure with DirectoryInfo.Delete's access-denied error on these files.
-            foreach (var file in Directory.EnumerateFiles(home.FullName, "*", SearchOption.AllDirectories))
-                File.SetAttributes(file, FileAttributes.Normal);
-            home.Delete(recursive: true);
-        }
+        finally { TestTemp.Delete(home.FullName); }
     }
 
     private static async Task PublishAsync(Checks checks, WorkspaceBranch branch, WorkspaceBranch.Lease lease,
@@ -90,7 +83,7 @@ internal static class WorkspacePowerShellBatchTests
             "command streams stay separate from the control channel " + result.Content);
         checks.Check(dispatches == 1 && starts.Count == 1 && checkpoints.Distinct().Count() == 3, "one process and three published generations");
 
-        var verify = branch.Fork("verify", deferred: true);
+        var verify = branch.ForkLogical("verify");
         try
         {
             var clean = new ProductionToolDispatcher(verify.Root);

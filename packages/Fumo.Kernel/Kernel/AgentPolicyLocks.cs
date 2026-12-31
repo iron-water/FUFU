@@ -6,13 +6,13 @@ public enum AgentPolicyField
 {
     None = 0,
     Approval = 1 << 0, RequirePublishCheck = 1 << 1, Tools = 1 << 2,
-    Enabled = 1 << 3, AllowAttach = 1 << 4, AllowFork = 1 << 5,
+    Enabled = 1 << 3, AllowAttach = 1 << 4,
     AllowMcp = 1 << 6, AllowSkills = 1 << 7, AllowScripts = 1 << 8, AllowExtensions = 1 << 9,
     MaxDepth = 1 << 10, MaxConcurrency = 1 << 11, MaxBatchSize = 1 << 12,
     AllowModelOverride = 1 << 13, DefaultModel = 1 << 14, DefaultEffort = 1 << 15, AllowedModels = 1 << 16,
     AllowMaxDepthOverride = 1 << 21, AllowApprovalOverride = 1 << 22,
     MaxTurnsCeiling = 1 << 25, Transferable = 1 << 29,
-    All = ((1 << 17) - 1) | AllowMaxDepthOverride | AllowApprovalOverride | MaxTurnsCeiling | Transferable,
+    All = (((1 << 17) - 1) & ~(1 << 5)) | AllowMaxDepthOverride | AllowApprovalOverride | MaxTurnsCeiling | Transferable,
 }
 
 /// <summary>锁与不可传递项各用独立的同形掩码。默认均为空；锁定 0 和锁定 1 使用同一条变更检查。</summary>
@@ -56,7 +56,6 @@ public readonly record struct AgentPolicyLocks(
         if (Has(AgentPolicyField.Tools)) Check(AgentPolicyField.Tools, !SameSet(previousTools, tools, StringComparer.Ordinal));
         Check(AgentPolicyField.Enabled, a.Enabled != b.Enabled);
         Check(AgentPolicyField.AllowAttach, a.AllowAttach != b.AllowAttach);
-        Check(AgentPolicyField.AllowFork, a.AllowFork != b.AllowFork);
         Check(AgentPolicyField.AllowMcp, a.AllowMcp != b.AllowMcp);
         Check(AgentPolicyField.AllowSkills, a.AllowSkills != b.AllowSkills);
         Check(AgentPolicyField.AllowScripts, a.AllowScripts != b.AllowScripts);

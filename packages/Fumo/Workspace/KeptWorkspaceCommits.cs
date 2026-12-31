@@ -125,7 +125,7 @@ public static class KeptWorkspaceCommits
         ct.ThrowIfCancellationRequested();
     }
 
-    /// <summary>Count matching direct references in the project's own Git and initialized shadow stores.
+    /// <summary>Count matching direct references in the project's Git repository.
     /// Null means no safe source. Diagnostics never invoke Git or load its configuration.</summary>
     public static int? Count(string? dataRoot, string? projectPath, CancellationToken ct = default)
     {
@@ -139,21 +139,7 @@ public static class KeptWorkspaceCommits
             var root = WorkspaceFiles.Full(identity?.ProjectPath ?? projectPath);
             if (!Directory.Exists(root) || identity != null && service.ReadOwningIdentity(root) != null) return null;
             WorkspaceFiles.NoLinks(root);
-            var ordinary = CountStore(Path.Combine(root, ".git"), ct);
-
-            // The host keys shadow storage by the original project path. Never enumerate other
-            // projects or use paths from the view, the Git config, a gitfile or an alternate.
-            var shadow = ShadowGitHistory.RepositoryPath(root, dataRoot);
-            if (WorkspaceFiles.Within(shadow, root)) return ordinary;
-            WorkspaceFiles.NoLinks(dataRoot);
-            WorkspaceFiles.NoLinksBelow(dataRoot, shadow);
-            var ready = Path.Combine(shadow, "fumo-ready");
-            WorkspaceFiles.NoLinks(ready);
-            if (!File.Exists(ready) || new FileInfo(ready).Length != 1) return ordinary;
-            RequireRegularFile(ready);
-            if (File.ReadAllText(ready) != "1") return ordinary;
-            var privateCount = CountStore(shadow, ct);
-            return privateCount is int n ? n + ordinary.GetValueOrDefault() : ordinary;
+            return CountStore(Path.Combine(root, ".git"), ct);
         }
         catch (Exception error) when (Recoverable(error)) { return null; }
     }

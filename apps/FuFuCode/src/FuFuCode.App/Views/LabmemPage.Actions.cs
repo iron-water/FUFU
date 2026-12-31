@@ -22,7 +22,7 @@ internal sealed partial class LabmemView
         if (string.IsNullOrWhiteSpace(origin)) return "请先打开同项目的普通对话。";
         if (teams.Any(t => t.Members.Any(m => m.Id == origin))) return "当前对话已在团队中，不能重复接入。";
         if (owner is null) return "请先选中要担任操作者的成员。";
-        if (owner.ForkKey is not null || owner.Workspace == "fork" || owner.State == "ended" || owner.OperatorId is not null && owner.State == "canceled" || owner.Policy?.AllowAttach == false)
+        if (owner.State == "ended" || owner.OperatorId is not null && owner.State == "canceled" || owner.Policy?.AllowAttach == false)
             return "该成员当前不能接入对话，请选择其他操作者。";
         return null;
     }
@@ -71,7 +71,7 @@ internal sealed partial class LabmemView
     {
         if (_team is null) return Task.CompletedTask;
         return Review(new(new("delete", _team.Id), _team, _member?.Id, _origin()), "确认删除整队",
-            $"将永久删除团队日志及调集生成的成员会话（团队共 {_team.Members.Length} 位成员）。原对话与接入的会话保留。请先完成或停止成员，处理待答、审批和发布；此操作无法撤销。");
+            $"将永久删除团队日志及调集生成的成员会话（团队共 {_team.Members.Length} 位成员）。原对话与接入的会话保留。请先完成或停止成员，处理待答、审批和提案；此操作无法撤销。");
     }
 
     private static string Short(string value) => value.Length > 48 ? value[..48].ReplaceLineEndings(" ") + "…" : value.ReplaceLineEndings(" ");
@@ -152,8 +152,6 @@ internal sealed partial class LabmemView
         if (_team?.Id != pending.Target.Id || _member?.Id != pending.Selection || _origin() != pending.Origin) return false;
         var team = teams.FirstOrDefault(t => t.Id == pending.Target.Id);
         if (team is null || team.Goal != pending.Target.Goal) return false;
-        if (pending.Command.Action == "publish")
-            return team.PublicationConfirmation(team.Inbox.FirstOrDefault(n => n.Id == pending.Command.Id)) == pending.Command;
         if (pending.Command.Action == "lifetime" &&
             (team.KeepAlive != pending.Target.KeepAlive || team.Headless != pending.Target.Headless || team.Updated != pending.Target.Updated)) return false;
         if (pending.Command.Action is "delete" or "lifetime")

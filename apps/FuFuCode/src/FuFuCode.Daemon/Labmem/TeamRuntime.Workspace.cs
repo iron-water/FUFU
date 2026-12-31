@@ -1,328 +1,241 @@
 using Fumo;
 using Fumo.Kernel;
-using System.Text.Encodings.Web;
-using System.Text.Json;
-using System.Text.Unicode;
 using FuFuCode.Core.Backend;
 using FuFuCode.Core.Hosting;
+using Starry.Store;
 
 namespace FuFuCode.Daemon;
 
 internal sealed partial class TeamRuntime
 {
-    private static WorkspaceBranch.Lease CreateMemberFork(WorkspaceBranch branch, string forkKey, CancellationToken token) =>
-        branch.SupportsLogicalFork ? branch.ForkLogical(forkKey, token) : branch.Fork(forkKey, ct: token);
-
     private WorkspaceBranch OpenFork(TeamMember member, CancellationToken token, bool initialize = false)
     {
         if (member.Identity is not { } identity || identity.MemberId != member.Id ||
             string.IsNullOrWhiteSpace(identity.TeamId) || string.IsNullOrWhiteSpace(member.ForkKey) ||
             string.IsNullOrWhiteSpace(member.Project) || !Path.IsPathFullyQualified(member.Project))
             throw new InvalidDataException("成员缺少宿主签发的工作区绑定。");
-        var ws = LabmemWorkspace.Open(_services.Manager.Layout.Root, member.Project, identity.TeamId, token, initialize);
-        if (!string.IsNullOrEmpty(member.ForkBranch))
-        {
-            var segments = member.ForkBranch.Split('/');
-            if (segments.Any(string.IsNullOrWhiteSpace) || segments[^1] != member.ForkKey)
-                throw new InvalidDataException("嵌套工作区绑定不匹配。");
-            foreach (var segment in segments) ws = ws.OpenChild(segment);
-        }
-        return ws;
+        return LabmemWorkspace.Open(_services.Manager.Layout.Root, member.Project, identity.TeamId, token, initialize);
     }
 
-    private void PrepareFork(TeamSnapshot team, TeamMember member, TeamMember owner, CancellationToken token)
+    private static string ScopeRef(string team, string owner) => $"scope-{team}/{owner}";
+    private static string StateRefs(string team) => $"labmem-{team}/";
+    private static string DraftRef(string team, string member) => StateRefs(team) + "draft/" + member;
+
+    private TeamMember PrepareView(TeamSnapshot team, TeamMember member, TeamMember owner, CancellationToken token)
     {
-        if (member.Workspace != "fork") return;
         if (member.Identity?.TeamId != team.Id || member.ForkKey == null || member.OperatorId != owner.Id ||
-            owner.ForkKey != null && (owner.Identity?.TeamId != team.Id || member.Project != owner.Project))
+            owner.Identity?.TeamId != team.Id || member.Project != owner.Project)
             throw new InvalidDataException("工作区与操作者的绑定不匹配。");
-        if (owner.ForkKey == null)
+        var root = OpenFork(member, token, initialize: true);
+        var store = root.Project.Store;
+        var target = root.Branch;
+        if (owner.ForkKey != null)
         {
-            var rootWs = OpenFork(member, token, initialize: true);
-            // A logical member receives its durable binding here, never an empty execution tree.
-            using var fork = CreateMemberFork(rootWs, member.ForkKey!, token);
-            return;
+            if (member.IsPeer || owner.Workspace != "rw") target = Require(owner.TargetRef);
+            else
+            {
+                target = ScopeRef(team.Id, owner.Id);
+                if (!store.TryHead(target, out _))
+                {
+                    using var parent = root.Resume(owner.ForkKey);
+                    store.TryUpdateRef(new(target), null, new(parent.Current), token);
+                }
+            }
         }
-        var parentWs = OpenFork(owner, token, initialize: false);
-        using var ownerFork = parentWs.Resume(owner.ForkKey);
-        var sharedWriterBusy = team.Members.Any(m => m.Id != owner.Id && m.ForkKey == owner.ForkKey && m.State == "running");
-        // An unmaterialized logical parent has no local edits to seal: its durable current generation
-        // is already the exact tree a child forks from. Never materialize the parent just to branch it.
-        var sealedHere = !sharedWriterBusy && !ownerFork.IsLogical;
-        var baseCheckpoint = sealedHere ? ownerFork.Checkpoint(token) : ownerFork.Current;
-        if (sealedHere) RecordCheckpoint(owner, parentWs.Branch, baseCheckpoint);
-        var childWs = parentWs.Child(member.ForkKey, baseCheckpoint);
+        var initial = store.Head(target);
+        using var view = root.ForkLogical(member.ForkKey, token);
         try
         {
-            using var childFork = CreateMemberFork(childWs, member.ForkKey, token);
+            if (view.Current != initial.Value)
+            {
+                view.SetCurrent(initial.Value, token);
+                view.MarkAccepted(initial.Value);
+            }
+            return member with { TargetRef = target };
         }
-        catch { childWs.RetireChild(); throw; }
+        catch { view.Destroy(); throw; }
     }
 
     internal (string? Directory, Func<WorkspaceBranch.Lease>? LogicalLease) WorkspaceBinding(TeamMember? member)
     {
-        // A shared child of an isolated member inherits its ForkKey. Never fall back to the original project.
-        if (member == null || member.ForkKey == null && member.Workspace != "fork") return (null, null);
-        var team = OpenFork(member, _shutdown.Token);
-        using var fork = team.Resume(member.ForkKey!);
-        var logical = fork.IsLogical;
-        if (!logical) return (fork.GetExecutionRootAsync(_shutdown.Token).AsTask().GetAwaiter().GetResult(), null);
-        // 尚未物化的逻辑 fork 只有绝对占位根路径：按原样交出，由工具按需物化，绝不回落真实项目目录。
-        // Keep only the branch handle and its validated immutable read-index cache. Resume still
-        // rechecks the backing references and acquires a new exclusive lease for every call.
-        var key = member.ForkKey!;
-        return (fork.Root, () => { _shutdown.Token.ThrowIfCancellationRequested(); return team.Resume(key); });
+        if (member?.ForkKey is not { } key) return (null, null);
+        var workspace = OpenFork(member, _shutdown.Token);
+        using var view = workspace.Resume(key);
+        return (view.Root, () => { _shutdown.Token.ThrowIfCancellationRequested(); return workspace.Resume(key); });
     }
 
     internal string? WorkingDirectory(TeamMember? member) => WorkspaceBinding(member).Directory;
 
     private void Checkpoint(TeamMember member)
     {
-        if (member.Workspace != "fork" && !(member.Workspace == "shared_rw" && member.ForkKey != null)) return;
+        if (member.Workspace != "rw" || member.ForkKey == null || member.ExplorationId != null) return;
         var token = _shutdown.Token;
-        var team = OpenFork(member, token);
-        using var fork = team.Resume(member.ForkKey!);
-        // 逻辑租约同样在这里封存：逻辑工具可以在不物化目录的前提下提交变更，检查点由租约自己决定
-        // 是否需要物化，Daemon 不跳过、也不替它猜测。
-        RecordCheckpoint(member, team.Branch, fork.Checkpoint(token));
+        var root = OpenFork(member, token);
+        using var view = root.Resume(member.ForkKey);
+        var generation = view.Checkpoint(token);
+        RecordCheckpoint(member, Require(member.TargetRef), generation, root.Project.Store, view.Base);
     }
 
-    private static string[]? PublishCheckRefs(TeamNotice notice) => notice is
-        { From: "host", To: "human", Delivery: "publish_check", Refs: { Length: 4 } refs } ? refs : null;
+    private static string[]? ProposalCheckRefs(TeamNotice notice) => notice is
+        { From: "host", Delivery: "proposal_check", Refs: { Length: 4 } refs } ? refs : null;
 
-    private void RecordCheckpoint(TeamMember member, string branch, string generation)
+    private static void SetPin(SnapshotStore store, string name, string? generation)
     {
+        GenerationId? old = store.TryHead(name, out var head) ? head : null;
+        if (old?.Value == generation) return;
+        if (!store.TryUpdateRef(new(name), old, generation == null ? null : new GenerationId(generation)))
+            throw new IOException("候选引用已改变。请重试。");
+    }
+
+    private void RecordCheckpoint(TeamMember member, string target, string generation, SnapshotStore store, string basis)
+    {
+        var teamId = member.Identity!.TeamId!;
+        var dirty = generation != basis && store.GetStateId(new(generation)) != store.GetStateId(new(basis));
         lock (_gate)
         {
-            var current = Get(member.Identity!.TeamId!);
-            // A shared writer, nested fork creation or parent refresh can seal a new version of
-            // the same view. Withdraw only its stale prompt, preserving the journaled request.
-            bool Stale(TeamNotice n) => PublishCheckRefs(n) is [var name, _, var candidate, var owner] &&
-                name == branch && candidate != generation && current.Members.Any(m =>
-                    m.Id == owner && m.ForkKey == member.ForkKey && m.Project == member.Project);
-            var inbox = current.Inbox.Where(n => !Stale(n)).ToArray();
-            Save(current with { Inbox = inbox }, "checkpoint", new(Key(), "host", member.Id, "工作区检查点", "passive",
-                DateTimeOffset.UtcNow, Refs: [branch, generation]));
+            var team = Get(teamId);
+            var track = _store.Track(teamId, member.Id);
+            var draft = dirty && track.Pending == null ? generation : null;
+            var remind = draft != null && track.Unproposed == null;
+            SetPin(store, DraftRef(teamId, member.Id), draft);
+            var bound = Member(team, member.Id);
+            team = Replace(team, bound with { HasUnproposedChanges = draft != null });
+            if (draft == null)
+                team = team with { Inbox = team.Inbox.Where(n => n.To != member.Id || n.Delivery != "unproposed").ToArray() };
+            if (remind)
+            {
+                var notice = new TeamNotice(Key(), "host", member.Id,
+                    "你有未提交改动。完成自洽修改后用 team(action=\"propose\") 交付。当前版本已钉固。",
+                    "unproposed", DateTimeOffset.UtcNow, Refs: [target, generation]);
+                team = team with { Inbox = [.. team.Inbox, notice] };
+            }
+            Save(team, "checkpoint", new(Key(), "host", member.Id, "工作区检查点", "passive",
+                DateTimeOffset.UtcNow, Refs: [target, generation]), tracks: [track with { Unproposed = draft }]);
         }
     }
 
-    private static TeamMember PublishTarget(TeamSnapshot team, string memberId, string? actor)
+    private async Task<(long Through, IReadOnlyList<Observation> Basis)> ReadBasisAsync(TeamMember member, long after,
+        CancellationToken ct)
     {
-        var member = Member(team, memberId);
-        if (member.Workspace != "fork" || member.Identity is not { } identity || identity.TeamId != team.Id || identity.MemberId != memberId)
-            throw new UnauthorizedAccessException("只能发布当前团队签发的 fork 工作区。");
+        static (long, IReadOnlyList<Observation>) Collect(KernelEventLog log, long cursor)
+        {
+            var events = log.Read(cursor);
+            return (events.LastOrDefault()?.Sequence ?? cursor, KernelEventLog.ActiveObservations(events));
+        }
+        if (IsExternalMember(member))
+        {
+            if (_externalSlots.TryGetValue(member.Id, out var slot)) return Collect(slot.Observations, after);
+            var path = ExternalObservationPath(_services.Manager.Layout.Root, member.Identity!.TeamId!, member.Id);
+            if (!File.Exists(path)) return (after, []);
+            var log = new KernelEventLog();
+            log.Bind(path);
+            return Collect(log, after);
+        }
+        var (session, pin) = await _hub.AcquireAsync(member.Id, ct).ConfigureAwait(false);
+        using (pin)
+        {
+            if (session.Session.Chat is not NativeCSharpChatSession { KernelEvents: KernelEventLog log })
+                throw new InvalidOperationException("成员缺少可重放的工具依据。");
+            return Collect(log, after);
+        }
+    }
+
+    private static TeamMember Candidate(TeamSnapshot team, string id, string? actor, bool reviewing)
+    {
+        var member = Member(team, id);
+        if (member.ExplorationId != null)
+            throw new UnauthorizedAccessException("探索成员必须由发起者通过 workspace try 选取，不能直接推进目标引用。");
+        if (member.Workspace != "rw" || member.ForkKey == null || member.TargetRef == null ||
+            member.Identity?.TeamId != team.Id || member.Identity.MemberId != member.Id || member.State == "ended")
+            throw new UnauthorizedAccessException("只能交付当前团队签发的读写工作区。");
         if (actor != null)
         {
             var caller = Member(team, actor);
-            if (!Allowed(caller, AgentGrants.Publish) || actor != member.Id && actor != member.OperatorId &&
-                !member.Identity.OperatorChain.Contains(actor))
-                throw new UnauthorizedAccessException("只能发布自己或下属的工作区，且须持有发布权限。");
+            if (CannotAct(caller) || !Allowed(caller, AgentGrants.Publish) ||
+                (!reviewing && actor != id) || (reviewing && (actor == id || member.TargetRef != ScopeRef(team.Id, actor))))
+                throw new UnauthorizedAccessException("成员只能提交自己的状态，或核验获授权的直属下属候选。");
         }
         return member;
     }
 
-    // doneWhen is untrusted descriptive text, not shell input, a script or a model prompt. Keep
-    // international text readable while quoting control characters in the human-facing message.
-    private static readonly JavaScriptEncoder ReviewEncoder = JavaScriptEncoder.Create(UnicodeRanges.All);
-
-    // Called with the member lease and journal lock held. An inbox item is a request, never a
-    // reusable grant. Repeated requests deduplicate only the exact candidate, target and criteria.
-    private TeamNotice BeginPublication(TeamSnapshot team, TeamMember target, string? actor, string branch,
-        string expected, string generation, string? verifiedGeneration, string? requestId)
+    private async Task<TeamResult> ProposeAsync(TeamSnapshot team, TeamCommand command, string? actor, CancellationToken ct)
     {
-        var required = target.Identity!.Permissions.RequirePublishCheck ||
-            actor != null && Member(team, actor).Identity!.Permissions.RequirePublishCheck;
-        var request = new TeamNotice(Key(), actor ?? "human", target.Id, "发布团队分支", "passive",
-            DateTimeOffset.UtcNow, Refs: [branch, expected, generation]);
-        bool ForTarget(TeamNotice n) => PublishCheckRefs(n)?[3] == target.Id;
-        var pending = team.Inbox.FirstOrDefault(ForTarget);
-        if (required || verifiedGeneration != null)
+        var reviewing = command.Action == "approve_proposal";
+        var id = Require(command.MemberId ?? (reviewing ? null : actor), "memberId");
+        var member = Candidate(team, id, actor, reviewing);
+        if (command.Ref != null && command.Ref != member.TargetRef)
+            throw new UnauthorizedAccessException("不能跳过宿主签发的目标引用。");
+        if (!reviewing && (command.VerifiedGeneration != null || command.Id != null))
+            throw new UnauthorizedAccessException("propose 不能自证核验。");
+        using var admission = await AcquireTeamScopeAsync("proposal:" + team.Id + ":" + id, ct).ConfigureAwait(false);
+        var workspace = OpenFork(member, ct);
+        var track = _store.Track(team.Id, id);
+        SealedProposal sealedState;
+        if (reviewing)
         {
-            static string Quote(string text) => $"\"{JsonEncodedText.Encode(text, ReviewEncoder)}\"";
-            var hasCriterion = !string.IsNullOrWhiteSpace(team.DoneWhen) || target.BatchDoneWhen != null;
-            var criterion = string.IsNullOrWhiteSpace(team.DoneWhen) ? "（未填写）" : Quote(team.DoneWhen);
-            if (target.BatchDoneWhen is { } batch) criterion += $"；本批附加条件：{Quote(batch)}";
-            var detail = $"成员 {target.Id} 的封存版本 {generation}，目标基线 {expected}。验收条件 doneWhen（仅作文本，不执行）：{criterion}。";
-            var prompt = $"待人类核验：{detail} 核对后请携带完整 verifiedGeneration 发布。";
-            var shown = pending is { Refs: [var name, var basis, var candidate, _] } && pending.Body == prompt &&
-                name == branch && basis == expected && candidate == generation;
-            if (!shown)
-            {
-                pending = new(request.Id, "host", "human", prompt, "publish_check", request.Time,
-                    Refs: [branch, expected, generation, target.Id]);
-                // The original journal's publish_check is a human approval, never a request.
-                team = Save(team with { Inbox = [.. team.Inbox.Where(n => !ForTarget(n)), pending] }, "publish_check_requested", pending);
-            }
-            if (actor != null) throw new InvalidOperationException("已请求人类核验封存版本，成员不能自行确认。");
-            if (verifiedGeneration == null) throw new InvalidOperationException(prompt);
-            if (!string.Equals(verifiedGeneration, generation, StringComparison.Ordinal))
-                throw new InvalidOperationException("核验版本不一致，请重新核验。" + prompt);
-            // When criteria exist, even a caller who already knows a checkpoint ID must first
-            // see the current review, including any change of the target since the prior attempt.
-            if (requestId != null && (!shown || pending!.Id != requestId))
-                throw new InvalidOperationException("核验请求已变更，请重新查看收件箱。" + prompt);
-            if (!shown && hasCriterion) throw new InvalidOperationException(prompt);
-            request = request with { Id = pending!.Id, Delivery = "verified" };
-            team = Save(team with { Inbox = team.Inbox.Where(n => !ForTarget(n)).ToArray() }, "publish_check",
-                request with { Body = $"人类已核验：{detail} 仅授权本次发布。" });
+            sealedState = track.Pending ?? throw new InvalidOperationException("没有在途候选。");
+            var notice = team.Inbox.SingleOrDefault(n => n.Id == command.Id && ProposalCheckRefs(n)?[3] == id);
+            if (notice == null || sealedState.ApprovalId != notice.Id || command.VerifiedGeneration != sealedState.Proposal.HeadGeneration ||
+                notice.Refs![1] != sealedState.Expected || actor != null && notice.To != actor)
+                throw new UnauthorizedAccessException("核验请求、版本或审批者不匹配。");
         }
-        else if (pending != null)
+        else if (track.Pending is { } pending)
         {
-            // The policy may have been relaxed by the human. A normal publish is not a check.
-            team = team with { Inbox = team.Inbox.Where(n => !ForTarget(n)).ToArray() };
-        }
-        Save(team, "publish_intent", request);
-        return request;
-    }
-
-    private TeamResult Publish(TeamSnapshot team, string memberId, string? actor, CancellationToken token,
-        string? verifiedGeneration, string? requestId)
-    {
-        // This is a per-request human attestation, not a durable grant. Tool calls, board entries,
-        // previous journals and model output cannot attest a version or bypass either policy.
-        if (verifiedGeneration != null && actor != null)
-            throw new UnauthorizedAccessException("只有人类可确认工作区封存版本。");
-        var member = PublishTarget(Get(team.Id), memberId, actor);
-        var workspace = OpenFork(member, token);
-        // The store lease serializes checkpoints and publications of this member only. Never read
-        // live files here: a running member may still be writing them. Publish the last sealed generation.
-        using var fork = workspace.Resume(member.ForkKey!);
-        if (fork.Current == fork.Base)
-            throw new InvalidOperationException("尚无新的工作区检查点，请等待回合结束后发布。");
-        var expected = workspace.Head;
-        TeamNotice request;
-        lock (_gate)
-        {
-            var current = Get(team.Id);
-            var target = PublishTarget(current, memberId, actor);
-            if (member.Project != target.Project || member.ForkKey != target.ForkKey || member.ForkBranch != target.ForkBranch)
-                throw new InvalidOperationException("工作区已切换，请重新发布。");
-            token.ThrowIfCancellationRequested();
-            request = BeginPublication(current, target, actor, workspace.Branch, expected, fork.Current, verifiedGeneration, requestId);
-        }
-
-        WorkspaceBranch.Publication result;
-        try { result = workspace.PublishRetained(fork, expected, token); }
-        catch (Exception ex)
-        {
-            lock (_gate) Save(Get(team.Id), "publish_error", request with { Body = ex.GetType().Name });
-            throw;
-        }
-        var conflicts = result.Plan?.Conflicts.ToArray() ?? [];
-        var message = result.Published ? $"已发布到分支 {workspace.Branch}，版本 {result.Head}。"
-            : conflicts.Length != 0 ? "发布冲突，分支未改变。" + string.Join("、", conflicts.Take(20))
-            : "分支已被其他成员推进，请重新发布。";
-        if (result.WorkspaceUpdateError != null) message += " 工作区恢复记录更新失败，请检查绑定。";
-        var outcome = request with { Body = message, Time = DateTimeOffset.UtcNow,
-            Refs = [.. request.Refs!, result.Head, .. conflicts] };
-        TeamSnapshot latest;
-        lock (_gate)
-        {
-            var current = Get(team.Id);
-            // Other candidates reviewed against the old CAS target must be shown again.
-            bool Stale(TeamNotice n) => PublishCheckRefs(n) is [var name, var basis, _, var ownerId] &&
-                name == workspace.Branch && basis == expected && current.Members.Any(m => m.Id == ownerId && m.Project == member.Project);
-            if (result.Head != expected) current = current with { Inbox = current.Inbox.Where(n => !Stale(n)).ToArray() };
-            // The provider's CAS is final. A later refresh conflict, cancellation or failure must
-            // never obscure that publication or be counted as a second publication attempt.
-            latest = Save(current, result.Published ? "publish" : "publish_conflict", outcome);
-        }
-        if (!result.Published || string.IsNullOrEmpty(member.ForkBranch) ||
-            latest.Members.FirstOrDefault(m => m.Id == member.OperatorId) is not { ForkKey: not null } owner)
-            return new([View(latest, actor)], message);
-
-        string kind;
-        if (latest.Members.Any(m => m.Id != actor && m.ForkKey == owner.ForkKey && m.State == "running"))
-        {
-            kind = "publish_refresh_skipped";
-            message += " 上级工作区仍有并发成员运行，未自动合入上级工作目录。";
+            // A retry after a restart resumes the sealed generation. Later edits remain separate WIP.
+            if (pending.ApprovalId != null && workspace.Project.Store.Head(member.TargetRef!).Value == pending.Expected)
+                throw new InvalidOperationException("候选已在等待核验，请使用 approve_proposal。");
+            sealedState = pending;
         }
         else
         {
-            try
+            if (track.AwaitingReview.Any(who => !IsTerminated(Member(team, who))))
+                throw new InvalidOperationException("等待原成员复核并再次 propose：" + string.Join("、", track.AwaitingReview));
+            if (track.Deliveries.Length > 0)
             {
-                var parentWs = OpenFork(owner, token);
-                using var ownerFork = parentWs.Resume(owner.ForkKey);
-                var prior = ownerFork.Current;
-                WorkspaceBranch.Merge refresh;
-                try { refresh = ownerFork.RefreshFrom(result.Head, ct: token); }
-                finally
-                {
-                    if (prior != ownerFork.Current) RecordCheckpoint(owner, parentWs.Branch, ownerFork.Current);
-                }
-                kind = refresh.HasConflicts ? "publish_refresh_conflict" : "publish_refresh";
-                conflicts = refresh.Conflicts.ToArray();
-                message += refresh.HasConflicts
-                    ? $" 合入上级工作区存在 {conflicts.Length} 处冲突：" + string.Join("、", conflicts.Take(20))
-                    : " 已同步到上级工作区。";
+                var note = ReceiveWorkspaceChanges(id, _hub.FindLive(id)?.Session.Chat is NativeCSharpChatSession chat
+                    ? chat.KernelEvents as KernelEventLog : null);
+                if (note != null) return new([View(Get(team.Id), actor)], note + "\n请核对后再 propose。");
+                track = _store.Track(team.Id, id);
+                if (track.Deliveries.Length > 0) throw new InvalidOperationException("正在等待前台命令结束后合入变化。");
             }
-            catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException or OperationCanceledException)
+            var observations = await ReadBasisAsync(member, track.Through, ct).ConfigureAwait(false);
+            using var lease = workspace.Resume(member.ForkKey!);
+            if (WorkspaceExecution.ForegroundActive(lease.Root)) throw new InvalidOperationException("请在当前命令结束后提交。");
+            var store = workspace.Project.Store;
+            var generation = lease.Checkpoint(ct);
+            var target = Require(member.TargetRef);
+            var head = store.Head(target);
+            var proposalId = Key();
+            lock (_gate)
             {
-                kind = "publish_refresh_error";
-                message += $" 合入上级工作区失败（{error.GetType().Name}），已保留发布分支，请人工检查。";
+                team = Get(team.Id);
+                member = Candidate(team, id, actor, false);
+                var latest = _store.Track(team.Id, id, out var sequence);
+                if (latest != track || latest.Pending != null || _batchViews.Contains((team.Id, member.ForkKey!)))
+                    throw new InvalidOperationException("成员状态已改变，请核对后重新提交。");
+                var review = team.Inbox.Any(n => n.To == id && n.Delivery == "basis_review");
+                if (latest.Included.Length == 0 && !review && store.GetStateId(new(generation)) == store.GetStateId(new(lease.Base)))
+                    throw new InvalidOperationException("没有未提交的改动。");
+                BasisSource[] basis = [new(id, proposalId, observations.Basis), .. latest.Included.SelectMany(c => c.Basis)];
+                var proposal = new StateProposal(proposalId, id, target, generation, basis, latest.Returns, command.Summary);
+                var common = store.FindMergeBase(new(generation), head, ct);
+                sealedState = new(proposal, common.Value, observations.Through, latest.Included.Select(c => c.ProposalId).ToArray(),
+                    member.Identity!.Permissions.RequirePublishCheck);
+                var pins = StateRefs(team.Id) + "proposal/" + proposalId + "/";
+                SetPin(store, pins + "head", generation);
+                SetPin(store, pins + "base", common.Value);
+                foreach (var version in basis.SelectMany(b => b.Observed).Select(o => o.Generation).Distinct()
+                    .Where(g => g != generation && g != common.Value && Guid.TryParseExact(g, "N", out _)))
+                    SetPin(store, pins + version, version);
+                track = latest with { Pending = sealedState, Unproposed = null,
+                    FirstOrder = latest.FirstOrder == 0 ? sequence + 1 : latest.FirstOrder };
+                team = Replace(team, member with { HasUnproposedChanges = false });
+                Save(team with { Inbox = team.Inbox.Where(n => n.To != id || n.Delivery != "unproposed").ToArray() },
+                    "propose", new(proposalId, actor ?? "human", id, command.Summary ?? "提交候选", "passive",
+                    DateTimeOffset.UtcNow, Refs: [target, common.Value, generation]), tracks: [track]);
+                SetPin(store, DraftRef(team.Id, member.Id), null);
             }
         }
-        lock (_gate)
-        {
-            latest = Save(Get(team.Id), kind, outcome with { Body = message, Time = DateTimeOffset.UtcNow,
-                Refs = [.. request.Refs!, result.Head, .. conflicts] });
-            return new([View(latest, actor)], message);
-        }
-    }
-
-    private TeamResult SyncFork(TeamSnapshot team, string memberId, string? actor, CancellationToken token)
-    {
-        TeamMember member;
-        lock (_gate)
-        {
-            var current = Get(team.Id);
-            member = Member(current, memberId);
-            if (member.Workspace != "fork" || member.Identity is not { } identity || identity.TeamId != current.Id ||
-                identity.MemberId != memberId || string.IsNullOrWhiteSpace(member.ForkKey))
-                throw new UnauthorizedAccessException("只能同步当前团队签发的 fork 工作区。");
-            if (IsTerminated(member))
-                throw new InvalidOperationException("成员已结束，不能同步工作区。");
-            if (actor != null && actor != member.Id && actor != member.OperatorId && !identity.OperatorChain.Contains(actor))
-                throw new UnauthorizedAccessException("只能同步自己或下属的 fork 工作区。");
-            var selfCall = actor == memberId;
-            if (!selfCall && member.State == "running" ||
-                current.Members.Any(m => m.Id != memberId && m.ForkKey == member.ForkKey && m.State == "running"))
-                throw new InvalidOperationException("工作区正在执行回合，请等待空闲后再同步。");
-            if (_batchViews.Contains((current.Id, member.ForkKey)))
-                throw new InvalidOperationException("工作区正在执行前台批次，请等待结束后再同步。");
-        }
-
-        var workspace = OpenFork(member, token);
-        using var fork = workspace.Resume(member.ForkKey!);
-        var head = workspace.Head;
-        if (string.Equals(fork.Current, head, StringComparison.Ordinal) ||
-            string.Equals(fork.Base, head, StringComparison.Ordinal))
-            return new([View(Get(team.Id), actor)], $"工作区已在最新分支版本 {head}，无需同步。");
-
-        var prior = fork.Current;
-        WorkspaceBranch.Merge refresh;
-        try
-        {
-            refresh = fork.RefreshFrom(head, ct: token);
-        }
-        finally
-        {
-            if (prior != fork.Current) RecordCheckpoint(member, workspace.Branch, fork.Current);
-        }
-
-        var conflicts = refresh.Conflicts.ToArray();
-        if (!refresh.HasConflicts && string.Equals(prior, fork.Current, StringComparison.Ordinal))
-            return new([View(Get(team.Id), actor)], $"工作区已包含分支 {workspace.Branch} 最新提交 {head}，无需同步。");
-        var kind = refresh.HasConflicts ? "sync_conflict" : "sync";
-        var message = refresh.HasConflicts
-            ? $"同步分支 {workspace.Branch}（版本 {head}）存在 {conflicts.Length} 处冲突：" + string.Join("、", conflicts.Take(20))
-            : $"已将分支 {workspace.Branch} 最新版本 {head} 同步到成员工作区（当前 {fork.Current}）。";
-        var notice = new TeamNotice(Key(), actor ?? "human", member.Id, message, "passive", DateTimeOffset.UtcNow,
-            Refs: [workspace.Branch, head, fork.Current, .. conflicts]);
-        lock (_gate)
-        {
-            var latest = Save(Get(team.Id), kind, notice);
-            return new([View(latest, actor)], message);
-        }
+        return await QueueProposalAsync(team.Id, workspace, sealedState, actor, reviewing, ct).ConfigureAwait(false);
     }
 }

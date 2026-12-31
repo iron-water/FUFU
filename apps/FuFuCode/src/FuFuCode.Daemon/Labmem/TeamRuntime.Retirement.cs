@@ -125,7 +125,7 @@ internal sealed partial class TeamRuntime
                         ValidateRetireLocked(team, subtree);
                         var subMembers = team.Members.Where(m => subtree.Contains(m.Id)).ToArray();
                         forksToCollect = subMembers
-                            .Where(m => m.Workspace == "fork" && m.State != "ended" && !string.IsNullOrWhiteSpace(m.ForkKey) && !string.IsNullOrWhiteSpace(m.Project))
+                            .Where(m => m.State != "ended" && !string.IsNullOrWhiteSpace(m.ForkKey) && !string.IsNullOrWhiteSpace(m.Project))
                             .ToArray();
                         var updatedTeam = team with
                         {
@@ -140,7 +140,7 @@ internal sealed partial class TeamRuntime
                                 HumanIntervened = false,
                             }).ToArray(),
                             Edges = team.Edges.Where(e => e.Kind == "operator" || !subtree.Contains(e.From) && !subtree.Contains(e.To)).ToArray(),
-                            Inbox = team.Inbox.Where(n => PublishCheckRefs(n) is not [_, _, _, var targetId] || !subtree.Contains(targetId)).ToArray(),
+                            Inbox = team.Inbox.Where(n => ProposalCheckRefs(n) is not [_, _, _, var targetId] || !subtree.Contains(targetId)).ToArray(),
                         };
                         updatedTeam = Save(updatedTeam, "retire");
                         foreach (var retiredId in subtree)
@@ -164,18 +164,17 @@ internal sealed partial class TeamRuntime
         }
     }
 
-    // 按 (teamId, scope) 细粒度计数，避免无关分支的 publish/sync 阻塞其他子树退役；删除整队仍检查全部 scope。
+    // 按 (teamId, scope) 细粒度计数，避免无关分支的 propose 阻塞其他子树退役；删除整队仍检查全部 scope。
     private readonly Dictionary<(string TeamId, string Scope), int> _publishing = new();
     private bool HasAnyPublishingLocked(string teamId) => _publishing.Keys.Any(k => k.TeamId == teamId);
     private bool HasPublishingForSubtreeLocked(string teamId, HashSet<string> subtree) =>
         _publishing.ContainsKey((teamId, "*")) || subtree.Any(memberId => _publishing.ContainsKey((teamId, memberId)));
 
-    private async Task<TeamResult> PublishOrExportAsync(TeamSnapshot team, TeamCommand command, string? actor, CancellationToken token)
+    private async Task<TeamResult> ProposeOrExportAsync(TeamSnapshot team, TeamCommand command, string? actor, CancellationToken token)
     {
         var scope = command.Action switch
         {
-            "sync" => command.MemberId ?? actor ?? "*",
-            "publish" => command.MemberId ?? "*",
+            "propose" => command.MemberId ?? actor ?? "*",
             _ => command.MemberId ?? "*",
         };
         var publishKey = (team.Id, scope);
@@ -189,8 +188,7 @@ internal sealed partial class TeamRuntime
             return command.Action switch
             {
                 "export" => await ExportAsync(team, command.MemberId, actor, token).ConfigureAwait(false),
-                "sync" => SyncFork(team, Require(command.MemberId ?? actor, "memberId"), actor, token),
-                _ => Publish(team, Require(command.MemberId), actor, token, command.VerifiedGeneration, command.Id),
+                _ => await ProposeAsync(team, command, actor, token).ConfigureAwait(false),
             };
         }
         finally

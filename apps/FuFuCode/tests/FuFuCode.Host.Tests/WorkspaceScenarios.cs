@@ -25,9 +25,15 @@ internal static class WorkspaceScenarios
         {
             await StarryContract(volume);
         }
-        else if (args is ["--retire-child", var retireData, var retireView])
+        else if (args is ["--workspace-checkpoints"])
         {
-            await new WorkspaceService(retireData).Open(retireView).DisposeAsync();
+            var fixture = Directory.CreateTempSubdirectory("fumo-checkpoints-");
+            try
+            {
+                await WorkspaceCheckpointChecks.Run(fixture.FullName);
+                await LegacyWorkspaceDiagnosticsTests.RunAsync();
+            }
+            finally { CleanAndVerifyRemoved(fixture); }
         }
         else if (args is ["--clone-quota", var quotaDrive])
         {
@@ -150,7 +156,7 @@ internal static class WorkspaceScenarios
         var owned = ws.Pool.Root;
         try
         {
-            await WorkspaceShadowLayoutChecks.Run(home);
+            await WorkspaceCheckpointChecks.Run(home);
             async Task RequireBaseline(string label)
             {
                 try
@@ -199,10 +205,10 @@ internal static class WorkspaceScenarios
                         Check(File.ReadAllText(package).Trim() == "pkg", "兄弟视图不会改写共享依赖 " + i);
                         File.WriteAllText(package, "changed");
                         File.WriteAllText(Path.Combine(v.Root, "deps", "new"), "ignored");
-                        var history = new ShadowGitHistory(v.Root, layout.Root);
+                        var history = new RefsCheckpointHistory(v.Root, layout.Root);
                         var checkpoint = await history.CheckpointAsync(default);
-                        Check(await Git(v.Root, "--git-dir=" + history.Repository, "ls-tree", checkpoint, "--", "deps") == "",
-                            "影子检查点不遍历共享依赖 " + i);
+                        Check(history.Project.Store.Manifest(new(checkpoint)).GetEntry("deps") == null,
+                            "检查点不遍历托管视图的共享依赖 " + i);
                         var result = "result-" + i;
                         File.WriteAllText(Path.Combine(v.Root, result), "out");
                         var candidate = await v.PublishAsync();
@@ -222,26 +228,8 @@ internal static class WorkspaceScenarios
             await Git(repo, "gc", "--prune=now"); Check((await views[0].PublishAsync()).ChangedFiles.Count == 1, "来源 gc 后仍可发布");
             if (OperatingSystem.IsWindows()) await Sandbox(views[0].Root, layout.Root);
             var destroyMs = new List<double>(); foreach (var v in views) { var t = Stopwatch.StartNew(); await v.DisposeAsync(); destroyMs.Add(t.Elapsed.TotalMilliseconds); }
-            Check(!Directory.EnumerateDirectories(Path.Combine(layout.Root, "workspace-history")).Any(), "任务销毁连同影子仓库回收；最慢销毁 " + destroyMs.Max().ToString("F1") + " ms");
-            if (OperatingSystem.IsWindows())
-            {
-                var transient = await ws.ForkAsync(request with { TaskId = "transient-reader" }, commits[0]);
-                var shadow = new ShadowGitHistory(transient.Root, layout.Root); await shadow.CheckpointAsync(default);
-                using (File.Open(Path.Combine(shadow.Repository, "HEAD"), FileMode.Open, FileAccess.Read, FileShare.Read))
-                {
-                    var launch = new ProcessStartInfo(FindDotnet()) { UseShellExecute = false, CreateNoWindow = true };
-                    foreach (var arg in new[] { typeof(WorkspaceScenarios).Assembly.Location, "--retire-child", layout.Root, transient.Root }) launch.ArgumentList.Add(arg);
-                    using var child = Process.Start(launch)!;
-                    await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
-                    Check(child.ExitCode == 0 && !Directory.Exists(transient.Root) && File.Exists(Path.Combine(shadow.Repository, "fumo-retiring")), "影子仓库读者仍持有句柄时，视图可释放且宿主可退出");
-                }
-                WorkspacePool.Configure(layout.Root, ws.Pool.Options);
-                var restarted = new WorkspaceService(layout.Root);
-                await using var probe = await restarted.ForkAsync(request with { TaskId = "recovery-probe" }, commits[0]);
-                using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-                while (Directory.Exists(shadow.Repository)) await Task.Delay(25, wait.Token);
-                Check(!Directory.Exists(shadow.Repository), "新宿主根据持久凭证回收原进程未能改名的影子仓库");
-            }
+            Check(views.All(v => !Directory.Exists(v.Root) && !File.Exists(v.Root + ".json")),
+                "释放任务视图和托管绑定，最慢销毁 " + destroyMs.Max().ToString("F1") + " ms");
             Configure("v2", "starry"); await using (var starry = await ws.ForkAsync(request, "HEAD")) { Check(starry.Record.Provider == "starry" && File.ReadAllLines(counter).Length == 2, "显式 starry 提供者、工具版本变化重新安装"); }
             await CheckProviderKeysAsync(ws, repo, commits[^1]);
         }
@@ -311,7 +299,7 @@ internal static class WorkspaceScenarios
         var ws = new WorkspaceService(layout.Root); owned ??= ws.Pool.Root;
         try
         {
-            await WorkspaceShadowLayoutChecks.Run(home);
+            await WorkspaceCheckpointChecks.Run(home);
             async Task RequireBaseline(string label)
             {
                 try
@@ -371,10 +359,10 @@ internal static class WorkspaceScenarios
                         Check(File.ReadAllText(package).Trim() == "pkg", "兄弟视图不会改写共享依赖 " + i);
                         File.WriteAllText(package, "changed");
                         File.WriteAllText(Path.Combine(v.Root, "deps", "new"), "ignored");
-                        var history = new ShadowGitHistory(v.Root, layout.Root);
+                        var history = new RefsCheckpointHistory(v.Root, layout.Root);
                         var checkpoint = await history.CheckpointAsync(default);
-                        Check(await Git(v.Root, "--git-dir=" + history.Repository, "ls-tree", checkpoint, "--", "deps") == "",
-                            "影子检查点不遍历共享依赖 " + i);
+                        Check(history.Project.Store.Manifest(new(checkpoint)).GetEntry("deps") == null,
+                            "检查点不遍历托管视图的共享依赖 " + i);
                         var result = "result-" + i;
                         File.WriteAllText(Path.Combine(v.Root, result), "out");
                         var candidate = await v.PublishAsync();
@@ -394,28 +382,8 @@ internal static class WorkspaceScenarios
             await Git(repo, "gc", "--prune=now"); Check((await views[0].PublishAsync()).ChangedFiles.Count == 1, "来源 gc 后仍可发布");
             if (OperatingSystem.IsWindows()) await Sandbox(views[0].Root, layout.Root);
             var destroyMs = new List<double>(); foreach (var v in views) { var t = Stopwatch.StartNew(); await v.DisposeAsync(); destroyMs.Add(t.Elapsed.TotalMilliseconds); }
-            Check(!Directory.EnumerateDirectories(Path.Combine(layout.Root, "workspace-history")).Any(), "任务销毁连同影子仓库回收；最慢销毁 " + destroyMs.Max().ToString("F1") + " ms");
-            if (OperatingSystem.IsWindows())
-            {
-                var transient = await ws.ForkAsync(request with { TaskId="transient-reader" }, commits[0]);
-                var shadow = new ShadowGitHistory(transient.Root, layout.Root); await shadow.CheckpointAsync(default);
-                using (File.Open(Path.Combine(shadow.Repository,"HEAD"),FileMode.Open,FileAccess.Read,FileShare.Read))
-                {
-                    var launch = new ProcessStartInfo(FindDotnet()) { UseShellExecute=false, CreateNoWindow=true };
-                    foreach (var arg in new[]{typeof(WorkspaceScenarios).Assembly.Location,"--retire-child",layout.Root,transient.Root}) launch.ArgumentList.Add(arg);
-                    using var child = Process.Start(launch)!;
-                    await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
-                    Check(child.ExitCode == 0 && !Directory.Exists(transient.Root) && File.Exists(Path.Combine(shadow.Repository,"fumo-retiring")), "影子仓库读者仍持有句柄时，视图可释放且宿主可退出");
-                }
-                WorkspacePool.Configure(layout.Root, ws.Pool.Options);
-                var restarted = new WorkspaceService(layout.Root);
-                // The first pool lease after restart sweeps pending shadow retirements.
-                await using var probe = await restarted.ForkAsync(request with { TaskId = "recovery-probe" }, commits[0]);
-                ws = restarted;
-                using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-                while(Directory.Exists(shadow.Repository)) await Task.Delay(25, wait.Token);
-                Check(!Directory.Exists(shadow.Repository), "新宿主根据持久凭证回收原进程未能改名的影子仓库");
-            }
+            Check(views.All(v => !Directory.Exists(v.Root) && !File.Exists(v.Root + ".json")),
+                "释放任务视图和托管绑定，最慢销毁 " + destroyMs.Max().ToString("F1") + " ms");
             Configure("v2", "starry"); await using (var starry = await ws.ForkAsync(request, "HEAD")) { Check(starry.Record.Provider == "starry" && File.ReadAllLines(counter).Length == 2, "显式 starry 提供者、工具版本变化重新安装"); }
             await CheckProviderKeysAsync(ws, repo, commits[^1]);
             File.Delete(cfg);
@@ -436,7 +404,7 @@ internal static class WorkspaceScenarios
             ws = await Crash(layout, repo, ws);
             await LegacyChatProtection(layout, repo, ws);
             if (drive >= 0 && OperatingSystem.IsWindows())
-                await VerifyRefsV3DaemonAndBatchAsync(Path.GetFullPath(args[drive + 1]));
+                await VerifyRefsDaemonAndBatchAsync(Path.GetFullPath(args[drive + 1]));
 
             if (args.Contains("--refs-bench")) await WorkspaceBench.Run(ws, repo, args);
         }
@@ -461,7 +429,7 @@ internal static class WorkspaceScenarios
         var record = metadata.GetOrCreateProject(old);
         var child = metadata.CreateForkSession(record, parent.Id, "event:1");
         File.WriteAllText(Path.Combine(old, "scratch"), "dirty"); await Git(old, "add", "scratch"); File.WriteAllText(Path.Combine(old, "scratch"), "unstaged"); var staged = await Git(old, "diff", "--cached");
-        await new ShadowGitHistory(old, layout.Root).CheckpointAsync(default);
+        await new RefsCheckpointHistory(old, layout.Root).CheckpointAsync(default);
         string[] viewsBefore = Directory.Exists(service.Pool.Views)
             ? Directory.GetFileSystemEntries(service.Pool.Views).OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToArray()
             : [];
@@ -476,7 +444,7 @@ internal static class WorkspaceScenarios
             manager.Metadata.ListSessions(src.Id).All(s => s.Id != child.Id),
             "旧 Chat 项目与会话保持原位，不迁移到来源项目");
         Check(!File.Exists(Path.Combine(layout.Root, "workspace-views", Path.GetFileName(old) + ".migration.json")) &&
-            Directory.Exists(ShadowGitHistory.RepositoryPath(old, layout.Root)),
+            Directory.Exists(RefsCheckpointHistory.StorePathFor(old, layout.Root)),
             "旧 Chat 不产生迁移日志且原检查点仓库保留");
     }
     internal static async Task<string> Git(string root, params string[] args)
@@ -537,13 +505,13 @@ internal static class WorkspaceScenarios
             "杀进程后重开可重新分叉，已回收中断的暂存和不完整依赖");
         return restarted;
     }
-    private static async Task VerifyRefsV3DaemonAndBatchAsync(string devDrive)
+    private static async Task VerifyRefsDaemonAndBatchAsync(string devDrive)
     {
-        var sandbox = Directory.CreateDirectory(Path.Combine(devDrive, "ff-dev-v3-" + Guid.NewGuid().ToString("N")));
+        var sandbox = Directory.CreateDirectory(Path.Combine(devDrive, "ff-dev-v4-" + Guid.NewGuid().ToString("N")));
         try
         {
             var src = sandbox.CreateSubdirectory("seed").FullName;
-            var storePath = Path.Combine(sandbox.FullName, "store-v3");
+            var storePath = Path.Combine(sandbox.FullName, "store-v4");
             for (var i = 0; i < 128; i++)
                 File.WriteAllText(Path.Combine(src, $"f{i:000}.txt"), $"line-{i}\n");
             var big = new byte[(1 << 20) + 64 * 1024];
@@ -557,7 +525,7 @@ internal static class WorkspaceScenarios
             var head = store.Head("main");
             var seen = 0;
             RefsColdBatch.VisitSnapshotFiles(storePath, head.Value, (_, span) => { if (span.Length > 0) seen++; });
-            Check(seen == 129, "R: Store v3 VisitFilesBatch(QD=64) 校验全部 129 个文件（含 >=1 MiB Merkle 根）");
+            Check(seen == 129, "R: Store v4 VisitFilesBatch(QD=64) 校验全部 129 个文件（含 >=1 MiB Merkle 根）");
 
             // 2. 实机离线安全审计 Trees.AuditSecurity
             var audit = RefsSecurityAudit.Audit(src);
@@ -760,35 +728,16 @@ internal static class WorkspaceScenarios
 
     internal static void Clean(DirectoryInfo directory)
     {
-        // Pool trash may still be disappearing on a worker thread. Never follow a fixture link.
-        try
+        // Wait for in-flight reclamation without modifying links or their targets.
+        for (var attempt = 0; ; attempt++)
         {
-            if (directory.LinkTarget is null)
+            try { Trees.DeleteDirectory(directory.FullName, maxParallelism: 1); return; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                foreach (var entry in directory.EnumerateFileSystemInfos())
-                {
-                    if (entry is DirectoryInfo child) { Clean(child); continue; }
-                    for (var attempt = 0; attempt < 5; attempt++)
-                    {
-                        try
-                        {
-                            if (entry.LinkTarget is null && entry.Attributes.HasFlag(FileAttributes.ReadOnly))
-                                entry.Attributes &= ~FileAttributes.ReadOnly;
-                            entry.Delete();
-                            break;
-                        }
-                        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { break; }
-                        catch (Exception e) when ((e is UnauthorizedAccessException or IOException) && attempt < 4)
-                        {
-                            Thread.Sleep(50);
-                        }
-                    }
-                }
+                if (!Directory.Exists(directory.FullName)) return;
+                if (attempt >= 4) throw;
+                Thread.Sleep(50);
             }
-            directory.Delete();
         }
-        catch (Exception e) when (e is DirectoryNotFoundException or UnauthorizedAccessException or IOException && !Directory.Exists(directory.FullName)) { }
-        catch (Exception e) when (e is UnauthorizedAccessException or IOException &&
-            directory.FullName.Contains("workspace-history-trash", StringComparison.OrdinalIgnoreCase)) { }
     }
 }

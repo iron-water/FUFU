@@ -316,6 +316,20 @@ internal sealed class TeamStore : IDisposable
         catch (KeyNotFoundException) { return null; }
     }
 
+    internal ProposalTrack Track(string teamId, string memberId, out long sequence)
+    {
+        TeamSlot slot;
+        lock (_gate) slot = _slots[teamId];
+        var projection = EnsureHydrated(slot);
+        lock (_gate)
+        {
+            sequence = projection.Sequence;
+            return projection.Track(memberId);
+        }
+    }
+
+    internal ProposalTrack Track(string teamId, string memberId) => Track(teamId, memberId, out _);
+
     public TeamSnapshot? ForMember(string id)
     {
         TeamSlot? slot;
@@ -468,7 +482,8 @@ internal sealed class TeamStore : IDisposable
         return false;
     }
 
-    public TeamSnapshot Append(string teamId, string kind, TeamSnapshot snapshot, TeamNotice? notice = null, TeamNotice[]? intents = null)
+    public TeamSnapshot Append(string teamId, string kind, TeamSnapshot snapshot, TeamNotice? notice = null, TeamNotice[]? intents = null,
+        ProposalTrack[]? tracks = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(teamId);
         ArgumentException.ThrowIfNullOrWhiteSpace(kind);
@@ -513,7 +528,7 @@ internal sealed class TeamStore : IDisposable
                     if (slot.Deleted) throw new KeyNotFoundException("未知团队。");
                     team = slot.Projection!;
                     previous = team.Current;
-                    change = team.Diff(kind, snapshot, notice, intents);
+                    change = team.Diff(kind, snapshot, notice, intents) with { Tracks = tracks };
                     if (change.Members is { } edits)
                     {
                         var seen = new HashSet<string>(StringComparer.Ordinal);

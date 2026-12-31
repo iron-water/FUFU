@@ -11,8 +11,8 @@ internal static class LabmemProjectionTests
     {
         var checks = new Checks();
         var now = DateTimeOffset.UnixEpoch;
-        var root = new TeamMember("root", "operator", "", "suspended", null, "shared_rw", WaitCall: "all");
-        var branch = new TeamMember("a", "branch", "", "running", "root", "shared_rw");
+        var root = new TeamMember("root", "operator", "", "suspended", null, "rw", WaitCall: "all");
+        var branch = new TeamMember("a", "branch", "", "running", "root", "rw");
         var other = branch with { Id = "b", State = "idle" };
         var deep = branch with { Id = "deep", OperatorId = "a", State = "failed" };
         var worker = deep with { Id = "worker", State = "running" };
@@ -28,7 +28,7 @@ internal static class LabmemProjectionTests
             !folded.Edges.Any(e => e.Kind == "introduction" || e.From == e.To), "wait-all, proxy links and expired edges");
         var alerted = TeamTopology.Project(team with { Inbox = [
             new("fact", "host", "human", "two writers", "conflict_interrupted", now, Refs: ["root", "worker", "b"]),
-            new("check", "host", "human", "review", "publish_check", now, Refs: ["branch", "head", "draft", "a"])] });
+            new("check", "host", "human", "review", "proposal_check", now, Refs: ["branch", "head", "draft", "a"])] });
         checks.Check(alerted.Nodes.Single(n => n.Member.Id == "a") is { NeedsAttention: true, AttentionDescendants: 2 } &&
             alerted.Nodes.Single(n => n.Member.Id == "b").NeedsAttention && !alerted.Nodes.Single(n => n.Member.Id == "root").NeedsAttention,
             "host alerts identify the actual members, not a path, human or branch label");
@@ -54,7 +54,7 @@ internal static class LabmemProjectionTests
         TeamNotice[] requests = [
             new("question", "a", "human", "choose", "ask", now),
             new("approval", "b", "human", "approve", "approval", now),
-            new("check", "host", "human", "verify", "publish_check", now, Refs: ["branch", "base", "draft", "a"])];
+            new("check", "host", "human", "verify", "proposal_check", now, Refs: ["branch", "base", "draft", "a"])];
         checks.Check(!TeamPresentation.InInbox(peer) && history.All(TeamPresentation.InInbox) && requests.All(TeamPresentation.InInbox),
             "include operator reports and host alerts, not member-to-member questions");
         checks.Check(!TeamPresentation.NeedsAction(peer) && !history.Any(TeamPresentation.NeedsAction) && requests.All(TeamPresentation.NeedsAction),

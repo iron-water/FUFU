@@ -15,13 +15,13 @@ using FuFuCode.Core.Features.LocalReview;
 namespace FuFuCode.App.Features.LocalReview;
 
 /// <summary>
-/// 本地 Git 工作树与审查页面的视图模型（自包含模块，未接共享外壳）。
+/// 本地 Git 代码审查页面的视图模型（自包含模块，未接共享外壳）。
 /// 边界：
 /// - 项目路径、数据根与执行入口由宿主注入；模块只写自己的数据目录，绝不写 desktop.db；
 /// - Git/文件 IO 一律离开 UI 线程；
 /// - 取消只作用于本模块自己的运行；宿主 Detach 会停止运行，普通停靠移动不会；
 /// - 切换项目立即失效上一次调用的结果（不串上下文）；
-/// - 审查只读：不改文件、不自动接受/集成；打开、跳转、导出、复制只是宿主请求。
+/// - 审查只读：不改文件、不自动接受/集成；跳转、导出、复制由宿主处理。
 /// </summary>
 public sealed partial class LocalReviewViewModel : ViewModelBase, IDisposable
 {
@@ -60,7 +60,6 @@ public sealed partial class LocalReviewViewModel : ViewModelBase, IDisposable
         new LocalReviewScopeChoice(LocalReviewScopeKind.Range, "基准..目标提交范围"),
     ];
 
-    public ObservableCollection<LocalReviewWorktreeItem> Worktrees { get; } = [];
     public ObservableCollection<LocalReviewFindingItem> Findings { get; } = [];
     public ObservableCollection<LocalReviewRejectedItem> Rejected { get; } = [];
     public ObservableCollection<string> History { get; } = [];
@@ -69,8 +68,6 @@ public sealed partial class LocalReviewViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private LocalReviewScopeChoice? _selectedScope;
     [ObservableProperty] private string _revision = string.Empty;
     [ObservableProperty] private string _baseRevision = string.Empty;
-    [ObservableProperty] private string _createDestination = string.Empty;
-    [ObservableProperty] private LocalReviewWorktreeItem? _selectedWorktree;
     [ObservableProperty] private LocalReviewFindingItem? _selectedFinding;
     [ObservableProperty] private string _statusText = "尚未选择项目。";
     [ObservableProperty] private string _scopeSummary = string.Empty;
@@ -87,11 +84,10 @@ public sealed partial class LocalReviewViewModel : ViewModelBase, IDisposable
     public bool PathValid => !string.IsNullOrWhiteSpace(ProjectPath);
     public bool HasExecutor => _executor is not null;
     public bool CanReview => !IsBusy && HasExecutor && SelectedScope is not null && PathValid;
-    public bool CanCreateWorktree => !IsBusy && PathValid && !string.IsNullOrWhiteSpace(CreateDestination);
     public bool CanExport => HasResult && Findings.Count + Rejected.Count > 0;
     public string ExecutorNote => HasExecutor
         ? "执行入口：" + _executor!.Model
-        : "尚未接线执行入口（宿主需注入 ILocalReviewExecutor；Git/工作树步骤仍可用）。";
+        : "尚未接线执行入口（宿主需注入 ILocalReviewExecutor；仍可解析审查范围）。";
 
     partial void OnProjectPathChanged(string value)
     {
@@ -105,7 +101,6 @@ public sealed partial class LocalReviewViewModel : ViewModelBase, IDisposable
         _scope = null;
         OnPropertyChanged(nameof(PathValid));
         OnPropertyChanged(nameof(CanReview));
-        OnPropertyChanged(nameof(CanCreateWorktree));
     }
 
     partial void OnSelectedScopeChanged(LocalReviewScopeChoice? value)
@@ -118,18 +113,14 @@ public sealed partial class LocalReviewViewModel : ViewModelBase, IDisposable
             StatusText = "提交/范围需填入基准后使用“解析范围”；合并提交请改用显式范围。";
     }
 
-    partial void OnCreateDestinationChanged(string value) => OnPropertyChanged(nameof(CanCreateWorktree));
-
     partial void OnIsBusyChanged(bool value)
     {
         OnPropertyChanged(nameof(CanReview));
-        OnPropertyChanged(nameof(CanCreateWorktree));
     }
 
     partial void OnPriorityFilterChanged(string value) => ApplyFilter();
     partial void OnHasResultChanged(bool value) => OnPropertyChanged(nameof(CanExport));
     partial void OnSelectedFindingChanged(LocalReviewFindingItem? value) { }
-    partial void OnSelectedWorktreeChanged(LocalReviewWorktreeItem? value) { }
 
     /// <summary>宿主设置当前项目：只登记路径，不自动运行任何 Git 动作。</summary>
     public void SetProject(string? projectPath)
@@ -140,75 +131,8 @@ public sealed partial class LocalReviewViewModel : ViewModelBase, IDisposable
             : "尚未选择项目。";
     }
 
-    /// <summary>宿主注入执行入口后刷新可见说明。</summary>
+    /// <summary>是否可以在模块数据目录中保存审查历史。</summary>
     public bool HasDataRoot => _history is not null;
-
-    [RelayCommand]
-    public async Task RefreshWorktreesAsync()
-    {
-        if (_disposed || !PathValid) { if (!_disposed) StatusText = "请先选择项目。"; return; }
-        var project = ProjectPath;
-        var op = ++_opSeq;
-        IsBusy = true;
-        try
-        {
-            var listing = await Task.Run(() => GitWorktreeService.ListAsync(project, LifetimeToken), LifetimeToken);
-            if (IsStaleCall(project)) return;
-            Worktrees.Clear();
-            if (listing.Reason != GitWorktreeInspectReason.Ok)
-            {
-                StatusText = "工作树列表不可用：" + (listing.Error ?? listing.Reason.ToString());
-                return;
-            }
-            foreach (var worktree in listing.Worktrees) Worktrees.Add(new LocalReviewWorktreeItem(worktree));
-            SelectedWorktree ??= Worktrees.FirstOrDefault();
-            StatusText = $"共 {Worktrees.Count} 个工作树（只读列表，未做任何移除）。";
-        }
-        catch (OperationCanceledException) { if (!_disposed) StatusText = "已取消工作树列表读取。"; }
-        catch (Exception error) { if (!_disposed) StatusText = "工作树列表失败：" + error.Message; }
-        finally { if (op == _opSeq && !_disposed) IsBusy = false; }
-    }
-
-    [RelayCommand]
-    public async Task CreateWorktreeAsync()
-    {
-        if (_disposed || !CanCreateWorktree) return;
-        var project = ProjectPath;
-        var destination = CreateDestination;
-        var op = ++_opSeq;
-        IsBusy = true;
-        try
-        {
-            var created = await Task.Run(() => GitWorktreeService.CreateAsync(project, destination, LifetimeToken),
-                LifetimeToken);
-            if (IsStaleCall(project)) return;
-            var notice = $"已创建：{created.Path}（分支 {created.Branch}，基于 {Shorten(created.SourceCommit)}）。" +
-                "新目录未被自动信任，当前会话未切换。";
-            CreateDestination = string.Empty;
-            await RefreshWorktreesAsync();
-            // 刷新列表会改写状态行；创建结果的关键提示（不自动信任/未切换会话）必须保留。
-            if (!IsStaleCall(project))
-                StatusText = notice + $"（工作树列表共 {Worktrees.Count} 个）";
-        }
-        catch (OperationCanceledException) { if (!_disposed) StatusText = "已取消创建。"; }
-        catch (Exception error) { if (!_disposed) StatusText = "创建失败：" + error.Message; }
-        finally { if (op == _opSeq && !_disposed) IsBusy = false; }
-    }
-
-    [RelayCommand]
-    public void OpenSelectedWorktree()
-    {
-        if (_disposed) return;
-        if (SelectedWorktree is null) { StatusText = "未选择工作树。"; return; }
-        if (SelectedWorktree.Prunable)
-        {
-            StatusText = "该工作树目录已缺失：本模块不做强制移除，请你在磁盘确认后自行处理。";
-            return;
-        }
-        if (Host is null) { StatusText = "打开请求未接线（宿主需实现 ILocalReviewHostRequests.OpenWorktree）。"; return; }
-        Host.OpenWorktree(SelectedWorktree.Path);
-        StatusText = "已发出打开请求：" + SelectedWorktree.Path;
-    }
 
     [RelayCommand]
     public async Task ResolveScopeAsync()

@@ -131,7 +131,7 @@ public sealed partial class WorkspacePool
             var owner = Path.Combine(Root, "store.json"); if (!File.Exists(owner)) { if (Directory.EnumerateFileSystemEntries(Root).Any(f => Path.GetFileName(f) != "workspace.lock")) throw new IOException("不能接管非空目录作为工作区根。"); WorkspaceFiles.Save(owner, DataRoot); }
             if (!WorkspaceFiles.Comparer.Equals(WorkspaceFiles.Read<string>(owner), DataRoot)) throw new IOException("工作区根已绑定其他数据根。");
             foreach (var path in new[] { Bases, Dependencies, Views, Trash, Staging, Warm }) { WorkspaceFiles.NoLinks(path); Directory.CreateDirectory(path); }
-            if (Interlocked.Exchange(ref swept, 1) == 0) { _ = SymbolicLinkIssue; SweepTrash(); SweepShadowTrash(); }
+            if (Interlocked.Exchange(ref swept, 1) == 0) { _ = SymbolicLinkIssue; SweepTrash(); }
             // Only the pool lease holder can have an active staging directory.
             foreach (var path in Directory.EnumerateDirectories(Staging).Where(p => WorkspaceFiles.ShortId(Path.GetFileName(p))))
             {

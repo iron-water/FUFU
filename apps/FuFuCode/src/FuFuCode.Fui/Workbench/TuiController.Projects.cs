@@ -164,13 +164,7 @@ internal sealed partial class TuiController
         foreach (var e in entries)
         {
             var status = e.ExistsOnDisk ? "[正常]" : "[缺失]";
-            var cp = (e.HasRefsCheckpoints, e.HasShadowGitCheckpoints) switch
-            {
-                (true, true) => "refs+git",
-                (true, false) => "refs",
-                (false, true) => "git",
-                _ => "无"
-            };
+            var cp = e.HasRefsCheckpoints ? "Starry" : "无";
             sb.AppendLine($"  {status} {e.Path}");
             sb.AppendLine($"    ID: {e.Id} · 会话 {e.SessionCount} · 附加引用 {e.AdditionalDirectoryRefCount} · 检查点 {cp}");
         }
@@ -192,7 +186,7 @@ internal sealed partial class TuiController
         sb.AppendLine($"  {r.OldPath} → {r.NewPath}");
         sb.AppendLine($"  会话 {r.SessionsCount} 条" +
             (r.SessionFilesMoved > 0 ? $"（搬移 {r.SessionFilesMoved} 项）" : "") +
-            $" · 附加引用更新 {r.AdditionalDirectoryBindingsUpdated} · 检查点 refs={r.Workspace.RefsV3Status}/git={r.Workspace.ShadowGitStatus} · 安全策略 {(r.SecurityPolicyUpdated ? "已更新" : "无需变更")}");
+            $" · 附加引用更新 {r.AdditionalDirectoryBindingsUpdated} · Starry 检查点 {r.Workspace.RefsStatus} · 安全策略 {(r.SecurityPolicyUpdated ? "已更新" : "无需变更")}");
         foreach (var w in r.Warnings)
             sb.AppendLine($"  ⚠ {w}");
         if (r.DryRun)

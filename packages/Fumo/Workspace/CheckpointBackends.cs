@@ -1,261 +1,176 @@
 using Fumo.Kernel;
-using System.Diagnostics;
 using System.Text.Json;
 
 namespace Fumo;
 
-/// <summary>工作区检查点后端。新会话优先使用 Starry.Store；<c>dual</c> 仅显式启用。</summary>
-public enum CheckpointBackend
+/// <summary>检查点的规模上限只统计纳入项目库的文件。</summary>
+public sealed record CheckpointLimits(int MaxFiles, long MaxTotalBytes)
 {
-    ShadowGit,
-    Refs,
-    Dual
+    public static CheckpointLimits GitDefault { get; } = new(350_000, 2L << 30);
+    public static CheckpointLimits NonGitDefault { get; } = new(10_000, 512L << 20);
+    public static CheckpointLimits Unlimited { get; } = new(int.MaxValue, long.MaxValue);
+
+    public bool IsUnlimited => MaxFiles == int.MaxValue && MaxTotalBytes == long.MaxValue;
+
+    public static CheckpointLimits DefaultFor(string root)
+    {
+        var dotGit = Path.Combine(root, ".git");
+        return Directory.Exists(dotGit) || File.Exists(dotGit) ? GitDefault : NonGitDefault;
+    }
+
+    internal void Validate()
+    {
+        if (MaxFiles <= 0) throw new ArgumentOutOfRangeException(nameof(MaxFiles), "检查点文件数上限必须大于 0。");
+        if (MaxTotalBytes <= 0) throw new ArgumentOutOfRangeException(nameof(MaxTotalBytes), "检查点字节上限必须大于 0。");
+    }
 }
 
-/// <summary>
-/// 检查点后端选择：显式参数 &gt; 进程环境变量 <c>FUFUCODE_CHECKPOINT_BACKEND</c> &gt; 项目
-/// <c>.fumo/workspace.json</c> 的 <c>history</c>（兼容 <c>checkpointBackend</c>）&gt; 默认 refs。
-/// 未知取值仍回退影子 Git 并给出说明；已有时间线保留原检查点格式。
-/// </summary>
+/// <summary>Windows 和 Linux 共享同一项目库。存储不可用时保留原始错误，禁止切换检查点命名空间。</summary>
 public static class CheckpointBackends
 {
-    public const string ShadowGit = "shadow-git";
     public const string Refs = "refs";
-    public const string Dual = "dual";
-
-    public const string EnvironmentVariable = "FUFUCODE_CHECKPOINT_BACKEND";
-    public const string ProjectKey = "history";
     internal const string RefsHistoryDirectoryName = "project-starry-v4";
     internal static string StorePathFor(string root, string dataRoot) => Path.Combine(
         Path.GetFullPath(dataRoot), RefsHistoryDirectoryName, WorkspaceFiles.Hash(WorkspaceFiles.Key(root)));
 
-    /// <summary>Starry 检查点后端当前仅支持 Windows；Linux 3.0 暂时仅标记支持影子 Git。</summary>
-    public static bool IsRefsSupported => OperatingSystem.IsWindows();
+    public sealed record HistorySetup(RefsCheckpointHistory? History, string Backend, string? UnavailableReason);
 
-    private static CheckpointBackend DefaultBackend => IsRefsSupported ? CheckpointBackend.Refs : CheckpointBackend.ShadowGit;
-    public static string Default => Name(DefaultBackend);
-    public static IReadOnlyList<string> Modes { get; } = IsRefsSupported ? [ShadowGit, Refs, Dual] : [ShadowGit];
-
-    public static bool TryParse(string? value, out CheckpointBackend backend, out string? error)
-    {
-        backend = DefaultBackend;
-        error = null;
-        if (string.IsNullOrWhiteSpace(value)) return true;
-        switch (value.Trim().ToLowerInvariant())
-        {
-            case ShadowGit or "shadowgit" or "git":
-                backend = CheckpointBackend.ShadowGit;
-                return true;
-            case Refs or "starry" or "store" or "checkpoints":
-                backend = CheckpointBackend.Refs;
-                return true;
-            case Dual or "both" or "compare":
-                backend = CheckpointBackend.Dual;
-                return true;
-            default:
-                backend = CheckpointBackend.ShadowGit;
-                error = $"未知的检查点后端 '{value.Trim()}'；可选 shadow-git、refs、dual。";
-                return false;
-        }
-    }
-
-    public static string Name(CheckpointBackend backend) => backend switch
-    {
-        CheckpointBackend.Refs => Refs,
-        CheckpointBackend.Dual => Dual,
-        _ => ShadowGit
-    };
-
-    /// <summary>解析本次会话使用的后端；显式参数由宿主/测试传入，正常会话读环境变量与项目配置。</summary>
-    public static CheckpointBackend Resolve(string workspaceRoot, string projectRoot, string? explicitValue, out string? notice) =>
-        ResolveConfigured(workspaceRoot, projectRoot, explicitValue, out notice) ?? DefaultBackend;
-
-    private static CheckpointBackend? ResolveConfigured(string workspaceRoot, string projectRoot, string? explicitValue, out string? notice)
-    {
-        notice = null;
-        if (!string.IsNullOrWhiteSpace(explicitValue))
-            return ParseOrFallback(explicitValue, "启动参数", ref notice);
-        var environment = Environment.GetEnvironmentVariable(EnvironmentVariable);
-        if (!string.IsNullOrWhiteSpace(environment))
-            return ParseOrFallback(environment, "环境变量 " + EnvironmentVariable, ref notice);
-        if (ProjectValue(workspaceRoot, projectRoot) is { } project && !string.IsNullOrWhiteSpace(project))
-            return ParseOrFallback(project, "项目 " + ProjectKey, ref notice);
-        return null;
-    }
-
-    private static CheckpointBackend ParseOrFallback(string value, string source, ref string? notice)
-    {
-        if (TryParse(value, out var backend, out var error)) return backend;
-        notice = $"{source}：{error} 已回退 {ShadowGit}。";
-        return CheckpointBackend.ShadowGit;
-    }
-
-    /// <summary>读项目原始 JSON 的单个键；与 <see cref="WorkspaceConfiguration"/> 的其它键互不影响。</summary>
-    private static string? ProjectValue(string workspaceRoot, string projectRoot)
-    {
-        var seen = new HashSet<string>(WorkspaceFiles.Comparer);
-        foreach (var directory in new[] { workspaceRoot, projectRoot })
-        {
-            if (string.IsNullOrWhiteSpace(directory)) continue;
-            var file = Path.Combine(directory, ".fumo", "workspace.json");
-            if (!File.Exists(file) || !seen.Add(WorkspaceFiles.Full(file))) continue;
-            try
-            {
-                using var document = JsonDocument.Parse(File.ReadAllBytes(file));
-                if (document.RootElement.ValueKind == JsonValueKind.Object &&
-                    (document.RootElement.TryGetProperty(ProjectKey, out var value) || document.RootElement.TryGetProperty("checkpointBackend", out value)) &&
-                    value.ValueKind == JsonValueKind.String)
-                    return value.GetString();
-            }
-            catch (Exception error) when (error is JsonException or IOException or UnauthorizedAccessException) { return null; }
-            // 与 WorkspaceConfiguration 相同：工作区自己的配置优先，没有该键才继续看项目根。
-        }
-        return null;
-    }
-
-    /// <summary>检查点后端、影子 Git 句柄（分叉等专属能力）、不可用原因与需要如实告知的降级说明。</summary>
-    public sealed record HistorySetup(IWorkspaceHistory? History, ShadowGitHistory? Shadow, string Backend,
-        string? UnavailableReason, string? Notice);
-
-    /// <summary>按开关与体量上限构建检查点后端。只有新时间线可在 Store 不可用时回退到影子 Git。</summary>
     public static HistorySetup Create(string workspaceRoot, string projectRoot, string dataRoot,
-        string? globalMode, string? hostOverrideMode, WorkspaceService? workspaces,
-        Action<string>? report = null, string? backendOverride = null, string? currentCheckpoint = null)
+        string? globalMode, string? hostOverrideMode, WorkspaceService? workspaces, string? currentCheckpoint = null)
     {
-        var configured = ResolveConfigured(workspaceRoot, projectRoot, backendOverride, out var notice);
-        var mode = configured ?? DefaultBackend;
-
-        // Keep a persisted timeline in its original ID space when settings change between launches.
-        bool hasGeneration = Guid.TryParseExact(currentCheckpoint, "N", out _);
-        bool needsStore = hasGeneration || workspaces?.Lookup(workspaceRoot)?.HistoryStoreKey != null;
-        if (needsStore) mode = CheckpointBackend.Refs;
-        else if (currentCheckpoint?.Length is 40 or 64 && mode == CheckpointBackend.Refs)
-        {
-            mode = CheckpointBackend.ShadowGit;
-            // 正常重开旧 Git 会话不应每次向日志追加一次“配置冲突”。
-            if (configured.HasValue) notice = Join(notice, "已有会话使用 Git 检查点，保留影子 Git。新会话可使用 refs。");
-        }
-
-        // 关闭检查点时也应报告原时间线的后端，不初始化任何存储。
-        if (!ShadowGitHistory.TryResolveConfiguredLimits(workspaceRoot, projectRoot, globalMode, hostOverrideMode,
-            out var limits, out var unavailableReason))
-            return new(null, null, Name(mode), unavailableReason, notice);
-        if (!IsRefsSupported)
-        {
-            if (needsStore)
-                return new(null, null, Refs, "Linux 3.0 暂不支持 Starry 检查点后端（仅支持 shadow-git）。", notice);
-            if (mode != CheckpointBackend.ShadowGit)
-            {
-                mode = CheckpointBackend.ShadowGit;
-                notice = Join(notice, "Linux 3.0 暂不支持 Starry 检查点后端，已使用 shadow-git。");
-            }
-        }
-        switch (mode)
-        {
-            case CheckpointBackend.Refs:
-            {
-                if (RefsCheckpointHistory.TryCreate(workspaceRoot, dataRoot, out var refs, out var refsReason, workspaces, limits,
-                    hasGeneration ? currentCheckpoint : null))
-                    return new(refs, null, Refs, null, notice);
-                if (needsStore) return new(null, null, Refs, refsReason, notice);
-                // Only a new history is allowed to fall back to another ID format.
-                var fallbackNotice = $"refs 检查点不可用，已回退 {ShadowGit}：{refsReason}";
-                if (ShadowGitHistory.TryCreate(workspaceRoot, dataRoot, out var fallback, out var fallbackReason, workspaces, limits))
-                    return new(fallback, fallback, ShadowGit, null, Join(notice, fallbackNotice));
-                return new(null, null, Refs,
-                    $"refs 检查点不可用：{refsReason}；回退 {ShadowGit} 也失败：{fallbackReason}", notice);
-            }
-            case CheckpointBackend.Dual:
-            {
-                ShadowGitHistory? shadow = ShadowGitHistory.TryCreate(workspaceRoot, dataRoot, out var created,
-                    out var shadowReason, workspaces, limits) ? created : null;
-                RefsCheckpointHistory? refs = RefsCheckpointHistory.TryCreate(workspaceRoot, dataRoot,
-                    out var createdRefs, out var refsReason, workspaces, limits) ? createdRefs : null;
-                if (shadow is null && refs is null)
-                    return new(null, null, Dual,
-                        $"dual 对照两侧都不可用：{ShadowGit}：{shadowReason}；{Refs}：{refsReason}", notice);
-                if (shadow is null)
-                    return new(null, null, Dual, shadowReason, Join(notice, "dual 模式要求可用的影子 Git。"));
-                if (refs is null)
-                    return new(shadow, shadow, ShadowGit, null,
-                        Join(notice, $"dual 的 {Refs} 侧不可用，改为纯 {ShadowGit}：{refsReason}"));
-                return new(new DualCheckpointHistory(shadow, refs, report), shadow, Dual, null, notice);
-            }
-            default:
-            {
-                if (!ShadowGitHistory.TryCreate(workspaceRoot, dataRoot, out var shadow, out var reason, workspaces, limits))
-                    return new(null, null, ShadowGit, reason, notice);
-                return new(shadow, shadow, ShadowGit, null, notice);
-            }
-        }
+        if (!TryResolveConfiguredLimits(workspaceRoot, projectRoot, globalMode, hostOverrideMode, out var limits, out var reason))
+            return new(null, Refs, reason);
+        if (currentCheckpoint != null && !Guid.TryParseExact(currentCheckpoint, "N", out _))
+            return new(null, Refs, "此会话的检查点不属于当前项目库。");
+        RefsCheckpointHistory.TryCreate(workspaceRoot, dataRoot, out var history, out reason, workspaces, limits, currentCheckpoint);
+        return new(history, Refs, reason);
     }
 
-    private static string Join(string? notice, string next) =>
-        string.IsNullOrWhiteSpace(notice) ? next : notice + "；" + next;
-}
-
-/// <summary>
-/// 对照模式：影子 Git 仍是权威来源（拍照、diff、还原与分叉都走它），refs 只平行留证。
-/// 两套代/对象标识互不相认，绝不跨后端混合还原；refs 侧任何失败只记录一次状态迁移，不影响会话。
-/// </summary>
-public sealed class DualCheckpointHistory : IWorkspaceHistory
-{
-    private readonly IWorkspaceHistory _primary;
-    private readonly IWorkspaceHistory _mirror;
-    private readonly Action<string>? _report;
-    private int _mirrorDown;
-    private int _mirrorCheckpoints;
-    private int _mirrorFailures;
-    private string? _lastMirrorCheckpoint;
-
-    public DualCheckpointHistory(IWorkspaceHistory primary, IWorkspaceHistory mirror, Action<string>? report = null)
+    /// <summary>按宿主、项目、全局设置的优先级解析检查点开关和体量上限。</summary>
+    public static bool TryResolveConfiguredLimits(string workspaceRoot, string projectRoot,
+        string? globalMode, string? hostOverrideMode,
+        out CheckpointLimits limits, out string? unavailableReason)
     {
-        _primary = primary ?? throw new ArgumentNullException(nameof(primary));
-        _mirror = mirror ?? throw new ArgumentNullException(nameof(mirror));
-        _report = report;
-    }
+        limits = CheckpointLimits.DefaultFor(workspaceRoot);
+        string? normalizedHost = null;
+        if (!string.IsNullOrWhiteSpace(hostOverrideMode))
+        {
+            try { normalizedHost = FumoSettings.NormalizeCheckpointsMode(hostOverrideMode); }
+            catch (ArgumentException ex) { unavailableReason = ex.Message; return false; }
+        }
+        if (normalizedHost == FumoSettings.CheckpointsOff)
+        {
+            unavailableReason = "检查点已关闭（由启动参数禁用）。";
+            return false;
+        }
 
-    public WorkspaceCaps Caps => _primary.Caps;
-    internal string? PrimaryRoot => _primary switch
-    {
-        RefsCheckpointHistory r => r.Root,
-        ShadowGitHistory s => s.Root,
-        _ => null
-    };
-    public string? LastMirrorCheckpoint => Volatile.Read(ref _lastMirrorCheckpoint);
-    public int MirrorCheckpoints => Volatile.Read(ref _mirrorCheckpoints);
-    public int MirrorFailures => Volatile.Read(ref _mirrorFailures);
-    public bool MirrorUnavailable => Volatile.Read(ref _mirrorDown) != 0;
-
-    public async Task<string> CheckpointAsync(CancellationToken ct)
-    {
-        var id = await _primary.CheckpointAsync(ct).ConfigureAwait(false);
-        var started = Stopwatch.GetTimestamp();
+        WorkspaceConfiguration projectConfig;
         try
         {
-            var mirror = await _mirror.CheckpointAsync(ct).ConfigureAwait(false);
-            if (_primary is ShadowGitHistory shadow && _mirror is RefsCheckpointHistory refs)
-            {
-                int mismatched = await refs.CompareShadowAsync(shadow, id, mirror, ct).ConfigureAwait(false);
-                _report?.Invoke($"shadow-git={id} refs={mirror} 不一致路径数={mismatched}");
-            }
-            Volatile.Write(ref _lastMirrorCheckpoint, mirror);
-            Interlocked.Increment(ref _mirrorCheckpoints);
-            var elapsed = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-            if (Interlocked.Exchange(ref _mirrorDown, 0) == 1)
-                _report?.Invoke($"{CheckpointBackends.Refs} 对照侧恢复：{mirror}");
-            else if (MirrorCheckpoints == 1)
-                _report?.Invoke($"{CheckpointBackends.ShadowGit}={id} {CheckpointBackends.Refs}={mirror}（{elapsed:0} ms）");
+            projectConfig = LoadProjectConfiguration(workspaceRoot, projectRoot);
         }
-        catch (Exception error) when (error is not OperationCanceledException)
+        catch (Exception ex) when (ex is InvalidDataException or JsonException or IOException or UnauthorizedAccessException)
         {
-            Interlocked.Increment(ref _mirrorFailures);
-            if (Interlocked.Exchange(ref _mirrorDown, 1) == 0)
-                _report?.Invoke($"{CheckpointBackends.Refs} 对照侧失败（不影响 {CheckpointBackends.ShadowGit}）：{error.Message}");
+            unavailableReason = ".fumo/workspace.json 配置无效：" + ex.Message;
+            return false;
         }
-        return id;
+
+        string effectiveMode;
+        string disabledSource;
+        if (normalizedHost is not null)
+        {
+            effectiveMode = normalizedHost;
+            disabledSource = "由启动参数禁用";
+        }
+        else if (!string.IsNullOrWhiteSpace(projectConfig.Checkpoints))
+        {
+            effectiveMode = projectConfig.Checkpoints;
+            disabledSource = "由项目 .fumo/workspace.json 禁用";
+        }
+        else
+        {
+            try { effectiveMode = FumoSettings.NormalizeCheckpointsMode(globalMode); }
+            catch (ArgumentException ex) { unavailableReason = ex.Message; return false; }
+            disabledSource = "由全局设置禁用";
+        }
+
+        if (effectiveMode == FumoSettings.CheckpointsOff)
+        {
+            unavailableReason = $"检查点已关闭（{disabledSource}）。";
+            return false;
+        }
+
+        var defaultLimits = effectiveMode == FumoSettings.CheckpointsOn
+            ? CheckpointLimits.Unlimited
+            : CheckpointLimits.DefaultFor(workspaceRoot);
+        limits = new CheckpointLimits(
+            projectConfig.CheckpointMaxFiles ?? defaultLimits.MaxFiles,
+            projectConfig.CheckpointMaxTotalBytes ?? defaultLimits.MaxTotalBytes);
+        unavailableReason = null;
+        return true;
     }
 
-    public Task RestoreAsync(string id, CancellationToken ct) => _primary.RestoreAsync(id, ct);
-    public Task<string> DiffAsync(string from, string to, CancellationToken ct) => _primary.DiffAsync(from, to, ct);
+    private static WorkspaceConfiguration LoadProjectConfiguration(string workspaceRoot, string projectRoot)
+    {
+        var workspaceConfigFile = Path.Combine(workspaceRoot, ".fumo", "workspace.json");
+        if (File.Exists(workspaceConfigFile))
+            return WorkspaceConfiguration.Load(workspaceRoot);
+        if (!string.IsNullOrWhiteSpace(projectRoot) &&
+            !WorkspaceFiles.Comparer.Equals(WorkspaceFiles.Full(workspaceRoot), WorkspaceFiles.Full(projectRoot)))
+        {
+            var projectConfigFile = Path.Combine(projectRoot, ".fumo", "workspace.json");
+            if (File.Exists(projectConfigFile))
+                return WorkspaceConfiguration.Load(projectRoot);
+        }
+        return new WorkspaceConfiguration();
+    }
+
+    /// <summary>校验目录是否允许启用检查点；允许时返回 null，否则返回明确原因。</summary>
+    public static string? DiagnoseRoot(string root, string dataRoot)
+    {
+        if (string.IsNullOrWhiteSpace(root)) return "工作区目录为空。";
+        var fullRoot = WorkspaceFiles.Full(root);
+        if (fullRoot.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Contains(".git", StringComparer.OrdinalIgnoreCase))
+            return "不能将用户 Git 元数据目录绑定为工作区。";
+        var pathRoot = Path.GetPathRoot(fullRoot);
+        if (!string.IsNullOrEmpty(pathRoot) &&
+            WorkspaceFiles.Comparer.Equals(fullRoot, WorkspaceFiles.Full(pathRoot)))
+            return "盘根或文件系统根目录不支持检查点。";
+        var repo = StorePathFor(fullRoot, dataRoot);
+        if (WorkspaceFiles.Within(repo, fullRoot))
+            return "检查点数据根不能位于受跟踪的工作区内。";
+        if (IsExactSpecialDirectory(fullRoot, Environment.SpecialFolder.UserProfile))
+            return "用户主目录不支持检查点。";
+        var temp = Path.GetTempPath();
+        if (!string.IsNullOrWhiteSpace(temp) && WorkspaceFiles.Comparer.Equals(fullRoot, WorkspaceFiles.Full(temp)))
+            return "系统临时目录不支持检查点。";
+        if (IsSystemDirectory(fullRoot))
+            return "系统目录不支持检查点。";
+        return null;
+    }
+
+    private static bool IsExactSpecialDirectory(string fullRoot, Environment.SpecialFolder folder)
+    {
+        var path = Environment.GetFolderPath(folder);
+        return !string.IsNullOrWhiteSpace(path) && WorkspaceFiles.Comparer.Equals(fullRoot, WorkspaceFiles.Full(path));
+    }
+
+    private static bool IsSystemDirectory(string fullRoot)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            if (!string.IsNullOrWhiteSpace(windows) && WorkspaceFiles.Within(fullRoot, WorkspaceFiles.Full(windows)))
+                return true;
+            return IsExactSpecialDirectory(fullRoot, Environment.SpecialFolder.ProgramFiles) ||
+                   IsExactSpecialDirectory(fullRoot, Environment.SpecialFolder.ProgramFilesX86) ||
+                   IsExactSpecialDirectory(fullRoot, Environment.SpecialFolder.CommonApplicationData);
+        }
+        if (fullRoot is "/" or "/etc" or "/usr" or "/var" or "/proc" or "/sys" or "/dev" or "/bin" or "/sbin"
+            or "/lib" or "/lib64" or "/boot" or "/run" or "/root" or "/opt" or "/srv" or "/snap")
+            return true;
+        return WorkspaceFiles.Within(fullRoot, "/proc") ||
+               WorkspaceFiles.Within(fullRoot, "/sys") ||
+               WorkspaceFiles.Within(fullRoot, "/dev");
+    }
 }

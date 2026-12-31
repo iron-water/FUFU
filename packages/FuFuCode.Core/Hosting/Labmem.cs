@@ -12,6 +12,8 @@ public sealed record TeamCommand(string Action, string? TeamId = null, string? M
 {
     // Host-only; keep the public positional constructor/deconstruction contract intact.
     public string[]? Steps { get; init; }
+    public string? Summary { get; init; }
+    public string? Ref { get; init; }
     /// <summary>仅 model 动作使用：目标模型标识。</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? Model { get; init; }
@@ -31,7 +33,7 @@ public sealed record TeamCommand(string Action, string? TeamId = null, string? M
 // Null leaves a field unchanged. An empty list means no tools. Only humans may change transferability, replace locks or reset to the prefill.
 public sealed record TeamPolicy(Fumo.Kernel.ApprovalLevel? Approval = null, Fumo.Kernel.ToolEffect? Effects = null,
     Fumo.Kernel.AgentGrants? Grants = null, Fumo.Kernel.AgentEdges? Edges = null, Fumo.Kernel.MemberWorkspaceFlags? Workspaces = null,
-    bool? Enabled = null, bool? AllowAttach = null, bool? AllowFork = null, bool? RequirePublishCheck = null,
+    bool? Enabled = null, bool? AllowAttach = null, bool? RequirePublishCheck = null,
     int? MaxDepth = null, int? MaxConcurrency = null, int? MaxBatchSize = null, IReadOnlyList<string>? Tools = null,
     bool? AllowMcp = null, bool? AllowSkills = null, bool? AllowScripts = null, bool? AllowExtensions = null,
     bool Reset = false, Fumo.Kernel.ModelGrant? ModelGrants = null, bool? AllowModelOverride = null,
@@ -42,7 +44,7 @@ public sealed record TeamPolicy(Fumo.Kernel.ApprovalLevel? Approval = null, Fumo
     /// <summary>仅人类可用：显式越过上级与初始上限、不可传递项与锁，动态放开或收紧任意成员权限。</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool Override { get; init; }
-    /// <summary>仅人类配合 Override 使用：调整非 fork 成员的工作区级别（none / shared_ro / shared_rw）。</summary>
+    /// <summary>仅人类配合 Override 使用：调整成员的工作区级别（none / ro / rw）。</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? Workspace { get; init; }
     /// <summary>仅人类可用：团队自主调度 token 预算上限（大于 0 生效，小于等于 0 清除）。</summary>
@@ -78,11 +80,17 @@ public sealed record TeamMember(string Id, string Name, string Goal, string Stat
     string Workspace, string? Result = null, long Tokens = 0, string? WaitingFor = null,
     Fumo.Kernel.AgentIdentity? Identity = null, string? ForkKey = null, string? Project = null,
     string[]? Tools = null, string[]? Excluded = null, string? WaitCall = null, TeamPolicy? PolicyCeiling = null,
-    string? ForkBranch = null, TeamPolicy? PolicyPrefill = null, TeamPolicy? Policy = null,
+    TeamPolicy? PolicyPrefill = null, TeamPolicy? Policy = null,
     int BoardCursor = 0, bool IsScribe = false, string? OutputSchema = null,
     Fumo.Kernel.MemberSchemaMode SchemaMode = Fumo.Kernel.MemberSchemaMode.Permissive, string? OutputWarning = null,
     Fumo.BoardSubscription? BoardSubscription = null, long SettledThrough = 0, DateTimeOffset? WaitDeadline = null)
 {
+    public string? TargetRef { get; init; }
+    public bool HasUnproposedChanges { get; init; }
+    // Assigned by the host only. The immutable fork cursor is also the billing floor after a restart.
+    public string? ExplorationId { get; init; }
+    public long? ExplorationTokens { get; init; }
+    public long? ExplorationStart { get; init; }
     // Volatile, human-client projection only. Never persisted as a turn fact or used for scheduling.
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? Activity { get; init; }
@@ -178,20 +186,14 @@ public sealed record TeamSnapshot(string Id, string Goal, DateTimeOffset Updated
     public bool RunsWithoutWindow => KeepAlive == "finish" || KeepAlive == "auto" && Headless;
     public int ActiveSlots => Members.Count(m => m.State == "running");
 
-    // Acknowledge the host's observation, not a path supplied by a member. This never edits files.
-    public TeamCommand? ConflictResolution(TeamNotice? notice) => notice is
-        { From: "host", To: "human", Delivery: "conflict" or "conflict_interrupted" } &&
-        !string.IsNullOrWhiteSpace(notice.Id) && Inbox.Contains(notice)
-            ? new("resolve_conflict", Id, Id: notice.Id) : null;
-
     // A UI confirmation must address the exact host request shown to the human. Display text,
     // list positions, and the currently selected member are never used to construct authority.
-    public TeamCommand? PublicationConfirmation(TeamNotice? notice)
+    public TeamCommand? ProposalConfirmation(TeamNotice? notice)
     {
-        if (notice is not { From: "host", To: "human", Delivery: "publish_check", Refs: [_, _, var generation, var target] } ||
+        if (notice is not { From: "host", To: "human", Delivery: "proposal_check", Refs: [_, _, var generation, var target] } ||
             string.IsNullOrWhiteSpace(notice.Id) || string.IsNullOrWhiteSpace(generation) ||
-            !Members.Any(m => m.Id == target && m.Workspace == "fork") || !Inbox.Contains(notice)) return null;
-        return new("publish", Id, target, Id: notice.Id, VerifiedGeneration: generation);
+            !Members.Any(m => m.Id == target && m.Workspace == "rw") || !Inbox.Contains(notice)) return null;
+        return new("approve_proposal", Id, target, Id: notice.Id, VerifiedGeneration: generation);
     }
 }
 // A command receipt, not a property of the team: concurrent batches may have identical task names.

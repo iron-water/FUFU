@@ -135,7 +135,7 @@ internal sealed partial class TuiController
             Begin("session-perms", async ct =>
             {
                 var r1 = await permSession.OverridePermissionAsync(
-                    CapabilityRegistry.AgentWorkspace, "set", JsonSerializer.SerializeToElement("shared_rw"), null, ct).ConfigureAwait(false);
+                    CapabilityRegistry.AgentWorkspace, "set", JsonSerializer.SerializeToElement("rw"), null, ct).ConfigureAwait(false);
                 var r2 = await permSession.OverridePermissionAsync(
                     CapabilityRegistry.AgentEffects, "set", JsonSerializer.SerializeToElement("Read, Write, Execute, Network, Session, Spawn"), null, ct).ConfigureAwait(false);
                 var snap = r2.Snapshot ?? r1.Snapshot ?? await permSession.ListPermissionsAsync(ct).ConfigureAwait(false);

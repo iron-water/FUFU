@@ -20,9 +20,9 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
     };
 
     private static readonly Surface Team = new(CapabilityNames.Team,
-        "编排与管理 Labmem 团队成员、模型、策略与工作区分叉（动作见 action 枚举）。",
-        ["summon", "send", "steer", "wait", "stop", "retire", "status", "list", "read_result", "connect", "attach", "observe", "bill", "policy", "model", "reply", "publish", "sync"],
-        ["memberId", "goal", "tasks", "workspace", "doneWhen", "body", "inReplyTo", "otherId", "timeoutSeconds", "refs", "policy", "model", "effort", "tier", "scope", "relation"]);
+        "编排与管理 Labmem 团队成员、模型、策略与候选提交（动作见 action 枚举）。",
+        ["summon", "send", "steer", "wait", "stop", "retire", "status", "list", "read_result", "connect", "attach", "observe", "bill", "policy", "model", "reply", "propose", "approve_proposal"],
+        ["memberId", "goal", "tasks", "workspace", "doneWhen", "body", "inReplyTo", "otherId", "timeoutSeconds", "refs", "policy", "model", "effort", "tier", "scope", "relation", "summary", "ref", "id", "verifiedGeneration"]);
     private static readonly Surface Msg = new(CapabilityNames.Msg,
         "沿连接边与团队成员通信：send | ask | reply。",
         ["send", "ask", "reply"], ["memberId", "body", "inReplyTo", "blocking", "refs"]);
@@ -72,14 +72,14 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
             Prompt = new CapabilityPromptMetadata(
                 Group: "labmem",
                 GroupTitle: "多智能体协作（Labmem）",
-                Snippet: surface == Team ? "团队召集、调度与工作区分叉" : null,
+                Snippet: surface == Team ? "团队召集、调度与候选提交" : null,
                 GuideKey: "labmem",
                 GuideTitle: "Labmem 协作（team / msg / board）",
                 BuildGuide: ctx =>
                 {
                     var roleNote = member ? "当前为团队成员（已具备 msg / board）" : "当前为普通/根会话（首次 team(summon) 后本回合即开放 msg / board）";
                     return $"{roleNote}。\n" +
-                           "team：召集用 `summon` + `goal` 或 `tasks[]`（模型/档位/工作区/关系请在 `tasks[].model/effort/tier/workspace/relation/reportDelivery/idleWake` 指定，或单任务配顶层 `tier`/`relation`；可用 `tier` 或 `model: \"@档位名\"` 选用预设档位；`relation: \"peer\"` 创建平级协作者；Plan 模式须用 `shared_ro` 或 `none`）；`list`/`status`/`observe`/`bill`/`read_result` 只读巡检（上级可跨层读取任意后代结果）；`send`/`steer` 通信，`wait` 等待（默认 `scope: \"direct\"` 直属下属，可设 `scope: \"subtree\"` 等整棵子树；建议省略 `timeoutSeconds` 阻塞等待或继续推进其他工作，切忌反复短超时轮询），`reply` 仅答复带 `ReplyRequested` 的 `ask`；`model` 可热切换空闲/失败/挂起下属的模型（支持 `tier` / `@档位名`）并保留上下文；`policy` 在授权界内调空闲下属未锁项（含 `reportDelivery`/`idleWake`）；`publish`/`sync` 管 fork 分支发布与同步；`stop`/`retire` 停止或退役回收；`connect`/`attach` 建立连接或接入空闲会话。\n" +
+                           "team：召集用 `summon` + `goal` 或 `tasks[]`（模型/档位/工作区/关系请在 `tasks[].model/effort/tier/workspace/relation/reportDelivery/idleWake` 指定，或单任务配顶层 `tier`/`relation`；可用 `tier` 或 `model: \"@档位名\"` 选用预设档位；`relation: \"peer\"` 创建平级协作者；Plan 模式须用 `ro` 或 `none`）；`list`/`status`/`observe`/`bill`/`read_result` 只读巡检（上级可跨层读取任意后代结果）；`send`/`steer` 通信，`wait` 等待（默认 `scope: \"direct\"` 直属下属，可设 `scope: \"subtree\"` 等整棵子树；建议省略 `timeoutSeconds` 阻塞等待或继续推进其他工作，切忌反复短超时轮询），`reply` 仅答复带 `ReplyRequested` 的 `ask`；`model` 可热切换空闲/失败/挂起下属的模型（支持 `tier` / `@档位名`）并保留上下文；`policy` 在授权界内调空闲下属未锁项（含 `reportDelivery`/`idleWake`）；改动自洽后用 `propose` 交付自己当前状态，`summary` 与目标 `ref` 可选；通过 `status` 获取待核验通知，上级用 `approve_proposal` 携 memberId、id 和 verifiedGeneration 批准；`stop`/`retire` 停止或退役回收；`connect`/`attach` 建立连接或接入空闲会话。\n" +
                            "msg / board：`msg` 沿连接边通信（同级成员与祖先↔后代默认互通）——普通汇报或回复非 `ask` 消息请直接用 `send`，需要对方定向答复再用 `ask`（默认阻塞），`reply` 仅用于答复带 `ReplyRequested` 的 `ask`（传原 `inReplyTo`）；`board` 为共享事实板（`post`/`list`/`read`，命中高优标签可唤醒空闲根/平级/订阅协调者；`read` 的 `id` 须取 `board(action=\"list\")` 或新条目标注的真实条目 ID，勿填被动通知封套 `board:...`）。";
                 },
                 ShouldPrime: static ctx => ctx.HasActiveTeam),
@@ -175,6 +175,9 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
             static string? EmptyToNull(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
             command = command with
             {
+                Summary = EmptyToNull(command.Summary),
+                Ref = EmptyToNull(command.Ref),
+                VerifiedGeneration = EmptyToNull(command.VerifiedGeneration),
                 TeamId = EmptyToNull(command.TeamId),
                 MemberId = EmptyToNull(command.MemberId),
                 InReplyTo = EmptyToNull(command.InReplyTo),
@@ -199,6 +202,10 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
             if (command.TimeoutSeconds is <= 0) throw new ArgumentException("timeoutSeconds 必须为正整数。");
             if (command.Tasks is { } tasks && (tasks.Length == 0 || tasks.Any(t => string.IsNullOrWhiteSpace(t?.Prompt))))
                 throw new ArgumentException("tasks 必须包含有效的 prompt。");
+            if (command.Action != "propose" && (command.Summary != null || command.Ref != null))
+                throw new ArgumentException("仅 propose 接受 summary 和 ref。");
+            if (command.Action != "approve_proposal" && (command.VerifiedGeneration != null || surface == Team && command.Id != null))
+                throw new ArgumentException("仅 approve_proposal 接受核验参数。");
             if (command.Action is "ask" or "wait")
             {
                 ArgumentException.ThrowIfNullOrWhiteSpace(call.Id);
@@ -231,13 +238,13 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
         {
             "board_list" => result.Teams.SelectMany(t => t.Board).Select(e => e with { Body = null }),
             "post" or "read" => new { result.Entry, result.Message },
-            "send" or "steer" or "ask" or "reply" or "publish" or "sync" or "retire" or "model" => new { result.Message },
+            "send" or "steer" or "ask" or "reply" or "propose" or "approve_proposal" or "retire" or "model" => new { result.Message },
             "policy" => new { result.Policy },
             "status" or "observe" => new { result.Message, teams = result.Teams.Select(t => new
             {
-                t.Id, t.Goal, t.DoneWhen, t.Edges, members = t.Members.Select(m => new
+                t.Id, t.Goal, t.DoneWhen, t.Edges, pending = t.Inbox.Where(n => n.Delivery is "proposal_check" or "basis_review" or "unproposed"), members = t.Members.Select(m => new
                 {
-                    m.Id, m.Name, m.State, m.Relation, m.Model, m.Effort, m.OperatorId, m.WaitingFor, m.WaitScope, m.WaitDeadline, m.BatchDoneWhen, m.Policy, m.PolicyPrefill,
+                    m.Id, m.Name, m.State, m.Relation, m.Model, m.Effort, m.OperatorId, m.WaitingFor, m.WaitScope, m.WaitDeadline, m.BatchDoneWhen, m.Workspace, m.TargetRef, m.HasUnproposedChanges, m.Policy, m.PolicyPrefill,
                 }),
             }) },
             "bill" => result.Teams.Select(t => new { t.Id, t.Bill }),
@@ -271,14 +278,14 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
             static object Workspace(string description) => new
             {
                 type = "string",
-                @enum = new[] { "none", "shared_ro", "shared_rw", "fork" },
+                @enum = new[] { "none", "ro", "rw" },
                 description,
             };
 
             var actionDesc = surfaceName switch
             {
                 CapabilityNames.Team =>
-                    "团队操作：summon 召集 | list/status/observe/bill/read_result 只读巡检 | send/steer 通信 | wait 等待 | reply 答复 ask | model 切换模型 | policy 调权限 | publish/sync 分支同步 | connect/attach 连接 | stop/retire 停/退役",
+                    "团队操作：summon 召集 | list/status/observe/bill/read_result 只读巡检 | send/steer 通信 | wait 等待 | reply 答复 ask | model 切换模型 | policy 调权限 | propose 封存候选 | approve_proposal 核验下属候选 | connect/attach 连接 | stop/retire 停/退役",
                 CapabilityNames.Msg =>
                     "通信操作：send 普通发信（也用于回复普通消息）| ask 提问并等待对方 reply（默认阻塞）| reply 仅答复带 ReplyRequested 的 ask 提问",
                 CapabilityNames.Board =>
@@ -318,8 +325,7 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
                             tools = TextArray("允许成员使用的工具名白名单数组"),
                             enabled = Toggle("是否允许该成员继续向下派发子成员"),
                             allowAttach = Toggle("是否允许接入已有空闲会话"),
-                            allowFork = Toggle("是否允许为子成员创建 fork 分支工作区"),
-                            requirePublishCheck = Toggle("publish 合并前是否要求检查"),
+                            requirePublishCheck = Toggle("推进前是否额外要求批准"),
                             allowMcp = Toggle("是否允许成员使用 MCP 工具"),
                             allowSkills = Toggle("是否允许成员使用技能"),
                             allowScripts = Toggle("是否允许成员使用动态脚本"),
@@ -331,7 +337,7 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
                             idleWake = Toggle("该成员空闲时是否允许被下属汇报唤醒（false 表示免打扰被动投递）"),
                         },
                     },
-                    "workspace" => Workspace("[summon] 单任务工作区模式（Plan 模式须用 shared_ro 或 none）：none | shared_ro | shared_rw | fork"),
+                    "workspace" => Workspace("[summon] 单任务工作区模式（Plan 模式须用 ro 或 none）：none | ro | rw"),
                     "tasks" => new
                     {
                         type = "array",
@@ -346,7 +352,7 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
                             {
                                 prompt = Text("该成员的任务提示词（必填）"),
                                 name = Text("可选成员显示名"),
-                                workspace = Workspace("成员工作区模式：none 无工作区 | shared_ro 只读共享（Plan 推荐）| shared_rw 读写共享 | fork 独立工作区分叉"),
+                                workspace = Workspace("成员工作区模式：none 无工作区 | ro 只读（Plan 推荐）| rw 读写"),
                                 template = Text("可选角色模板名（来自 .fumo/agents/）"),
                                 model = Text("可选成员模型名或 @档位名（如 @strong / @fast）"),
                                 effort = Text("可选思考强度档位（如 low/medium/high/xhigh/max）"),
@@ -361,7 +367,7 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
                     },
                     "memberId" => Text(surfaceName == CapabilityNames.Msg
                         ? "[send/ask] 目标成员 ID（必填）；[reply] 可选校验发问者 ID"
-                        : "[send/steer/wait/stop/retire/status/observe/read_result/connect/attach/policy/model/publish/sync] 目标成员 ID（非显示名）；summon 禁止填写；reply/stop 可省"),
+                        : "[send/steer/wait/stop/retire/status/observe/read_result/connect/attach/policy/model/approve_proposal] 目标成员 ID（非显示名）；summon 禁止填写；reply/stop 可省"),
                     "goal" => Text("[summon] 团队目标或单任务提示词（与 tasks[] 至少填一项）"),
                     "doneWhen" => Text("[summon] 可选完成判定条件说明"),
                     "body" => Text(surfaceName switch
@@ -375,7 +381,10 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
                     "timeoutSeconds" => Positive("[wait/connect] 正整数秒数：wait 最长等待时长；connect 临时连接有效期"),
                     "blocking" => Toggle("[ask] 是否阻塞等待对方 reply，默认 true（false 为非阻塞）"),
                     "title" => Text("[post] 单行标题（必填，不含换行）"),
-                    "id" => Text("[read] 事实板条目 ID（必填；请取 board(action=\"list\") 返回的条目 id，勿填被动通知封套 board:...）"),
+                    "summary" => Text("[propose] 可选交付摘要"),
+                    "ref" => Text("[propose] 宿主签发的目标引用，默认取当前协作域"),
+                    "verifiedGeneration" => Text("[approve_proposal] 核验通知中的完整候选代"),
+                    "id" => Text(surfaceName == CapabilityNames.Team ? "[approve_proposal] 核验通知 ID" : "[read] 事实板条目 ID（必填；请取 board(action=\"list\") 返回的条目 id，勿填被动通知封套 board:...）"),
                     "model" => Text("[model] 目标成员的新模型名或 @档位名（仅 model 动作可用；summon 请写在 tasks[].model）"),
                     "effort" => Text("[model] 目标成员的新思考强度档位（仅 model 动作可用；summon 请写在 tasks[].effort）"),
                     "tier" => Text("[summon/model] 预设模型档位别名（如 strong / fast，从 DispatchPolicy.ModelProfiles 解析）"),

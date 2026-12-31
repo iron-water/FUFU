@@ -59,8 +59,7 @@ public sealed record AgentDefinition(
     string? ModelId = null,
     string? Effort = null,
     string? OutputSchema = null,
-    bool Fork = false,
-    MemberWorkspace Workspace = MemberWorkspace.SharedRw,
+    MemberWorkspace Workspace = MemberWorkspace.Rw,
     int? TimeoutSeconds = null)
 {
     /// <summary>可选模型档位别名（如 strong / fast），从 DispatchPolicy.ModelProfiles 解析。</summary>
@@ -83,7 +82,7 @@ public sealed record AgentDefinition(
 }
 
 /// <summary>
-/// 轻量团队成员预设注册表：内置统一 default（shared_rw，全工具，不区分 explore/general），
+/// 轻量团队成员预设注册表：内置统一 default（rw，全工具，不区分 explore/general），
 /// 兼容 explore/general 别名（未放同名 .md 时透明映射到 default），并从项目/用户级 .fumo / .agents / .claude 目录发现 Markdown 预设。
 /// </summary>
 public sealed class AgentRegistry
@@ -112,7 +111,7 @@ public sealed class AgentRegistry
         return false;
     }
 
-    /// <summary>默认统一团队成员预设（shared_rw，不限制工具）。</summary>
+    /// <summary>默认统一团队成员预设（rw，不限制工具）。</summary>
     public AgentDefinition Default =>
         _agents.TryGetValue("default", out var def) ? def : All[0];
 
@@ -194,12 +193,12 @@ public sealed class AgentRegistry
     {
         yield return new AgentDefinition(
             "default",
-            "默认全工具团队成员（shared_rw）：继承主会话全部文件、检索、run_command、recall、MCP、技能与扩展能力。",
+            "默认全工具团队成员（rw）：继承主会话全部文件、检索、run_command、recall、MCP、技能与扩展能力。",
             Array.Empty<string>(),
             "你是独立上下文的全工具团队成员，完整继承主会话可用工具（文件读写与检索、run_command、recall、MCP、技能与扩展等）。" +
             "先用最直接的工具核对一手代码与文件:行号证据，再执行目标工作或只读排查；严格控制在交办范围内，仅做针对本任务文件的秒级定向校验（全仓构建与全量测试交回主代理汇合后统一执行），" +
             "完成后简洁汇报已确认结论、改动文件、校验结果与未验证项。",
-            Workspace: MemberWorkspace.SharedRw)
+            Workspace: MemberWorkspace.Rw)
         {
             UnrestrictedTools = true,
         };
@@ -219,7 +218,7 @@ public sealed class AgentRegistry
                               ?? string.Empty;
             var workspace = MemberWorkspaceExtensions.TryParse(Read(frontmatter, "workspace"), acceptModeAliases: true)
                             ?? MemberWorkspaceExtensions.TryParse(Read(frontmatter, "mode"), acceptModeAliases: true)
-                            ?? MemberWorkspace.SharedRw;
+                            ?? MemberWorkspace.Rw;
 
             var declaredTools = ReadList(frontmatter, lists, "tools");
             var unrestrictedTools = declaredTools is null;
@@ -252,7 +251,6 @@ public sealed class AgentRegistry
                 Read(frontmatter, "model"),
                 Read(frontmatter, "effort"),
                 Read(frontmatter, "outputSchema"),
-                bool.TryParse(Read(frontmatter, "fork"), out var fork) && fork,
                 workspace,
                 timeout)
             {
@@ -421,7 +419,7 @@ public sealed class AgentRegistry
         var builder = new StringBuilder();
         builder.AppendLine("# 可用角色模板（team summon）");
         builder.AppendLine("适用于互不阻塞的多路调研、不重叠文件分片修改或后台长任务：多任务用 `team` 的 `summon` 动作配 `tasks[]` 一次派发；紧耦合小改动直接当前会话完成。");
-        builder.AppendLine("默认即用 `default`（`shared_rw` + 全工具含 `run_command`，并行修改须分配不重叠文件）；仅需只读或零文件隔离时显式传 `workspace: \"shared_ro\"` 或 `\"none\"`。");
+        builder.AppendLine("默认即用 `default`（`rw` + 全工具含 `run_command`，完成一份自洽改动后用 team(propose) 交付）；仅需只读或零文件隔离时显式传 `workspace: \"ro\"` 或 `\"none\"`。");
         builder.AppendLine("高级参数保持预设默认（尤其 `maxTurns`/`timeoutSeconds`/`maxDepth` 极难准确估算，非必要省略）；等待成员时请省略 `timeoutSeconds` 阻塞等待或继续推进其他独立工作，切忌反复短超时轮询 `team(wait)`；团队成员只做秒级定向校验，全仓构建/测试由主代理统一运行。");
         builder.AppendLine("协作拓扑：默认 `relation: \"subordinate\"`（树状下属，上级可跨层查看/通信/等待整个后代子树，`wait` 可用 `scope: \"subtree\"`）；需平级协作者时显式传 `relation: \"peer\"`（全额对等权限，不阻塞发起者默认 `wait`）。");
         if (policy.AllowModelOverride && policy.ModelProfiles is { Count: > 0 })

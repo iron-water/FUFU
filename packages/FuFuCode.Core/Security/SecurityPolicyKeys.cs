@@ -23,7 +23,6 @@ public static class SecurityPolicyKeys
     public const string DispatchMaxDepth = "fumo.dispatch.max-depth";
     public const string DispatchMaxBatchSize = "fumo.dispatch.max-batch-size";
     public const string DispatchAllowAttach = "fumo.dispatch.allow-attach";
-    public const string DispatchAllowFork = "fumo.dispatch.allow-fork";
     public const string DispatchAllowModelOverride = "fumo.dispatch.allow-model-override";
     public const string DispatchDefaultModel = "fumo.dispatch.default-model";
     public const string DispatchDefaultEffort = "fumo.dispatch.default-effort";
@@ -52,7 +51,7 @@ public static class SecurityPolicyKeys
     [
         WriteIsolation, DisableIsolationInFull, WritableRoots, ModelGrants,
         DispatchEnabled, DispatchWorkspaces, DispatchEffects, DispatchMaxConcurrency, DispatchMaxDepth,
-        DispatchMaxBatchSize, DispatchAllowFork, DispatchAllowAttach,
+        DispatchMaxBatchSize, DispatchAllowAttach,
         DispatchAllowModelOverride,
         DispatchDefaultModel, DispatchDefaultEffort, DispatchAllowedModels,
         DispatchAllowSkills, DispatchAllowMcp, DispatchAllowScripts, DispatchAllowExtensions,
@@ -134,7 +133,6 @@ public static class SecurityPolicyKeys
         DispatchMaxDepth => s.Dispatch.MaxDepth,
         DispatchMaxBatchSize => s.Dispatch.MaxBatchSize,
         DispatchAllowAttach => s.Dispatch.AllowAttach,
-        DispatchAllowFork => s.Dispatch.AllowFork,
         DispatchAllowModelOverride => s.Dispatch.AllowModelOverride,
         DispatchDefaultModel => s.Dispatch.DefaultModel,
         DispatchDefaultEffort => s.Dispatch.DefaultEffort,
@@ -185,7 +183,6 @@ public static class SecurityPolicyKeys
         DispatchMaxDepth => s with { Dispatch = s.Dispatch with { MaxDepth = ParseOptionalNonNegativeInt(rawValue, key) } },
         DispatchMaxBatchSize => s with { Dispatch = s.Dispatch with { MaxBatchSize = ParseOptionalPositiveInt(rawValue, key) } },
         DispatchAllowAttach => s with { Dispatch = s.Dispatch with { AllowAttach = ParseBool(rawValue, key) } },
-        DispatchAllowFork => s with { Dispatch = s.Dispatch with { AllowFork = ParseBool(rawValue, key) } },
         DispatchAllowModelOverride => s with { Dispatch = s.Dispatch with { AllowModelOverride = ParseBool(rawValue, key) } },
         DispatchDefaultModel => s with { Dispatch = s.Dispatch with { DefaultModel = ParseOptionalString(rawValue) } },
         DispatchDefaultEffort => s with { Dispatch = s.Dispatch with { DefaultEffort = ParseOptionalEffort(rawValue, key) } },
@@ -407,7 +404,7 @@ public static class SecurityPolicyKeys
                 flags |= parsed.ToFlag();
                 continue;
             }
-            throw new ArgumentException($"未知团队成员工作区形态：{token}。可选：all、none、shared_ro、shared_rw、fork。");
+            throw new ArgumentException($"未知团队成员工作区形态：{token}。可选：all、none、ro、rw。");
         }
         return flags;
     }

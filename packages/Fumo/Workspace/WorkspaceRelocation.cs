@@ -14,14 +14,13 @@ public enum CheckpointStoreMoveStatus
 
 /// <summary>工作区级路径键控存储（检查点库与托管分叉视图元数据）的重定位结果。</summary>
 public sealed record WorkspaceRelocationResult(
-    CheckpointStoreMoveStatus RefsV3Status,
-    CheckpointStoreMoveStatus ShadowGitStatus,
+    CheckpointStoreMoveStatus RefsStatus,
     int ForkViewsUpdated,
     IReadOnlyList<string> Warnings);
 
 /// <summary>
 /// 工作区级路径键控存储重定位（单一事实源）：
-/// 复用 <see cref="CheckpointBackends"/>、<see cref="ShadowGitHistory"/> 与 <see cref="WorkspacePool"/>
+/// 复用 <see cref="CheckpointBackends"/> 与 <see cref="WorkspacePool"/>
 /// 的同一套路径规范化与哈希计算，避免外部复制哈希公式导致路径错位。
 /// </summary>
 public static class WorkspaceRelocation
@@ -40,21 +39,8 @@ public static class WorkspaceRelocation
         }
     }
 
-    public static bool HasShadowGitStore(string projectPath, string dataRoot)
-    {
-        if (string.IsNullOrWhiteSpace(projectPath) || string.IsNullOrWhiteSpace(dataRoot)) return false;
-        try
-        {
-            return Directory.Exists(ShadowGitHistory.RepositoryPath(projectPath, Path.GetFullPath(dataRoot)));
-        }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
-        {
-            return false;
-        }
-    }
-
     /// <summary>
-    /// 将与 <paramref name="oldProjectPath"/> 绑定的检查点库（Starry v3 / 影子 Git）
+    /// 将与 <paramref name="oldProjectPath"/> 绑定的检查点库（Starry v4）
     /// 与托管分叉视图元数据无损重定位至 <paramref name="newProjectPath"/>。
     /// 若目标路径已有独立检查点库，绝不覆盖，记录 <see cref="CheckpointStoreMoveStatus.SkippedConflict"/> 与告警。
     /// </summary>
@@ -74,57 +60,31 @@ public static class WorkspaceRelocation
         var oldFull = WorkspaceFiles.Full(oldProjectPath);
         var newFull = WorkspaceFiles.Full(newProjectPath);
         if (WorkspaceFiles.Comparer.Equals(oldFull, newFull))
-            return new(CheckpointStoreMoveStatus.None, CheckpointStoreMoveStatus.None, 0, []);
+            return new(CheckpointStoreMoveStatus.None, 0, []);
 
-        var oldRefsV3 = CheckpointBackends.StorePathFor(oldFull, fullData);
-        var newRefsV3 = CheckpointBackends.StorePathFor(newFull, fullData);
-        var oldShadow = ShadowGitHistory.RepositoryPath(oldFull, fullData);
-        var newShadow = ShadowGitHistory.RepositoryPath(newFull, fullData);
-
+        var oldRefs = CheckpointBackends.StorePathFor(oldFull, fullData);
+        var newRefs = CheckpointBackends.StorePathFor(newFull, fullData);
         var warnings = new List<string>();
-        var movedPairs = new List<(string From, string To)>();
-
-        CheckpointStoreMoveStatus refsV3Status;
-        CheckpointStoreMoveStatus shadowStatus;
-
-        try
-        {
-            refsV3Status = RelocateStoreDirectory(oldRefsV3, newRefsV3, "Starry v3 检查点库", dryRun, movedPairs, warnings,
-                beforeMove: path => TryForgetRefsWorkspace(path, oldFull));
-            shadowStatus = RelocateStoreDirectory(oldShadow, newShadow, "影子 Git 检查点库", dryRun, movedPairs, warnings);
-        }
-        catch
-        {
-            RollbackMoves(movedPairs);
-            throw;
-        }
-
-        var oldRefsV3Key = Path.GetFileName(oldRefsV3);
-        var newRefsV3Key = Path.GetFileName(newRefsV3);
-        var refsV3Relocated = refsV3Status is CheckpointStoreMoveStatus.Moved or CheckpointStoreMoveStatus.WouldMove;
-        var shadowRelocated = shadowStatus is CheckpointStoreMoveStatus.Moved or CheckpointStoreMoveStatus.WouldMove;
+        var refsStatus = RelocateStoreDirectory(oldRefs, newRefs, oldFull, dryRun, warnings);
+        var oldRefsKey = Path.GetFileName(oldRefs);
+        var newRefsKey = Path.GetFileName(newRefs);
+        var refsRelocated = refsStatus is CheckpointStoreMoveStatus.Moved or CheckpointStoreMoveStatus.WouldMove;
         var forkViewsUpdated = UpdateForkViewMetadata(
             fullData, oldFull, newFull, oldProjectId, newProjectId,
-            oldRefsV3, newRefsV3, oldRefsV3Key, newRefsV3Key, refsV3Relocated,
-            oldShadow, newShadow, shadowRelocated,
+            oldRefs, newRefs, oldRefsKey, newRefsKey, refsRelocated,
             dryRun, warnings);
 
-        return new WorkspaceRelocationResult(refsV3Status, shadowStatus, forkViewsUpdated, warnings);
+        return new WorkspaceRelocationResult(refsStatus, forkViewsUpdated, warnings);
     }
-
-    public static string RefsV3StorePathFor(string root, string dataRoot) =>
-        CheckpointBackends.StorePathFor(root, Path.GetFullPath(dataRoot));
-
 
     private static CheckpointStoreMoveStatus RelocateStoreDirectory(
         string source,
         string destination,
-        string label,
+        string oldProject,
         bool dryRun,
-        List<(string From, string To)> movedPairs,
-        List<string> warnings,
-        Action<string>? beforeMove = null)
+        List<string> warnings)
     {
+        const string label = "Starry v4 检查点库";
         if (!Directory.Exists(source)) return CheckpointStoreMoveStatus.None;
         if (WorkspaceFiles.Comparer.Equals(source, destination)) return CheckpointStoreMoveStatus.None;
 
@@ -144,33 +104,18 @@ public static class WorkspaceRelocation
         var parent = Path.GetDirectoryName(destination);
         if (!string.IsNullOrEmpty(parent)) PlatformFs.EnsurePrivateDirectory(parent);
 
-        using (var lease = new FileStream(source + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
-        {
-            beforeMove?.Invoke(source);
-            Directory.Move(source, destination);
-        }
-        movedPairs.Add((source, destination));
-
-        // 清理原位置遗留的空闲 .lock 文件，避免空锁文件堆积。
-        TryDeleteQuietly(source + ".lock");
+        using var from = new FileStream(source + ".init.lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        using var to = new FileStream(destination + ".init.lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        using var user = new FileStream(source + ".user.lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        Starry.Store.SnapshotStore.Open(source).ForgetWorkspace(oldProject);
+        ProjectStore.Forget(source);
+        Directory.Move(source, destination);
         return CheckpointStoreMoveStatus.Moved;
-    }
-
-    private static void TryForgetRefsWorkspace(string storePath, string oldWorkspaceRoot)
-    {
-        try
-        {
-            Starry.Store.SnapshotStore.Open(storePath).ForgetWorkspace(oldWorkspaceRoot);
-        }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
-        {
-            // 非完整初始化的目录或占位夹具忽略解绑；真实 Starry 仓会在此解绑旧路径以让新路径直接附着。
-        }
     }
 
     private static void EnsureStoreUnlocked(string storePath, string label)
     {
-        var lockFile = storePath + ".lock";
+        var lockFile = storePath + ".user.lock";
         if (!File.Exists(lockFile)) return;
         try
         {
@@ -182,34 +127,17 @@ public static class WorkspaceRelocation
         }
     }
 
-    private static void RollbackMoves(List<(string From, string To)> movedPairs)
-    {
-        for (var i = movedPairs.Count - 1; i >= 0; i--)
-        {
-            var (from, to) = movedPairs[i];
-            try
-            {
-                if (Directory.Exists(to) && !Directory.Exists(from))
-                    Directory.Move(to, from);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-        }
-    }
-
     private static int UpdateForkViewMetadata(
         string fullData,
         string oldFull,
         string newFull,
         string? oldProjectId,
         string? newProjectId,
-        string oldRefsV3,
-        string newRefsV3,
-        string oldRefsV3Key,
-        string newRefsV3Key,
-        bool refsV3Relocated,
-        string oldShadow,
-        string newShadow,
-        bool shadowRelocated,
+        string oldRefs,
+        string newRefs,
+        string oldRefsKey,
+        string newRefsKey,
+        bool refsRelocated,
         bool dryRun,
         List<string> warnings)
     {
@@ -271,21 +199,16 @@ public static class WorkspaceRelocation
                 }
 
                 var sourceGit = record.SourceGit;
-                if (refsV3Relocated && WorkspaceFiles.Comparer.Equals(WorkspaceFiles.Full(sourceGit), oldRefsV3))
+                if (refsRelocated && WorkspaceFiles.Comparer.Equals(WorkspaceFiles.Full(sourceGit), oldRefs))
                 {
-                    sourceGit = newRefsV3;
-                    changed = true;
-                }
-                else if (shadowRelocated && WorkspaceFiles.Comparer.Equals(WorkspaceFiles.Full(sourceGit), oldShadow))
-                {
-                    sourceGit = newShadow;
+                    sourceGit = newRefs;
                     changed = true;
                 }
 
                 var historyStoreKey = record.HistoryStoreKey;
-                if (refsV3Relocated && string.Equals(historyStoreKey, oldRefsV3Key, StringComparison.OrdinalIgnoreCase))
+                if (refsRelocated && string.Equals(historyStoreKey, oldRefsKey, StringComparison.OrdinalIgnoreCase))
                 {
-                    historyStoreKey = newRefsV3Key;
+                    historyStoreKey = newRefsKey;
                     changed = true;
                 }
 
@@ -312,11 +235,5 @@ public static class WorkspaceRelocation
             }
         }
         return updated;
-    }
-
-    private static void TryDeleteQuietly(string path)
-    {
-        try { if (File.Exists(path)) File.Delete(path); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 }

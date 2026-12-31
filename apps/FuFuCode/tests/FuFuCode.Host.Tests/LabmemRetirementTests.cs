@@ -48,7 +48,7 @@ internal static class LabmemRetirementTests
             attached = (await CreateAsync(fixture, client, token)).Id;
             await client.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(attached, "pre-existing history"), token);
             await UntilAsync(() => !fixture.Runtime.Hub.AnyBusy, token);
-            var team = (await client.TeamAsync(new("summon", MemberId: root, Goal: "shared worker", Workspace: "shared_rw"), token)).Teams.Single();
+            var team = (await client.TeamAsync(new("summon", MemberId: root, Goal: "shared worker", Workspace: "rw"), token)).Teams.Single();
             id = team.Id;
             shared = team.Members.Single(m => m.OperatorId == root).Id;
             await client.TeamAsync(new("wait", id), token);
@@ -56,17 +56,20 @@ internal static class LabmemRetirementTests
             await client.TeamAsync(new("policy", id, shared, Policy: new TeamPolicy(Grants: AgentGrants.All & ~AgentGrants.SharedRollback)), token);
             await client.TeamAsync(new("send", id, shared, Body: "recheck without rollback"), token);
             await client.TeamAsync(new("wait", id, shared), token);
-            checks.Check(!HasWorkspace(fixture.Model.Requests.Last()), "explicitly revoking SharedRollback hides workspace tool from shared member");
+            checks.Check(HasWorkspace(fixture.Model.Requests.Last()), "an isolated member does not need shared rollback authority");
 
             // Put an attach between two summons: replay must not attribute all children to the last summon.
             await client.TeamAsync(new("attach", id, attached), token);
             fixture.Model.ToolCalls.Enqueue(("write_file", """{"path":"private.txt","content":"unpublished"}"""));
-            team = (await client.TeamAsync(new("summon", id, root, Goal: "private worker", Workspace: "fork"), token)).Teams.Single();
-            fork = team.Members.Single(m => m.Workspace == "fork").Id;
+            team = (await client.TeamAsync(new("summon", id, root, Goal: "private worker", Workspace: "rw"), token)).Teams.Single();
+            fork = team.Members.Single(m => m.Goal == "private worker").Id;
             team = (await client.TeamAsync(new("wait", id), token)).Teams.Single();
             privateDir = Chat(fixture, fork).Host!.Workspace;
-            checks.Check(team.Members.All(m => m.State == "idle") && File.Exists(Path.Combine(privateDir, "private.txt")) &&
-                !File.Exists(Path.Combine(fixture.ProjectDirectory, "private.txt")), "unpublished edit exists only in the isolated member view");
+            var branch = LabmemWorkspace.Open(fixture.Layout.Root, fixture.ProjectDirectory, team.Id, initialize: false);
+            using var view = branch.Resume(fixture.Runtime.Hub.Teams.Binding(fork)!.ForkKey!);
+            checks.Check(team.Members.All(m => m.State == "idle") && !Directory.Exists(privateDir) &&
+                File.Exists(Path.Combine(await view.GetExecutionRootAsync(), "private.txt")) &&
+                !File.Exists(Path.Combine(fixture.ProjectDirectory, "private.txt")), "unproposed edit exists only in the isolated member view");
             await UntilAsync(() => !fixture.Runtime.Hub.AnyBusy, token);
             await checks.ThrowsAsync<HostRequestException>(() => client.TeamAsync(new("delete", id, shared), token),
                 "delete rejects a member ID even when the entire team is idle");
@@ -143,7 +146,7 @@ internal static class LabmemRetirementTests
         await using var window = await fixture.ConnectAsync("retirement-window");
         var root = (await CreateAsync(fixture, control, token)).Id;
         await window.RequestAsync(HostProtocol.Ops.TeamHook, new HostTeamHookArgs(Guid.NewGuid(), root), token);
-        var team = (await control.TeamAsync(new("summon", MemberId: root, Goal: "first worker", Workspace: "shared_ro"), token)).Teams.Single();
+        var team = (await control.TeamAsync(new("summon", MemberId: root, Goal: "first worker", Workspace: "ro"), token)).Teams.Single();
         var waiter = team.Members.Single(m => m.OperatorId == root).Id;
         await control.TeamAsync(new("wait", team.Id), token);
         var hub = fixture.Runtime.Hub;
@@ -165,7 +168,7 @@ internal static class LabmemRetirementTests
                 waiting.ActiveSlots == 1 && resources.ActiveTurns == 1, "K1 team(wait) releases its turn; only the operator occupies a slot");
 
             fixture.Model.ResetFirstChunk();
-            var another = new TeamCommand("summon", team.Id, root, Goal: "second worker", Workspace: "shared_ro");
+            var another = new TeamCommand("summon", team.Id, root, Goal: "second worker", Workspace: "ro");
             var running = (await control.TeamAsync(another, token)).Teams.Single();
             var worker = running.Members.Single(m => m.OperatorId == root && m.Id != waiter).Id;
             await fixture.Model.FirstChunkSent.Task.WaitAsync(token);
@@ -197,7 +200,7 @@ internal static class LabmemRetirementTests
             var hub = fixture.Runtime.Hub;
             root = (await CreateAsync(fixture, client, token)).Id;
             attachable = (await CreateAsync(fixture, client, token)).Id;
-            var initial = (await client.TeamAsync(new("summon", MemberId: root, Goal: "seed worker", Workspace: "shared_ro"), token)).Teams.Single();
+            var initial = (await client.TeamAsync(new("summon", MemberId: root, Goal: "seed worker", Workspace: "ro"), token)).Teams.Single();
             id = initial.Id;
             var seedChild = initial.Members.Single(m => m.OperatorId == root).Id;
             await client.TeamAsync(new("wait", id), token);
@@ -225,7 +228,7 @@ internal static class LabmemRetirementTests
                 "interrupting the root conversation settles root to idle instead of permanent canceled");
 
             // Model-driven summon on the next root turn must succeed (reproduces FUI screenshot regression).
-            fixture.Model.ToolCalls.Enqueue(("team", """{"action":"summon","goal":"after-interrupt","tasks":[{"prompt":"work after interrupt","name":"after-interrupt","workspace":"shared_ro"}]}"""));
+            fixture.Model.ToolCalls.Enqueue(("team", """{"action":"summon","goal":"after-interrupt","tasks":[{"prompt":"work after interrupt","name":"after-interrupt","workspace":"ro"}]}"""));
             await client.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(root, "summon after interrupt"), token);
             await UntilAsync(() => !hub.AnyBusy &&
                 hub.Teams.List().Single().Members.Any(m => m.Name == "after-interrupt" && m.State == "idle"), token);
@@ -257,7 +260,7 @@ internal static class LabmemRetirementTests
             string activeChild;
             try
             {
-                var runningTeam = (await client.TeamAsync(new("summon", id, root, Goal: "active child", Workspace: "shared_ro"), token)).Teams.Single();
+                var runningTeam = (await client.TeamAsync(new("summon", id, root, Goal: "active child", Workspace: "ro"), token)).Teams.Single();
                 activeChild = runningTeam.Members.Single(m => m.OperatorId == root && m.State == "running").Id;
                 await fixture.Model.FirstChunkSent.Task.WaitAsync(token);
                 await client.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(root, "root running during team stop"), token);
@@ -278,7 +281,7 @@ internal static class LabmemRetirementTests
                 "root stays idle after its stopped turn finishes settling");
 
             await client.TeamAsync(new("attach", id, attachable), token);
-            await client.TeamAsync(new("summon", id, root, Goal: "after root stop", Workspace: "shared_ro"), token);
+            await client.TeamAsync(new("summon", id, root, Goal: "after root stop", Workspace: "ro"), token);
             await client.TeamAsync(new("wait", id), token);
             await UntilAsync(() => !hub.AnyBusy, token);
 
@@ -287,7 +290,7 @@ internal static class LabmemRetirementTests
             await client.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(root, "transient failure"), token);
             await UntilAsync(() => !hub.AnyBusy &&
                 hub.Teams.List().Single().Members.Single(m => m.Id == root).State == "failed", token);
-            var afterFailureSummon = (await client.TeamAsync(new("summon", id, root, Goal: "after root failure", Workspace: "shared_ro"), token)).Teams.Single();
+            var afterFailureSummon = (await client.TeamAsync(new("summon", id, root, Goal: "after root failure", Workspace: "ro"), token)).Teams.Single();
             checks.Equal("idle", afterFailureSummon.Members.Single(m => m.Id == root).State,
                 "summoning from a failed root succeeds and restores root to idle");
             await client.TeamAsync(new("wait", id), token);
@@ -314,7 +317,7 @@ internal static class LabmemRetirementTests
             checks.Check(repaired.Members.Single(m => m.Id == root).State == "idle" &&
                 repaired.Members.Any(m => m.OperatorId == root && m.State == "canceled"),
                 "startup repairs a legacy canceled root to idle while leaving canceled subordinates canceled");
-            fixture.Model.ToolCalls.Enqueue(("team", """{"action":"summon","goal":"after-repair","tasks":[{"prompt":"work after repair","name":"after-repair","workspace":"shared_ro"}]}"""));
+            fixture.Model.ToolCalls.Enqueue(("team", """{"action":"summon","goal":"after-repair","tasks":[{"prompt":"work after repair","name":"after-repair","workspace":"ro"}]}"""));
             await reopened.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(root, "summon after legacy repair"), token);
             await UntilAsync(() => !hub.AnyBusy &&
                 hub.Teams.List().Single().Members.Any(m => m.Name == "after-repair" && m.State == "idle"), token);

@@ -1,6 +1,5 @@
 using System;
 using System.Linq;
-using System.IO;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
@@ -11,32 +10,10 @@ using FuFuCode.Core.Hosting;
 
 namespace FuFuCode.App.Views;
 
-/// <summary>分叉会话：从某条消息分叉，或分叉到新的工作区。</summary>
+/// <summary>从历史消息创建新会话。</summary>
 internal sealed class SessionFork(IMainWindowShell shell)
 {
     private readonly IMainWindowShell _shell = shell;
-
-    internal async Task ForkIntoWorkspaceAsync()
-    {
-        if (_shell.IdleReal() is { } reason) throw new InvalidOperationException(reason);
-        var host = _shell.Host!;
-        _shell.Switching = true;
-        _shell.Actions.RefreshCapabilities();
-        try
-        {
-            await host.Current.RefreshHistoryAsync();
-            var cursor = host.Current.History.Cursor ?? throw new InvalidOperationException("会话尚无分叉点。");
-            var fork = await host.Current.Remote.ForkAsync(cursor);
-            var destination = fork.Session.ProjectPath;
-            var id = fork.Session.Id;
-            new MainWindow(_shell.Options with { ProjectPath = destination, SessionId = id }).Show();
-        }
-        catch (Exception error)
-        {
-            throw new InvalidOperationException($"工作区分叉失败：{error.Message}", error);
-        }
-        finally { _shell.Switching = false; _shell.Actions.RefreshCapabilities(); }
-    }
 
     internal async Task ForkFromMessageAsync(TimelineEntryViewModel? source = null, bool retry = false, Views.ChatPage? origin = null)
     {

@@ -23,7 +23,7 @@ internal static class LabmemPublishCheckTests
         const string criterion = "核对交付报告";
         var doneWhen = $"{criterion}\necho unexpected > \"{marker}\"";
         var team = (await client.TeamAsync(new("summon", MemberId: root.Id, Goal: "publication", DoneWhen: doneWhen,
-            Tasks: [new("prepare a candidate", "writer", "fork")]))).Teams.Single();
+            Tasks: [new("prepare a candidate", "writer", "rw")]))).Teams.Single();
         var writer = team.Members.Single(m => m.OperatorId == root.Id).Id;
         await client.TeamAsync(new("wait", team.Id, writer));
         var journal = Directory.EnumerateFiles(Path.Combine(fixture.Layout.Root, "teams"), "team.jsonl",
@@ -49,88 +49,57 @@ internal static class LabmemPublishCheckTests
             "a later summon can add a criterion only to its own batch");
         await client.TeamAsync(new("wait", team.Id, reviewer, TimeoutSeconds: int.MaxValue));
         var first = await Edit("first");
-        var publish = new TeamCommand("publish", team.Id, writer);
-        var blocked = await checks.CapturesAsync<HostRequestException>(() => client.TeamAsync(publish));
-        checks.Check(blocked != null && blocked.Message.Contains(first) && blocked.Message.Contains(criterion),
-            "unchecked publication shows the human both the sealed candidate and the acceptance text");
-        var waiting = (await client.TeamAsync(new("status", team.Id))).Teams.Single();
-        var prompt = waiting.Inbox.Single(n => n.Delivery == "publish_check");
+        var proposal = new TeamCommand("propose", team.Id, writer);
+        var submitted = await client.TeamAsync(proposal);
+        var waiting = submitted.Teams.Single();
+        var prompt = waiting.Inbox.Single(n => n.Delivery == "proposal_check");
         checks.Check(prompt is { From: "host", To: "human", Refs: [_, _, var generation, var target] } &&
             generation == first && target == writer && prompt.Body.Contains(first) && prompt.Body.Contains(criterion) &&
             !prompt.Body.Contains('\n') && prompt.Body.Contains("echo unexpected") && waiting.Bill.PublishChecks == 1,
-            "pending human review binds the member, generation and quoted multiline doneWhen");
-        await checks.ThrowsAsync<HostRequestException>(() => client.TeamAsync(publish), "repeating a request is not approval");
+            "pending review binds member, generation and quoted multiline criteria");
+        await checks.ThrowsAsync<HostRequestException>(() => client.TeamAsync(proposal), "request is not approval");
+        var confirm = waiting.ProposalConfirmation(prompt)!;
         await checks.ThrowsAsync<UnauthorizedAccessException>(() => fixture.Runtime.Hub.Teams.ExecuteAsync(
-            publish with { VerifiedGeneration = first }, writer, default), "a member cannot use the host attestation field");
-        checks.Check(Events().Single(e => e.Kind == "publish_check_requested").Notice is
-            { From: "host", To: "human", Delivery: "publish_check" } waitingNotice && waitingNotice.Id == prompt.Id,
-            "retries do not inflate pending check counts and requests are not journaled as approvals");
+            confirm, writer, default), "members cannot self-approve");
+        await checks.ThrowsAsync<HostRequestException>(() => client.TeamAsync(confirm with { VerifiedGeneration = first[..8] }),
+            "a generation prefix is not approval");
         var current = await Edit("second");
-        checks.Check(current != first && !(await client.TeamAsync(new("status", team.Id))).Teams.Single().Inbox.Any(n => n.Id == prompt.Id),
-            "a new checkpoint withdraws the stale prompt, not its journal history");
-        await checks.ThrowsAsync<HostRequestException>(() => client.TeamAsync(publish with { VerifiedGeneration = first }),
-            "a stale human verification cannot authorize a later generation");
-        await checks.ThrowsAsync<HostRequestException>(() => client.TeamAsync(publish with { VerifiedGeneration = current[..8] }),
-            "a generation prefix is not a verification");
-        checks.Check(!Events().Any(e => e.Kind is "publish_check" or "publish_intent" or "publish"),
-            "denied attempts never create an authorizing journal entry");
-        var success = await client.TeamAsync(publish with { VerifiedGeneration = current });
-        var log = Events();
-        var requested = log.Last(e => e.Kind == "publish_check_requested");
-        var check = log.Single(e => e.Kind == "publish_check");
-        var intent = log.Single(e => e.Kind == "publish_intent");
-        var done = log.Single(e => e.Kind == "publish");
-        checks.Check(success.Message?.Contains("已发布") == true && check.Seq < intent.Seq && intent.Seq < done.Seq &&
-            check.Notice is { From: "human", Refs: { Length: 3 } refs } notice && notice.To == writer && refs[2] == current &&
-            notice.Id == intent.Notice!.Id && notice.Id == done.Notice!.Id && refs.SequenceEqual(intent.Notice.Refs!),
-            "one human check is journaled before the matching candidate and CAS intent");
-        checks.Check(requested.Seq < check.Seq && requested.Notice is { From: "host", To: "human", Delivery: "publish_check",
-                Refs: [_, _, var requestedGeneration, var recipient] } request && requestedGeneration == current && recipient == writer &&
-            request.Id == check.Notice!.Id && check.Notice.Body.Contains(criterion) && done.Notice!.Delivery == "verified",
-            "the host request is distinct from, and linked to, the human check and verified publication");
-        checks.Check(success.Teams.Single().Bill is { PublishChecks: 2, VerifiedPublications: 1, Publications: 1 } &&
-            !success.Teams.Single().Inbox.Any(n => n.Delivery == "publish_check"),
-            "only a committed publication counts as verified, and it consumes the prompt");
-        var third = await Edit("third");
-        var confirm = publish with { VerifiedGeneration = third };
-        await checks.ThrowsAsync<HostRequestException>(() => client.TeamAsync(confirm),
-            "knowing a fresh generation does not bypass presenting doneWhen to the human");
-        await checks.ThrowsAsync<HostRequestException>(() => client.TeamAsync(publish),
-            "checked publication does not grant future unchecked publication");
-        var pending = Events().Last(e => e.Kind == "publish_check_requested").Notice!;
+        checks.Check(current != first && (await client.TeamAsync(new("status", team.Id))).Teams.Single().Inbox.Any(n => n.Id == prompt.Id),
+            "further WIP cannot replace the frozen proposal");
         await fixture.RestartAsync();
-        await using var resumed = await fixture.ConnectAsync("labmem-publish-replay");
+        await using var resumed = await fixture.ConnectAsync("labmem-proposal-replay");
         var replayed = (await resumed.TeamAsync(new("status", team.Id))).Teams.Single();
-        checks.Check(replayed.Inbox.Single(n => n.Delivery == "publish_check").Id == pending.Id &&
-            replayed.Bill is { PublishChecks: 3, VerifiedPublications: 1 }, "pending criteria and publication counts survive journal replay");
-
-        // Change the same path in a real independent workspace between preview and verification.
+        checks.Check(replayed.Inbox.Single(n => n.Delivery == "proposal_check").Id == prompt.Id && replayed.Bill.PublishChecks == 1,
+            "approval survives journal replay");
+        var approved = await resumed.TeamAsync(confirm);
         var workspace = LabmemWorkspace.Open(fixture.Layout.Root, fixture.ProjectDirectory, team.Id, initialize: false);
-        using (var competitor = workspace.Fork("parallel-publisher"))
+        checks.Check(workspace.Head == first && approved.Teams.Single().Bill is { VerifiedPublications: 1, Publications: 1 } &&
+            !approved.Teams.Single().Inbox.Any(n => n.Delivery == "proposal_check"), "only the sealed version advances");
+        using (var view = workspace.Resume(fixture.Runtime.Hub.Teams.Binding(writer)!.ForkKey!))
+            checks.Equal(current, view.Current, "new WIP survives the earlier promotion");
+        var events = Events();
+        checks.Check(events.Single(e => e.Kind == "proposal_check").Seq < events.Single(e => e.Kind == "advance_intent").Seq &&
+            events.Single(e => e.Kind == "advance_intent").Seq < events.Single(e => e.Kind == "advance").Seq,
+            "host journals approval, intent and actual CAS in order");
+        await checks.ThrowsAsync<HostRequestException>(() => resumed.TeamAsync(confirm), "cannot replay a consumed approval");
+        var next = (await resumed.TeamAsync(proposal)).Teams.Single();
+        var second = next.ProposalConfirmation(next.Inbox.Single(n => n.Delivery == "proposal_check"))!;
+        using (var competitor = workspace.ForkLogical("parallel-writer"))
         {
             File.WriteAllText(Path.Combine(await competitor.GetExecutionRootAsync(), "candidate.txt"), "parallel");
             competitor.Checkpoint();
-            checks.Check(workspace.PublishRetained(competitor, workspace.Head).Published, "the competing branch advances the CAS target");
+            checks.Check(workspace.Project.Store.TryUpdateRef(new(workspace.Branch), new(first), new(competitor.Current)), "competing CAS");
             competitor.Destroy();
         }
         var advanced = workspace.Head;
-        await checks.ThrowsAsync<HostRequestException>(() => resumed.TeamAsync(confirm),
-            "a changed CAS target invalidates the old review even for the same sealed candidate");
-        var prior = replayed.PublicationConfirmation(replayed.Inbox.Single(n => n.Id == pending.Id))!;
-        await checks.ThrowsAsync<HostRequestException>(() => resumed.TeamAsync(prior),
-            "an old confirmation button cannot attest a new CAS target for the same candidate");
-        var refreshed = (await resumed.TeamAsync(new("status", team.Id))).Teams.Single();
-        var conflict = await resumed.TeamAsync(refreshed.PublicationConfirmation(refreshed.Inbox.Single(n => n.Delivery == "publish_check"))!);
-        var failed = Events().Single(e => e.Kind == "publish_conflict").Notice!;
-        checks.Check(conflict.Message?.Contains("冲突") == true && failed.Refs is [_, var basis, var draft, var observed, "candidate.txt"] &&
-            basis == advanced && observed == advanced && draft == third && workspace.Head == advanced &&
-            Events().Last(e => e.Kind == "publish_check").Notice?.Id == failed.Id &&
-            conflict.Teams.Single().Bill is { PublishChecks: 4, VerifiedPublications: 1, Publications: 1, Conflicts: 1 },
-            "an attested conflicting attempt records the actual paths but no verified publication");
+        var conflict = await resumed.TeamAsync(second);
+        checks.Check(conflict.Message?.Contains("冲突") == true && conflict.Message.Contains("parallel") &&
+            conflict.Message.Contains("second") && workspace.Head == advanced && conflict.Teams.Single().Bill.Conflicts == 1,
+            "stale approval cannot overwrite either version; both sides are sent to the writer");
         workspace.CollectGarbage();
         using var preserved = workspace.Resume(fixture.Runtime.Hub.Teams.Binding(writer)!.ForkKey!);
-        checks.Check(preserved.Current == third && File.ReadAllText(Path.Combine(await preserved.GetExecutionRootAsync(), "candidate.txt")) == "third",
-            "a failed publication leaves the losing checkpoint and working files available for inspection");
+        checks.Check(preserved.Current == current && File.ReadAllText(Path.Combine(await preserved.GetExecutionRootAsync(), "candidate.txt")) == "second",
+            "a failed proposal retains the original view");
         checks.Check(!File.Exists(marker) && !File.Exists(Path.Combine(fixture.ProjectDirectory, "candidate.txt")),
             "doneWhen is never executed and publishing never changes the user checkout");
     }

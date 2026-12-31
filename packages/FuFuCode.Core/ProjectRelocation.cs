@@ -23,7 +23,6 @@ public sealed record ProjectInventoryEntry(
     int SessionCount,
     int AdditionalDirectoryRefCount,
     bool HasRefsCheckpoints,
-    bool HasShadowGitCheckpoints,
     ProjectTrustDecision? TrustDecision);
 
 public sealed record ProjectRelocationOptions(bool Merge = false, bool DryRun = false);
@@ -48,7 +47,7 @@ public sealed record ProjectRelocationResult(
 /// <summary>
 /// 项目重命名 / 挪盘无损重定位：
 /// 单一事务统筹 <c>desktop.db</c>（<c>projects</c> / <c>sessions</c> / <c>session_directories</c> / <c>preferences</c>）、
-/// <c>sessions/&lt;projectId&gt;/project.json</c>、工作区检查点库（Starry v3 / 影子 Git）、
+/// <c>sessions/&lt;projectId&gt;/project.json</c>、工作区检查点库（Starry v4）、
 /// 托管分叉视图元数据以及 <c>security.json</c> 中的按项目路径键。
 /// </summary>
 public static class ProjectRelocation
@@ -65,7 +64,6 @@ public static class ProjectRelocation
             var sessions = store.ListSessions(project.Id).Count;
             var extraRefs = store.CountAdditionalDirectoryReferences(project.Path);
             var hasRefs = WorkspaceRelocation.HasRefsStore(project.Path, layout.Root);
-            var hasShadow = WorkspaceRelocation.HasShadowGitStore(project.Path, layout.Root);
             ProjectTrustDecision? trust = store.GetPreference(ProjectTrustState.PreferenceKey(project.Id)) switch
             {
                 "trust" => ProjectTrustDecision.Trust,
@@ -79,7 +77,6 @@ public static class ProjectRelocation
                 sessions,
                 extraRefs,
                 hasRefs,
-                hasShadow,
                 trust));
         }
         return entries;
@@ -271,7 +268,6 @@ public static class ProjectRelocation
         {
             warnings.Add($"工作区检查点库未能自动迁移（老对话可正常续聊，但历史检查点回退受影响）：{ex.Message}");
             workspaceResult = new WorkspaceRelocationResult(
-                CheckpointStoreMoveStatus.Failed,
                 CheckpointStoreMoveStatus.Failed,
                 0,
                 [ex.Message]);

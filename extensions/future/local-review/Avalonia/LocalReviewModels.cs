@@ -1,18 +1,16 @@
 using System;
 using System.Threading.Tasks;
-using FuFuCode.Core;
 using FuFuCode.Core.Features.LocalReview;
 
 namespace FuFuCode.App.Features.LocalReview;
 
 /// <summary>
-/// Host requests the module must not perform itself: opening a worktree, jumping to a file:line
+/// Host requests the module must not perform itself: jumping to a file:line
 /// in the editor, choosing an export destination, and clipboard access. The review module only
 /// raises these; the host (Codex wiring) decides what they mean and owns the windows.
 /// </summary>
 public interface ILocalReviewHostRequests
 {
-    void OpenWorktree(string worktreePath);
     void JumpToLocation(string absoluteFilePath, int line);
     Task<string?> PickExportPathAsync(string suggestedFileName);
     Task CopyToClipboardAsync(string text);
@@ -62,28 +60,6 @@ public sealed class LocalReviewRejectedItem
     public string Where { get; }
     public string? Detail { get; }
     public string Summary => Where + "：" + Reason + (Detail is null ? "" : "（" + Detail + "）");
-}
-
-/// <summary>Row in the worktree list.</summary>
-public sealed class LocalReviewWorktreeItem
-{
-    public LocalReviewWorktreeItem(GitWorktreeInfo info)
-    {
-        Path = info.Path;
-        Head = info.HeadCommit.Length >= 8 ? info.HeadCommit[..8] : info.HeadCommit;
-        Branch = info.Detached ? "detached" : info.Branch ?? "-";
-        Prunable = info.Prunable;
-        Locked = info.LockReason is not null;
-        Label = Path + "  [" + Branch + " " + Head + "]" +
-            (Prunable ? "  [目录缺失]" : string.Empty) + (Locked ? "  [locked]" : string.Empty);
-    }
-
-    public string Path { get; }
-    public string Head { get; }
-    public string Branch { get; }
-    public bool Prunable { get; }
-    public bool Locked { get; }
-    public string Label { get; }
 }
 
 /// <summary>Row in the scope chooser: an explicit scope the user can select.</summary>

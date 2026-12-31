@@ -444,7 +444,7 @@ internal static class WorkbenchSessionTests
             "summon",
             MemberId: rootSession.Id,
             Goal: "审查简历过滤",
-            Tasks: [new FuFuCode.Core.Hosting.TeamTask("worker-audit-task", Name: "未对话子成员", Workspace: "shared_ro")]), ct);
+            Tasks: [new FuFuCode.Core.Hosting.TeamTask("worker-audit-task", Name: "未对话子成员", Workspace: "ro")]), ct);
         var childId = summoned.CreatedMemberIds!.Single();
         var teamId = summoned.Teams.Single().Id;
 

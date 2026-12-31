@@ -349,7 +349,7 @@ public partial class ChatPage
                     try
                     {
                         await vm.Input.OverrideSessionPermissionAsync("session.approval", "unlock", JsonSerializer.SerializeToElement("Full"));
-                        await vm.Input.OverrideSessionPermissionAsync("agent.workspace", "set", JsonSerializer.SerializeToElement("shared_rw"));
+                        await vm.Input.OverrideSessionPermissionAsync("agent.workspace", "set", JsonSerializer.SerializeToElement("rw"));
                         var res = await vm.Input.OverrideSessionPermissionAsync("agent.effects", "set", JsonSerializer.SerializeToElement("all"));
                         if (res.Snapshot is { } next) Rebuild(next);
                         RefreshComposerTools();

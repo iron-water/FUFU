@@ -13,6 +13,10 @@ public sealed record KernelEvent(string Kind, PureAgentMessage? Message = null, 
     public long Sequence { get; init; }
     public long Generation { get; init; }
     public string? Checkpoint { get; init; }
+    public WorkspaceRewind? Rewind { get; init; }
+    /// <summary>Historical context from a parent. Never count an inherited assistant reply as a new request.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Inherited { get; init; }
     /// <summary>本事件依据的原始事件序号；内核只保存，不解释。</summary>
     public IReadOnlyList<long>? Refs { get; init; }
     /// <summary>宿主自定义内容；内核只保存，不解释。</summary>
@@ -115,6 +119,7 @@ public sealed partial class KernelEventLog : IKernelEventLog
             {
                 var entry = source[i];
                 if (entry.Sequence <= afterSequence) break;
+                if (entry.Inherited) continue;
                 if (!(entry.Kind == "message" && entry.Message?.Role == PureAgentRole.Assistant) &&
                     !(entry.Kind == "request-failed" && entry.Usage != null)) continue;
                 if ((entry.Usage ?? entry.Message?.Usage)?.TotalTokens is >= 0 and long total) tokens += total;

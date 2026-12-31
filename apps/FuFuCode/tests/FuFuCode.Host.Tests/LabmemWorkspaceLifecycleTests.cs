@@ -20,38 +20,28 @@ internal static class LabmemWorkspaceLifecycleTests
             var file = Path.Combine(source, "base");
             File.WriteAllText(file, "old");
             File.WriteAllText(Path.Combine(source, "delete-me"), "delete");
+            ConfigureCheck(source);
             await Git(source, "init", "--quiet", "--template=", "--initial-branch=main");
-            await Git(source, "add", "--", "base", "delete-me");
+            await Git(source, "add", "--", ".fumo/workspace.json", "base", "delete-me");
             await Git(source, "commit", "--quiet", "-m", "fixture");
             var seed = await Git(source, "rev-parse", "HEAD");
             var index = File.ReadAllBytes(Path.Combine(source, ".git", "index"));
-            var team = LabmemWorkspace.Open(data, source, "shadow", storeAvailable: false);
-            checks.Equal(CheckpointBackends.ShadowGit, team.Backend, "missing Store selects shadow Git");
+            var logical = LabmemWorkspace.Open(data, source, "logical");
+            checks.Equal(CheckpointBackends.Refs, logical.Backend, "Starry is the only team backend");
             checks.Throws<InvalidDataException>(() => LabmemWorkspace.Open(data, source, "missing", initialize: false),
                 "resume never recreates a missing team from the source");
-            using (var parent = team.Fork("parent"))
+            using (var parent = logical.ForkLogical("parent"))
             {
-                checks.Check(!Path.Exists(Path.Combine(parent.Root, ".git")) && !Directory.Exists(Path.Combine(source, ".git", "worktrees")),
-                    "no user worktree registration or private Git metadata in the view");
-                var parentFile = Path.Combine(parent.Root, "base");
-                File.WriteAllText(parentFile, "parent");
-                var branch = team.Child("child", parent.Checkpoint());
-                using var nested = branch.Fork("child");
-                checks.Equal("parent", File.ReadAllText(Path.Combine(nested.Root, "base")), "nested fork sees the parent's sealed edit");
-                File.WriteAllText(Path.Combine(nested.Root, "base"), "child");
-                nested.Checkpoint();
-                checks.Check(branch.Publish(nested, branch.Head).Published && !parent.RefreshFrom(branch.Head).HasConflicts,
-                    "nested publication updates the isolated parent");
-                checks.Equal("child", File.ReadAllText(parentFile), "child edit is applied without touching source");
-                checks.Check(team.PublishRetained(parent, team.Head).Published, "refreshed parent can publish to root");
-                nested.Destroy();
-                branch.RetireChild();
+                checks.Check(!Directory.Exists(parent.Root) && !Directory.Exists(Path.Combine(source, ".git", "worktrees")),
+                    "no user worktree registration or private checkout");
+                File.WriteAllText(Path.Combine(await parent.GetExecutionRootAsync(), "base"), "child");
+                parent.Checkpoint();
+                checks.Check(logical.PublishRetained(parent, logical.Head).Published, "team CAS retains the logical state");
             }
-            var restarted = LabmemWorkspace.Open(data, source, "shadow", initialize: false, storeAvailable: false);
-            checks.Equal(CheckpointBackends.ShadowGit, restarted.Backend, "reopen preserves the backend and object namespace");
+            var restarted = LabmemWorkspace.Open(data, source, "logical", initialize: false);
             using (var resumed = restarted.Resume("parent"))
             {
-                checks.Equal(restarted.Head, resumed.Current, "shadow binding and head survive restart");
+                checks.Equal(restarted.Head, resumed.Current, "logical binding and head survive restart");
                 resumed.Destroy();
             }
             checks.Check(File.ReadAllText(file) == "old" && index.SequenceEqual(File.ReadAllBytes(Path.Combine(source, ".git", "index"))) &&
@@ -60,7 +50,7 @@ internal static class LabmemWorkspaceLifecycleTests
             Directory.CreateDirectory(Path.Combine(source, ".git", "info"));
             File.WriteAllText(Path.Combine(source, ".git", "info", "exclude"), "/private.tmp\n");
             var root = LabmemWorkspace.Open(data, source, "export");
-            using var member = root.Fork("writer");
+            using var member = root.ForkLogical("writer");
             checks.Throws<IOException>(() => root.RetireStorage(), "live member directory prevents storage deletion");
             var initial = root.Head;
             string? older = null;
@@ -76,7 +66,7 @@ internal static class LabmemWorkspaceLifecycleTests
             }
             File.WriteAllText(Path.Combine(await member.GetExecutionRootAsync(), "base"), "parent");
             var child = root.Child("child", member.Checkpoint());
-            using (var view = child.Fork("worker"))
+            using (var view = child.ForkLogical("worker"))
             {
                 File.WriteAllText(Path.Combine(await view.GetExecutionRootAsync(), "base"), "sealed");
                 view.Checkpoint();
@@ -111,16 +101,22 @@ internal static class LabmemWorkspaceLifecycleTests
                 reopened.ReleaseExportedPublications(generation); // failed export, no durable matching binding
                 reopened.CollectGarbage();
                 var historical = reopened.Child("history", older);
-                using (var inspect = historical.Fork("inspect"))
+                using (var inspect = historical.ForkLogical("inspect"))
                 {
-                    checks.Equal("published-before-export", File.ReadAllText(Path.Combine(await inspect.GetExecutionRootAsync(), "base")),
+                    // Reading with a command slot would independently retain the old generation after the board unpins it.
+                    using var reader = new StreamReader(inspect.Project.Store.OpenRead(new(inspect.Current), "base"));
+                    checks.Equal("published-before-export", reader.ReadToEnd(),
                         "an older published tree survives restart, failed export and GC past KeepLast");
                     inspect.Destroy();
                 }
                 historical.RetireChild();
                 checks.Check(reopened.TryPinReference("keep-after-export", older), "the board independently references that same published tip");
             }
+            await checks.ThrowsAsync<InvalidOperationException>(() => root.ExportAsync(source, generation), "Git export requires clean evidence");
+            await VerifyAsync(root, generation);
             var commit = await root.ExportAsync(source, generation);
+            checks.Check((await Git(source, "log", "-1", "--format=%B")).Contains("StateId: " + root.Project.Store.GetStateId(new(generation)).Value),
+                "the export includes the checked immutable StateId");
             checks.Check(await Git(source, "rev-parse", "HEAD") == commit && await Git(source, "rev-parse", "HEAD^") == seed &&
                 await Git(source, "status", "--porcelain") == "" && File.ReadAllText(file) == "sealed" &&
                 File.ReadAllText(Path.Combine(source, "new file.txt")) == "new" && !File.Exists(Path.Combine(source, "delete-me")),
@@ -132,7 +128,7 @@ internal static class LabmemWorkspaceLifecycleTests
             if (older != null)
             {
                 var unmerged = reopened.Child("unmerged", generation);
-                using (var draft = unmerged.Fork("draft"))
+                using (var draft = unmerged.ForkLogical("draft"))
                 {
                     var nestedPath = Path.Combine(await draft.GetExecutionRootAsync(), "base");
                     File.WriteAllText(nestedPath, "nested sealed");
@@ -155,12 +151,7 @@ internal static class LabmemWorkspaceLifecycleTests
                 }
                 unmerged.RetireChild();
             }
-            using (var created = root.Fork("transient"))
-            {
-                if (!created.IsLogical)
-                    File.WriteAllText(Path.Combine(await created.GetExecutionRootAsync(), "orphan"), "retained");
-            }
-            if (root.SupportsLogicalFork)
+            using (var created = root.ForkLogical("transient")) checks.Check(created.IsLogical, "logical lease");
             {
                 // Do not accidentally pin the orphan with an idle execution slot.
                 var tools = new ProductionToolDispatcher(root.MemberRoot("transient")) { LogicalLeaseFactory = () => root.Resume("transient") };
@@ -190,28 +181,39 @@ internal static class LabmemWorkspaceLifecycleTests
         finally { Starry.Trees.DeleteDirectory(temp); }
     }
 
-    // Independent Git fixtures: keep the original lifecycle case and each backend within
-    // the normal daemon test budget, even when several solution suites run concurrently.
-    public static async Task InterruptedExportAsync(bool storeAvailable)
+    private static void ConfigureCheck(string source)
+    {
+        var settings = Directory.CreateDirectory(Path.Combine(source, ".fumo"));
+        File.WriteAllText(Path.Combine(settings.FullName, "workspace.json"), """{"check":"exit 0","slotCapacity":6}""");
+    }
+
+    private static async Task VerifyAsync(WorkspaceBranch root, string generation)
+    {
+        var check = await root.Project.CheckAsync(new(generation), new(generation), requireClean: true);
+        if (!check.CleanSlot || check.Before != check.After || check.ExitCode != 0) throw new InvalidDataException("Invalid clean check");
+    }
+
+    public static async Task InterruptedExportAsync()
     {
         var temp = Directory.CreateTempSubdirectory("lab-retry-").FullName;
-        try { await InterruptedExportAsync(new Checks(), temp, storeAvailable); }
+        try { await InterruptedExportAsync(new Checks(), temp); }
         finally { Starry.Trees.DeleteDirectory(temp); }
     }
 
-    private static async Task InterruptedExportAsync(Checks checks, string temp, bool storeAvailable)
+    private static async Task InterruptedExportAsync(Checks checks, string temp)
     {
-        var suffix = storeAvailable ? "a" : "b";
+        const string suffix = "store";
         var source = Directory.CreateDirectory(Path.Combine(temp, "git-" + suffix)).FullName;
         var data = Path.Combine(temp, "data-" + suffix);
         var file = Path.Combine(source, "base");
         File.WriteAllText(file, "seed");
+        ConfigureCheck(source);
         await Git(source, "init", "--quiet", "--template=", "--initial-branch=main");
-        await Git(source, "add", "base");
+        await Git(source, "add", ".fumo/workspace.json", "base");
         await Git(source, "commit", "--quiet", "-m", "fixture");
         var seed = await Git(source, "rev-parse", "HEAD");
         WorkspaceBranch Open(bool initialize = false) => LabmemWorkspace.Open(data, source, "retry",
-            initialize: initialize, storeAvailable: storeAvailable);
+            initialize: initialize);
         var root = Open(initialize: true);
         var binding = Directory.GetFiles(data, "*.export.json", SearchOption.AllDirectories).Single();
         var location = binding[..^("." + root.Branch + ".export.json").Length];
@@ -219,7 +221,7 @@ internal static class LabmemWorkspaceLifecycleTests
         var legacy = JsonNode.Parse(File.ReadAllText(binding))!.AsObject();
         legacy.Remove("attempt");
         File.WriteAllText(binding, legacy.ToJsonString());
-        using var member = root.Fork("writer");
+        using var member = root.ForkLogical("writer");
         var memberRoot = await member.GetExecutionRootAsync();
         string Publish(string content)
         {
@@ -230,6 +232,7 @@ internal static class LabmemWorkspaceLifecycleTests
         }
         async Task<string> BlockFastForward(string previous, string generation)
         {
+            await VerifyAsync(root, generation);
             // A foreign index lock stops native merge, not our private index or read-only status.
             var indexLock = Path.Combine(source, ".git", "index.lock");
             var before = File.ReadAllText(binding);
@@ -251,26 +254,7 @@ internal static class LabmemWorkspaceLifecycleTests
         File.WriteAllText(Path.Combine(memberRoot, "omit"), "private");
         var first = Publish("one");
         var info = Directory.CreateDirectory(Path.Combine(source, ".git", "info")).FullName;
-        if (root.Backend == CheckpointBackends.ShadowGit)
-        {
-            // A required filter without a driver fails private git add before commit-tree.
-            var attributes = Path.Combine(info, "attributes");
-            File.WriteAllText(attributes, "omit filter=labmemMissing\n");
-            await Git(source, "config", "filter.labmemMissing.required", "true");
-            await checks.ThrowsAsync<IOException>(() => root.ExportAsync(source, first), "interruption before preparing a commit");
-            File.Delete(attributes);
-            var preparing = JsonNode.Parse(File.ReadAllText(journal))!["intent"]!;
-            var scratch = "export-" + preparing["attempt"]!.GetValue<string>();
-            var index = Path.Combine(location, scratch + ".index");
-            using (var abandoned = root.Fork(scratch))
-                checks.Check(preparing["commit"] == null && abandoned.Current == first, "reproduce crash before scratch disposal");
-            File.WriteAllText(index, "index");
-            File.WriteAllText(index + ".lock", "lock");
-            await BlockFastForward(seed, first);
-            checks.Check(!Directory.Exists(root.MemberRoot(scratch)) && !File.Exists(index) && !File.Exists(index + ".lock"),
-                "retry retires only the attempt's leased view and temporary index pair");
-        }
-        else await BlockFastForward(seed, first);
+        await BlockFastForward(seed, first);
         File.WriteAllText(Path.Combine(info, "exclude"), "/omit\n");
         var previous = await Open().ExportAsync(source, first);
         checks.Check(!File.Exists(journal) && await Git(source, "rev-parse", "HEAD^") == seed && !File.Exists(Path.Combine(source, "omit")),
@@ -280,7 +264,7 @@ internal static class LabmemWorkspaceLifecycleTests
         var commit = await BlockFastForward(previous, second);
         var pending = File.ReadAllText(journal);
         var before = File.ReadAllText(binding);
-        if (storeAvailable)
+
         {
             // Even the same parent, tree and message are not the prepared commit.
             var tree = await Git(source, "rev-parse", commit + "^{tree}");
@@ -329,7 +313,7 @@ internal static class LabmemWorkspaceLifecycleTests
         checks.Equal(commit, await Open().ExportAsync(source, second), "post-binding cleanup can be replayed once");
         await checks.ThrowsAsync<InvalidOperationException>(() => Open().ExportAsync(source, second), "completed export is not duplicated");
         member.Destroy();
-        if (!storeAvailable) checks.Throws<IOException>(root.RetireStorage, "an unknown view still blocks shadow retirement");
+
         Directory.Delete(decoy);
         File.Delete(foreign);
         root.RetireStorage();

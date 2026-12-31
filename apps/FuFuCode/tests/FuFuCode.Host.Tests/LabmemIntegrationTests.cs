@@ -20,7 +20,7 @@ internal static class LabmemIntegrationTests
         {
             // Neither response can finish before both requests arrive. Serial execution must time out here.
             var summon = client.TeamAsync(new("summon", MemberId: root.Id, Goal: "parallel review", Blocking: false,
-                Tasks: [new("inspect-alpha", "alpha", "shared_ro"), new("inspect-beta", "beta", "shared_rw")]));
+                Tasks: [new("inspect-alpha", "alpha", "ro"), new("inspect-beta", "beta", "rw")]));
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
             while (fixture.Model.Requests.Count < 2)
             {
@@ -42,7 +42,7 @@ internal static class LabmemIntegrationTests
             var tools = request.RootElement.GetProperty("tools").EnumerateArray()
                 .Select(t => t.GetProperty("function").GetProperty("name").GetString()).ToArray();
             checks.Check(tools.Contains("read_file") && !tools.Contains("write_file") && !tools.Contains("run_command"),
-                "shared_ro excludes editing and shell execution");
+                "ro excludes editing and shell execution");
         }
         finally { gate.TrySetResult(); }
 
@@ -171,7 +171,7 @@ internal static class LabmemIntegrationTests
             ---
             name: reader
             description: custom restricted reader
-            workspace: shared_ro
+            workspace: ro
             tools:
               - read_file
             ---
@@ -204,9 +204,10 @@ internal static class LabmemIntegrationTests
         while ((await client.RequestAsync<HostStatus>(HostProtocol.Ops.Status, null, cts.Token)).Sessions.Any(s => s.Id == root.Id && s.Busy))
             await Task.Delay(25, cts.Token);
         var childId = team.Members.Single(m => m.OperatorId == root.Id).Id;
-        var readerReq = fixture.Model.Requests.Last(r =>
+        var readerReq = fixture.Model.Requests.LastOrDefault(r =>
             r.Contains("ask root", StringComparison.Ordinal) &&
-            !r.Contains("start team", StringComparison.Ordinal));
+            r.Contains("Read files and collaborate cleanly.", StringComparison.Ordinal)) ??
+            throw new InvalidOperationException("reader request missing " + team.Members.Single(m => m.Id == childId));
         using (var reqDoc = JsonDocument.Parse(readerReq))
         {
             var toolNames = reqDoc.RootElement.GetProperty("tools").EnumerateArray()
@@ -277,13 +278,13 @@ internal static class LabmemIntegrationTests
         // 5. Partial batch SummonAsync failure rolls back uncommitted sessions & forks.
         var memberCountBefore = (await reopened.TeamAsync(new("status", team.Id))).Teams.Single().Members.Length;
         await checks.ThrowsAsync<HostRequestException>(() => reopened.TeamAsync(new("summon", MemberId: root.Id,
-            Goal: "bad-batch", Tasks: [new("ok-part", Workspace: "fork"), new("bad-part", Template: "nonexistent")])),
+            Goal: "bad-batch", Tasks: [new("ok-part", Workspace: "rw"), new("bad-part", Template: "nonexistent")])),
             "invalid task template aborts batch summon cleanly");
         var memberCountAfter = (await reopened.TeamAsync(new("status", team.Id))).Teams.Single().Members.Length;
         checks.Equal(memberCountBefore, memberCountAfter, "failed batch leaves zero orphan members");
     }
 
-    public static async Task StopAskFailureAndNestedForkPublishAsync()
+    public static async Task StopAskFailureAndNestedProposalAsync()
     {
         await using var fixture = await Fixture.CreateAsync();
         await using var client = await fixture.ConnectAsync("labmem-stop-fork");
@@ -295,7 +296,7 @@ internal static class LabmemIntegrationTests
 
         // 1. StopAsync on an idle target wakes a suspended ask caller instead of deadlocking.
         var team = (await client.TeamAsync(new("summon", MemberId: root.Id, Goal: "stop-ask",
-            Tasks: [new("asker", "asker", "shared_ro"), new("helper", "helper", "shared_ro")]))).Teams.Single();
+            Tasks: [new("asker", "asker", "ro"), new("helper", "helper", "ro")]))).Teams.Single();
         await WaitAsync(client, team.Id);
         var asker = team.Members.Single(m => m.Name == "asker").Id;
         var helper = team.Members.Single(m => m.Name == "helper").Id;
@@ -312,7 +313,7 @@ internal static class LabmemIntegrationTests
 
         // 2. Nested fork inherits parent fork checkpoint & publishes back cleanly.
         var parentForkSnap = (await client.TeamAsync(new("summon", team.Id, MemberId: root.Id,
-            Tasks: [new("parent-fork", "parentFork", "fork")]))).Teams.Single();
+            Tasks: [new("parent-fork", "parentFork", "rw")]))).Teams.Single();
         var parentFork = parentForkSnap.Members.Single(m => m.Name == "parentFork").Id;
         await WaitAsync(client, team.Id);
 
@@ -320,7 +321,7 @@ internal static class LabmemIntegrationTests
         await client.TeamAsync(new("send", team.Id, parentFork, Body: "create from-a"));
         await WaitAsync(client, team.Id);
 
-        fixture.Model.ToolCalls.Enqueue(("team", """{"action":"summon","goal":"nested","workspace":"fork","tasks":[{"prompt":"nested child","name":"nestedFork","workspace":"fork"}]}"""));
+        fixture.Model.ToolCalls.Enqueue(("team", """{"action":"summon","goal":"nested","workspace":"rw","tasks":[{"prompt":"nested child","name":"nestedFork","workspace":"rw"}]}"""));
         await client.TeamAsync(new("send", team.Id, parentFork, Body: "spawn nestedFork"));
         TeamSnapshot afterNested;
         string? nestedFork = null;
@@ -344,9 +345,9 @@ internal static class LabmemIntegrationTests
         await client.TeamAsync(new("send", team.Id, nestedFork!, Body: "write nested edit"));
         await WaitAsync(client, team.Id);
 
-        var pub = await client.TeamAsync(new("publish", team.Id, nestedFork!));
-        checks.Check(pub.Message?.Contains("已发布") == true && pub.Message?.Contains("同步到上级工作区") == true,
-            "nested fork publishes and refreshes parent fork workspace");
+        var proposal = await client.TeamAsync(new("propose", team.Id, nestedFork!));
+        var pub = await LabmemProposalTests.ApproveAsync(client, proposal, nestedFork!);
+        checks.Check(pub.Message?.Contains("已推进 scope-") == true, "nested proposal advances the parent scope");
 
         var beforeParentReadCount = fixture.Model.Requests.Count;
         fixture.Model.ToolCalls.Enqueue(("read_file", """{"path":"from-b.txt"}"""));

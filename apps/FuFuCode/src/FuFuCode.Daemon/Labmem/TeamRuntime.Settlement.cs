@@ -12,13 +12,13 @@ internal sealed partial class TeamRuntime
     internal static TeamMember ChargeUsage(TeamMember member, IReadOnlyList<KernelEvent>? events, long through)
     {
         if (events == null) return member;
-        long lower = Math.Max(member.UsageThrough, member.SettledThrough);
+        long lower = BillingFloor(member);
         if (through <= lower) return member;
         long tokens = member.Tokens;
         var unknown = member.UnknownTokenMessages;
         foreach (var entry in events)
         {
-            if (entry.Sequence <= lower || entry.Sequence > through) continue;
+            if (entry.Inherited || entry.Sequence <= lower || entry.Sequence > through) continue;
             if (!(entry.Kind == "message" && entry.Message?.Role == PureAgentRole.Assistant) &&
                 !(entry.Kind == "request-failed" && entry.Usage != null)) continue;
             if ((entry.Usage ?? entry.Message?.Usage)?.TotalTokens is >= 0 and long total) tokens += total;
@@ -51,7 +51,40 @@ internal sealed partial class TeamRuntime
         if (member.State != "running") return (0, 0);
         if (_hub.FindLive(member.Id)?.Session.Chat is not NativeCSharpChatSession { KernelEvents: KernelEventLog log })
             return (0, 0);
-        return log.CountBillableUsageAfter(Math.Max(member.UsageThrough, member.SettledThrough));
+        return log.CountBillableUsageAfter(BillingFloor(member));
+    }
+
+    private static long BillingFloor(TeamMember member) =>
+        Math.Max(member.ExplorationStart ?? 0, Math.Max(member.UsageThrough, member.SettledThrough));
+
+    // A child may itself delegate. Every descendant still spends its ancestors' exploration quotas.
+    // Use the same settled + in-flight watermarks as the live bill, even after suspension or restart.
+    internal string? ExplorationBudgetStop(string sessionId)
+    {
+        if (_store.ForMember(sessionId) is not { } team) return null;
+        var member = Member(team, sessionId);
+        if (member.OperatorId == null || member.ActiveTurnOrigin == "human") return null;
+        var chain = team.Members.Where(m => m.ExplorationId != null && (m.Id == member.Id ||
+            member.Identity?.OperatorChain.Contains(m.Id) == true)).ToArray();
+        if (chain.Length == 0) return null;
+        if (IsBudgetExceeded(team, out var reason)) return reason;
+        foreach (var batch in chain)
+        {
+            if (batch.ExplorationTokens is not { } limit) continue;
+            var roots = team.Members.Where(m => m.ExplorationId == batch.ExplorationId)
+                .Select(m => m.Id).ToHashSet(StringComparer.Ordinal);
+            long used = 0;
+            foreach (var trial in team.Members)
+            {
+                if (!roots.Contains(trial.Id) && trial.Identity?.OperatorChain.Any(roots.Contains) != true) continue;
+                var live = InFlightUsage(trial);
+                if (trial.UnknownTokenMessages > 0 || live.Unknown > 0)
+                    return "探索成员缺少 token 用量回执，已暂停预算内派发。";
+                used += trial.Tokens + live.Tokens;
+            }
+            if (used >= limit) return $"探索 token 用量已达预算上限（{used}/{limit}）。";
+        }
+        return null;
     }
 
     private long TotalInFlightTokens(TeamSnapshot team)

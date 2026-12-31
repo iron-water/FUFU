@@ -12,7 +12,7 @@ public sealed record FumoSettings(
     int CommandTimeoutSeconds = FumoSettings.DefaultCommandTimeoutSeconds,
     // 允许模型通过线协议使用自身服务端联网搜索（不新增内核工具，不支持时自动降级）。
     bool NativeWebSearch = true,
-    // 影子 Git 检查点模式：auto（默认，自动护栏与规模熔断）| on（开启，绕过默认规模熔断）| off（关闭）。
+    // 工作区检查点模式：auto（默认，自动护栏与规模熔断）| on（开启，绕过默认规模熔断）| off（关闭）。
     string Checkpoints = FumoSettings.CheckpointsAuto,
     // 项目约定（AGENTS.md / CLAUDE.md / GEMINI.md 及祖先链）注入系统提示的总字符预算；项目 .fumo/kernel.json 可覆盖。
     int ProjectDocMaxChars = FumoSettings.DefaultProjectDocMaxChars,
@@ -63,7 +63,7 @@ public sealed record FumoSettings(
         if (string.IsNullOrWhiteSpace(value)) return CheckpointsAuto;
         var normalized = value.Trim().ToLowerInvariant();
         if (!IsValidCheckpointsMode(normalized))
-            throw new ArgumentException($"不支持的影子 Git 检查点模式：{value}。可选：auto、on、off。");
+            throw new ArgumentException($"不支持的工作区检查点模式：{value}。可选：auto、on、off。");
         return normalized;
     }
 }

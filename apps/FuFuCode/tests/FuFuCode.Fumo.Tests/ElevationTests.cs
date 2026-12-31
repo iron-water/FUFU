@@ -243,7 +243,7 @@ internal static class ElevationTests
             var subApp = gov.PrepareElevation("s2", "session.approval", "grant", "Full", null, "临时批准", "session");
             checks.Check(subApp.Supported && subApp.AllowedScopes.SequenceEqual(["deny", "session"]),
                 "subordinate unlocked session.approval offers only deny/session");
-            var subWs = gov.PrepareElevation("s3", CapabilityRegistry.AgentWorkspace, "grant", "shared_rw", null, "升级可写", "session");
+            var subWs = gov.PrepareElevation("s3", CapabilityRegistry.AgentWorkspace, "grant", "rw", null, "升级可写", "session");
             var subEff = gov.PrepareElevation("s4", CapabilityRegistry.AgentEffects, "grant", "Read, Write", null, "允许写入", "session");
             checks.Check(subWs.Supported && subWs.AllowedScopes.SequenceEqual(["deny", "session"]) &&
                          subEff.Supported && subEff.AllowedScopes.SequenceEqual(["deny", "session"]),

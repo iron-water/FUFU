@@ -21,7 +21,7 @@ namespace FuFuCode.Extensions.Tests;
 
 /// <summary>
 /// E1 本地审查页面的无头定向测试（在允许目录内，由 Program.cs 的 --ui 分支调用）：
-/// 真实无头 Window 加载 LocalReviewPageView（真实编译绑定），验证工作树/范围/结果/过期/过滤/
+/// 真实无头 Window 加载 LocalReviewPageView（真实编译绑定），验证范围/结果/过期/过滤/
 /// 跳转/导出/历史绑定，以及工作区切换、临时移出视觉树、最终释放与取消语义。
 /// 线程纪律：Avalonia 初始化后主线程即 UI 线程，因此不在主线程 await 依赖 dispatcher 续体的任务
 /// （会死锁）；所有异步动作都通过命令 + Pump 驱动，需要同步完成的离线工作用 Task.Run 脱离 UI 线程。
@@ -73,34 +73,8 @@ internal static class LocalReviewUiTests
             "UI 无头视图加载页面（真实编译绑定）");
         Check(Pump(() => viewModel.StatusText.Contains("尚未选择项目")), "UI 初始状态行绑定生效");
 
-        // ---------- 工作树列表 + 显式创建（真实 Git） ----------
         viewModel.SetProject(repo);
         Check(Pump(() => viewModel.StatusText.Contains("项目已选择")), "UI 宿主注入项目路径后状态更新");
-        viewModel.RefreshWorktreesCommand.Execute(null);
-        Check(Pump(() => viewModel.Worktrees.Count >= 1), "UI 工作树列表渲染（只读真实 Git）");
-        Check(viewModel.Worktrees.Any(w => w.Path.Contains("repo 目录", StringComparison.Ordinal)),
-            "UI 空格/中文工作树路径可显示");
-        Check(Pump(() => !viewModel.IsBusy), "UI 列表读取后回收忙态");
-
-        var createdTarget = Path.Combine(root, "created wt 目录");
-        viewModel.CreateDestination = createdTarget;
-        viewModel.CreateWorktreeCommand.Execute(null);
-        Check(Pump(() => Directory.Exists(createdTarget) && viewModel.Worktrees.Count >= 2),
-            "UI 显式创建工作树可用且列表刷新");
-        Check(viewModel.StatusText.Contains("未被自动信任") && viewModel.StatusText.Contains("会话未切换"),
-            "UI 创建后提示不自动信任、不切换会话");
-        Check(File.ReadAllText(Path.Combine(repo, "src", "main.cs")).Contains("CHANGED"),
-            "UI 创建后原工作区脏改动仍在（未被还原/搬动）");
-        var createdFile = Path.Combine(createdTarget, "src", "main.cs");
-        Check(File.Exists(createdFile) && File.ReadAllText(createdFile).Contains("obj.Value") &&
-            !File.ReadAllText(createdFile).Contains("CHANGED"),
-            "UI 新工作树内容是已提交 HEAD 版本：脏改动没有被复制过去");
-
-        viewModel.SelectedWorktree = viewModel.Worktrees.First(w =>
-            string.Equals(Path.GetFullPath(w.Path), Path.GetFullPath(repo), StringComparison.OrdinalIgnoreCase));
-        viewModel.OpenSelectedWorktreeCommand.Execute(null);
-        Check(Pump(() => host.Opened.Count == 1), "UI 打开经宿主请求接口（本模块不自行开目录）");
-
         // ---------- 范围解析 ----------
         viewModel.SelectedScope = viewModel.ScopeChoices[0];
         viewModel.ResolveScopeCommand.Execute(null);
@@ -308,8 +282,6 @@ internal static class LocalReviewUiTests
         var exportedAfterDispose = viewModel.ExportedPath;
         viewModel.ReviewCommand.Execute(null);
         viewModel.ResolveScopeCommand.Execute(null);
-        viewModel.RefreshWorktreesCommand.Execute(null);
-        viewModel.CreateWorktreeCommand.Execute(null);
         viewModel.CancelCommand.Execute(null);
         viewModel.JumpCommand.Execute(null);
         viewModel.CopyFindingsCommand.Execute(null);
@@ -370,7 +342,7 @@ internal static class LocalReviewUiTests
 
     private static bool ActionButtonsReachable(LocalReviewPageView view)
     {
-        string[] labels = ["刷新工作树", "创建工作树", "打开所选", "解析范围", "开始审查",
+        string[] labels = ["解析范围", "开始审查",
             "跳转所选", "复制 Markdown", "导出 Markdown", "导出 JSON", "刷新历史", "加载所选历史"];
         var buttons = view.GetLogicalDescendants().OfType<Button>()
             .Where(button => button.Content is string content && labels.Contains(content, StringComparer.Ordinal))
@@ -481,12 +453,10 @@ internal static class LocalReviewUiTests
 
     private sealed class RecordingHost : ILocalReviewHostRequests
     {
-        public List<string> Opened { get; } = [];
         public List<(string Path, int Line)> Jumps { get; } = [];
         public List<string> Copied { get; } = [];
         public string? PickResult { get; set; }
 
-        public void OpenWorktree(string worktreePath) => Opened.Add(worktreePath);
         public void JumpToLocation(string absoluteFilePath, int line) => Jumps.Add((absoluteFilePath, line));
         public Task<string?> PickExportPathAsync(string suggestedFileName) => Task.FromResult(PickResult);
         public Task CopyToClipboardAsync(string text) { Copied.Add(text); return Task.CompletedTask; }

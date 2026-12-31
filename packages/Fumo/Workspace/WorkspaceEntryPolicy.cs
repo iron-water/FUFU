@@ -15,11 +15,11 @@ internal sealed class WorkspaceEntryPolicy
     private static readonly string[] Seeds = [".env", ".env.local"];
     // Only relative ignore layers and path classifications survive reopening. Neither seed bytes
     // nor a redirectable path to the seed source belong in store metadata.
-    private sealed record Rules(Dictionary<string, string[]> Layers, string[] Files, WorkspaceConfiguration Configuration);
+    private sealed record Rules(Dictionary<string, string[]> Layers, string[] Files, WorkspaceConfiguration Configuration, string[] Shared);
     internal string Location { get; }
     internal WorkspaceConfiguration Configuration { get; }
     private readonly GitIgnoreRules track, derived, exclude;
-    private readonly HashSet<string> seeds;
+    private readonly HashSet<string> seeds, shared;
     private readonly string project;
     private readonly string metadata;
     private readonly ConcurrentDictionary<string, string[]> layers;
@@ -27,14 +27,18 @@ internal sealed class WorkspaceEntryPolicy
     private readonly ConcurrentDictionary<string, IgnoreStack> cache = new(WorkspaceFiles.Comparer);
     private bool capturing;
 
-    internal WorkspaceEntryPolicy(string project, string location, bool fresh)
+    internal WorkspaceEntryPolicy(string project, string location, bool fresh, WorkspaceDependencyKey[]? dependencies)
     {
         this.project = project;
         metadata = Path.Combine(location, "labmem-policy.json");
         capturing = fresh;
         Location = location;
         if (fresh) WorkspaceFiles.NoLinksBelow(project, Path.Combine(project, ".fumo", "workspace.json"));
-        var rules = fresh ? new Rules([], [], WorkspaceConfiguration.Load(project)) : WorkspaceFiles.Read<Rules>(metadata);
+        // Materialized provider views may receive shared dependencies from an uncommitted
+        // project configuration. Preserve the host's exact paths in the sealed policy.
+        var rules = fresh ? new Rules([], [], WorkspaceConfiguration.Load(project),
+            (dependencies ?? []).SelectMany(d => d.Share).ToArray()) : WorkspaceFiles.Read<Rules>(metadata);
+        shared = new(rules.Shared, WorkspaceFiles.Comparer);
         Configuration = rules.Configuration;
         track = GitIgnoreRules.Parse(Configuration.Track ?? []);
         derived = GitIgnoreRules.Parse(Configuration.Derived ?? []);
@@ -48,7 +52,7 @@ internal sealed class WorkspaceEntryPolicy
     internal void Seal()
     {
         _ = ForPath(".gitignore");
-        WorkspaceFiles.Save(metadata, new Rules(new(layers, WorkspaceFiles.Comparer), [.. files], Configuration));
+        WorkspaceFiles.Save(metadata, new Rules(new(layers, WorkspaceFiles.Comparer), [.. files], Configuration, [.. shared]));
         capturing = false;
     }
 
@@ -102,6 +106,7 @@ internal sealed class WorkspaceEntryPolicy
         var path = relative.Replace(Path.DirectorySeparatorChar, '/');
         var name = Path.GetFileName(path);
         if (IsPrivate(name) || seeds.Contains(path) || Matches(exclude, path)) return EntryPolicy.Exclude;
+        if (shared.Contains(path)) return EntryPolicy.Derived;
         if (Matches(track, path)) return EntryPolicy.Track;
         return Outputs.Contains(name) || Matches(derived, path) || IsIgnored(path) ||
             Configuration.Dependencies?.Any(d => d.Share.Contains(path, WorkspaceFiles.Comparer)) == true

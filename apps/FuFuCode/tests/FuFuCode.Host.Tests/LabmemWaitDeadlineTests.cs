@@ -22,7 +22,7 @@ internal static class LabmemWaitDeadlineTests
             root = (await client.RequestAsync<HostSessionInfo>(HostProtocol.Ops.Create,
                 new HostCreateArgs(fixture.ProjectDirectory, Trust: true, ExecutionMode: "full"))).Id;
             team = (await Run(new("summon", MemberId: root, Goal: "deadline test", Tasks:
-                [new("one", "timed", "shared_ro"), new("two", "untimed", "shared_ro"), new("three", "stop", "shared_ro")]))).Teams.Single();
+                [new("one", "timed", "ro"), new("two", "untimed", "ro"), new("three", "stop", "ro")]))).Teams.Single();
             await Run(new("wait", team.Id));
         }
         string Child(string name) => team.Members.Single(m => m.Name == name).Id;

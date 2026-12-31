@@ -215,7 +215,7 @@ internal static class CliHelp
                 new("--plan", "只读规划模式，不修改文件", "Read-only planning mode"),
                 new("--permission-mode <模式>", "权限模式：default|manual|rules|plan|auto|full", "Execution permission mode"),
                 new("--max-iterations <N>", "单轮最大迭代次数（默认不限）", "Optional per-turn iteration limit"),
-                new("--checkpoints <auto|on|off>", "影子 Git 检查点开关（也可用 --no-checkpoints）", "Shadow Git checkpoints override"),
+                new("--checkpoints <auto|on|off>", "Starry 检查点开关（也可用 --no-checkpoints）", "Starry checkpoints override"),
                 new("--project <路径>", "指定项目目录（默认当前目录）", "Project working directory"),
                 new("--add-dir <规格>", "附加绑定额外目录（可重复；支持 [ro:|rw:][alias=]路径）", "Bind an additional directory (repeatable; supports [ro:|rw:][alias=]path)"),
                 new("--session <ID>", "指定会话 ID", "Target a specific session ID"),
@@ -271,12 +271,12 @@ internal static class CliHelp
             ZhNotes:
             [
                 "附加目录变更受 CapabilityRegistry（session.directories）双锁治理，未锁时模型也可通过 kernel(set_permission) 查改。",
-                "检查点（ShadowGit / Starry）与 Labmem 分叉仍锚定主目录。",
+                "Starry 检查点与 Labmem 状态仍锚定主目录。",
             ],
             EnNotes:
             [
                 "Directory bindings are governed by CapabilityRegistry (session.directories).",
-                "Checkpoints and Labmem forks remain anchored on the primary root.",
+                "Checkpoints and Labmem states remain anchored on the primary root.",
             ]),
 
         new(
@@ -291,7 +291,7 @@ internal static class CliHelp
             [
                 new("sessions list [--all]", "列出当前项目（或 --all 全部项目）会话", "List project sessions (or --all)"),
                 new("sessions show <ID> [--live|--offline]", "查看会话消息与元信息（默认离线）", "Show session entries and settings (offline default)"),
-                new("sessions fork <ID> <条目ID>", "从历史某条消息分叉出新会话（不是工作区分叉）", "Fork conversation from an entry ID"),
+                new("sessions fork <ID> <条目ID>", "从历史某条消息分叉出新会话", "Fork conversation from an entry ID"),
                 new("sessions export <ID> [--format md|json] [-o 路径]", "导出为 Markdown 或 JSON", "Export session as Markdown or JSON"),
                 new("sessions rename <ID> <新名称>", "给会话改名", "Rename a session"),
                 new("sessions delete <ID>", "删除会话历史（拒绝删除正在运行中的会话）", "Delete a closed session"),
@@ -313,8 +313,10 @@ internal static class CliHelp
                 new("fufucode sessions show <ID>", "离线查看某个会话内容", "Inspect a session offline"),
                 new("fufucode sessions export <ID> -o out.md", "导出会话为 Markdown 文件", "Export a session to Markdown"),
             ],
-            ZhNotes: ["在 REPL 中 `/sessions fork <条目ID>` 可省略当前会话 ID。"],
-            EnNotes: ["In REPL, `/sessions fork <entryId>` omits the current session ID."]),
+            ZhNotes: ["在 REPL 中 `/sessions fork <条目ID>` 可省略当前会话 ID。",
+                "workspace try 用 tasks 并行探索，用 id 和 winner 选定结果。workspace rewind 用 sequence 和 reason 回退模型视图和文件状态，保留历史记录并列出外部影响。"],
+            EnNotes: ["In REPL, `/sessions fork <entryId>` omits the current session ID.",
+                "workspace try starts parallel tasks and selects a winner by batch id. workspace rewind restores the model view and file state using sequence and reason, retaining history and listing external effects."]),
 
         new(
             Name: "projects",
@@ -322,7 +324,7 @@ internal static class CliHelp
             Aliases: ["project"],
             ZhShort: "查看已登记项目，或在目录改名/挪盘后无损重定位全部老会话与检查点",
             EnShort: "List registered projects and atomically relocate sessions/checkpoints after folder rename or move",
-            ZhSummary: "列出本机 FuFuCode 索引中已登记的全部项目（含磁盘已缺失的孤儿项目），并支持在项目目录重命名或挪盘后一键无损重定位：同步更新会话索引、附加目录引用、信任状态、最近项目列表、工作区检查点库（Starry / ShadowGit）与安全策略。",
+            ZhSummary: "列出本机 FuFuCode 索引中已登记的全部项目（含磁盘已缺失的孤儿项目），并支持在项目目录重命名或挪盘后一键无损重定位：同步更新会话索引、附加目录引用、信任状态、最近项目列表、Starry 工作区检查点库与安全策略。",
             EnSummary: "List registered projects (including missing/orphaned paths) and atomically relocate all sessions, additional directory bindings, trust decisions, recent projects, workspace checkpoint stores, and security policy entries after renaming or moving a folder.",
             Subcommands:
             [
@@ -361,13 +363,13 @@ internal static class CliHelp
             Aliases: [],
             ZhShort: "Labmem 多智能体团队：派发、观察、通信、策略与 MCP",
             EnShort: "Labmem multi-agent teams: summon, observe, steer, policy, MCP",
-            ZhSummary: "管理多智能体协作团队（Labmem）：查列表/状态/账单、派发新团队、发指令、改模型、回答成员提问、调整权限策略、发布/同步/导出工作区或启动 MCP 服务。",
-            EnSummary: "Orchestrate Labmem multi-agent teams: inspect status/bills, summon teams, send/steer members, swap models, reply to questions, patch policies, publish/sync/export forks, or expose MCP stdio.",
+            ZhSummary: "管理多智能体协作团队（Labmem）：查列表/状态/账单、派发新团队、发指令、改模型、回答成员提问、调整权限策略、提交或审批提案、导出工作区或启动 MCP 服务。",
+            EnSummary: "Orchestrate Labmem multi-agent teams: inspect status/bills, summon teams, send/steer members, swap models, reply to questions, patch policies, submit or approve proposals, export changes, or expose MCP stdio.",
             Subcommands:
             [
                 new("team list", "列出所有团队", "List all teams"),
-                new("team status <team>", "查看某团队的成员与进度", "Show team members and progress"),
-                new("team bill <team>", "查看 Token / 耗时 / 冲突 / 发布账单", "Show token, wall-time, conflict, and publish bill"),
+                new("team status <team>", "查看成员进度、未提交改动和待审批提案", "Show progress, unsubmitted changes and pending proposals"),
+                new("team bill <team>", "查看 Token / 耗时 / 冲突 / 提案账单", "Show token, wall-time, conflict, and proposal bill"),
                 new("team observe <team>", "单次抓取团队实时观测快照", "Capture one team observation snapshot"),
                 new("team summon [--session ID] [--wait [--timeout 秒]] <目标...>", "派发新团队或成员（--wait 等全部返回）", "Summon a team/member (optional --wait)"),
                 new("team send|steer <team> <member> <文本...>", "向指定成员发消息或中途纠偏", "Send a message or steer a member"),
@@ -377,15 +379,14 @@ internal static class CliHelp
                 new("team wait <team> [member] [超时秒]", "等待团队或成员完成", "Wait for team or member completion"),
                 new("team read_result <team> [member]", "读取成员结算结果", "Read member result text"),
                 new("team stop <team> <member>", "停止指定成员", "Stop a running member"),
-                new("team retire <team> <member>", "退役空闲非根成员并回收 fork 视图", "Retire an idle non-root member"),
-                new("team sync <team> <member>", "把 fork 成员同步到最新分支头", "Refresh a fork member from branch head"),
-                new("team publish <team> <member> [--verified-generation ID]", "把成员改动发布回上游", "Publish member changes upstream"),
-                new("team export <teamId> [memberId]", "导出改动到项目工作树", "Export changes to project working tree"),
+                new("team retire <team> <member>", "退役空闲非根成员", "Retire an idle non-root member"),
+                new("team propose <team> <member> [--summary TEXT] [--ref REF]", "封存成员当前状态并提交提案，默认目标为当前协作域", "Submit the member's current state to the default scope or a specified ref"),
+                new("team approve-proposal <team> <member> <noticeId> <generation>", "按待审批通知 ID 与完整候选代批准提案", "Approve the proposal using its notice ID and full candidate generation"),
+                new("team export <teamId> [memberId]", "导出已通过干净槽位验证的状态到 Git", "Export a clean-verified state to Git"),
                 new("team board list|read|post ...", "查看、阅读或发布团队事实板条目", "List, read, or post team board entries"),
                 new("team connect <team> <m1> <m2> [--timeout 秒]", "介绍两名成员建立协作通信", "Introduce two members to message each other"),
                 new("team attach <team> <sessionId> [ownerId]", "把团队挂载到会话", "Attach a team to a session"),
                 new("team lifetime <team> auto|finish|suspend|cancel", "调整团队生命周期状态", "Set team lifetime mode"),
-                new("team resolve-conflict <team> <noticeId>", "标记冲突通知已解决", "Resolve a conflict notice"),
                 new("team batch <team> <member>", "从 stdin 读 PowerShell 步骤数组（仅限人工/Windows）", "Run PowerShell step array from stdin (human only)"),
                 new("team invoke [--session ID] [--wait [--timeout 秒]]", "从 stdin 读完整 TeamCommand JSON 调用", "Invoke raw TeamCommand JSON from stdin"),
                 new("team mcp [--project PATH]", "以 MCP stdio 暴露团队协作给外部 Agent", "Expose team collaboration over MCP stdio"),
@@ -408,6 +409,7 @@ internal static class CliHelp
             ],
             ZhNotes:
             [
+                "成员工作区权限为 none、ro 或 rw。宿主自动送达已推进的改动。",
                 "分工记住两条：`team reply` 用于回答成员提问；`approve --session <member> accept|reject <id>` 用于批工具权限。",
                 "`team invoke` 示例：`{\"action\":\"summon\",\"goal\":\"review\",\"tasks\":[{\"prompt\":\"读代码\"}]}`。",
                 "`team policy` 示例：`{\"requirePublishCheck\":true,\"transferable\":\"Publish, Introduce\"}`。",
@@ -415,6 +417,7 @@ internal static class CliHelp
             ],
             EnNotes:
             [
+                "Member workspace access is none, ro or rw. The host delivers accepted changes automatically.",
                 "Use `team reply` for member questions; use `approve --session <member> accept|reject <id>` for tool approvals.",
                 "`team invoke` example: `{\"action\":\"summon\",\"goal\":\"review\",\"tasks\":[{\"prompt\":\"read parser\"}]}`.",
                 "`team policy` example: `{\"requirePublishCheck\":true,\"transferable\":\"Publish, Introduce\"}`.",

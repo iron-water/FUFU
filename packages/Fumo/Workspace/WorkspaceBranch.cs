@@ -1,7 +1,7 @@
 using Fumo.Kernel;
 namespace Fumo;
 
-/// <summary>A durable, isolated collaboration branch. No caller needs a Store type to reopen a shadow branch.</summary>
+/// <summary>A durable collaboration reference in the project store.</summary>
 public abstract partial class WorkspaceBranch
 {
     public sealed record Merge(IReadOnlyList<string> Conflicts)
@@ -34,16 +34,15 @@ public abstract partial class WorkspaceBranch
     internal string Location { get; }
     private readonly string views;
     public string Branch { get; }
-    public abstract string Backend { get; }
+    public string Backend => CheckpointBackends.Refs;
     public abstract string Head { get; }
 
-    private readonly int keyLength;
-    private protected WorkspaceBranch(string location, string branch, int keyLength = 64)
+    private const int KeyLength = 32;
+    private protected WorkspaceBranch(string location, string branch)
     {
         Location = location;
         Branch = branch;
-        this.keyLength = keyLength;
-        views = Path.Combine(location + ".views", WorkspaceFiles.Hash(branch)[..keyLength]);
+        views = Path.Combine(location + ".views", WorkspaceFiles.Hash(branch)[..KeyLength]);
         WorkspaceFiles.NoLinks(views);
         Directory.CreateDirectory(views);
     }
@@ -56,7 +55,7 @@ public abstract partial class WorkspaceBranch
     }
 
     public static WorkspaceBranch Open(string storage, string project, string teamId, CancellationToken ct = default,
-        bool initialize = true, bool storeAvailable = true)
+        bool initialize = true)
     {
         ct.ThrowIfCancellationRequested();
         var source = WorkspaceFiles.Full(project);
@@ -66,43 +65,19 @@ public abstract partial class WorkspaceBranch
         WorkspaceFiles.NoLinks(parent);
         var branch = "team-" + Key(teamId);
         var storePath = CheckpointBackends.StorePathFor(source, parent);
-        if (storeAvailable)
+        if (!initialize && !File.Exists(Path.Combine(storePath, "format"))) throw new InvalidDataException("项目库不存在。");
+        var projectStore = ProjectStore.Open(source, parent, ct);
+        using var guard = WorkspaceFiles.LockAsync(storePath + ".team.lock", ct).GetAwaiter().GetResult();
+        var workspace = new StoreBranch(projectStore, branch);
+        if (!projectStore.Store.TryHead(branch, out _))
         {
-            if (!initialize && !File.Exists(Path.Combine(storePath, "format"))) throw new InvalidDataException("项目库不存在。");
-            var projectStore = ProjectStore.Open(source, parent, ct);
-            using var guard = WorkspaceFiles.LockAsync(storePath + ".team.lock", ct).GetAwaiter().GetResult();
-            var workspace = new StoreBranch(projectStore, branch);
-            if (!projectStore.Store.TryHead(branch, out _))
-            {
-                if (!initialize) throw new InvalidDataException("团队状态不存在。");
-                var git = TryGitTarget(source, ct);
-                var generation = projectStore.Collect(ct);
-                if (!projectStore.Store.TryUpdateRef(new(branch), null, generation, ct)) throw new IOException("团队引用已建立。");
-                if (git != null) workspace.BindExport(git, generation.Value);
-            }
-            return workspace;
+            if (!initialize) throw new InvalidDataException("团队状态不存在。");
+            var git = TryGitTarget(source, ct);
+            var generation = projectStore.Collect(ct);
+            if (!projectStore.Store.TryUpdateRef(new(branch), null, generation, ct)) throw new IOException("团队引用已建立。");
+            if (git != null) workspace.BindExport(git, generation.Value);
         }
-        var location = Path.Combine(parent, Key(Key(WorkspaceFiles.Key(source)) + branch));
-        WorkspaceFiles.NoLinks(location);
-        using var creation = initialize ? WorkspaceFiles.LockAsync(location + ".init.lock", ct).GetAwaiter().GetResult() : null;
-        var refs = File.Exists(Path.Combine(location, "format"));
-        var shadow = File.Exists(Path.Combine(location, "shadow-format"));
-        if (refs && shadow) throw new InvalidDataException("工作区存储格式不唯一。");
-        var fresh = !refs && !shadow;
-        if (fresh && (!initialize || Path.Exists(location) || Directory.Exists(location + ".views")))
-            throw new InvalidDataException("团队工作区存储已丢失或不完整，拒绝重新建立基线。");
-        if (fresh)
-        {
-            if (!Directory.Exists(source)) throw new DirectoryNotFoundException(source);
-            WorkspaceFiles.NoLinks(source);
-        }
-        // An absent optional component can change the choice only before the first capture. Never mask
-        // cancellation, damaged metadata, policy violations or a failed snapshot by taking a second baseline.
-        var target = fresh ? TryGitTarget(source, ct) : null;
-        if (refs) throw new NotSupportedException("不能使用影子 Git 打开已有的分代工作区。");
-        var result = ShadowBranch.OpenShadow(location, branch, fresh ? source : null, ct);
-        if (target != null) result.BindExport(target, result.Head);
-        return result;
+        return workspace;
     }
 
     private string ChildName(string id) => "child-" + Key(Branch + Key(id));
@@ -117,18 +92,12 @@ public abstract partial class WorkspaceBranch
 
     public string MemberRoot(string memberId)
     {
-        var path = Path.Combine(views, Key(memberId)[..keyLength]);
+        var path = Path.Combine(views, Key(memberId)[..KeyLength]);
         WorkspaceFiles.NoLinks(path);
         return path;
     }
-    public Lease Fork(string memberId, bool deferred = false, CancellationToken ct = default) =>
-        Create(MemberRoot(memberId), Head, deferred, ct);
-    public virtual bool SupportsLogicalFork => false;
-    public virtual Lease ForkLogical(string memberId, CancellationToken ct = default) =>
-        throw new NotSupportedException("当前工作区后端不支持逻辑租约。");
-    public virtual RefsDaemonAdapter OpenDaemonAdapter(string? pipeName = null, int connectTimeoutMs = 2000) =>
-        throw new NotSupportedException("当前工作区后端不支持 Starry.Daemon 适配器。");
-    internal abstract Lease Create(string root, string generation, bool deferred, CancellationToken ct);
+    public abstract Lease ForkLogical(string memberId, CancellationToken ct = default);
+    public abstract RefsDaemonAdapter OpenDaemonAdapter(string? pipeName = null, int connectTimeoutMs = 2000);
     public abstract Lease Resume(string memberId);
     public Publication Publish(Lease member, string expected, CancellationToken ct = default)
     {
@@ -157,39 +126,17 @@ public abstract partial class WorkspaceBranch
         if (ValidId(generation)) RemoveReference(Reference(entryId, generation), generation);
     }
     public abstract void CollectGarbage(CancellationToken ct = default);
-    internal virtual void VerifyRetired() { }
+    internal abstract void VerifyRetired();
 
     /// <summary>Only after durable team deletion, with all member sessions unloaded and views retired.</summary>
     public void RetireStorage()
     {
         if (!Branch.StartsWith("team-", StringComparison.Ordinal)) throw new InvalidOperationException("不能从子分支删除存储。");
-        if (Backend == CheckpointBackends.Refs)
-        {
-            using var teamLock = WorkspaceFiles.LockAsync(Location + ".team.lock", default).GetAwaiter().GetResult();
-            VerifyRetired();
-            RemoveReference(Branch, Head);
-            foreach (var item in Project.Store.ListBranches().Where(b => b.Name.StartsWith("published-" + Branch + "-", StringComparison.Ordinal) ||
-                b.Name.StartsWith("export-" + Branch + "-", StringComparison.Ordinal))) RemoveReference(item.Name, item.Head.Value);
-            File.Delete(ExportFile);
-            return;
-        }
-        using var guard = WorkspaceFiles.LockAsync(Location + ".init.lock", default).GetAwaiter().GetResult();
-        WorkspaceFiles.NoLinks(Location);
-        var parent = Location + ".views";
-        WorkspaceFiles.NoLinks(parent);
-        _ = Head; // verify the binding before deleting a private store
+        using var teamLock = WorkspaceFiles.LockAsync(Location + ".team.lock", default).GetAwaiter().GetResult();
         VerifyRetired();
-        foreach (var branch in Directory.EnumerateDirectories(parent))
-        {
-            WorkspaceFiles.NoLinks(branch);
-            if (Path.GetFileName(branch).Length != keyLength || !Path.GetFileName(branch).All(char.IsAsciiHexDigit) ||
-                Directory.EnumerateDirectories(branch).Any() || Directory.EnumerateFiles(branch).Any(file => !file.EndsWith(".lease", StringComparison.Ordinal)))
-                throw new IOException("仍有未释放或未识别的成员目录，保留工作区。");
-        }
-        if (Directory.EnumerateFiles(parent).Any(path => !path.EndsWith(".lease", StringComparison.Ordinal)))
-            throw new IOException("工作区仍有未识别的视图文件，保留工作区。");
-        WorkspaceFiles.DeleteTree(parent);
-        WorkspaceFiles.DeleteTree(Location);
+        RemoveReference(Branch, Head);
+        foreach (var item in Project.Store.ListBranches().Where(b => b.Name.StartsWith("published-" + Branch + "-", StringComparison.Ordinal) ||
+            b.Name.StartsWith("export-" + Branch + "-", StringComparison.Ordinal))) RemoveReference(item.Name, item.Head.Value);
         File.Delete(ExportFile);
     }
 }

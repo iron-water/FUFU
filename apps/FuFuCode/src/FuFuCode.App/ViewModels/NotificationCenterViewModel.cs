@@ -34,7 +34,7 @@ public sealed partial class NotificationItemViewModel : ViewModelBase
     public string? TeamId { get; init; }
     public string? TeamDelivery { get; init; }
     public string? DeliveryId { get; init; }
-    public TeamNotice? TeamNotice { get; init; }
+    public TeamNotice? TeamNotice { get; internal set; }
     /// <summary>工具审批对应的工具名；空表示不是可直接应答的工具审批。</summary>
     public string ToolName { get; init; } = string.Empty;
     /// <summary>系统通知上的“允许/始终允许/拒绝”只对工具审批有意义。</summary>
@@ -43,7 +43,8 @@ public sealed partial class NotificationItemViewModel : ViewModelBase
     public long Run { get; }
     public AppNotificationKind Kind { get; }
     public string Title { get; }
-    public string Message { get; }
+    private string _message = string.Empty;
+    public string Message { get => _message; internal set => SetProperty(ref _message, value); }
     public string? RequestId { get; }
     public bool IsProactive { get; }
     public DateTimeOffset ReceivedAt { get; init; }
@@ -54,35 +55,33 @@ public sealed partial class NotificationItemViewModel : ViewModelBase
     public string Glyph => Kind switch { AppNotificationKind.Completed => "✓", AppNotificationKind.Approval => "?", _ => "!" };
     [ObservableProperty] private bool _isRead;
     [ObservableProperty] private bool _requiresAction;
-    [ObservableProperty] private TeamCommand? _publishCommand;
-    [ObservableProperty] private TeamCommand? _conflictCommand;
+    [ObservableProperty] private TeamCommand? _proposalCommand;
     [ObservableProperty] private string _replyDraft = string.Empty;
-    [ObservableProperty] private bool _isConfirmingPublish;
+    [ObservableProperty] private bool _isConfirmingProposal;
     [ObservableProperty] private bool _isActionBusy;
     [ObservableProperty] private string? _actionError;
     public bool CanReplyToTeam => RequiresAction && TeamId is not null && TeamDelivery == "ask" && TeamNotice?.To == "human";
     public bool CanApproveTeam => RequiresAction && TeamId is not null && TeamDelivery == "approval" && TeamNotice?.To == "human";
-    public bool CanReviewPublish => RequiresAction && TeamId is not null && PublishCommand is not null && !IsConfirmingPublish;
-    public bool CanConfirmPublish => RequiresAction && TeamId is not null && PublishCommand is not null && IsConfirmingPublish;
-    public bool CanResolveConflict => TeamId is not null && ConflictCommand is not null;
+    public bool CanReviewProposal => RequiresAction && TeamId is not null && ProposalCommand is not null && !IsConfirmingProposal;
+    public bool CanConfirmProposal => RequiresAction && TeamId is not null && ProposalCommand is not null && IsConfirmingProposal;
     public bool HasActionError => !string.IsNullOrWhiteSpace(ActionError);
     public bool CanAct => !IsActionBusy;
     public string RouteLabel => TeamId is not null ? "在拓扑中查看" : RequiresAction ? "返回会话处理" : "返回所属会话";
     partial void OnRequiresActionChanged(bool value)
     {
-        if (!value) IsConfirmingPublish = false;
+        if (!value) IsConfirmingProposal = false;
         NotifyTeamActionStates();
     }
-    partial void OnPublishCommandChanged(TeamCommand? value)
+    partial void OnProposalCommandChanged(TeamCommand? value)
     {
-        if (value is null) IsConfirmingPublish = false;
+        IsConfirmingProposal = false;
+        ActionError = null;
         NotifyTeamActionStates();
     }
-    partial void OnConflictCommandChanged(TeamCommand? value) => OnPropertyChanged(nameof(CanResolveConflict));
-    partial void OnIsConfirmingPublishChanged(bool value)
+    partial void OnIsConfirmingProposalChanged(bool value)
     {
-        OnPropertyChanged(nameof(CanReviewPublish));
-        OnPropertyChanged(nameof(CanConfirmPublish));
+        OnPropertyChanged(nameof(CanReviewProposal));
+        OnPropertyChanged(nameof(CanConfirmProposal));
     }
     partial void OnIsActionBusyChanged(bool value) => OnPropertyChanged(nameof(CanAct));
     partial void OnActionErrorChanged(string? value) => OnPropertyChanged(nameof(HasActionError));
@@ -91,8 +90,8 @@ public sealed partial class NotificationItemViewModel : ViewModelBase
         OnPropertyChanged(nameof(RouteLabel));
         OnPropertyChanged(nameof(CanReplyToTeam));
         OnPropertyChanged(nameof(CanApproveTeam));
-        OnPropertyChanged(nameof(CanReviewPublish));
-        OnPropertyChanged(nameof(CanConfirmPublish));
+        OnPropertyChanged(nameof(CanReviewProposal));
+        OnPropertyChanged(nameof(CanConfirmProposal));
     }
 }
 
@@ -207,7 +206,7 @@ public sealed partial class NotificationCenterViewModel : ViewModelBase, IDispos
     public string DroppedNoticeText => HasDroppedNotices ? "部分提醒未显示，请以会话状态为准。" : string.Empty;
     public event Action<string>? SessionRequested;
     public event Action<string, string>? TeamRequested;
-    /// <summary>侧栏收件箱直接执行团队答复、发布核验与冲突解除的回调，由宿主窗口接入。</summary>
+    /// <summary>侧栏收件箱直接执行团队答复与提案审批的回调，由宿主窗口接入。</summary>
     internal Func<TeamCommand, CancellationToken, Task>? TeamCommandHandler { get; set; }
     /// <summary>侧栏收件箱直接应答团队审批的回调，由宿主窗口接入。</summary>
     internal Func<TeamNotice, bool, CancellationToken, Task>? TeamApprovalHandler { get; set; }
@@ -226,7 +225,7 @@ public sealed partial class NotificationCenterViewModel : ViewModelBase, IDispos
     {
         if (notice.From != "host") return team.Members.FirstOrDefault(m => m.Id == notice.From);
         if (team.Members.FirstOrDefault(m => m.Id == notice.To) is { } recipient) return recipient;
-        if (team.PublicationConfirmation(notice) is { } check) return team.Members.First(m => m.Id == check.MemberId);
+        if (team.ProposalConfirmation(notice) is { } check) return team.Members.First(m => m.Id == check.MemberId);
         if (notice.Delivery is "conflict" or "conflict_interrupted" && notice.Refs is { } refs)
         {
             // 冲突事实的第一个引用是路径，之后才是参与者。
@@ -236,7 +235,7 @@ public sealed partial class NotificationCenterViewModel : ViewModelBase, IDispos
         return team.Members.FirstOrDefault(m => m.OperatorId is null) ?? team.Members.FirstOrDefault();
     }
 
-    /// <summary>首包是历史基线，仅未决人工请求（包括有效发布核验）可主动提示。后续按投递 ID O(1) 增量去重。</summary>
+    /// <summary>首包是历史基线，仅未决人工请求（包括有效提案审批）可主动提示。后续按投递 ID O(1) 增量去重。</summary>
     internal void SyncTeamInbox(TeamSnapshot[] teams)
     {
         if (_disposed) return;
@@ -253,19 +252,22 @@ public sealed partial class NotificationCenterViewModel : ViewModelBase, IDispos
             if (!TeamPresentation.InInbox(notice)) continue;
             var key = $"labmem/{team.Id}/{notice.DeliveryId}";
             if (!current.TryAdd(key, notice.Delivery)) continue;
-            var publish = notice.To == "human" ? team.PublicationConfirmation(notice) : null;
-            var conflict = notice.To == "human" ? team.ConflictResolution(notice) : null;
+            var proposal = notice.To == "human" ? team.ProposalConfirmation(notice) : null;
             var previous = _inboxDeliveries?.GetValueOrDefault(key);
             if (previous == notice.Delivery)
             {
                 if (existingByKey.TryGetValue(key, out var unchangedIdx))
                 {
                     var unchanged = Items[unchangedIdx];
-                    unchanged.PublishCommand = publish;
-                    unchanged.ConflictCommand = conflict;
-                    if (hostFact && unchanged.RequiresAction != (publish is not null))
+                    if (unchanged.ProposalCommand != proposal && notice.Delivery == "proposal_check")
                     {
-                        unchanged.RequiresAction = publish is not null;
+                        unchanged.TeamNotice = notice;
+                        unchanged.Message = notice.Body;
+                    }
+                    unchanged.ProposalCommand = proposal;
+                    if (hostFact && unchanged.RequiresAction != (proposal is not null))
+                    {
+                        unchanged.RequiresAction = proposal is not null;
                         if (!unchanged.RequiresAction) unchanged.IsRead = true;
                     }
                 }
@@ -273,12 +275,12 @@ public sealed partial class NotificationCenterViewModel : ViewModelBase, IDispos
             }
             var member = InboxTarget(team, notice);
             if (member is null) continue;
-            var pending = TeamPresentation.NeedsAction(notice) && (!hostFact || publish is not null);
+            var pending = TeamPresentation.NeedsAction(notice) && (!hostFact || proposal is not null);
             var proactive = previous is null && (pending || _inboxDeliveries is not null) && ShouldPrompt(pending, _windowFocused);
             var label = notice.Delivery switch
             {
                 "conflict" => "工作区冲突提示", "conflict_interrupted" => "冲突监测中断", "deadlock" => "循环等待已拒绝",
-                "publish_check" => "待核验发布", "review" => "完成评估",
+                "proposal_check" => "待审批提案", "unproposed" => "有未提交改动", "basis_review" => "依据待复核", "review" => "完成评估",
                 "ask" => "提问", "approval" => "待审批", "result" => "成员报告", _ => "新消息",
             };
             var row = new NotificationItemViewModel(key, member.Id, Guid.Empty, 0,
@@ -289,8 +291,7 @@ public sealed partial class NotificationCenterViewModel : ViewModelBase, IDispos
                 TeamDelivery = notice.Delivery,
                 DeliveryId = notice.DeliveryId,
                 TeamNotice = notice,
-                PublishCommand = publish,
-                ConflictCommand = conflict,
+                ProposalCommand = proposal,
                 ReceivedAt = notice.Time.ToLocalTime(),
             };
             if (previous is null) arrivals.Add(row);
@@ -308,8 +309,7 @@ public sealed partial class NotificationCenterViewModel : ViewModelBase, IDispos
         foreach (var row in Items)
         {
             if (row.TeamId is null || current.ContainsKey(row.Key)) continue;
-            row.PublishCommand = null;
-            row.ConflictCommand = null;
+            row.ProposalCommand = null;
             if (!row.RequiresAction) continue;
             row.RequiresAction = false;
             row.IsRead = true;
@@ -592,47 +592,36 @@ public sealed partial class NotificationCenterViewModel : ViewModelBase, IDispos
         });
     }
 
-    internal async Task ResolveTeamConflictAsync(NotificationItemViewModel item)
+    internal void BeginTeamProposalReview(NotificationItemViewModel item)
     {
-        if (!item.CanResolveConflict || item.IsActionBusy || item.ConflictCommand is not { } command) return;
-        if (TeamCommandHandler is not { } handler) { item.ActionError = "团队服务尚未就绪。"; return; }
-        await RunTeamActionAsync(item, async ct =>
-        {
-            await handler(command, ct);
-            item.ConflictCommand = null;
-            item.IsRead = true;
-        });
-    }
-
-    internal void BeginTeamPublishReview(NotificationItemViewModel item)
-    {
-        if (!item.CanReviewPublish || item.IsActionBusy) return;
+        if (!item.CanReviewProposal || item.IsActionBusy) return;
         item.ActionError = null;
-        item.IsConfirmingPublish = true;
+        item.IsConfirmingProposal = true;
     }
 
-    internal void CancelTeamPublishReview(NotificationItemViewModel item)
+    internal void CancelTeamProposalReview(NotificationItemViewModel item)
     {
-        item.IsConfirmingPublish = false;
+        item.IsConfirmingProposal = false;
         item.ActionError = null;
     }
 
-    internal async Task ConfirmTeamPublishAsync(NotificationItemViewModel item)
+    internal async Task ConfirmTeamProposalAsync(NotificationItemViewModel item)
     {
-        if (!item.CanConfirmPublish || item.IsActionBusy || item.PublishCommand is not { } command) return;
+        if (!item.CanConfirmProposal || item.IsActionBusy || item.ProposalCommand is not { } command) return;
         var team = _latestTeams.FirstOrDefault(t => t.Id == command.TeamId);
-        var current = team?.PublicationConfirmation(team.Inbox.FirstOrDefault(n => n.Id == command.Id));
+        var current = team?.ProposalConfirmation(team.Inbox.FirstOrDefault(n => n.Id == command.Id));
         if (current != command)
         {
-            item.IsConfirmingPublish = false;
-            item.ActionError = "发布核验已变化，请重新核对。";
+            item.IsConfirmingProposal = false;
+            item.ActionError = "提案审批已变化，请重新核对。";
             return;
         }
         if (TeamCommandHandler is not { } handler) { item.ActionError = "团队服务尚未就绪。"; return; }
         await RunTeamActionAsync(item, async ct =>
         {
             await handler(command, ct);
-            item.PublishCommand = null;
+            if (item.ProposalCommand != command) return;
+            item.ProposalCommand = null;
             item.RequiresAction = false;
             item.IsRead = true;
         });

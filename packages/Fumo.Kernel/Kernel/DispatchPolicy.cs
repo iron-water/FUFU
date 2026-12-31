@@ -2,13 +2,12 @@ using System.Text.RegularExpressions;
 
 namespace Fumo.Kernel;
 
-/// <summary>团队成员工作区形态：从零文件系统到隔离副本与直写父工作区。</summary>
+/// <summary>团队成员工作区形态：无文件访问、只读或读写，均由宿主隔离。</summary>
 public enum MemberWorkspace
 {
     None,
-    SharedRo,
-    SharedRw,
-    Fork,
+    Ro,
+    Rw,
 }
 
 [Flags]
@@ -16,10 +15,9 @@ public enum MemberWorkspaceFlags
 {
     Empty = 0,
     None = 1,
-    SharedRo = 2,
-    SharedRw = 4,
-    Fork = 8,
-    All = None | SharedRo | SharedRw | Fork,
+    Ro = 2,
+    Rw = 4,
+    All = None | Ro | Rw,
 }
 
 /// <summary>结构化输出校验严格度：permissive 保留原文并附警告（默认），strict 校验失败即判失败。</summary>
@@ -34,18 +32,16 @@ public static class MemberWorkspaceExtensions
     public static string ToWireName(this MemberWorkspace workspace) => workspace switch
     {
         MemberWorkspace.None => "none",
-        MemberWorkspace.SharedRo => "shared_ro",
-        MemberWorkspace.SharedRw => "shared_rw",
-        MemberWorkspace.Fork => "fork",
-        _ => "shared_ro",
+        MemberWorkspace.Ro => "ro",
+        MemberWorkspace.Rw => "rw",
+        _ => "ro",
     };
 
     public static MemberWorkspaceFlags ToFlag(this MemberWorkspace workspace) => workspace switch
     {
         MemberWorkspace.None => MemberWorkspaceFlags.None,
-        MemberWorkspace.SharedRo => MemberWorkspaceFlags.SharedRo,
-        MemberWorkspace.SharedRw => MemberWorkspaceFlags.SharedRw,
-        MemberWorkspace.Fork => MemberWorkspaceFlags.Fork,
+        MemberWorkspace.Ro => MemberWorkspaceFlags.Ro,
+        MemberWorkspace.Rw => MemberWorkspaceFlags.Rw,
         _ => MemberWorkspaceFlags.Empty,
     };
 
@@ -59,22 +55,20 @@ public static class MemberWorkspaceExtensions
         return raw.Trim().ToLowerInvariant() switch
         {
             "none" => MemberWorkspace.None,
-            "shared_ro" or "ro" or "readonly" => MemberWorkspace.SharedRo,
-            "shared_rw" or "rw" => MemberWorkspace.SharedRw,
-            "fork" or "isolated" => MemberWorkspace.Fork,
-            "read" when acceptModeAliases => MemberWorkspace.SharedRo,
-            "patch" when acceptModeAliases => MemberWorkspace.Fork,
+            "ro" => MemberWorkspace.Ro,
+            "rw" => MemberWorkspace.Rw,
+            "read" when acceptModeAliases => MemberWorkspace.Ro,
+            "patch" when acceptModeAliases => MemberWorkspace.Rw,
             _ => null,
         };
     }
 
     public static IReadOnlyList<string> WireNames(this MemberWorkspaceFlags flags)
     {
-        var list = new List<string>(4);
+        var list = new List<string>(3);
         if (flags.HasFlag(MemberWorkspaceFlags.None)) list.Add("none");
-        if (flags.HasFlag(MemberWorkspaceFlags.SharedRo)) list.Add("shared_ro");
-        if (flags.HasFlag(MemberWorkspaceFlags.SharedRw)) list.Add("shared_rw");
-        if (flags.HasFlag(MemberWorkspaceFlags.Fork)) list.Add("fork");
+        if (flags.HasFlag(MemberWorkspaceFlags.Ro)) list.Add("ro");
+        if (flags.HasFlag(MemberWorkspaceFlags.Rw)) list.Add("rw");
         return list;
     }
 }
@@ -103,7 +97,6 @@ public sealed record DispatchPolicy
     public int? MaxDepth { get; init; }
     /// <summary>单次 tasks[] 批跑最大任务数；null 表示无限制。</summary>
     public int? MaxBatchSize { get; init; }
-    public bool AllowFork { get; init; } = true;
     public bool AllowModelOverride { get; init; } = true;
     public bool AllowAttach { get; init; } = true;
     /// <summary>允许父代理按次收紧 maxDepth（默认开启；关闭后沿用预设或全局深度上限）。</summary>
@@ -219,7 +212,6 @@ public sealed record DispatchPolicy
             MaxConcurrency = MinNullable(MaxConcurrency, ceiling.MaxConcurrency),
             MaxDepth = MinNullable(MaxDepth, ceiling.MaxDepth),
             MaxBatchSize = MinNullable(MaxBatchSize, ceiling.MaxBatchSize),
-            AllowFork = AllowFork && ceiling.AllowFork,
             AllowModelOverride = AllowModelOverride && ceiling.AllowModelOverride,
             AllowAttach = AllowAttach && ceiling.AllowAttach,
             AllowMaxDepthOverride = AllowMaxDepthOverride && ceiling.AllowMaxDepthOverride,

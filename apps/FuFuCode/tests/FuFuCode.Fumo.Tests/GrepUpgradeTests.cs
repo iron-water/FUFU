@@ -26,7 +26,7 @@ internal static class GrepUpgradeTests
             await CheckIgnoreAsync(checks, root, dispatcher, Grep);
             await CheckEncodingAndModesAsync(checks, root, Grep);
             await CheckGlobEdgeCasesAndMemoryCeilingAsync(checks);
-            await CheckGitProcessHandleLeakAsync(checks);
+            await CheckCheckpointHandlesAsync(checks);
         }
         finally { TestTemp.Delete(root); }
     }
@@ -316,33 +316,29 @@ internal static class GrepUpgradeTests
         finally { TestTemp.Delete(root); }
     }
 
-    /// <summary>
-    /// 回归：重复调用 ShadowGitHistory.CheckpointAsync（内部经 WorkspaceGit.Run 与 IgnoreChecker 多次启动 git）
-    /// 必须显式释放子进程重定向流，不得在 Windows/.NET 11 上永久泄漏管道句柄。
-    /// </summary>
-    private static async Task CheckGitProcessHandleLeakAsync(Checks checks)
+    /// <summary>重复采集状态不应持续增加打开的文件句柄。</summary>
+    private static async Task CheckCheckpointHandlesAsync(Checks checks)
     {
         if (!OperatingSystem.IsWindows()) return;
-        var root = TestTemp.Create("git-handle-leak");
-        var data = TestTemp.Create("git-handle-data");
+        var root = TestTemp.Create("store-handle-leak");
+        var data = TestTemp.Create("store-handle-data");
         try
         {
             File.WriteAllText(Path.Combine(root, "a.txt"), "init\n");
-            checks.Check(ShadowGitHistory.TryCreate(root, data, out var history, out var reason) && history is not null,
-                "ShadowGitHistory initializes for handle leak test: " + reason);
+            checks.Check(RefsCheckpointHistory.TryCreate(root, data, out var history, out var reason) && history is not null,
+                "RefsCheckpointHistory initializes for handle leak test: " + reason);
 
-            // 预热 git 仓库与线程池句柄
+            // 预热存储与线程池。
             for (var i = 0; i < 3; i++)
             {
                 File.WriteAllText(Path.Combine(root, "a.txt"), $"warm-{i}\n");
                 await history!.CheckpointAsync(CancellationToken.None);
             }
             for (var g = 0; g < 3; g++) { GC.Collect(2, GCCollectionMode.Forced, true, true); GC.WaitForPendingFinalizers(); }
-            var current = Process.GetCurrentProcess();
+            using var current = Process.GetCurrentProcess();
             current.Refresh();
             var handlesBefore = current.HandleCount;
 
-            // 连续 20 次检查点（约 80+ 次 git 子进程调用）
             for (var i = 0; i < 20; i++)
             {
                 File.WriteAllText(Path.Combine(root, "a.txt"), $"step-{i}\n");
@@ -353,7 +349,7 @@ internal static class GrepUpgradeTests
             var handlesAfter = current.HandleCount;
             var delta = handlesAfter - handlesBefore;
             checks.Check(delta < 20,
-                $"20 ShadowGitHistory checkpoints (~80+ git subprocesses) do not leak OS pipe handles (before={handlesBefore}, after={handlesAfter}, delta={delta})");
+                $"20 checkpoints do not leak file handles (before={handlesBefore}, after={handlesAfter}, delta={delta})");
         }
         finally
         {

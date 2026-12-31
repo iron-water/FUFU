@@ -61,28 +61,22 @@ public partial class NotificationCenterView : UserControl
             await vm.DecideTeamApprovalAsync(item, allow: false);
     }
 
-    private void ReviewPublish_Click(object? sender, RoutedEventArgs args)
+    private void ReviewProposal_Click(object? sender, RoutedEventArgs args)
     {
         if (DataContext is NotificationCenterViewModel vm && sender is Button { DataContext: NotificationItemViewModel item })
-            vm.BeginTeamPublishReview(item);
+            vm.BeginTeamProposalReview(item);
     }
 
-    private void CancelPublish_Click(object? sender, RoutedEventArgs args)
+    private void CancelProposal_Click(object? sender, RoutedEventArgs args)
     {
         if (DataContext is NotificationCenterViewModel vm && sender is Button { DataContext: NotificationItemViewModel item })
-            vm.CancelTeamPublishReview(item);
+            vm.CancelTeamProposalReview(item);
     }
 
-    private async void ConfirmPublish_Click(object? sender, RoutedEventArgs args)
+    private async void ConfirmProposal_Click(object? sender, RoutedEventArgs args)
     {
         if (DataContext is NotificationCenterViewModel vm && sender is Button { DataContext: NotificationItemViewModel item })
-            await vm.ConfirmTeamPublishAsync(item);
-    }
-
-    private async void ResolveConflict_Click(object? sender, RoutedEventArgs args)
-    {
-        if (DataContext is NotificationCenterViewModel vm && sender is Button { DataContext: NotificationItemViewModel item })
-            await vm.ResolveTeamConflictAsync(item);
+            await vm.ConfirmTeamProposalAsync(item);
     }
 
     /// <summary>卡片进入：淡入并轻微上移。</summary>

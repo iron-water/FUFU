@@ -12,17 +12,18 @@ public sealed record LegacyWorkspaceStore(
     long SkippedEntries);
 
 /// <summary>
-/// 旧版 FuFuReFS 工作区目录（<c>workspace-history-refs-v3</c>、<c>labmem-workspaces-v3</c>、
-/// <c>workspace-history-refs</c>、<c>labmem-workspaces</c>）的只读诊断。
-/// 新版不读取这些目录的内容，也不迁移、删除或改写它们；这里只在 doctor 扫描时枚举元数据，
-/// 报告绝对路径、逻辑占用与旧格式提示，跳过链接/重解析点和不可访问位置，不写任何目录。
+/// 只读诊断独立项目库启用前的会话历史和团队存储。按明确的旧目录名扫描文件元数据，
+/// 跳过正在使用的项目库、链接和不可访问位置，不打开历史内容或变更用户文件。
 /// </summary>
 public static class WorkspaceLegacyDiagnostics
 {
-    public const string Message = "旧格式，新版不读取，可手动删除";
+    public const string Message = "旧格式，新版不读取，请确认是否仍需保留";
 
     public static IReadOnlyList<string> DirectoryNames { get; } =
     [
+        "workspace-history-starry-v3",
+        "labmem-workspaces-starry-v3",
+        "workspace-history",
         "workspace-history-refs-v3",
         "labmem-workspaces-v3",
         "workspace-history-refs",
@@ -34,7 +35,11 @@ public static class WorkspaceLegacyDiagnostics
     {
         if (string.IsNullOrWhiteSpace(dataRoot)) return [];
         string root;
-        try { root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(dataRoot)); }
+        try
+        {
+            root = WorkspaceFiles.Full(dataRoot);
+            WorkspaceFiles.NoLinks(root);
+        }
         catch (Exception error) when (IsRecoverable(error)) { return []; }
 
         var found = new List<LegacyWorkspaceStore>(DirectoryNames.Count);

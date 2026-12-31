@@ -75,8 +75,6 @@ internal static class KeptWorkspaceCommitTests
             }
             finally { File.WriteAllBytes(config, saved); }
 
-            await CheckShadowAsync(home, data, old, recent);
-            Check(KeptWorkspaceCommits.Count(data, root) == 2, "独立项目的影子仓库不计入当前项目");
             foreach (var name in untouched) await Git(root, "update-ref", name, first);
             var notCommit = $"{prefix}{old}/0123456789/{tree}";
             await Git(root, "update-ref", notCommit, tree);
@@ -112,32 +110,5 @@ internal static class KeptWorkspaceCommitTests
                 "保留值不匹配、非提交、符号引用、损坏引用和真实分支，不运行仓库钩子");
         }
         finally { CleanAndVerifyRemoved(home); }
-    }
-
-    private static async Task CheckShadowAsync(DirectoryInfo home, string data, string old, string recent)
-    {
-        var project = home.CreateSubdirectory("shadow-project").FullName;
-        var shadow = new ShadowGitHistory(project, data);
-        Check(KeptWorkspaceCommits.Count(data, project) == null && !Directory.Exists(shadow.Repository),
-            "诊断不创建缺失的影子仓库");
-        var id = await shadow.CheckpointAsync(default);
-        var expired = $"refs/fumo/kept/{old}/0123456789/{id}";
-        var live = $"refs/fumo/kept/{recent}/0123456789/{id}";
-        await Git(project, "--git-dir=" + shadow.Repository, "update-ref", expired, id);
-        await Git(project, "--git-dir=" + shadow.Repository, "update-ref", live, id);
-        Check(KeptWorkspaceCommits.Count(data, project) == 2, "没有普通 Git 仓库时统计已初始化的影子仓库");
-        await Prune(shadow.Repository, project, default);
-        Check(KeptWorkspaceCommits.Count(data, project) == 1 &&
-            await Git(project, "--git-dir=" + shadow.Repository, "rev-parse", live) == id,
-            "影子仓库也只清理过期引用");
-        File.WriteAllText(Path.Combine(shadow.Repository, "config"), "[broken\n");
-        Check(KeptWorkspaceCommits.Count(data, project) == 1, "只读统计不解析影子 Git 配置");
-        await Git(project, "init", "-q");
-        await Git(project, "commit", "--allow-empty", "-qm", "ordinary");
-        var oid = await Git(project, "rev-parse", "HEAD");
-        await Git(project, "update-ref", $"refs/fumo/kept/{recent}/abcdef1234/{oid}", oid);
-        Check(KeptWorkspaceCommits.Count(data, project) == 2, "同一项目的普通仓与影子仓分别计数后合计");
-        File.Delete(Path.Combine(shadow.Repository, "fumo-ready"));
-        Check(KeptWorkspaceCommits.Count(data, project) == 1, "没有宿主初始化标记的影子目录不参与计数");
     }
 }

@@ -16,6 +16,15 @@ internal static class TestTemp
 
     public static void Delete(string path)
     {
-        try { Directory.Delete(path, recursive: true); } catch { }
+        // Immutable manifests may be read-only. Do not change attributes through a link.
+        for (var attempt = 0; attempt < 3 && Directory.Exists(path); attempt++)
+        {
+            try { Starry.Trees.DeleteDirectory(path, maxParallelism: 1); return; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (attempt < 2) Thread.Sleep(30);
+                else Console.Error.WriteLine($"Test cleanup failed for {path}: {ex.Message}");
+            }
+        }
     }
 }

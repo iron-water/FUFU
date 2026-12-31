@@ -235,7 +235,7 @@ internal sealed partial class HubSession
     {
         if (Session.Chat is NativeCSharpChatSession native && member.Identity is { } identity)
         {
-            if (string.Equals(member.Workspace, "shared_rw", StringComparison.Ordinal) &&
+            if (string.Equals(member.Workspace, "rw", StringComparison.Ordinal) &&
                 native.SessionDirectories is { } dirs)
             {
                 var current = dirs.Snapshot();

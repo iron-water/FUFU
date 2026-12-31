@@ -123,7 +123,7 @@ internal static class PluginsWorkbenchTests
             FumoClientRuntime.ExtensionFactoriesForTesting = null;
             Environment.SetEnvironmentVariable(AppDataLayout.RootEnvironmentVariable, originalData);
             Environment.SetEnvironmentVariable(ExtensionCatalog.RootVariable, originalExt);
-            root.Delete(recursive: true);
+            ScratchDirectory.Release(root);
         }
     }
 
@@ -204,7 +204,7 @@ internal static class PluginsWorkbenchTests
             FumoClientRuntime.ExtensionFactoriesForTesting = null;
             Environment.SetEnvironmentVariable(AppDataLayout.RootEnvironmentVariable, originalData);
             Environment.SetEnvironmentVariable(ExtensionCatalog.RootVariable, originalExt);
-            root.Delete(recursive: true);
+            ScratchDirectory.Release(root);
         }
     }
 
@@ -338,7 +338,7 @@ internal static class PluginsWorkbenchTests
             FumoClientRuntime.ExtensionFactoriesForTesting = null;
             Environment.SetEnvironmentVariable(AppDataLayout.RootEnvironmentVariable, originalData);
             Environment.SetEnvironmentVariable(ExtensionCatalog.RootVariable, originalExt);
-            root.Delete(recursive: true);
+            ScratchDirectory.Release(root);
         }
     }
 
@@ -452,7 +452,7 @@ internal static class PluginsWorkbenchTests
             FumoClientRuntime.ExtensionFactoriesForTesting = null;
             Environment.SetEnvironmentVariable(AppDataLayout.RootEnvironmentVariable, originalData);
             Environment.SetEnvironmentVariable(ExtensionCatalog.RootVariable, originalExt);
-            root.Delete(recursive: true);
+            ScratchDirectory.Release(root);
         }
     }
 

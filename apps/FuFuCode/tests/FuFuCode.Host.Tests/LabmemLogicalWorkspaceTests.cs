@@ -28,7 +28,7 @@ internal static class LabmemLogicalWorkspaceTests
                 new HostCreateArgs(fixture.ProjectDirectory, Trust: true, ExecutionMode: "full"));
             rootId = root.Id;
             var team = (await client.TeamAsync(new("summon", MemberId: rootId, Goal: "logical workspace",
-                Tasks: [new("inspect the project", "logicalWriter", "fork")]))).Teams.Single();
+                Tasks: [new("inspect the project", "logicalWriter", "rw")]))).Teams.Single();
             teamId = team.Id;
             writerId = team.Members.Single(m => m.OperatorId == rootId).Id;
             await SettledAsync(client, teamId);
@@ -86,13 +86,14 @@ internal static class LabmemLogicalWorkspaceTests
 
             // 3. The human publishes the sealed logical generation; no working tree was ever needed.
             var head = workspace.Head;
-            var published = await client.TeamAsync(new("publish", teamId, writerId));
-            checks.Check(published.Message is { } publishText && publishText.Contains("已发布") &&
+            var proposed = await client.TeamAsync(new("propose", teamId, writerId));
+            var published = await LabmemProposalTests.ApproveAsync(client, proposed, writerId);
+            checks.Check(published.Message is { } publishText && publishText.Contains("已推进") &&
                 publishText.Contains(sealedGeneration) && workspace.Head != head,
                 "a human publishes the unmaterialized logical checkpoint");
             checks.Check(!Directory.Exists(memberRoot) && !File.Exists(userNote),
                 "publication advances the team branch without materializing the member view");
-            using (var verify = workspace.Fork("published-tree"))
+            using (var verify = workspace.ForkLogical("published-tree"))
             {
                 checks.Equal(note, File.ReadAllText(Path.Combine(await verify.GetExecutionRootAsync(), "logical-note.txt")).Trim(),
                     "the published team tree carries the logical write");
@@ -116,7 +117,7 @@ internal static class LabmemLogicalWorkspaceTests
                 "the host still serves that logical view through the native session without materializing it");
 
             var plain = (await reopened.TeamAsync(new("summon", teamId, MemberId: rootId, Goal: "default logical fork",
-                Tasks: [new("inspect the project", "newWriter", "fork")]))).Teams.Single();
+                Tasks: [new("inspect the project", "newWriter", "rw")]))).Teams.Single();
             var plainId = plain.Members.Single(m => m.Name == "newWriter").Id;
             await SettledAsync(reopened, teamId);
             var plainKey = fixture.Runtime.Hub.Teams.Binding(plainId)!.ForkKey!;

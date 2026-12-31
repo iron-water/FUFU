@@ -11,8 +11,8 @@ internal static class LabmemTests
     {
         var now = DateTimeOffset.UnixEpoch;
         var team = new TeamSnapshot("first", "评审", now,
-            [new("aa", "operator", "review", "running", null, "shared_rw"),
-             new("bb", "parser", "parse", "waiting", "aa", "shared_ro", WaitingFor: "aa")],
+            [new("aa", "operator", "review", "running", null, "rw"),
+             new("bb", "parser", "parse", "waiting", "aa", "ro", WaitingFor: "aa")],
             [new("aa", "bb", "summon")], [new("q", "bb", "human", "选择分支？\n\u001b[2J", "ask", now)], [],
             new(5, 7, 1.4, 80, 3, 1, 0, 0, 2));
         var view = new LabmemView([team, team with { Id = "second" }]).Move(1);
@@ -66,30 +66,31 @@ internal static class LabmemTests
         // Isomorphic workspace shell: approval precedence + sidebars + header + central Labmem composition.
         WorkspaceShell(view, team);
 
-        var forkTeam = new TeamSnapshot("fk", "发布分叉", now,
-            [new("op", "root", "", "idle", null, "shared_rw"), new("fw", "worker", "", "idle", "op", "fork")],
+        var proposalTeam = new TeamSnapshot("fk", "提交提案", now,
+            [new("op", "root", "", "idle", null, "rw"), new TeamMember("fw", "worker", "", "idle", "op", "rw") { HasUnproposedChanges = true, TargetRef = "team/fk/main" }],
             [], [new("res", "fw", "op", "report-done", "result", now)], [],
             new(1, 1, 1, 10, 1, 0, 0, 0, 0));
-        var forkInspector = Text(new LabmemView([forkTeam], "fk", "fw").OpenInspector().Render(116, 22));
-        Check(forkInspector.Contains("[P 发布]") && forkInspector.Contains("[F 跟随]") && forkInspector.Contains("[T 插话]"),
-            "Fork member exposes publish + follow + steer actions in floating Inspector");
-        var nonForkInspector = Text(new LabmemView([forkTeam], "fk", "op").OpenInspector().Render(116, 22));
-        Check(!nonForkInspector.Contains("[P 发布]"), "Non-fork member hides publish action");
-        var check = new TeamNotice("review", "host", "human", "核对验收与版本 g2", "publish_check", now, Refs: ["branch", "g1", "g2", "fw"]);
-        var review = forkTeam with { Inbox = [check] };
+        var workerInspector = Text(new LabmemView([proposalTeam], "fk", "fw").OpenInspector().Render(116, 22));
+        Check(workerInspector.Contains("[P 提交提案]") && workerInspector.Contains("有未提交改动") && workerInspector.Contains("team/fk/main") && !workerInspector.Contains("[U 同步]") && workerInspector.Contains("[F 跟随]") && workerInspector.Contains("[T 插话]"),
+            "Writable worker exposes proposal + follow + steer actions in floating Inspector");
+        var rootInspector = Text(new LabmemView([proposalTeam], "fk", "op").OpenInspector().Render(116, 22));
+        Check(!rootInspector.Contains("[P 提交提案]"), "Root member hides proposal action");
+        var check = new TeamNotice("review", "host", "human", "核对验收与版本 g2", "proposal_check", now, Refs: ["branch", "g1", "g2", "fw"]);
+        var review = proposalTeam with { Inbox = [check] };
         HashSet<(string Team, string Id)>? seen = null;
-        Check(!LabmemView.UpdateNotices([forkTeam], ref seen) && LabmemView.UpdateNotices([review], ref seen) &&
+        Check(!LabmemView.UpdateNotices([proposalTeam], ref seen) && LabmemView.UpdateNotices([review], ref seen) &&
             !LabmemView.UpdateNotices([review], ref seen), "Seed old results silently and notify once for new items");
         seen = null;
-        Check(LabmemView.UpdateNotices([review], ref seen), "An unanswered publication check needs attention at startup");
-        Check(new LabmemView([forkTeam], "fk", "fw").PrepareAction(ConsoleKey.A, "ordinary").Pending == null,
-            "An isolated fork member cannot attach a human session");
+        Check(LabmemView.UpdateNotices([review], ref seen), "An unanswered proposal check needs attention at startup");
+        var readOnly = proposalTeam with { Members = [proposalTeam.Members[0], proposalTeam.Members[1] with { Workspace = "ro" }] };
+        Check(!Text(new LabmemView([readOnly], "fk", "fw").OpenInspector().Render(116, 22)).Contains("[P 提交提案]"),
+            "Read-only members cannot submit proposals");
 
         var nested = team with
         {
-            Members = [.. team.Members, new("cc", "检查者👩‍💻", "review", "failed", "bb", "shared_ro"),
-                new("dd", "worker", "continue", "running", "bb", "shared_rw"),
-                new("ee", "peer", "feedback", "idle", "aa", "shared_ro")],
+            Members = [.. team.Members, new("cc", "检查者👩‍💻", "review", "failed", "bb", "ro"),
+                new("dd", "worker", "continue", "running", "bb", "rw"),
+                new("ee", "peer", "feedback", "idle", "aa", "ro")],
             Edges = [.. team.Edges, new("cc", "ee", "peer"), new("aa", "ee", "introduction"),
                 new("ee", "cc", "conflict"), new("aa", "bb", "peer", Expires: now)]
         };
@@ -98,7 +99,7 @@ internal static class LabmemTests
         Lifetime(team);
         HumanActions(team);
         Bill(team);
-        SidebarInbox(forkTeam, review, nested);
+        SidebarInbox(review, nested);
         Controller(nested);
         InitialConversationFocus(nested);
         ResumeTeamFilteringFacts(team);
@@ -250,7 +251,7 @@ internal static class LabmemTests
         var large = team with
         {
             Members = [team.Members[0], .. Enumerable.Range(0, 35).Select(i =>
-                new TeamMember("m" + i, $"多字节👩‍💻成员{i}\u001b[2J", "", "running", "aa", "shared_ro"))],
+                new TeamMember("m" + i, $"多字节👩‍💻成员{i}\u001b[2J", "", "running", "aa", "ro"))],
             Edges = [], Inbox = []
         };
         var big = new LabmemView([large]);
@@ -372,8 +373,8 @@ internal static class LabmemTests
         };
         var open = new LabmemView([billed]) { BillOpen = true };
         var text = Text(open.Render(110, 22));
-        Check(text.Contains("发布核验 7") && text.Contains("已核验发布 2") && text.Contains("离线校验通过") &&
-            text.Contains("尚未满足") && text.Contains("? tokens") && !text.Contains("每次发布") && !text.Contains('\u001b'),
+        Check(text.Contains("提案核验 7") && text.Contains("已核验提案 2") && text.Contains("离线校验通过") &&
+            text.Contains("尚未满足") && text.Contains("? tokens") && !text.Contains("每次推进") && !text.Contains('\u001b'),
             "Floating Stats & Acceptance card shows verification and completion criteria without inventing token counts");
         var scrolled = open.Scroll(100, 34, 10);
         Check(scrolled.BillOffset > 0 && scrolled.Scroll(-100, 34, 10).BillOffset == 0,
@@ -390,14 +391,14 @@ internal static class LabmemTests
             "Status strip, floating Inspector and Stats card show reported tokens as lower bounds");
     }
 
-    private static void SidebarInbox(TeamSnapshot forkTeam, TeamSnapshot review, TeamSnapshot nested)
+    private static void SidebarInbox(TeamSnapshot review, TeamSnapshot nested)
     {
         var now = DateTimeOffset.UnixEpoch;
         var session = new Session("ordinary");
         var ui = new TuiController(session, CancellationToken.None);
         var layout = new TerminalLayout();
 
-        // 1) Human ask + approval + publish_check + conflict + member-to-member private ask + member-forged conflict.
+        // 1) Human ask + approval + proposal_check + conflict + member-to-member private ask + member-forged conflict.
         var humanAsk = new TeamNotice("q-1", "bb", "human", "请确认分支名？", "ask", now, ReceiptId: "rcpt-1");
         var privateAsk = new TeamNotice("q-priv", "bb", "aa", "内部同步", "ask", now);
         var approval = new TeamNotice("app-1", "bb", "human", "请求执行命令", "approval", now);
@@ -408,7 +409,7 @@ internal static class LabmemTests
         var mixedReview = review with { Inbox = [.. review.Inbox, conflictFact, forgedConflict] };
         ui.ApplyLabmem(new(session, new("list"), new([mixedNested, mixedReview]), OpenView: false));
         Check(ui.View().Labmem is null, "Background inbox refresh does not force Labmem topology open over Chat");
-        Check(ui.TotalPendingInboxCount() == 3, "Pending count includes human ask + approval + host publish_check (excludes private ask and conflict)");
+        Check(ui.TotalPendingInboxCount() == 3, "Pending count includes human ask + approval + host proposal_check (excludes private ask and conflict)");
 
         // Open Sidebar Inbox from Chat; verify all actionable buttons & private ask exclusion.
         ui.OpenLabmemInboxSidebar();
@@ -416,9 +417,9 @@ internal static class LabmemTests
         Check(rightPanel is { ActiveId: TuiController.InboxSidebarPanelId }, "Sidebar Inbox opens in Right Sidebar");
         var inboxText = string.Join('\n', rightPanel!.Lines.Select(l => l.Text));
         Check(inboxText.Contains("[回复]") && inboxText.Contains("[允许一次]") && inboxText.Contains("[拒绝]") &&
-            inboxText.Contains("[核对封存版本]") && inboxText.Contains("[解除冲突提示]") &&
+            inboxText.Contains("[核对封存版本]") && inboxText.Contains("文件冲突") && !inboxText.Contains("[解除冲突提示]") &&
             inboxText.Contains("[拓扑查看]") && !inboxText.Contains("内部同步"),
-            "Sidebar Inbox renders all 4 action types plus deep-link while filtering out member-to-member asks");
+            "Sidebar Inbox renders human actions, conflict facts and deep links while filtering out member-to-member asks");
 
         // Durable delivery key validation for human ask replies.
         var validReply = new TeamCommand("reply", mixedNested.Id, "bb", InReplyTo: "rcpt-1");
@@ -426,25 +427,26 @@ internal static class LabmemTests
         Check(ui.IsInboxReplyValid(validReply) && !ui.IsInboxReplyValid(staleReply),
             "Sidebar Inbox validates durable delivery keys before submitting a reply");
 
-        // Two-step publish_check arm -> verify warning -> stale snapshot invalidates armed confirmation.
+        // Two-step proposal_check arm -> verify warning -> stale snapshot invalidates armed confirmation.
         var frame = layout.Arrange(ui.View(), 124, 28);
         ui.UpdateLayoutMetrics(124, frame.Mouse!.SidebarWidth, frame.Mouse.SidebarMaxScroll,
             frame.Mouse.RightSidebarWidth, frame.Mouse.RightSidebarMaxScroll, frame);
-        var armPublishRow = frame.Mouse.RightSidebarBodyZones!
-            .First(kv => kv.Value.Any(z => z.Action.StartsWith("inbox:publish-arm:", StringComparison.Ordinal)));
-        var armPublishZone = armPublishRow.Value.First(z => z.Action.StartsWith("inbox:publish-arm:", StringComparison.Ordinal));
-        var clickArm = new MouseEvent(0, frame.Mouse.RightSidebarStart + armPublishZone.Start, armPublishRow.Key, false, MouseWheel.None, false, true);
+        var armProposalRow = frame.Mouse.RightSidebarBodyZones!
+            .First(kv => kv.Value.Any(z => z.Action.StartsWith("inbox:proposal-arm:", StringComparison.Ordinal)));
+        var armProposalZone = armProposalRow.Value.First(z => z.Action.StartsWith("inbox:proposal-arm:", StringComparison.Ordinal));
+        var clickArm = new MouseEvent(0, frame.Mouse.RightSidebarStart + armProposalZone.Start, armProposalRow.Key, false, MouseWheel.None, false, true);
         ui.Mouse(clickArm, 24, 0, 0, MouseInput.HitTest(frame.Mouse, clickArm));
         var armedText = string.Join('\n', ui.View().RightPanel!.Lines.Select(l => l.Text));
-        Check(armedText.Contains("[确认核验并发布]") && armedText.Contains("不会导出或推送"),
-            "Publish check requires explicit two-step verification before submission");
+        Check(armedText.Contains("[批准提案]") && armedText.Contains("推进目标 Ref"),
+            "Proposal check requires explicit two-step verification before submission");
 
-        // Replacing the publish_check invalidates the armed state automatically.
-        var replacedReview = mixedReview with { Inbox = [conflictFact] };
+        // The notification may keep its ID while the candidate changes.
+        var changed = review.Inbox.Single() with { Body = "核对版本 g3", Refs = ["branch", "g1", "g3", "fw"] };
+        var replacedReview = mixedReview with { Inbox = [changed, conflictFact] };
         ui.ApplyLabmem(new(session, new("list"), new([mixedNested, replacedReview]), OpenView: false));
         var afterWithdraw = string.Join('\n', ui.View().RightPanel!.Lines.Select(l => l.Text));
-        Check(!afterWithdraw.Contains("[确认核验并发布]"),
-            "Withdrawn or replaced publication check immediately invalidates armed two-step confirmation");
+        Check(!afterWithdraw.Contains("[批准提案]") && afterWithdraw.Contains("g3"),
+            "Changing the candidate invalidates confirmation and shows the replacement generation");
 
         // Deep-link from Sidebar Inbox into Topology: selects collapsed child 'cc', expands ancestors, opens Inspector!
         ui.FocusLabmemMember(mixedNested.Id, "cc");
@@ -511,7 +513,7 @@ internal static class LabmemTests
             var largeTeam = team with
             {
                 Members = [team.Members[0], .. Enumerable.Range(0, 28).Select(i =>
-                    new TeamMember("m" + i, $"成员{i}", "", "running", "aa", "shared_ro"))],
+                    new TeamMember("m" + i, $"成员{i}", "", "running", "aa", "ro"))],
                 Edges = [], Inbox = []
             };
             var panSess = new Session("pan-sess");
@@ -670,12 +672,12 @@ internal static class LabmemTests
     {
         var now = DateTimeOffset.UnixEpoch;
         var newer = new TeamSnapshot("newer", "最新团队", now.AddMinutes(10),
-            [new("n1", "root-newer", "lead", "running", null, "shared_rw"),
-             new("n2", "worker-newer", "work", "idle", "n1", "shared_ro")],
+            [new("n1", "root-newer", "lead", "running", null, "rw"),
+             new("n2", "worker-newer", "work", "idle", "n1", "ro")],
             [new("n1", "n2", "summon")], [], [],
             new(1, 1, 1, 10, 1, 0, 0, 0, 0));
         var middle = new TeamSnapshot("middle", "次新团队", now.AddMinutes(5),
-            [new("m1", "root-mid", "lead", "idle", null, "shared_rw")],
+            [new("m1", "root-mid", "lead", "idle", null, "rw")],
             [], [], [],
             new(1, 1, 1, 10, 1, 0, 0, 0, 0));
         var mine = nested with { Id = "mine", Updated = now };

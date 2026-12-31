@@ -74,7 +74,7 @@ internal sealed partial class TeamRuntime
         Inbox = [],
         Members = team.Members.Select(m => m with { Project = null, Identity = null, PolicyCeiling = null,
             PolicyPrefill = null, Policy = null, Tools = null, Excluded = null, OutputSchema = null, BoardSubscription = null,
-            ForkKey = null, ForkBranch = null, WaitCall = null, WaitDeadline = null, UsageThrough = 0,
+            ForkKey = null, TargetRef = null, WaitCall = null, WaitDeadline = null, UsageThrough = 0,
             ResultRevision = 0, ResultSeenRevision = 0 }).ToArray()
     };
 }

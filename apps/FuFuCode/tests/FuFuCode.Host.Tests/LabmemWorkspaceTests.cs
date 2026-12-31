@@ -17,8 +17,8 @@ internal static class LabmemWorkspaceTests
             checks.Throws<IOException>(() => LabmemWorkspace.Open(source, source, "invalid"), "refuse recursive store");
             var team = LabmemWorkspace.Open(data, source, "root");
             var expected = team.Head;
-            using var first = team.Fork("one");
-            using var second = team.Fork("../../two", deferred: true);
+            using var first = team.ForkLogical("one");
+            using var second = team.ForkLogical("../../two");
             checks.Check(!Directory.Exists(second.Root), "default logical lease has no persistent directory");
             checks.Equal("base", File.ReadAllText(Path.Combine(await second.GetExecutionRootAsync(), "base")), "deferred member read");
             checks.Check(second.Root != await second.GetExecutionRootAsync(), "command lease is separate from logical view");
@@ -37,10 +37,10 @@ internal static class LabmemWorkspaceTests
                 "explicit three-way retry merges independent edits");
             first.Destroy();
             second.Destroy();
-            using var merged = team.Fork("merged");
+            using var merged = team.ForkLogical("merged");
             checks.Check(File.Exists(Path.Combine(await merged.GetExecutionRootAsync(), "one")) && File.Exists(Path.Combine(await merged.GetExecutionRootAsync(), "two")), "merged tree retains both edits");
             var child = team.Child("nested", merged.Current);
-            using var nested = child.Fork("n");
+            using var nested = child.ForkLogical("n");
             File.WriteAllText(Path.Combine(await nested.GetExecutionRootAsync(), "base"), "nested");
             nested.Checkpoint();
             checks.Throws<ArgumentException>(() => team.Publish(nested, team.Head), "child cannot publish to parent branch");
@@ -49,7 +49,7 @@ internal static class LabmemWorkspaceTests
             checks.Equal("nested", File.ReadAllText(Path.Combine(await merged.GetExecutionRootAsync(), "base")), "child delta imported into member");
             checks.Equal("base", File.ReadAllText(Path.Combine(source, "base")), "user checkout unchanged");
             nested.Destroy();
-            using var competing = team.Fork("competing");
+            using var competing = team.ForkLogical("competing");
             File.WriteAllText(Path.Combine(await competing.GetExecutionRootAsync(), "base"), "competing");
             competing.Checkpoint();
             checks.Check(team.Publish(competing, team.Head).Published, "competing edit committed to team branch");
@@ -65,7 +65,7 @@ internal static class LabmemWorkspaceTests
             checks.Check(!Directory.Exists(restored.Root), "explicit retirement removes only owned fork");
 
             // Unreadable / locked child entries in source (e.g. AppContainer sandbox leftover or exclusively locked file)
-            // must be skipped during initial fork baseline instead of crashing workspace: "fork" for the whole repo.
+            // must be skipped during initial fork baseline instead of crashing workspace: "rw" for the whole repo.
             var dirtySource = Directory.CreateDirectory(Path.Combine(temp, "dirty-repo")).FullName;
             File.WriteAllText(Path.Combine(dirtySource, "keep.txt"), "keep-content");
             var workDir = Directory.CreateDirectory(Path.Combine(dirtySource, ".work")).FullName;
@@ -94,7 +94,7 @@ internal static class LabmemWorkspaceTests
                     }
 
                     var resilient = LabmemWorkspace.Open(data, dirtySource, "unreadable-skip");
-                    using var isolated = resilient.Fork("worker-1");
+                    using var isolated = resilient.ForkLogical("worker-1");
                     checks.Equal("keep-content", File.ReadAllText(Path.Combine(await isolated.GetExecutionRootAsync(), "keep.txt")),
                         "fork succeeds and preserves normal files despite unreadable/locked source children");
                     checks.Check(!File.Exists(Path.Combine(await isolated.GetExecutionRootAsync(), ".work", "locked.tmp")),

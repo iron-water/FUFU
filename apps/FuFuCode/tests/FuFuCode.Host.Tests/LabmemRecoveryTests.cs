@@ -125,7 +125,7 @@ internal static class LabmemRecoveryTests
             root = (await setup.RequestAsync<HostSessionInfo>(HostProtocol.Ops.Create,
                 new HostCreateArgs(fixture.ProjectDirectory, Trust: true, ExecutionMode: "full"))).Id;
             var team = (await Run(new("summon", MemberId: root, Goal: "wait recovery",
-                Tasks: [new("initial", "worker", "shared_ro")]))).Teams.Single();
+                Tasks: [new("initial", "worker", "ro")]))).Teams.Single();
             teamId = team.Id;
             child = team.Members.Single(m => m.OperatorId == root).Id;
             await Run(new("wait", teamId));
@@ -377,7 +377,7 @@ internal static class LabmemRecoveryTests
             root = (await setup.RequestAsync<HostSessionInfo>(HostProtocol.Ops.Create,
                 new HostCreateArgs(fixture.ProjectDirectory, Trust: true, ExecutionMode: "full"))).Id;
             var team = (await Run(new("summon", MemberId: root, Goal: "human wait control",
-                Tasks: [new("initial", "worker", "shared_ro")]))).Teams.Single();
+                Tasks: [new("initial", "worker", "ro")]))).Teams.Single();
             teamId = team.Id;
             child = team.Members.Single(m => m.OperatorId == root).Id;
             await Run(new("wait", teamId));

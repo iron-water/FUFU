@@ -58,13 +58,13 @@ internal static class ConcurrencyRegressionTests
 
         var log = new KernelEventLog();
         var timeline = new WorkspaceTimeline(new(ws, data), log);
-        checks.Check(timeline.IsAvailable, "并发测试工作区影子检查点可用");
+        checks.Check(timeline.IsAvailable, "并发测试工作区检查点可用");
         await timeline.EnsureBaseline(CancellationToken.None);
 
         var longEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseLong = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        // 模拟后台/慢速写入动作（如 shared_rw 成员或后台长命令）：暂停在 action 内部。
+        // 模拟后台/慢速写入动作（如 rw 成员或后台长命令）：暂停在 action 内部。
         var longTask = timeline.RunTrackedAsync(
             new PureToolCall("long-1", "run_command", """{"command":"slow"}"""),
             async ct =>

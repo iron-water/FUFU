@@ -1123,10 +1123,10 @@ public sealed partial class ProductionToolDispatcher
                 (!string.Equals(spec.WriteTarget, spec.Target, PathComparison) &&
                  SecurityEvaluator?.FileAction(spec.WriteTarget, "write") == Security.SecurityAction.Deny))
                 return new PureToolResult(call.Id, false, $"访问被拒绝：安全策略禁止写入 '{spec.RelPath}'。");
-            // 磁盘上存在链接、目录或文件时以物理状态为准；逻辑树只接管磁盘上不存在对应目录的情形。
+            // Session refs share the user's coordinate root. A same-named regular file in that
+            // root must never decide the preimage or destination of a logical write.
             if (!string.Equals(spec.WriteTarget, spec.Target, PathComparison)) return null;
             if (!TryLogicalRelative(spec.Target, out var relative) || relative.Length == 0) return null;
-            if (File.Exists(spec.Target) || Directory.Exists(spec.Target)) return null;
             var entry = LogicalEntry(manifest, relative);
             if (entry is not null)
             {
@@ -1280,13 +1280,12 @@ public sealed partial class ProductionToolDispatcher
         {
             if (CheckTargetWritableKind(req.WriteTarget, req.RelPath, "编辑") is { } kindErr)
                 return new PureToolResult(callId, false, $"{req.Prefix}{kindErr}");
-            // 磁盘上的链接已改写目标：以物理状态为准。
+            // Reject a link-redirection before looking up the logical entry.
             if (!string.Equals(req.WriteTarget, req.Target, PathComparison)) return null;
             if (!TryLogicalRelative(req.Target, out var relative) || relative.Length == 0) return null;
             var entry = LogicalEntry(manifest, relative);
             if (entry is null)
             {
-                if (File.Exists(req.WriteTarget)) return null;
                 return new PureToolResult(callId, false, $"{req.Prefix}文件不存在：'{req.RelPath}'。");
             }
             // 目录、链接、仅快照项、超大文件与不同大小写的名字都交给物理实现。
