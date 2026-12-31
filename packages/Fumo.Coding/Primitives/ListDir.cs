@@ -163,7 +163,10 @@ public abstract partial class CodingToolSet
                 : $"=== {specs[i].RelPath} [失败] ===";
             sb.Append(header).Append('\n').Append(results[i].Content);
         }
-        return new PureToolResult(callId, succeeded > 0, sb.ToString());
+        return new PureToolResult(callId, succeeded > 0, sb.ToString())
+        {
+            Observed = results.SelectMany(r => r.Observed ?? []).ToArray()
+        };
     }
 
     private async Task<PureToolResult> ExecuteListDirAsync(PureToolCall call, CancellationToken ct)
@@ -249,8 +252,8 @@ public abstract partial class CodingToolSet
         }
         if (lines.Count == 0)
         {
-            return new PureToolResult(callId, true,
-                skipped > 0 && offset > 0 ? $"（offset {offset} 超出目录条目总数 {skipped}）" : "（空目录）");
+            return ObserveList(new(callId, true,
+                skipped > 0 && offset > 0 ? $"（offset {offset} 超出目录条目总数 {skipped}）" : "（空目录）"), target, lines, hasMore);
         }
         if (hasMore)
         {
@@ -258,6 +261,6 @@ public abstract partial class CodingToolSet
             lines.Add($"[列表已截断，仅显示前 {lines.Count} 项{(offset > 0 ? $"（offset={offset}）" : "")}；继续翻页请传 offset: {nextOffset}]");
         }
 
-        return new PureToolResult(callId, true, string.Join("\n", lines));
+        return ObserveList(new(callId, true, string.Join("\n", lines)), target, lines, hasMore);
     }
 }

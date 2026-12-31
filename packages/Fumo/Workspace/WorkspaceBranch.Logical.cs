@@ -71,7 +71,7 @@ public abstract partial class WorkspaceBranch
                 session = opened;
                 sourceCreated = true;
                 ct.ThrowIfCancellationRequested();
-                var result = new LogicalLease(Store, Branch, root, source, baseName, baseId.Value, lease, opened, null);
+                var result = new LogicalLease(Store, policy, Branch, root, source, baseName, baseId.Value, lease, opened, null);
                 session = null;
                 return result;
             }
@@ -127,7 +127,7 @@ public abstract partial class WorkspaceBranch
                         {
                             if (hasSource && (opened.Base != tip || !Store.DeleteBranch(source, tip)))
                                 throw new InvalidDataException("已物化工作区与逻辑源分支不一致。");
-                            return new LogicalLease(Store, Branch, root, source, baseName, start.Value, lease,
+                            return new LogicalLease(Store, policy, Branch, root, source, baseName, start.Value, lease,
                                 null, new StoreLease(Store, opened));
                         }
                         catch { opened.Dispose(); throw; }
@@ -135,7 +135,7 @@ public abstract partial class WorkspaceBranch
                 }
                 if (!hasSource) throw new InvalidDataException("已物化的工作区目录已丢失。");
                 var session = Store.OpenLogicalWorkspace(source);
-                return new LogicalLease(Store, Branch, root, source, baseName, start.Value, lease, session, null);
+                return new LogicalLease(Store, policy, Branch, root, source, baseName, start.Value, lease, session, null);
             }
             catch { lease.Dispose(); throw; }
         }
@@ -144,6 +144,7 @@ public abstract partial class WorkspaceBranch
     internal sealed class LogicalLease : Lease
     {
         private readonly SnapshotStore store;
+        private readonly WorkspaceEntryPolicy policy;
         private readonly string branch;
         private readonly string root;
         private readonly string source;
@@ -154,11 +155,12 @@ public abstract partial class WorkspaceBranch
         private StoreLease? physical;
         private bool disposed;
 
-        internal LogicalLease(SnapshotStore store, string branch, string root, string source, string baseName,
+        internal LogicalLease(SnapshotStore store, WorkspaceEntryPolicy policy, string branch, string root, string source, string baseName,
             string initialBase, FileStream lease, LogicalWorkspace? session, StoreLease? physical)
         {
             (this.store, this.branch, this.root, this.source, this.baseName, this.initialBase, this.lease) =
                 (store, branch, root, source, baseName, initialBase, lease);
+            this.policy = policy;
             this.session = session;
             this.physical = physical;
         }
@@ -256,6 +258,8 @@ public abstract partial class WorkspaceBranch
             ct.ThrowIfCancellationRequested();
             var logical = session!;
             var rootPath = logical.GetExecutionRoot(root, ct);
+            try { policy.InjectSeeds(rootPath, ct); }
+            catch { logical.DiscardExecution(); throw; }
             var taken = logical.TakeWorkspace();
             session = null;
             physical = new StoreLease(store, taken);

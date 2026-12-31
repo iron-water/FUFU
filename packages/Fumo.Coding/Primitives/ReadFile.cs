@@ -336,7 +336,11 @@ public abstract partial class CodingToolSet
         if (omitted > 0)
             sb.Append($"\n\n[批量输出达到总预算上限，其余 {omitted} 个文件未展开；请拆批或单独调用 read_file]");
 
-        return new PureToolResult(callId, succeeded > 0, sb.ToString()) { Images = images };
+        return new PureToolResult(callId, succeeded > 0, sb.ToString())
+        {
+            Images = images,
+            Observed = results.Take(results.Count - omitted).SelectMany(r => r.Observed ?? []).ToArray()
+        };
     }
 
     private async Task<PureToolResult> ExecuteReadFileAsync(PureToolCall call, CancellationToken ct)
@@ -426,10 +430,13 @@ public abstract partial class CodingToolSet
         if (!File.Exists(target))
         {
             var resolvedNote = wasTransformed ? $"（解析为 '{target}'）" : string.Empty;
-            return new PureToolResult(call.Id, false, $"文件不存在：'{relPath}'{resolvedNote}。");
+            return ObserveAbsent(new(call.Id, false, $"文件不存在：'{relPath}'{resolvedNote}。"), target);
         }
 
-        var head = await ReadHeadAsync(target, ct).ConfigureAwait(false);
+        var (head, digest) = await ReadHeadAsync(target, IsWithinWorkspace(target), ct).ConfigureAwait(false);
+        List<(int, int)> ranges = [];
+        PureToolResult Observed(PureToolResult result, string? note) =>
+            ObserveRead(AppendOptionalReadNote(result, note), target, digest, ranges);
         var kind = ClassifyRead(target, head);
         var hasBom = TextFileEncoding.DetectBomEncoding(head) is not null;
         var isPdf = kind == ReadKind.Document && Path.GetExtension(target).Equals(".pdf", StringComparison.OrdinalIgnoreCase);
@@ -442,18 +449,18 @@ public abstract partial class CodingToolSet
             case ReadKind.Image when paged:
                 return new PureToolResult(call.Id, false, $"'{relPath}' 是图片，不支持行选区与分页。");
             case ReadKind.Image:
-                return AppendOptionalReadNote(await ReadImageAsync(call, target, relPath, ct).ConfigureAwait(false), ignoredPagesNote);
+                return Observed(await ReadImageAsync(call, target, relPath, ct).ConfigureAwait(false), ignoredPagesNote);
             // 文档抽取的是整体内容；带行选区时按原始文本读（如 .ipynb 的 JSON 源码）。
             case ReadKind.Document when !paged:
-                return AppendOptionalReadNote(await ReadDocumentAsync(call, target, relPath, effectivePdfPages, ct).ConfigureAwait(false), ignoredPagesNote);
+                return Observed(await ReadDocumentAsync(call, target, relPath, effectivePdfPages, ct).ConfigureAwait(false), ignoredPagesNote);
             case ReadKind.Binary:
                 return paged
                     ? new PureToolResult(call.Id, false, $"'{relPath}' 是二进制文件，不支持行选区与分页。")
-                    : AppendOptionalReadNote(await ReadBinaryAsync(call, target, relPath, ct).ConfigureAwait(false), ignoredPagesNote);
+                    : Observed(await ReadBinaryAsync(call, target, relPath, ct).ConfigureAwait(false), ignoredPagesNote);
         }
 
         if (selector is not null)
-            return AppendOptionalReadNote(await ExecuteReadSelectionAsync(call, target, relPath, selector, hasBom, charLimit, ct).ConfigureAwait(false), ignoredPagesNote);
+            return Observed(await ExecuteReadSelectionAsync(call, target, relPath, selector, hasBom, charLimit, ranges, ct).ConfigureAwait(false), ignoredPagesNote);
 
         // 兼容未提供 offset/limit/start_line/end_line 时的整文件读取：小文件原样返回，大文件流式按行截断。
         if (!hasLineParams)
@@ -473,7 +480,7 @@ public abstract partial class CodingToolSet
                     else
                     {
                         wholeResult = await ReadWholeBoundedFromStreamAsync(
-                            call, target, OpenStrictText(target), encodingNote: null, charLimit, ct).ConfigureAwait(false);
+                            call, target, OpenStrictText(target), encodingNote: null, charLimit, ranges, ct).ConfigureAwait(false);
                     }
                 }
                 catch (DecoderFallbackException)
@@ -496,11 +503,11 @@ public abstract partial class CodingToolSet
                 }
                 else
                 {
-                    wholeResult = await ReadWholeBoundedFromStreamAsync(call, target, fallbackReader, opened.EncodingNote, charLimit, ct).ConfigureAwait(false);
+                    wholeResult = await ReadWholeBoundedFromStreamAsync(call, target, fallbackReader, opened.EncodingNote, charLimit, ranges, ct).ConfigureAwait(false);
                 }
             }
 
-            return AppendOptionalReadNote(wholeResult, ignoredPagesNote);
+            return Observed(wholeResult, ignoredPagesNote);
         }
 
         var offset = startLine ?? explicitOffset ?? 1;
@@ -514,7 +521,7 @@ public abstract partial class CodingToolSet
             try
             {
                 using var reader = OpenStrictText(target);
-                pagedResult = await ReadPagedFromReaderAsync(call, reader, offset, limit, encodingNote: null, charLimit, ct).ConfigureAwait(false);
+                pagedResult = await ReadPagedFromReaderAsync(call, reader, offset, limit, encodingNote: null, charLimit, ranges, ct).ConfigureAwait(false);
             }
             catch (DecoderFallbackException)
             {
@@ -526,10 +533,10 @@ public abstract partial class CodingToolSet
             var opened = await TryOpenDecodedTextAsync(call.Id, target, relPath, ct).ConfigureAwait(false);
             if (opened.Error is { } decErr) return decErr;
             using var fallbackReader = opened.Reader!;
-            pagedResult = await ReadPagedFromReaderAsync(call, fallbackReader, offset, limit, opened.EncodingNote, charLimit, ct).ConfigureAwait(false);
+            pagedResult = await ReadPagedFromReaderAsync(call, fallbackReader, offset, limit, opened.EncodingNote, charLimit, ranges, ct).ConfigureAwait(false);
         }
 
-        return AppendOptionalReadNote(pagedResult, ignoredPagesNote);
+        return Observed(pagedResult, ignoredPagesNote);
     }
 
     private static PureToolResult AppendOptionalReadNote(PureToolResult result, string? note) =>
@@ -541,7 +548,8 @@ public abstract partial class CodingToolSet
         string.IsNullOrEmpty(encodingNote) ? content : content.TrimEnd('\n') + "\n" + encodingNote;
 
     internal async Task<PureToolResult> ReadWholeBoundedFromStreamAsync(
-        PureToolCall call, string target, StreamReader reader, string? encodingNote, int charLimit, CancellationToken ct)
+        PureToolCall call, string target, StreamReader reader, string? encodingNote, int charLimit,
+        List<(int, int)> ranges, CancellationToken ct)
     {
         using (reader)
         {
@@ -569,13 +577,15 @@ public abstract partial class CodingToolSet
             if (!truncated)
                 return new PureToolResult(call.Id, true, AppendEncodingNote(full.ToString(), encodingNote));
 
+            ranges.Add((1, readLines));
             full.Append($"\n[文件较长，已按行截断到前 {readLines} 行。使用 offset: {readLines + 1} 继续读取]");
             return new PureToolResult(call.Id, true, AppendEncodingNote(full.ToString(), encodingNote));
         }
     }
 
     internal static async Task<PureToolResult> ReadPagedFromReaderAsync(
-        PureToolCall call, StreamReader reader, int offset, int limit, string? encodingNote, int charLimit, CancellationToken ct)
+        PureToolCall call, StreamReader reader, int offset, int limit, string? encodingNote, int charLimit,
+        List<(int, int)> ranges, CancellationToken ct)
     {
         var sb = new StringBuilder();
         var lineNo = 0;
@@ -621,10 +631,12 @@ public abstract partial class CodingToolSet
                 tailSb.Append(rows[i].Number).Append('\t').Append(rows[i].Text).Append('\n');
             var tailOut = $"[offset {offset} 超出文件总行数（共 {lineNo} 行），已自动返回最后 {rows.Length - first} 行：]\n" +
                           tailSb.ToString().TrimEnd('\n');
+            ranges.Add((rows[first].Number, lineNo));
             return new PureToolResult(call.Id, true, AppendEncodingNote(tailOut, encodingNote));
         }
 
         var lastRead = offset + emitted - 1;
+        ranges.Add((offset, lastRead));
         if (hasMore)
             sb.Append(budgetHit
                 ? $"\n[本页已达输出上限，读取至第 {lastRead} 行。使用 offset: {lastRead + 1} 继续查看]"
@@ -700,7 +712,7 @@ public abstract partial class CodingToolSet
     internal readonly record struct ReadSelectionSpec(bool IsTail, int StartOrTail, int End);
 
     private async Task<PureToolResult> ExecuteReadSelectionAsync(PureToolCall call, string target, string relPath,
-        string selector, bool hasBom, int charLimit, CancellationToken ct)
+        string selector, bool hasBom, int charLimit, List<(int, int)> visible, CancellationToken ct)
     {
         if (!TryParseSelectionSpecs(selector, out var specs, out var maxTail, out var syntaxError))
             return new PureToolResult(call.Id, false, syntaxError);
@@ -812,6 +824,8 @@ public abstract partial class CodingToolSet
                     break;
                 }
                 sb.Append(lineNo).Append('\t').Append(row).Append('\n');
+                if (lineNo == start) visible.Add((start, lineNo));
+                else visible[^1] = (start, lineNo);
             }
             if (stopNote is not null) break;
         }

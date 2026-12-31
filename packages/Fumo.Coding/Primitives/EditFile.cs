@@ -126,13 +126,14 @@ public abstract partial class CodingToolSet
         bool IsBatchArray,
         string Prefix);
 
-    internal sealed class StagedEditableBuffer(string relPath, string target, string writeTarget, string rawContent, Encoding encoding)
+    internal sealed class StagedEditableBuffer(string relPath, string target, string writeTarget, string rawContent, Encoding encoding, string digest)
     {
         public string RelPath { get; } = relPath;
         public string Target { get; } = target;
         public string WriteTarget { get; } = writeTarget;
         public string RawContent { get; set; } = rawContent;
         public Encoding OriginalEncoding { get; } = encoding;
+        public string Digest { get; } = digest;
         public string? UniformEol { get; set; } = DetectUniformLineEnding(rawContent);
         public LineSpan[] Lines { get; set; } = BuildLineIndex(rawContent);
         public string? NormalizedRawCache;
@@ -460,12 +461,12 @@ public abstract partial class CodingToolSet
             {
                 var loaded = await LoadEditableFileAsync(callId, req.Target, req.WriteTarget, req.RelPath, ct).ConfigureAwait(false);
                 if (loaded.Error is { } loadErr) return loadErr;
-                buffers[req.WriteTarget] = new StagedEditableBuffer(req.RelPath, req.Target, req.WriteTarget, loaded.Content!, loaded.Encoding!);
+                buffers[req.WriteTarget] = new StagedEditableBuffer(req.RelPath, req.Target, req.WriteTarget, loaded.Content!, loaded.Encoding!, loaded.Digest);
             }
         }
         else
         {
-            var loadedResults = new (string? Content, Encoding? Encoding, PureToolResult? Error)[uniqueToLoad.Count];
+            var loadedResults = new (string? Content, Encoding? Encoding, PureToolResult? Error, string Digest)[uniqueToLoad.Count];
             using var loadGate = new SemaphoreSlim(Math.Min(uniqueToLoad.Count, BatchReadMaxConcurrency));
             var loadTasks = new Task[uniqueToLoad.Count];
             for (var i = 0; i < uniqueToLoad.Count; i++)
@@ -490,7 +491,7 @@ public abstract partial class CodingToolSet
             {
                 if (loadedResults[i].Error is { } loadErr) return loadErr;
                 var req = uniqueToLoad[i];
-                buffers[req.WriteTarget] = new StagedEditableBuffer(req.RelPath, req.Target, req.WriteTarget, loadedResults[i].Content!, loadedResults[i].Encoding!);
+                buffers[req.WriteTarget] = new StagedEditableBuffer(req.RelPath, req.Target, req.WriteTarget, loadedResults[i].Content!, loadedResults[i].Encoding!, loadedResults[i].Digest);
             }
         }
 
@@ -504,7 +505,8 @@ public abstract partial class CodingToolSet
         int LineDelta,
         int WorkStartChar,
         int WorkEndChar,
-        int CharDelta);
+        int CharDelta,
+        bool Changed = true);
 
     private sealed record FileEditSummary(
         string RelPath,
@@ -521,6 +523,8 @@ public abstract partial class CodingToolSet
         Dictionary<string, StagedEditableBuffer> buffers, CancellationToken ct,
         Func<List<string>, PureToolResult?>? commitSnapshot = null)
     {
+        var observed = new List<Observation>();
+        var history = new Dictionary<string, List<AppliedEditStep>>(PathComparer);
         var allErrors = new List<string>();
         var totalSuppressedErrors = 0;
         var fileSummaries = new List<FileEditSummary>(requests.Count);
@@ -536,6 +540,13 @@ public abstract partial class CodingToolSet
             ct.ThrowIfCancellationRequested();
             var buf = buffers[req.WriteTarget];
             var initialRaw = buf.RawContent;
+            if (!history.TryGetValue(req.WriteTarget, out var previous)) history[req.WriteTarget] = previous = [];
+            void RecordChanges(List<AppliedEditStep> changes)
+            {
+                if (!IsWithinWorkspace(req.WriteTarget)) return;
+                ObserveEdits(observed, Relative(req.WriteTarget), buf.Digest, previous, changes);
+                previous.AddRange(changes);
+            }
 
             if (initialRaw.Length == 0)
             {
@@ -546,6 +557,7 @@ public abstract partial class CodingToolSet
                         AddError($"{req.Prefix}old_string 与 new_string 完全相同，无需替换。");
                         continue;
                     }
+                    RecordChanges([new(0, 1, 1, 0, 0, 0, fillOp.NewString.Length)]);
                     buf.RawContent = fillOp.NewString;
                     buf.RefreshDerived();
                     buf.Dirty = true;
@@ -633,6 +645,7 @@ public abstract partial class CodingToolSet
                     workingLines = BuildLineIndex(workingRaw);
                     workingUniformEol = DetectUniformLineEnding(workingRaw);
                     workingNormCache = null;
+                    RecordChanges(newSteps);
                     appliedSteps.AddRange(newSteps);
                     replacedCount++;
                     continue;
@@ -748,6 +761,7 @@ public abstract partial class CodingToolSet
                 workingLines = BuildLineIndex(workingRaw);
                 workingUniformEol = DetectUniformLineEnding(workingRaw);
                 workingNormCache = null;
+                RecordChanges(opSteps);
                 appliedSteps.AddRange(opSteps);
                 replacedCount += matches.Count;
             }
@@ -824,6 +838,7 @@ public abstract partial class CodingToolSet
             }
         }
 
+        PureToolResult Success(string content) => new(callId, true, content) { Observed = observed.AsReadOnly() };
         if (requests.Count == 1)
         {
             var req = requests[0];
@@ -845,14 +860,14 @@ public abstract partial class CodingToolSet
                 header += "\n注：" + note;
 
             if (fs.Previews.Count == 0 && fs.OmittedPreviews == 0)
-                return new PureToolResult(callId, true, header);
+                return Success(header);
 
             var body = new StringBuilder(header);
             foreach (var p in fs.Previews)
                 body.AppendLine().Append(p);
             if (fs.OmittedPreviews > 0)
                 body.AppendLine().Append($"... (其余 {fs.OmittedPreviews} 条预览超出展示预算，已全部落盘)");
-            return new PureToolResult(callId, true, body.ToString());
+            return Success(body.ToString());
         }
 
         var totalReplaced = fileSummaries.Sum(s => s.ReplacedCount);
@@ -878,7 +893,7 @@ public abstract partial class CodingToolSet
             if (fs.OmittedPreviews > 0)
                 multiOut.AppendLine().Append($"... (该文件其余 {fs.OmittedPreviews} 条预览超出展示预算)");
         }
-        return new PureToolResult(callId, true, multiOut.ToString());
+        return Success(multiOut.ToString());
     }
 
     private static EditLineScope ProjectLineScopeToWorking(
@@ -1080,7 +1095,8 @@ public abstract partial class CodingToolSet
                 lineDelta,
                 m.Start + cumulativeCharDelta,
                 m.Start + m.Length + cumulativeCharDelta,
-                charDelta));
+                charDelta,
+                !oldSpan.SequenceEqual(m.Replacement)));
 
             cumulativeLineDelta += lineDelta;
             cumulativeCharDelta += charDelta;
@@ -1097,13 +1113,13 @@ public abstract partial class CodingToolSet
         return count;
     }
 
-    private static async Task<(string? Content, Encoding? Encoding, PureToolResult? Error)> LoadEditableFileAsync(
+    private static async Task<(string? Content, Encoding? Encoding, PureToolResult? Error, string Digest)> LoadEditableFileAsync(
         string callId, string target, string writeTarget, string relPath, CancellationToken ct)
     {
         var (bytes, tooLarge) = await ReadFileBytesBoundedAsync(writeTarget, MaxEditableFileBytes, ct).ConfigureAwait(false);
         if (tooLarge || bytes is null)
             return (null, null, new PureToolResult(callId, false,
-                $"文件 '{relPath}' 超过单次内存数组上限（约 2 GiB），请改用 run_command 处理。"));
+                $"文件 '{relPath}' 超过单次内存数组上限（约 2 GiB），请改用 run_command 处理。"), "");
 
         var decoded = TextFileEncoding.TryDecode(bytes);
         if (decoded is null)
@@ -1111,10 +1127,10 @@ public abstract partial class CodingToolSet
             var reason = !TextFileEncoding.HasWideBom(bytes) && bytes.AsSpan().Contains((byte)0)
                 ? $"'{relPath}' 包含 NUL 字节，疑似二进制文件，已拒绝编辑。"
                 : $"'{relPath}' 无法作为 UTF-8/UTF-16/UTF-32 或兼容文本编码（如 GB18030/GBK/Windows-1252）无损解码，已拒绝编辑。";
-            return (null, null, new PureToolResult(callId, false, reason));
+            return (null, null, new PureToolResult(callId, false, reason), "");
         }
 
-        return (decoded.Value.Text, decoded.Value.Encoding, null);
+        return (decoded.Value.Text, decoded.Value.Encoding, null, Digest(bytes));
     }
 
     private static string? DetectUniformLineEnding(string text)

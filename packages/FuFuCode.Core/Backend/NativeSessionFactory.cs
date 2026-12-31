@@ -514,6 +514,7 @@ public static class NativeSessionFactory
         }
         var bus = activeBus = new CapabilityBus(() => Routes().Select(timeline.Track), host)
         {
+            WorkspaceEvents = log,
             Observe = entry => log.Append(entry)
         };
         evaluator.Describe = name => bus.Find(name) ?? ProductionToolDispatcher.Describe(name);

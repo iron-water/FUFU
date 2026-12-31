@@ -346,7 +346,7 @@ public abstract partial class CodingToolSet
         string? LineEnding,
         string? FullText,
         int? PreviousLines,
-        bool BinaryOrLargeSkippedDiff);
+        bool BinaryOrLargeSkippedDiff, string Digest = "");
 
     internal static int CountTextLines(string text)
     {
@@ -380,7 +380,7 @@ public abstract partial class CodingToolSet
 
         var info = new FileInfo(writeTarget);
         if (info.Length == 0)
-            return new(true, 0, Utf8NoBom, null, string.Empty, 0, false);
+            return new(true, 0, Utf8NoBom, null, string.Empty, 0, false, Digest([]));
 
         if (info.Length <= WriteFileFullInspectBytes)
         {
@@ -390,9 +390,10 @@ public abstract partial class CodingToolSet
                 if (TextFileEncoding.TryDecode(existingBytes) is { } decoded)
                 {
                     return new(true, existingBytes.Length, decoded.Encoding, DetectMajorityLineEnding(decoded.Text),
-                        decoded.Text, CountTextLines(decoded.Text), false);
+                        decoded.Text, CountTextLines(decoded.Text), false, Digest(existingBytes));
                 }
-                return new(true, existingBytes.Length, TextFileEncoding.DetectBomEncoding(existingBytes) ?? Utf8NoBom, null, null, null, true);
+                return new(true, existingBytes.Length, TextFileEncoding.DetectBomEncoding(existingBytes) ?? Utf8NoBom,
+                    null, null, null, true, Digest(existingBytes));
             }
         }
 
@@ -434,7 +435,15 @@ public abstract partial class CodingToolSet
             }
         }
 
-        return new(true, info.Length, encoding ?? Utf8NoBom, eol, null, null, true);
+        var digest = "";
+        try
+        {
+            await using var stream = new FileStream(writeTarget, FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete, 64 * 1024, useAsync: true);
+            digest = await StreamDigestAsync(stream, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        return new(true, info.Length, encoding ?? Utf8NoBom, eol, null, null, true, digest);
     }
 
     internal static string ApplyLineEndingConvention(string text, string? targetEol)
@@ -598,6 +607,15 @@ public abstract partial class CodingToolSet
 
         var perFileDiffBudget = Math.Max(4 * 1024, MaxWriteDiffPreviewChars / Math.Max(1, specs.Count));
         var reports = new string[specs.Count];
+        var observed = new List<Observation>(specs.Count);
+        var seen = new HashSet<string>(PathComparer);
+        void ObservePlan(PreparedWritePlan plan)
+        {
+            var target = plan.Spec.WriteTarget;
+            if (!IsWithinWorkspace(target) || !seen.Add(target)) return;
+            observed.Add(new(plan.Inspect.Existed ? ObservationKind.File : ObservationKind.Absent,
+                ObservationTier.Critical, Relative(target), "", plan.Inspect.Digest));
+        }
         var allDistinctTargets = specs.Count > 1 &&
             specs.Select(s => s.WriteTarget).Distinct(PathComparer).Count() == specs.Count;
         if (allDistinctTargets)
@@ -639,6 +657,7 @@ public abstract partial class CodingToolSet
             {
                 var idx = i;
                 var plan = plans[idx]!;
+                ObservePlan(plan);
                 tasks[idx] = Task.Run(async () =>
                 {
                     await gate.WaitAsync(ct).ConfigureAwait(false);
@@ -661,14 +680,13 @@ public abstract partial class CodingToolSet
                 var (plan, prepErr) = await PrepareSingleWritePlanAsync(specs[i], ct).ConfigureAwait(false);
                 if (prepErr is not null)
                     return new PureToolResult(call.Id, false, prepErr);
+                ObservePlan(plan!);
                 reports[i] = await CommitPreparedWritePlanAsync(plan!, perFileDiffBudget, ct).ConfigureAwait(false);
             }
         }
 
-        if (specs.Count == 1)
-            return new PureToolResult(call.Id, true, reports[0]);
-
-        return new PureToolResult(call.Id, true, $"已成功写入 {specs.Count} 个文件：\n" + string.Join("\n\n", reports));
+        var content = specs.Count == 1 ? reports[0] : $"已成功写入 {specs.Count} 个文件：\n" + string.Join("\n\n", reports);
+        return new PureToolResult(call.Id, true, content) { Observed = observed.AsReadOnly() };
     }
 
     private static string? CheckParentDirectoryConflict(string writeTarget, string displayPath)

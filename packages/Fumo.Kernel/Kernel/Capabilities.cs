@@ -153,6 +153,7 @@ public sealed class CapabilityBus(Func<IEnumerable<Capability>> routes, KernelHo
     public CapabilityDescriptor? Find(string name) => Available().FirstOrDefault(c => c.Descriptor.Name == name)?.Descriptor;
     public CapabilityDescriptor? DescribeTool(string name) => Find(name);
     public Action<KernelEvent>? Observe { get; init; }
+    public KernelEventLog? WorkspaceEvents { get; init; }
     public async Task<PureToolResult> DispatchAsync(PureToolCall call, CancellationToken cancellationToken = default)
     {
         var capability = Available().FirstOrDefault(c => c.Descriptor.Name == call.Name);
@@ -165,7 +166,13 @@ public sealed class CapabilityBus(Func<IEnumerable<Capability>> routes, KernelHo
         CurrentAgentIdSlot.Value = host.Agent?.MemberId ?? host.Identity;
         try
         {
+            var before = WorkspaceEvents?.CurrentCheckpoint;
+            var first = WorkspaceEvents?.Count ?? 0;
             var result = await capability.Execute(call, cancellationToken).ConfigureAwait(false);
+            if (capability.Descriptor.Trust != TrustTier.Kernel || capability.Descriptor.Source is ToolSource.Extension or ToolSource.Script)
+                result = result with { Observed = null, StateAfter = null };
+            else if (result.Observed is not null && result.StateAfter is null && WorkspaceEvents is { } log)
+                result = log.BindObservationState(result, call, first, before, capability.Descriptor.ChangesWorkspace);
             result = ToolContractRuntime.EnrichErrorResult(call, result, capability.Descriptor);
             // 挂起不是完成；插话移交的在途任务也只能由 resumed 宣告终态。
             if (KernelScheduler.TryFinishDispatch(call) && result.Suspension is null)
@@ -190,11 +197,7 @@ public sealed class CapabilityBus(Func<IEnumerable<Capability>> routes, KernelHo
     private static PureToolResult SlimResult(PureToolResult result) =>
         string.IsNullOrEmpty(result.Content) && result.Images is not { Count: > 0 }
             ? result
-            : new(result.Id, result.Success, "")
-            {
-                Cancelled = result.Cancelled,
-                ExitCode = result.ExitCode
-            };
+            : result with { Content = "", Images = null };
 }
 
 public interface IToolScheduler { bool Conflicts(ResourceClaim left, ResourceClaim right); }

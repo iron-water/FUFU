@@ -1,6 +1,7 @@
 using Fumo.Acp;
 using Fumo.Kernel;
 using System.Collections.Concurrent;
+using System.Security.Cryptography;
 using System.Text;
 using FuFuCode.Core;
 using FuFuCode.Core.Backend;
@@ -20,6 +21,7 @@ internal sealed partial class TeamRuntime
         public IDisposable? McpLease;
         public ExternalMcpServerSpec? McpSpec;
         public long TurnSequence;
+        public KernelEventLog Observations { get; } = new();
         public string? ActiveSessionId;
         public int Disposed;
 
@@ -184,6 +186,7 @@ internal sealed partial class TeamRuntime
         using var turnCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdown.Token);
         slot.ActiveTurnCts = turnCts;
         ExternalAgentTurnResult result;
+        string? observedGeneration = null;
         try
         {
             var effectivePrompt = BuildExternalPromptWithDigest(teamId, memberId, prompt, out var rawDir, out var isLogical);
@@ -227,6 +230,7 @@ internal sealed partial class TeamRuntime
                 Sandbox: sandbox,
                 SystemPromptAppend: BuildExternalSystemPrompt(member));
 
+            observedGeneration = ExternalGeneration(member) ?? "";
             result = await slot.Adapter.RunTurnAsync(request, onEvent, onPermission, turnCts.Token).ConfigureAwait(false);
             if (!string.IsNullOrWhiteSpace(result.ExternalSessionId))
                 slot.ActiveSessionId = result.ExternalSessionId;
@@ -262,7 +266,7 @@ internal sealed partial class TeamRuntime
             slot.TurnGate.Release();
         }
 
-        await SettleExternalMemberTurnAsync(teamId, memberId, slot, result).ConfigureAwait(false);
+        await SettleExternalMemberTurnAsync(teamId, memberId, slot, result, observedGeneration).ConfigureAwait(false);
         return result;
     }
 
@@ -284,11 +288,59 @@ internal sealed partial class TeamRuntime
         "如需查阅或更新团队状态、收发消息或读写共享事实板，请使用注入的 fufucode-labmem MCP 工具（team / msg / board）。" +
         "除非收到明确指令，不要擅自派生大量嵌套子代理或修改无关目录。";
 
+    // External adapters do not require a native chat session. Their per-member event log uses
+    // the same hashed team directory as TeamStore and never persists prompts or CLI output.
+    internal static string ExternalObservationPath(string root, string teamId, string memberId)
+    {
+        static string KeyFor(string id) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(id)));
+        return Path.Combine(root, "teams", KeyFor(teamId), "observations", KeyFor(memberId) + ".jsonl");
+    }
+
+    private string? ExternalGeneration(TeamMember member)
+    {
+        if (member.ForkKey is null) return null;
+        try
+        {
+            using var view = OpenFork(member, _shutdown.Token).Resume(member.ForkKey);
+            return view.Current;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            _services.Log.Write($"External observation generation unavailable ({ex.GetType().Name})");
+            return null;
+        }
+    }
+
+    private void RecordExternalObservation(ExternalMemberSlot slot, ExternalAgentTurnResult turn,
+        string generation, string? stateAfter)
+    {
+        try
+        {
+            var call = new PureToolCall(Key(), "external_cli", "{}");
+            var result = new PureToolResult(call.Id, turn.Status == ExternalAgentTurnStatus.Completed, "")
+            {
+                Observed = [Observation.WholeTree(generation)], StateAfter = stateAfter,
+                Cancelled = turn.Status is ExternalAgentTurnStatus.Cancelled or ExternalAgentTurnStatus.HostShutdown
+            };
+            var path = ExternalObservationPath(_services.Manager.Layout.Root, slot.TeamId, slot.MemberId);
+            lock (slot.Observations)
+            {
+                slot.Observations.Bind(path);
+                slot.Observations.Append(new("result", Call: call, Result: result, ExternalEffects: true));
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            _services.Log.Write($"External observation unavailable ({ex.GetType().Name})");
+        }
+    }
+
     private async Task SettleExternalMemberTurnAsync(
         string teamId,
         string memberId,
         ExternalMemberSlot slot,
-        ExternalAgentTurnResult result)
+        ExternalAgentTurnResult result,
+        string? observedGeneration)
     {
         var turnSeq = Interlocked.Increment(ref slot.TurnSequence);
         var memberSnapshot = Member(Get(teamId), memberId);
@@ -303,15 +355,23 @@ internal sealed partial class TeamRuntime
             ? string.IsNullOrWhiteSpace(result.Error) ? result.Text : result.Error
             : result.Text;
 
+        string? stateAfter = null;
         if (status is "idle" or "failed" && memberSnapshot.ForkKey != null && !IsTerminated(memberSnapshot))
         {
-            try { Checkpoint(memberSnapshot); }
+            try
+            {
+                Checkpoint(memberSnapshot);
+                if (observedGeneration is not null && memberSnapshot.Workspace is "fork" or "shared_rw")
+                    stateAfter = ExternalGeneration(memberSnapshot);
+            }
             catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
             {
                 status = "failed";
                 body = $"工作区检查点失败：{ex.Message}\n{body}";
             }
         }
+
+        if (observedGeneration is not null) RecordExternalObservation(slot, result, observedGeneration, stateAfter);
 
         var outputWarning = status == "idle" ? TeamOutput.Validate(body, memberSnapshot.OutputSchema, memberSnapshot.SchemaMode) : null;
         if (outputWarning != null && memberSnapshot.SchemaMode == MemberSchemaMode.Strict) status = "failed";

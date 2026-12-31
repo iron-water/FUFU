@@ -142,7 +142,7 @@ public abstract partial class CodingToolSet
                 ? $"offset {offset} 已超出总匹配文件数（共 {skipped} 个）。"
                 : "未找到匹配文件。");
             AppendTraversalNotes(miss, notes);
-            return new PureToolResult(call.Id, true, miss.ToString());
+            return ObserveGlob(new(call.Id, true, miss.ToString()), targetDir, matched, patterns, includeIgnored);
         }
 
         var output = new StringBuilder(string.Join("\n", matched));
@@ -155,7 +155,7 @@ public abstract partial class CodingToolSet
         }
         AppendTraversalNotes(output, notes);
 
-        return new PureToolResult(call.Id, true, output.ToString());
+        return ObserveGlob(new(call.Id, true, output.ToString()), targetDir, matched, patterns, includeIgnored);
     }
 
     /// <summary>物理与逻辑工作区共用的 glob_files 过滤器构建：仅对含路径分隔符的模式启用目录前缀剪枝。</summary>

@@ -205,6 +205,14 @@ public sealed record PureToolResult(string Id, bool Success, string Content)
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public ToolSuspension? Suspension { get; init; }
+
+    /// <summary>Host observations, never part of the model-visible tool message. Null means no instrumentation.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<Observation>? Observed { get; init; }
+
+    /// <summary>Immutable workspace reference after dispatch. Null when the host has no verified snapshot.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? StateAfter { get; init; }
     public bool Cancelled { get; init; }
 
     /// <summary>命令执行进程的真实退出码；仅当进程正常启动并退出时填写，与工具是否成功执行区分开。</summary>

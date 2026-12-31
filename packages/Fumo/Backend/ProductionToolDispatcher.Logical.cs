@@ -47,7 +47,8 @@ public sealed partial class ProductionToolDispatcher
         if (logical is null || logical.ExecutionRoot is not null) return null;
         // 逻辑树以租约根为根，而工具坐标以调度器工作区根为准；两者不一致时不做任何猜测。
         if (!SameLogicalRoot(lease.Root)) return null;
-        return call.Name switch
+        var before = logical.Head.Value;
+        var result = call.Name switch
         {
             "read_file" => TryLogicalReadFile(logical, call, ct),
             "list_dir" => TryLogicalListDir(logical, call, ct),
@@ -55,6 +56,11 @@ public sealed partial class ProductionToolDispatcher
             "grep_search" => TryLogicalGrepSearch(lease, logical, call, ct),
             "write_file" => await TryLogicalWriteFileAsync(logical, call, ct).ConfigureAwait(false),
             _ => await TryLogicalEditFileAsync(logical, call, ct).ConfigureAwait(false),
+        };
+        return result is null ? null : result with
+        {
+            StateAfter = logical.Head.Value,
+            Observed = result.Observed?.Select(o => o with { Generation = before }).ToArray()
         };
     }
 
@@ -209,7 +215,7 @@ public sealed partial class ProductionToolDispatcher
         if (entry is null)
         {
             if (File.Exists(target) || Directory.Exists(target)) return null;
-            return new PureToolResult(call.Id, false, $"文件不存在：'{relPath}'。");
+            return ObserveAbsent(new(call.Id, false, $"文件不存在：'{relPath}'。"), target);
         }
         if (entry.Kind == EntryKind.Directory)
         {
@@ -247,27 +253,30 @@ public sealed partial class ProductionToolDispatcher
             encodingNote = null;
         }
 
+        var digest = entry.Sha256 ?? Digest(bytes);
+        var visible = new List<(int, int)>();
         if (selector is not null)
-            return ExecuteLogicalReadSelection(call.Id, text, relPath, selector, encodingNote, charLimit, ct);
+            return ObserveRead(ExecuteLogicalReadSelection(call.Id, text, relPath, selector, encodingNote,
+                charLimit, visible, ct), target, digest, visible);
 
         if (!hasLineParams)
         {
             if (bytes.Length <= charLimit)
             {
-                return new PureToolResult(call.Id, true, text.Length == 0
+                return ObserveRead(new(call.Id, true, text.Length == 0
                     ? "（文件为空）"
-                    : AppendEncodingNote(text, encodingNote));
+                    : AppendEncodingNote(text, encodingNote)), target, digest, null);
             }
-            return ReadWholeBoundedFromStreamAsync(call, target, OpenLogicalText(text), encodingNote, charLimit, ct)
-                .GetAwaiter().GetResult();
+            return ObserveRead(ReadWholeBoundedFromStreamAsync(call, target, OpenLogicalText(text), encodingNote, charLimit, visible, ct)
+                .GetAwaiter().GetResult(), target, digest, visible);
         }
 
         var offset = startLine ?? explicitOffset ?? 1;
         var limit = endLine.HasValue
             ? Math.Clamp(endLine.Value - offset + 1, 1, 5000)
             : Math.Clamp(explicitLimit ?? 2000, 1, 5000);
-        return ReadPagedFromReaderAsync(call, OpenLogicalText(text), offset, limit, encodingNote, charLimit, ct)
-            .GetAwaiter().GetResult();
+        return ObserveRead(ReadPagedFromReaderAsync(call, OpenLogicalText(text), offset, limit, encodingNote,
+            charLimit, visible, ct).GetAwaiter().GetResult(), target, digest, visible);
     }
 
     private static StreamReader OpenLogicalText(string text) => new(
@@ -278,7 +287,7 @@ public sealed partial class ProductionToolDispatcher
     /// 与 <see cref="ExecuteReadSelectionAsync"/> 相同的选区扫描与输出，只是从已解码的逻辑文本读。
     /// </summary>
     private static PureToolResult ExecuteLogicalReadSelection(string callId, string text, string relPath,
-        string selector, string? encodingNote, int charLimit, CancellationToken ct)
+        string selector, string? encodingNote, int charLimit, List<(int, int)> visible, CancellationToken ct)
     {
         if (!TryParseSelectionSpecs(selector, out var specs, out var maxTail, out var syntaxError))
             return new PureToolResult(callId, false, syntaxError);
@@ -359,6 +368,8 @@ public sealed partial class ProductionToolDispatcher
                     break;
                 }
                 sb.Append(lineNo).Append('\t').Append(row).Append('\n');
+                if (lineNo == start) visible.Add((start, lineNo));
+                else visible[^1] = (start, lineNo);
             }
             if (stopNote is not null) break;
         }
@@ -442,15 +453,15 @@ public sealed partial class ProductionToolDispatcher
         }
         if (lines.Count == 0)
         {
-            return new PureToolResult(callId, true,
-                skipped > 0 && offset > 0 ? $"（offset {offset} 超出目录条目总数 {skipped}）" : "（空目录）");
+            return ObserveList(new(callId, true,
+                skipped > 0 && offset > 0 ? $"（offset {offset} 超出目录条目总数 {skipped}）" : "（空目录）"), target, lines, hasMore);
         }
         if (hasMore)
         {
             var nextOffset = offset + lines.Count;
             lines.Add($"[列表已截断，仅显示前 {lines.Count} 项{(offset > 0 ? $"（offset={offset}）" : "")}；继续翻页请传 offset: {nextOffset}]");
         }
-        return new PureToolResult(callId, true, string.Join("\n", lines));
+        return ObserveList(new(callId, true, string.Join("\n", lines)), target, lines, hasMore);
     }
 
     // ---------------------------------------------------------------- logical search scope
@@ -728,7 +739,7 @@ public sealed partial class ProductionToolDispatcher
                 ? $"offset {offset} 已超出总匹配文件数（共 {skipped} 个）。"
                 : "未找到匹配文件。");
             AppendTraversalNotes(miss, notes);
-            return new PureToolResult(call.Id, true, miss.ToString());
+            return ObserveGlob(new(call.Id, true, miss.ToString()), targetDir, matched, patterns, includeIgnored);
         }
 
         var output = new StringBuilder(string.Join("\n", matched));
@@ -740,7 +751,7 @@ public sealed partial class ProductionToolDispatcher
                 $"继续翻页可传 offset: {nextOffset}，或收窄 pattern/path、提高 max_results]");
         }
         AppendTraversalNotes(output, notes);
-        return new PureToolResult(call.Id, true, output.ToString());
+        return ObserveGlob(new(call.Id, true, output.ToString()), targetDir, matched, patterns, includeIgnored);
     }
 
     // ---------------------------------------------------------------- grep_search
@@ -800,7 +811,7 @@ public sealed partial class ProductionToolDispatcher
                 "正则匹配超时（灾难性回溯），搜索已中止。请简化正则表达式后重试。");
         }
 
-        return FormatGrepPage(call, page, notes);
+        return ObserveSearch(FormatGrepPage(call, page, notes), call, targetDir, page, singleFile);
     }
 
     /// <summary>
@@ -1213,9 +1224,12 @@ public sealed partial class ProductionToolDispatcher
             return new PureToolResult(call.Id, false,
                 $"工作区在写入期间被其他操作推进，未写入 {specs.Count} 个目标，请重试。");
 
-        return specs.Count == 1
-            ? new PureToolResult(call.Id, true, reports[0])
-            : new PureToolResult(call.Id, true, $"已成功写入 {specs.Count} 个文件：\n" + string.Join("\n\n", reports));
+        var content = specs.Count == 1 ? reports[0] : $"已成功写入 {specs.Count} 个文件：\n" + string.Join("\n\n", reports);
+        return new PureToolResult(call.Id, true, content)
+        {
+            Observed = targets.Select(t => new Observation(t.Entry is null ? ObservationKind.Absent : ObservationKind.File,
+                ObservationTier.Critical, LogicalDisplay(t.Relative), "", t.Entry?.Sha256 ?? "")).ToArray()
+        };
     }
 
     /// <summary>与 InspectExistingForWriteAsync 相同口径的写前检查（文件已由调用方限制在 16 MiB 内）。</summary>
@@ -1281,7 +1295,7 @@ public sealed partial class ProductionToolDispatcher
                     return new PureToolResult(callId, false, $"{req.Prefix}{reason}");
                 }
                 buffers[req.WriteTarget] = new StagedEditableBuffer(req.RelPath, req.Target, req.WriteTarget,
-                    decoded.Value.Text, decoded.Value.Encoding);
+                    decoded.Value.Text, decoded.Value.Encoding, entry.Sha256 ?? Digest(bytes));
                 relativeByTarget[req.WriteTarget] = entry.RelativePath;
             }
         }

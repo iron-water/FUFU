@@ -25,13 +25,15 @@ public abstract partial class CodingToolSet
 
     internal enum ReadKind { Text, Image, Document, Binary }
 
-    private static async Task<byte[]> ReadHeadAsync(string path, CancellationToken ct)
+    private static async Task<(byte[] Head, string Digest)> ReadHeadAsync(string path, bool observe, CancellationToken ct)
     {
         var buffer = new byte[8192];
         await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
             bufferSize: 4096, useAsync: true);
         var read = await stream.ReadAtLeastAsync(buffer, buffer.Length, throwOnEndOfStream: false, ct).ConfigureAwait(false);
-        return read == buffer.Length ? buffer : buffer[..read];
+        if (!observe) return (read == buffer.Length ? buffer : buffer[..read], "");
+        if (read < buffer.Length) return (buffer[..read], Digest(buffer.AsSpan(0, read)));
+        return (buffer, await StreamDigestAsync(stream, ct).ConfigureAwait(false));
     }
 
     /// <summary>
@@ -158,7 +160,7 @@ public abstract partial class CodingToolSet
         var length = new FileInfo(target).Length;
         if (length > MaxReadDocumentBytes)
         {
-            var head = await ReadHeadAsync(target, ct).ConfigureAwait(false);
+            var (head, _) = await ReadHeadAsync(target, observe: false, ct).ConfigureAwait(false);
             var (label, mime) = DocumentExtractors.IdentifyBinarySignature(head, Path.GetExtension(target).ToLowerInvariant());
             return new(call.Id, true,
                 $"[二进制文件元信息：{DisplayPath(target)}]\n格式：{label} ({mime})\n大小：{DocumentExtractors.FormatBytes(length)} ({length} bytes)");
@@ -171,7 +173,7 @@ public abstract partial class CodingToolSet
     private PureToolResult ReadDirectory(PureToolCall call, string target, CancellationToken ct)
     {
         var extracted = DocumentExtractors.ExtractDirectory(DisplayPath(target), target, SecurityReadable, ct);
-        return new(call.Id, true, FormatExtracted(extracted));
+        return ObserveDirectory(new(call.Id, true, FormatExtracted(extracted)), target, extracted.Text.Split('\n'));
     }
 
     private static string FormatExtracted(ExtractedDocumentResult extracted) =>

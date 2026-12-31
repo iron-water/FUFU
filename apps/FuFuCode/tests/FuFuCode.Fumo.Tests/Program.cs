@@ -69,6 +69,8 @@ internal static class Program
         new("kernel-inbound", Heavy: false, ParallelSafe: true),
         new("workspace-batch", Heavy: false, ParallelSafe: true),
         new("logical-workspace", Heavy: false, ParallelSafe: true),
+        new("observation-replay", Heavy: false, ParallelSafe: true),
+        new("workspace-policy", Heavy: true, ParallelSafe: true),
         new("session-directories", Heavy: false, ParallelSafe: true),
         new("adaptive-mechanisms", Heavy: false, ParallelSafe: true),
         new("prompt-sections", Heavy: false, ParallelSafe: true),
@@ -79,6 +81,7 @@ internal static class Program
     {
         if (args.Length >= 1 && args[0] == "--fake-mcp-stdio")
             return await FakeMcpServer.RunStdioAsync();
+        if (args is ["--replay-observations", ..]) return ObservationReplayTests.Report(args);
         if (args is ["--bench-grep"]) return await NativeTaskBench.MeasureGrepAsync();
         if (args is ["--bench-grep-tree", var benchRoot, var benchArgs])
             return await NativeTaskBench.MeasureGrepTreeAsync(benchRoot, benchArgs);
@@ -340,6 +343,8 @@ internal static class Program
         "inbound-wake" => InboundWakeTests.RunAsync(checks),
         "workspace-batch" => WorkspacePowerShellBatchTests.RunAsync(checks),
         "logical-workspace" => LogicalWorkspaceToolTests.RunAsync(checks),
+        "observation-replay" => ObservationReplayTests.RunAsync(checks),
+        "workspace-policy" => WorkspacePolicyTests.RunAsync(checks),
         "session-directories" => SessionDirectoriesTests.RunAsync(checks),
         "adaptive-mechanisms" => AdaptiveMechanismsTests.RunAsync(checks),
         "prompt-sections" => PromptSectionEngineTests.RunAsync(checks),

@@ -220,12 +220,7 @@ public sealed partial class KernelEventLog
         var result = entry.Result;
         var slimResult = entry.Kind is "executed" or "result" && result is not null &&
             (result.Content.Length > 0 || result.Images is { Count: > 0 })
-            ? new PureToolResult(result.Id, result.Success, "")
-            {
-                Suspension = result.Suspension,
-                Cancelled = result.Cancelled,
-                ExitCode = result.ExitCode
-            }
+            ? result with { Content = "", Images = null }
             : result;
 
         if (ReferenceEquals(slimCall, call) && ReferenceEquals(slimResult, result))

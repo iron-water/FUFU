@@ -73,7 +73,15 @@ public abstract partial class CodingToolSet
     internal sealed record GrepRequest(string Path, string Target, bool IncludeIgnored, GrepMatcher Matcher,
         GrepSearchPage Page, CandidateFilter Filter);
 
-    internal PureToolResult? ParseGrepRequest(PureToolCall call, bool physical, out GrepRequest request)
+    internal PureToolResult? ParseGrepRequest(PureToolCall call, bool physical, out GrepRequest request) =>
+        ParseGrepRequest(call, this, physical, out request);
+
+    // Offline queries use the same matcher, limits and filters, but never resolve a path from the log.
+    internal static PureToolResult? ParseReplayGrep(string query, out GrepRequest request) =>
+        ParseGrepRequest(new("replay", "grep_search", query), null, false, out request);
+
+    private static PureToolResult? ParseGrepRequest(PureToolCall call, CodingToolSet? dispatcher, bool physical,
+        out GrepRequest request)
     {
         request = null!;
         using var doc = JsonDocument.Parse(call.ArgumentsJson);
@@ -185,16 +193,20 @@ public abstract partial class CodingToolSet
             }
         }
 
-        var targetDir = ResolveReadablePath(relPath, _workspaceRoot, out var wasTransformed, out var pathError);
-        if (targetDir is null) return new PureToolResult(call.Id, false, pathError);
-
-        if (physical && !SecurityReadable(targetDir))
-            return new PureToolResult(call.Id, false, $"访问被拒绝：安全策略禁止读取 '{relPath}'。");
-
-        if (physical && !File.Exists(targetDir) && !Directory.Exists(targetDir))
+        var targetDir = relPath;
+        if (dispatcher is not null)
         {
-            var resolvedNote = wasTransformed ? $"（解析为 '{targetDir}'）" : string.Empty;
-            return new PureToolResult(call.Id, false, $"路径不存在：'{relPath}'{resolvedNote}。");
+            targetDir = dispatcher.ResolveReadablePath(relPath, dispatcher._workspaceRoot, out var wasTransformed, out var pathError);
+            if (targetDir is null) return new PureToolResult(call.Id, false, pathError);
+
+            if (physical && !dispatcher.SecurityReadable(targetDir))
+                return new PureToolResult(call.Id, false, $"访问被拒绝：安全策略禁止读取 '{relPath}'。");
+
+            if (physical && !File.Exists(targetDir) && !Directory.Exists(targetDir))
+            {
+                var resolvedNote = wasTransformed ? $"（解析为 '{targetDir}'）" : string.Empty;
+                return new PureToolResult(call.Id, false, $"路径不存在：'{relPath}'{resolvedNote}。");
+            }
         }
 
         var query = new GrepQuery(pattern, ignoreCase, literal, multiline, invert, onlyMatching, word, wholeLine);
@@ -254,7 +266,7 @@ public abstract partial class CodingToolSet
                 "正则匹配超时（灾难性回溯），搜索已中止。请简化正则表达式后重试。");
         }
 
-        return FormatGrepPage(call, page, notes);
+        return ObserveSearch(FormatGrepPage(call, page, notes), call, targetDir, page, singleFile);
     }
 
     internal static PureToolResult FormatGrepPage(PureToolCall call, GrepSearchPage page, TraversalNotes notes)

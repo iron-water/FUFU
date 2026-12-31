@@ -8,18 +8,16 @@ public abstract partial class WorkspaceBranch
 {
     // Keep optional Store types out of the factory signature and the daemon's metadata.
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    private static WorkspaceBranch OpenStore(string location, string branch, string? source, CancellationToken ct)
+    private static WorkspaceBranch OpenStore(string location, string branch, string source, bool fresh, CancellationToken ct)
     {
-        HashSet<string>? excluded = null;
+        var policy = new WorkspaceEntryPolicy(source, location, fresh);
         SnapshotStore OpenWithPolicy() => SnapshotStore.Open(location, new()
         {
-            PolicyVersion = "labmem-1",
-            Policy = path => Path.GetFileName(path).Equals(".git", StringComparison.OrdinalIgnoreCase) ||
-                             (excluded != null && excluded.Contains(path.Replace(Path.DirectorySeparatorChar, '/')))
-                ? EntryPolicy.Exclude : EntryPolicy.Track
+            PolicyVersion = "labmem-2",
+            Policy = policy.Classify
         });
         var store = OpenWithPolicy();
-        if (source != null)
+        if (fresh)
         {
             // Only a fresh, exclusively reserved location reaches this path. Do not strand a format
             // marker with no head after cancellation; existing stores are never repaired this way.
@@ -31,11 +29,13 @@ public abstract partial class WorkspaceBranch
                 try
                 {
                     store.Initialize(branch, source, ct);
+                    policy.Seal();
                     break;
                 }
-                catch (Exception ex) when ((excluded?.Count ?? 0) < maxExcludedUnreadable &&
+                catch (Exception ex) when (policy.Unreadable.Count < maxExcludedUnreadable &&
                                            UnreadableWorkspacePaths.TryExtract(ex, source, out var unreadable, out _) &&
-                                           (excluded ??= new HashSet<string>(WorkspaceFiles.Comparer)).Add(unreadable))
+                                           !WorkspaceFiles.Comparer.Equals(Path.GetFileName(unreadable), ".gitignore") &&
+                                           policy.Unreadable.Add(unreadable))
                 {
                     WorkspaceFiles.DeleteTree(location);
                     store = OpenWithPolicy();
@@ -52,10 +52,10 @@ public abstract partial class WorkspaceBranch
         // storage ID intact, and use the shadow adapter's 128-bit view keys for new Windows teams.
         // Reopened teams (including all nested branches) retain their original directory layout.
         var shortRoot = Path.Combine(location + ".views", WorkspaceFiles.Hash(branch)[..32]);
-        var shortKeys = source != null ? OperatingSystem.IsWindows() : Directory.Exists(shortRoot);
+        var shortKeys = fresh ? OperatingSystem.IsWindows() : Directory.Exists(shortRoot);
         if (shortKeys && Directory.Exists(Path.Combine(location + ".views", WorkspaceFiles.Hash(branch))))
             throw new InvalidDataException("工作区视图布局不唯一。");
-        return new StoreBranch(store, branch, shortKeys ? 32 : 64);
+        return new StoreBranch(store, branch, shortKeys ? 32 : 64, policy);
     }
 
     public WarmPool CreateWarmPool() => this is StoreBranch branch ? branch.CreatePool() :
@@ -64,7 +64,7 @@ public abstract partial class WorkspaceBranch
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static IConflictWatch CreateStoreWatch(TimeSpan? rescanInterval)
     {
-        var options = new ConflictWatchOptions { Ignore = path => Path.GetFileName(path).Equals(".git", StringComparison.OrdinalIgnoreCase) };
+        var options = new ConflictWatchOptions { Ignore = WorkspaceEntryPolicy.IgnoreForWatch };
         if (rescanInterval is { } interval) options = options with { RescanInterval = interval };
         return new StoreWatch(ConflictWatch.Open(options));
     }
@@ -86,7 +86,7 @@ public abstract partial class WorkspaceBranch
         }
     }
 
-    private sealed partial class StoreBranch(SnapshotStore store, string branch, int viewKeyLength)
+    private sealed partial class StoreBranch(SnapshotStore store, string branch, int viewKeyLength, WorkspaceEntryPolicy policy)
         : WorkspaceBranch(store.Root, branch, viewKeyLength)
     {
         private SnapshotStore Store => store;
@@ -99,7 +99,7 @@ public abstract partial class WorkspaceBranch
         {
             if (checkpoint != null) AddReference(name, checkpoint);
             else if (!store.TryHead(name, out _)) throw new InvalidDataException("嵌套工作区分支已丢失。");
-            return new StoreBranch(store, name, keyLength);
+            return new StoreBranch(store, name, keyLength, policy);
         }
 
         internal override Lease Create(string root, string generation, bool deferred, CancellationToken ct)
@@ -110,9 +110,16 @@ public abstract partial class WorkspaceBranch
             using var reservation = WorkspaceFiles.Comparer.Equals(Path.GetDirectoryName(root), views) ? AcquireLogical(root) : null;
             if (reservation != null && (store.TryHead(LogicalBranchName(root), out _) || store.TryHead(LogicalBaseName(root), out _)))
                 throw new IOException("成员已有逻辑工作区绑定。");
-            if (deferred)
-                return new StoreLease(store, store.ForkDeferred(id, root, new() { InitialPaths = [".gitignore", "AGENTS.md", ".fumo"] }, ct));
-            return new StoreLease(store, store.Fork(id, root, ct));
+            var member = new StoreLease(store, deferred
+                ? store.ForkDeferred(id, root, new() { InitialPaths = [".gitignore", "AGENTS.md", ".fumo"] }, ct)
+                : store.Fork(id, root, ct));
+            try
+            {
+                // Export staging must contain only the sealed generation.
+                if (reservation != null) policy.InjectSeeds(root, ct);
+                return member;
+            }
+            catch { member.Destroy(); throw; }
         }
         public override Lease Resume(string memberId)
         {

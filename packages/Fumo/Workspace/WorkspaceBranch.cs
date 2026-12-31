@@ -95,7 +95,7 @@ public abstract partial class WorkspaceBranch
         var target = fresh ? TryGitTarget(source, ct) : null;
         WorkspaceBranch? result = null;
         if (!shadow && storeAvailable)
-            result = OpenStore(location, branch, fresh ? source : null, ct);
+            result = OpenStore(location, branch, source, fresh, ct);
         if (result == null && refs) throw new NotSupportedException("已有工作区依赖 Starry.Store，不能以影子 Git 接管。");
         result ??= ShadowBranch.OpenShadow(location, branch, fresh ? source : null, ct);
         if (target != null) result.BindExport(target, result.Head);

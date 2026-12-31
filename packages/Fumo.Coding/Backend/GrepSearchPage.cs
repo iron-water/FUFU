@@ -40,6 +40,8 @@ internal sealed class GrepSearchPage
 
     /// <summary>本页已写满：工作线程据此在块边界立刻收手。</summary>
     public bool Done => _full;
+    internal bool Complete => !_full && !_resumed;
+    internal List<ObservationHit> Hits { get; } = [];
 
     /// <summary>游标文件还没在本次遍历里出现（可能已删除或不在范围内）。</summary>
     public bool CursorNotReached => _resume is not null;
@@ -180,7 +182,11 @@ internal sealed class GrepSearchPage
     {
         var group = EnsureGroup(display);
         _bodyChars += header;
-        foreach (var row in block.Rows) _bodyChars += group.AppendLine(row.Number, row.Match, row.Text);
+        foreach (var row in block.Rows)
+        {
+            _bodyChars += group.AppendLine(row.Number, row.Match, row.Text);
+            if (row.Match) Hits.Add(new(display, row.Number));
+        }
         if (block.Note is { } note) _bodyChars += group.AppendNote(note);
         group.Matches += block.Count;
         _matches += block.Count;
@@ -197,6 +203,7 @@ internal sealed class GrepSearchPage
         {
             if (_bodyChars + row.Chars > BodyLimit && shown > 0) break;
             _bodyChars += group.AppendLine(row.Number, row.Match, row.Text);
+            if (row.Match) Hits.Add(new(display, row.Number));
             shown++;
         }
         group.Matches += shown;
@@ -219,6 +226,7 @@ internal sealed class GrepSearchPage
     {
         if (count == 0) return;
         _groups.Add(new Group(display) { Matches = count });
+        Hits.Add(new(display, null, count));
         _totalHits += count;
         _lastHit = new Cursor(display, 0);
         _matches++;

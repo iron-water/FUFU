@@ -133,6 +133,8 @@ public abstract partial class CodingToolSet
             return new PureToolResult(call.Id, false, shellParseErr!);
         ct.ThrowIfCancellationRequested();
         var request = new CodingCommand(call.Id, cmd, workingDirectory, timeoutSeconds, requestedShell);
-        return await RunValidatedCommandAsync(call, request, relativeCwd, fumo, doc.RootElement, ct).ConfigureAwait(false);
+        var result = await RunValidatedCommandAsync(call, request, relativeCwd, fumo, doc.RootElement, ct).ConfigureAwait(false);
+        return result.Observed is [{ Kind: ObservationKind.WholeTree, Tier: ObservationTier.Exploratory }]
+            ? result : result with { Observed = [Observation.WholeTree("")] };
     }
 }
