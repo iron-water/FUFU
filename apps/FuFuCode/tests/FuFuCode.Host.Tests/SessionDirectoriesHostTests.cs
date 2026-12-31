@@ -28,6 +28,7 @@ internal static class SessionDirectoriesHostTests
         await TestAiToolProactiveMidTurnWorkspaceSwitchAsync();
         await TestLabmemRootAiWorkspaceSwitchDoesNotSelfBlockAsync();
         await TestPrimarySwitchTrustGateAndBrowserRelayAsync();
+        await TestConcurrentMultiSessionSubscribeAndDisposeAsync();
         TestCliOptionsParsing();
     }
 
@@ -621,6 +622,44 @@ internal static class SessionDirectoriesHostTests
         var body = await resp.Content.ReadAsStringAsync();
         Assert(resp.StatusCode == HttpStatusCode.OK && body.Contains("protected-b", StringComparison.Ordinal),
             $"BrowserRelay POST /directories/switch succeeded: {resp.StatusCode} {body}");
+    }
+
+    private static async Task TestConcurrentMultiSessionSubscribeAndDisposeAsync()
+    {
+        await using var fixture = await Fixture.CreateAsync(browserRelay: false);
+        fixture.Model.Chunks = ["concurrent-ok"];
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+
+        // Create 4 distinct sessions in metadata first, without keeping them subscribed.
+        var sessionIds = new string[4];
+        for (var i = 0; i < sessionIds.Length; i++)
+        {
+            var info = await RemoteSession.QueryAsync<HostSessionInfo>(
+                fixture.RemoteOptions($"fui-create-{i}"),
+                HostProtocol.Ops.Create,
+                new HostCreateArgs(fixture.ProjectDirectory, Trust: true, ExecutionMode: "full"),
+                cts.Token);
+            sessionIds[i] = info.Id;
+        }
+
+        // Concurrently open & subscribe all 4 sessions (exercises SessionHub sharded _sessionGates + AsyncHubBarrier).
+        var sessions = await Task.WhenAll(sessionIds.Select((id, i) =>
+            RemoteSession.OpenAsync(fixture.RemoteOptions($"fui-conc-{i}"), id, cts.Token)));
+        try
+        {
+            Assert(sessions.Length == 4 && sessions.Select(s => s.Id).Distinct(StringComparer.Ordinal).Count() == 4,
+                "all 4 distinct sessions subscribed concurrently");
+
+            // Concurrently send one turn on each session and wait for settlement.
+            await Task.WhenAll(sessions.Select((s, i) => SendAndWaitSettledAsync(s, $"ping-{i}", cts.Token)));
+            foreach (var s in sessions)
+                Assert(s.State.Usage is { AssistantMessageCount: >= 1 },
+                    $"session {s.Id} completed concurrent turn");
+        }
+        finally
+        {
+            await Task.WhenAll(sessions.Select(s => s.DisposeAsync().AsTask()));
+        }
     }
 
     private static async Task SendAndWaitSettledAsync(RemoteSession session, string text, CancellationToken ct)

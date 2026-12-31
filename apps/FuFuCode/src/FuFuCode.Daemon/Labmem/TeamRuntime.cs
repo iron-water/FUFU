@@ -180,13 +180,13 @@ internal sealed partial class TeamRuntime : IDisposable
             ? value
             : throw new ArgumentException(string.IsNullOrEmpty(fieldName) ? "缺少必要参数。" : $"缺少必要参数 '{fieldName}'。");
     private TeamSnapshot Save(TeamSnapshot team, string kind, TeamNotice? notice = null, TeamNotice[]? intents = null,
-        ProposalTrack[]? tracks = null)
+        ProposalTrack[]? tracks = null, bool flushToDisk = true)
     {
         _shutdown.Token.ThrowIfCancellationRequested();
         if (kind is "summon" or "attach" or "policy") team = WithPeerEdges(team);
         var edgeCount = team.Edges.Length;
         if (team.Edges.Any(e => e.Kind == "conflict")) team = team with { Edges = team.Edges.Where(e => e.Kind != "conflict").ToArray() };
-        var saved = _store.Append(team.Id, kind, team with { Updated = DateTimeOffset.UtcNow }, notice, intents, tracks);
+        var saved = _store.Append(team.Id, kind, team with { Updated = DateTimeOffset.UtcNow }, notice, intents, tracks, flushToDisk);
         if (edgeCount != team.Edges.Length || kind is "connect" or "policy" or "canceled" or "root-stopped" ||
             kind == "intent" && notice?.Delivery is "ask" or "reply")
             ArmRoutesLocked(saved);

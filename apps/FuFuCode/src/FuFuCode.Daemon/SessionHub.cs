@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Fumo.Kernel;
 using FuFuCode.Core;
 using FuFuCode.Core.Backend;
@@ -8,17 +9,191 @@ namespace FuFuCode.Daemon;
 
 /// <summary>
 /// 宿主进程里全部活会话的唯一持有者。会话按需从磁盘装载；没有订阅者、没在跑、没被命令钉住，
-/// 且闲置超过宽限期才卸载。装载、订阅、替换（移动 / 分叉交接）与卸载都过同一把门，订阅不会落到正在卸载的会话上。
+/// 且闲置超过宽限期才卸载。单会话装卸按 <c>sessionId</c> 分片串行（多会话重启重连可完全并发装载），
+/// 跨会话/全局操作（项目重定位、团队重绑、宿主退出）通过读写屏障独占互斥。
 /// </summary>
 internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
 {
     private readonly HostServices services;
     private readonly TimeSpan idleGrace;
-    private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly AsyncHubBarrier _barrier = new();
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _sessionGates = new(StringComparer.Ordinal);
     private readonly Dictionary<string, HubSession> _live = new(StringComparer.Ordinal);
     private readonly AdaptiveIdleReclaimer _reclaimer;
     private volatile string? _focusedSessionId;
     private bool _disposed;
+
+    private async Task<IDisposable> EnterSessionAsync(string sessionId, CancellationToken ct)
+    {
+        var shared = await _barrier.EnterSharedAsync(ct).ConfigureAwait(false);
+        var gate = _sessionGates.GetOrAdd(sessionId, static _ => new SemaphoreSlim(1, 1));
+        try
+        {
+            await gate.WaitAsync(ct).ConfigureAwait(false);
+            return new CompositeLease(shared, gate);
+        }
+        catch
+        {
+            shared.Dispose();
+            throw;
+        }
+    }
+
+    private sealed class CompositeLease(IDisposable outer, SemaphoreSlim inner) : IDisposable
+    {
+        private int _disposed;
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            try { inner.Release(); }
+            finally { outer.Dispose(); }
+        }
+    }
+
+    /// <summary>写者优先的异步读写屏障：不同会话的装载/订阅/卸载可并发进入，全局重定位/关机独占等待。</summary>
+    private sealed class AsyncHubBarrier
+    {
+        private readonly Lock _sync = new();
+        private int _readers;
+        private bool _writerActive;
+        private int _waitingWriters;
+        private readonly Queue<Waiter> _readerWaiters = new();
+        private readonly Queue<Waiter> _writerWaiters = new();
+
+        private sealed class Waiter
+        {
+            public readonly TaskCompletionSource Ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public bool Canceled;
+        }
+
+        public Task<IDisposable> EnterSharedAsync(CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            Waiter waiter;
+            lock (_sync)
+            {
+                if (!_writerActive && _waitingWriters == 0)
+                {
+                    _readers++;
+                    return Task.FromResult<IDisposable>(new Lease(this, exclusive: false));
+                }
+                waiter = new Waiter();
+                _readerWaiters.Enqueue(waiter);
+            }
+            return WaitAsync(waiter, exclusive: false, ct);
+        }
+
+        public Task<IDisposable> EnterExclusiveAsync(CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            Waiter waiter;
+            lock (_sync)
+            {
+                if (!_writerActive && _readers == 0)
+                {
+                    _writerActive = true;
+                    return Task.FromResult<IDisposable>(new Lease(this, exclusive: true));
+                }
+                _waitingWriters++;
+                waiter = new Waiter();
+                _writerWaiters.Enqueue(waiter);
+            }
+            return WaitAsync(waiter, exclusive: true, ct);
+        }
+
+        private async Task<IDisposable> WaitAsync(Waiter waiter, bool exclusive, CancellationToken ct)
+        {
+            using var reg = ct.CanBeCanceled
+                ? ct.Register(() => OnCanceled(waiter, exclusive))
+                : default;
+            await waiter.Ready.Task.ConfigureAwait(false);
+            return new Lease(this, exclusive);
+        }
+
+        private void OnCanceled(Waiter waiter, bool exclusive)
+        {
+            List<Waiter>? toWake = null;
+            lock (_sync)
+            {
+                if (waiter.Ready.Task.IsCompleted) return;
+                waiter.Canceled = true;
+                if (exclusive)
+                {
+                    _waitingWriters--;
+                    if (!_writerActive && _waitingWriters == 0)
+                        toWake = DrainReadersLocked();
+                }
+            }
+            waiter.Ready.TrySetCanceled();
+            if (toWake is not null)
+                foreach (var r in toWake) r.Ready.TrySetResult();
+        }
+
+        private void ExitShared()
+        {
+            Waiter? nextWriter = null;
+            lock (_sync)
+            {
+                if (--_readers == 0)
+                    nextWriter = DequeueNextWriterLocked();
+            }
+            nextWriter?.Ready.TrySetResult();
+        }
+
+        private void ExitExclusive()
+        {
+            Waiter? nextWriter = null;
+            List<Waiter>? readers = null;
+            lock (_sync)
+            {
+                _writerActive = false;
+                nextWriter = DequeueNextWriterLocked();
+                if (nextWriter is null)
+                    readers = DrainReadersLocked();
+            }
+            if (nextWriter is not null)
+                nextWriter.Ready.TrySetResult();
+            else if (readers is not null)
+                foreach (var r in readers) r.Ready.TrySetResult();
+        }
+
+        private Waiter? DequeueNextWriterLocked()
+        {
+            while (_writerWaiters.Count > 0)
+            {
+                var candidate = _writerWaiters.Dequeue();
+                if (candidate.Canceled) continue;
+                _waitingWriters--;
+                _writerActive = true;
+                return candidate;
+            }
+            return null;
+        }
+
+        private List<Waiter>? DrainReadersLocked()
+        {
+            List<Waiter>? woken = null;
+            while (_readerWaiters.Count > 0)
+            {
+                var candidate = _readerWaiters.Dequeue();
+                if (candidate.Canceled) continue;
+                _readers++;
+                (woken ??= []).Add(candidate);
+            }
+            return woken;
+        }
+
+        private sealed class Lease(AsyncHubBarrier owner, bool exclusive) : IDisposable
+        {
+            private int _disposed;
+            public void Dispose()
+            {
+                if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+                if (exclusive) owner.ExitExclusive();
+                else owner.ExitShared();
+            }
+        }
+    }
 
     public SessionHub(HostServices services, TimeSpan idleGrace)
     {
@@ -97,16 +272,24 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
             existing.NeedsEndpointSync(configuredEndpoint))
             await existing.SyncEndpointIfIdleAsync(configuredEndpoint, cancellationToken).ConfigureAwait(false);
 
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        HubSession session;
+        IDisposable pin;
+        using (await EnterSessionAsync(args.SessionId, cancellationToken).ConfigureAwait(false))
+        {
+            session = await GetOrLoadLockedAsync(args.SessionId, SessionLaunch.Of(args.Environment, args.CheckpointsMode),
+                cancellationToken).ConfigureAwait(false);
+            pin = session.Pin();
+        }
         try
         {
-            var session = await GetOrLoadLockedAsync(args.SessionId, SessionLaunch.Of(args.Environment, args.CheckpointsMode),
-                cancellationToken).ConfigureAwait(false);
             await session.SubscribeAsync(sink, args.Epoch, args.Since, respond, cancellationToken).ConfigureAwait(false);
             SetFocused(session.Info.Id, session.Info.ProjectPath);
             return session;
         }
-        finally { _gate.Release(); }
+        finally
+        {
+            pin.Dispose();
+        }
     }
 
     /// <summary>取得活会话并钉住；调用方用完释放返回的钉。</summary>
@@ -119,13 +302,11 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
 
     public async Task<(HubSession Session, IDisposable Pin)> AcquireAsync(string sessionId, CancellationToken cancellationToken)
     {
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        using (await EnterSessionAsync(sessionId, cancellationToken).ConfigureAwait(false))
         {
             var session = await GetOrLoadLockedAsync(sessionId, null, cancellationToken).ConfigureAwait(false);
             return (session, session.Pin());
         }
-        finally { _gate.Release(); }
     }
 
     /// <summary>新建会话；模式 / 模型 / 思考级别在交给任何客户端之前设好并落盘，任一步失败就不留下这条会话的活实例。</summary>
@@ -149,8 +330,7 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
         }
         if (!string.IsNullOrWhiteSpace(args.Backend)) BackendCapabilities.Parse(args.Backend);
         HubSession session;
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        using (await _barrier.EnterSharedAsync(cancellationToken).ConfigureAwait(false))
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             PersistentSession created;
@@ -161,7 +341,6 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
                 created = await manager.CreateAsync(path, args.Name, cancellationToken).ConfigureAwait(false);
             session = Track(created);
         }
-        finally { _gate.Release(); }
 
         try
         {
@@ -224,8 +403,7 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
     {
         ArgumentNullException.ThrowIfNull(args);
         var metadata = services.Manager.Metadata;
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        using (await _barrier.EnterExclusiveAsync(cancellationToken).ConfigureAwait(false))
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             var source = ProjectRelocation.ResolveSourceProject(metadata, args.OldPathOrId);
@@ -346,7 +524,6 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
                 result = result with { Warnings = [.. hostWarnings, .. result.Warnings] };
             return result;
         }
-        finally { _gate.Release(); }
     }
 
     public IReadOnlyList<HostSessionInfo> List(string? projectPath)
@@ -471,8 +648,7 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
     internal async Task<TeamResult> RebindIdleAsync(string[] ids, bool loadTarget,
         Func<IReadOnlyDictionary<string, HubSession>, TeamResult> commit, CancellationToken token, Action? afterUnload = null)
     {
-        await _gate.WaitAsync(token).ConfigureAwait(false);
-        try
+        using (await _barrier.EnterExclusiveAsync(token).ConfigureAwait(false))
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (loadTarget) await GetOrLoadLockedAsync(ids[0], null, token).ConfigureAwait(false);
@@ -498,7 +674,6 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
             afterUnload?.Invoke();
             return result;
         }
-        finally { _gate.Release(); }
     }
 
     /// <summary>刷新设置并安全卸载空闲会话；所有订阅者随后收到 closed 帧并按新配置重装。</summary>
@@ -509,16 +684,14 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
         var live = FindLive(sessionId);
         if (live is null) return;
         if (live.Busy) throw new InvalidOperationException("busy");
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        using (await EnterSessionAsync(sessionId, cancellationToken).ConfigureAwait(false))
         {
-            // _gate 串行化装卸与 Pin 准入，复核实例和忙态时无需嵌套 _live 与会话锁。
+            // 按会话分片串行装卸与 Pin 准入，复核实例和忙态时无需嵌套 _live 与会话锁。
             if (_disposed || !ReferenceEquals(FindLive(sessionId), live)) return;
             if (live.Busy) throw new InvalidOperationException("busy");
             lock (_live) _live.Remove(sessionId);
             await live.DisposeAsync().ConfigureAwait(false);
         }
-        finally { _gate.Release(); }
     }
 
     private void EnsureSessionWorkspaceSwitchAllowed(string sessionId)
@@ -611,8 +784,7 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
 
         HubSession newSession;
         SessionWorkspaceSwitchResult switched;
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        using (await EnterSessionAsync(args.SessionId, cancellationToken).ConfigureAwait(false))
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             EnsureSessionWorkspaceSwitchAllowed(args.SessionId);
@@ -677,7 +849,6 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
 
             newSession = Track(reopened);
         }
-        finally { _gate.Release(); }
 
         Teams.UpdateRootProject(newSession.Info.Id, switched.NewProject.Path);
         ScheduleIdleCheck(newSession, allowImmediateReclaim: false);
@@ -708,7 +879,7 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
         HubSession? newSession = null;
         HubSession? recoveredToSettle = null;
         SessionWorkspaceSwitchResult? switched = null;
-        await _gate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+        var sessionLease = await EnterSessionAsync(sessionId, CancellationToken.None).ConfigureAwait(false);
         try
         {
             if (_disposed || !ReferenceEquals(FindLive(sessionId), oldSession)) return;
@@ -761,7 +932,7 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
         }
         finally
         {
-            _gate.Release();
+            sessionLease.Dispose();
             if (recoveredToSettle is not null)
             {
                 ScheduleIdleCheck(recoveredToSettle, allowImmediateReclaim: false);
@@ -793,27 +964,38 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
     private async Task<HubSession> AdoptAsync(PersistentSession opened, HubSession? replacing = null)
     {
         HubSession session;
-        await _gate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
-        try
+        var primaryId = opened.Session.Id;
+        var replacingId = replacing?.Info.Id;
+        if (replacingId is null || string.Equals(replacingId, primaryId, StringComparison.Ordinal))
         {
-            if (_disposed)
-            {
-                await opened.DisposeAsync().ConfigureAwait(false);
-                throw new ObjectDisposedException(nameof(SessionHub));
-            }
-            if (replacing is not null)
-            {
-                lock (_live)
-                    if (_live.TryGetValue(replacing.Info.Id, out var current) && ReferenceEquals(current, replacing))
-                        _live.Remove(replacing.Info.Id);
-                try { await replacing.DisposeAsync().ConfigureAwait(false); }
-                catch (Exception e) { services.Log.Write("retire " + replacing.Info.Id + " failed: " + e.Message); }
-            }
-            session = Track(opened);
+            using (await EnterSessionAsync(primaryId, CancellationToken.None).ConfigureAwait(false))
+                session = await AdoptLockedAsync(opened, replacing).ConfigureAwait(false);
         }
-        finally { _gate.Release(); }
+        else
+        {
+            using (await _barrier.EnterExclusiveAsync(CancellationToken.None).ConfigureAwait(false))
+                session = await AdoptLockedAsync(opened, replacing).ConfigureAwait(false);
+        }
         ScheduleIdleCheck(session, allowImmediateReclaim: false);
         return session;
+    }
+
+    private async Task<HubSession> AdoptLockedAsync(PersistentSession opened, HubSession? replacing)
+    {
+        if (_disposed)
+        {
+            await opened.DisposeAsync().ConfigureAwait(false);
+            throw new ObjectDisposedException(nameof(SessionHub));
+        }
+        if (replacing is not null)
+        {
+            lock (_live)
+                if (_live.TryGetValue(replacing.Info.Id, out var current) && ReferenceEquals(current, replacing))
+                    _live.Remove(replacing.Info.Id);
+            try { await replacing.DisposeAsync().ConfigureAwait(false); }
+            catch (Exception e) { services.Log.Write("retire " + replacing.Info.Id + " failed: " + e.Message); }
+        }
+        return Track(opened);
     }
 
     private async Task<HubSession> GetOrLoadLockedAsync(string sessionId, SessionLaunch? launch, CancellationToken cancellationToken)
@@ -866,8 +1048,7 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
 
     async Task IBrowserSessionHost.DeleteAsync(string sessionId)
     {
-        await _gate.WaitAsync().ConfigureAwait(false);
-        try
+        using (await EnterSessionAsync(sessionId, CancellationToken.None).ConfigureAwait(false))
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             var metadata = Manager.Metadata;
@@ -886,7 +1067,6 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
                 if (metadata.TryGetSession(sessionId) is null) services.Launches.Forget(sessionId);
             }
         }
-        finally { _gate.Release(); }
     }
 
     private Task RetireAsync(HubSession session) => RemoveAsync(session, () => true);
@@ -897,23 +1077,24 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
     private async Task RemoveAsync(HubSession session, Func<bool> when, bool idle = false)
     {
         var removed = false;
-        await _gate.WaitAsync().ConfigureAwait(false);
-        try
+        using (await EnterSessionAsync(session.Info.Id, CancellationToken.None).ConfigureAwait(false))
         {
-            if (_disposed || !when()) return;
-            lock (_live)
+            try
             {
-                if (!_live.TryGetValue(session.Info.Id, out var current) || !ReferenceEquals(current, session)) return;
-                _live.Remove(session.Info.Id);
-                removed = true;
+                if (_disposed || !when()) return;
+                lock (_live)
+                {
+                    if (!_live.TryGetValue(session.Info.Id, out var current) || !ReferenceEquals(current, session)) return;
+                    _live.Remove(session.Info.Id);
+                    removed = true;
+                }
+                if (idle) services.Launches.Unload(session.Info.Id);
+                else services.Launches.Forget(session.Info.Id);
+                // 在分片门内释放：同一会话的下一次装载必须等旧持有者完全放手。
+                await session.DisposeAsync().ConfigureAwait(false);
             }
-            if (idle) services.Launches.Unload(session.Info.Id);
-            else services.Launches.Forget(session.Info.Id);
-            // 在门内释放：同一会话的下一次装载必须等旧持有者完全放手。
-            await session.DisposeAsync().ConfigureAwait(false);
+            catch (Exception e) { services.Log.Write("unload " + session.Info.Id + " failed: " + e.Message); }
         }
-        catch (Exception e) { services.Log.Write("unload " + session.Info.Id + " failed: " + e.Message); }
-        finally { _gate.Release(); }
 
         if (removed) MaybeCompactLohWhenIdle();
     }
@@ -926,8 +1107,7 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
 
     public async ValueTask DisposeAsync()
     {
-        await _gate.WaitAsync().ConfigureAwait(false);
-        try
+        using (await _barrier.EnterExclusiveAsync(CancellationToken.None).ConfigureAwait(false))
         {
             if (_disposed) return;
             _disposed = true;
@@ -943,18 +1123,17 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
                     sessions = [.. _live.Values];
                     _live.Clear();
                 }
-                foreach (var session in sessions)
+                await Task.WhenAll(sessions.Select(async session =>
                 {
                     session.MarkHostShutdown();
                     try { await session.DisposeAsync().ConfigureAwait(false); }
                     catch (Exception e) { services.Log.Write("dispose " + session.Info.Id + " failed: " + e); }
-                }
+                })).ConfigureAwait(false);
             }
             finally
             {
                 Teams.Dispose();
             }
         }
-        finally { _gate.Release(); }
     }
 }

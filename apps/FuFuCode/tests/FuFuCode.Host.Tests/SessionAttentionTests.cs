@@ -121,22 +121,41 @@ internal static class SessionAttentionTests
 
         var freshProtected = metadata2.CreateSession(project2);
         var teamProtected = metadata2.CreateSession(project2);
+        var liveActiveProtected = metadata2.CreateSession(project2);
         var agedGhost = metadata2.CreateSession(project2);
         Check(SessionGhostPruner.Prune(layout2, metadata2,
                 protectedSessionIds: new HashSet<string>(StringComparer.Ordinal) { teamProtected.Id },
-                minimumAge: TimeSpan.FromMinutes(15)) == 0,
+                minimumAge: TimeSpan.FromMinutes(15),
+                isSessionActive: id => id == liveActiveProtected.Id) == 0,
             "受团队保护或未超过留存窗口的新建空会话不会被提前清理");
         var removed = SessionGhostPruner.Prune(layout2, metadata2,
-            protectedSessionIds: new HashSet<string>(StringComparer.Ordinal) { teamProtected.Id });
+            protectedSessionIds: new HashSet<string>(StringComparer.Ordinal) { teamProtected.Id },
+            isSessionActive: id => id == liveActiveProtected.Id);
         Check(removed == 4, "ghost 清理只删无消息+无名称+非fork+无草稿且不受保护的空会话");
         Check(metadata2.TryGetSession(ghostNoFile.Id) is null && metadata2.TryGetSession(ghostEmptyLog.Id) is null &&
               metadata2.TryGetSession(freshProtected.Id) is null && metadata2.TryGetSession(agedGhost.Id) is null,
             "ghost 行已从索引删除");
         Check(metadata2.TryGetSession(teamProtected.Id) is not null, "受团队保护的空会话不被清理");
+        Check(metadata2.TryGetSession(liveActiveProtected.Id) is not null, "后台活跃加载中的空会话不被清理");
         Check(!File.Exists(emptyPath), "ghost 的空日志文件一并删除，避免被收养重新拉回");
         Check(metadata2.TryGetSession(named.Id) is not null, "有名字的空会话不被清理");
         Check(metadata2.TryGetSession(draftGhost.Id) is not null, "带草稿的空会话不被清理");
         Check(metadata2.TryGetSession(kept.Id) is not null && metadata2.TryGetSession(forkKept.Id) is not null,
             "聊过的会话与 fork 不被清理");
+
+        // ── 4) InspectSummary(stopOnFirstContent: true) 与 SessionAdoption 批量快路径 ──
+        var keptPath = Path.Combine(layout2.ProjectSessionsDirectory(project2.Id), "fumo", kept.Id + ".jsonl");
+        using (var fs = new FileStream(keptPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        {
+            var fast = KernelEventLog.InspectSummary(fs, stopOnFirstContent: true);
+            Check(fast.MessageCount >= 1 && fast.HasHumanMessage, "stopOnFirstContent 在首条消息处准确检出非空会话");
+        }
+        var orphanId = Guid.NewGuid().ToString("N");
+        WriteSessionLog(layout2, project2.Id, orphanId, (PureAgentRole.User, "未被索引的孤儿会话"));
+        var firstAdopt = SessionAdoption.Reconcile(layout2, metadata2);
+        Check(firstAdopt.SessionsAdopted == 1 && metadata2.TryGetSession(orphanId) is not null,
+            "SessionAdoption 批量快路径准确收养未登记会话");
+        var secondAdopt = SessionAdoption.Reconcile(layout2, metadata2);
+        Check(!secondAdopt.Changed, "SessionAdoption 幂等复跑零变更");
     }
 }

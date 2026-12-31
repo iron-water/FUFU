@@ -253,26 +253,34 @@ public static class SessionGhostPruner
 {
     /// <summary>返回实际删除的空会话数量；任何单条失败都跳过，绝不阻断调用方启动。</summary>
     public static int Prune(AppDataLayout layout, DesktopMetadataStore metadata,
-        IReadOnlySet<string>? protectedSessionIds = null, TimeSpan? minimumAge = null)
+        IReadOnlySet<string>? protectedSessionIds = null, TimeSpan? minimumAge = null,
+        Func<string, bool>? isSessionActive = null)
     {
         ArgumentNullException.ThrowIfNull(layout);
         ArgumentNullException.ThrowIfNull(metadata);
         DateTimeOffset? cutoff = minimumAge is { } minAge && minAge > TimeSpan.Zero
             ? DateTimeOffset.UtcNow - minAge
             : null;
+        var allSessions = metadata.ListAllSessions();
+        if (allSessions.Count == 0) return 0;
+
+        // 单次批量读取项目与非空草稿 ID，避免逐条无池查库。
+        var projectsById = metadata.ListProjects().ToDictionary(p => p.Id, StringComparer.Ordinal);
+        var draftSessionIds = metadata.ListDraftSessionIds();
         var removed = 0;
-        foreach (var record in metadata.ListAllSessions())
+        foreach (var record in allSessions)
         {
             try
             {
                 if (record.Backend != BackendId.NativeCSharp) continue;
                 if (protectedSessionIds is not null && protectedSessionIds.Contains(record.Id)) continue;
+                if (isSessionActive is not null && isSessionActive(record.Id)) continue;
                 if (!string.IsNullOrWhiteSpace(record.Name)) continue;
                 if (record.ParentSessionId is not null) continue;
-                if (!string.IsNullOrWhiteSpace(metadata.GetDraft(record.Id))) continue;
+                if (draftSessionIds.Contains(record.Id)) continue;
                 if (cutoff is { } cut && record.LastOpened > cut) continue;
+                if (!projectsById.TryGetValue(record.ProjectId, out var project)) continue;
 
-                var project = metadata.GetProject(record.ProjectId);
                 var path = NativeSessionFactory.SessionFilePath(layout, record.ProjectId, record.Id);
                 var info = new FileInfo(path);
                 if (info.Exists)
@@ -283,6 +291,7 @@ public static class SessionGhostPruner
                     if (summary.MessageCount > 0 || summary.HasHumanMessage || summary.HasNonHumanInbound) continue;
                 }
 
+                if (isSessionActive is not null && isSessionActive(record.Id)) continue;
                 SessionDeletion.Delete(layout, metadata, project.Path, record.Id);
                 if (File.Exists(path))
                 {
@@ -305,7 +314,7 @@ public static class SessionGhostPruner
         {
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
                 64 * 1024, FileOptions.SequentialScan);
-            return KernelEventLog.InspectSummary(stream);
+            return KernelEventLog.InspectSummary(stream, stopOnFirstContent: true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
         {

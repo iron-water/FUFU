@@ -265,18 +265,6 @@ internal sealed class HostRuntime : IAsyncDisposable
 
             var hub = new SessionHub(services, options.IdleGrace);
             hubRef = hub;
-            // 启动期 ghost 清理（在 Recover 打开任何会话前）：排除所有团队绑定成员与近期活跃会话，只收割长期遗留空会话。
-            try
-            {
-                var pruned = SessionGhostPruner.Prune(layout, manager.Metadata,
-                    protectedSessionIds: hub.Teams.BoundSessionIds(),
-                    minimumAge: TimeSpan.FromMinutes(15));
-                if (pruned > 0) log.Write($"pruned {pruned} empty session(s)");
-            }
-            catch (Exception error)
-            {
-                log.Write("prune empty sessions failed: " + error.Message);
-            }
             hub.Teams.Recover();
             runtime = new HostRuntime(options, instanceLock, log, hub, extensions, resources, extServiceRef, surfaces);
             var scheduleInterval = options.SchedulePollInterval ?? TimeSpan.FromSeconds(2);
@@ -293,6 +281,24 @@ internal sealed class HostRuntime : IAsyncDisposable
             HostEndpointFile.Write(layout, new(Environment.ProcessId, runtime.Port, token, HostProtocol.Version, runtime.Epoch,
                 runtime.StartedAtUtc));
             log.Write($"started epoch={runtime.Epoch} port={runtime.Port} elevated={runtime._isElevated} dataRoot={layout.Root}");
+            // 后台清理长期遗留空会话：不阻塞端口监听与客户端重连，并实时跳过团队绑定与已活跃加载的会话。
+            var runtimeRef = runtime;
+            _ = Task.Run(() =>
+            {
+                if (Volatile.Read(ref runtimeRef._disposed) != 0) return;
+                try
+                {
+                    var pruned = SessionGhostPruner.Prune(layout, manager.Metadata,
+                        protectedSessionIds: hub.Teams.BoundSessionIds(),
+                        minimumAge: TimeSpan.FromMinutes(15),
+                        isSessionActive: id => Volatile.Read(ref runtimeRef._disposed) != 0 || hub.FindLive(id) is not null);
+                    if (pruned > 0) log.Write($"pruned {pruned} empty session(s)");
+                }
+                catch (Exception error)
+                {
+                    log.Write("prune empty sessions failed: " + error.Message);
+                }
+            });
             return runtime;
         }
         catch (Exception e)

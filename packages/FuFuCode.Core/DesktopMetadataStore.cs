@@ -53,16 +53,30 @@ public sealed class DesktopMetadataStore
             DefaultTimeout = 10
         }.ToString());
         connection.Open();
-        using var pragmas = connection.CreateCommand();
-        pragmas.CommandText = "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;";
-        pragmas.ExecuteNonQuery();
-        return connection;
+        try
+        {
+            using var pragmas = connection.CreateCommand();
+            // journal_mode=WAL 是库文件级持久属性，在 Migrate() 中设置一次即可，避免每次短连接重复触发 WAL 头锁校验。
+            pragmas.CommandText = "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;";
+            pragmas.ExecuteNonQuery();
+            return connection;
+        }
+        catch
+        {
+            connection.Dispose();
+            throw;
+        }
     }
 
     private void Migrate()
     {
         var existed = File.Exists(_path) && new FileInfo(_path).Length > 0;
         using var connection = Open();
+        using (var wal = connection.CreateCommand())
+        {
+            wal.CommandText = "PRAGMA journal_mode=WAL;";
+            wal.ExecuteNonQuery();
+        }
         using var versionCommand = connection.CreateCommand();
         versionCommand.CommandText = "PRAGMA user_version";
         var version = Convert.ToInt32(versionCommand.ExecuteScalar());
@@ -243,6 +257,30 @@ public sealed class DesktopMetadataStore
         owner.Parameters.AddWithValue("$file", Path.GetFullPath(filePath));
         return owner.ExecuteScalar() is string ownerId &&
                !string.Equals(ownerId, sessionId, StringComparison.Ordinal);
+    }
+
+    /// <summary>单次查询列出全部已登记会话 ID（供启动期批量收养免去逐文件开关 SQLite）。</summary>
+    public HashSet<string> ListSessionIds()
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT id FROM sessions";
+        using var reader = command.ExecuteReader();
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        while (reader.Read()) ids.Add(reader.GetString(0));
+        return ids;
+    }
+
+    /// <summary>单次查询列出全部存在非空草稿的会话 ID（供启动期空会话清理批量查重）。</summary>
+    public HashSet<string> ListDraftSessionIds()
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT session_id FROM drafts WHERE TRIM(text) <> ''";
+        using var reader = command.ExecuteReader();
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        while (reader.Read()) ids.Add(reader.GetString(0));
+        return ids;
     }
 
     /// <summary>收养一条会话：索引里没有同 id 的行时补一条。已存在时不动它（幂等）。</summary>

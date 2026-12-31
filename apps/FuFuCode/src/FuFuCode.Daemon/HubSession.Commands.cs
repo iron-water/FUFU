@@ -376,15 +376,8 @@ internal sealed partial class HubSession
         _services.Teams?.HumanInputAccepted(this,
             isDirectImmediate: effectiveDelivery == HostDelivery.Immediate && !string.Equals(client, "cron", StringComparison.Ordinal),
             isCron: string.Equals(client, "cron", StringComparison.Ordinal));
-        if (effectiveDelivery == HostDelivery.Immediate)
-        {
-            TouchSessionMetadata();
-        }
-        else
-        {
-            // 插话/排队仅更新会话排序时间戳，异步脱钩 desktop.db 写入以免阻塞 FUI 回车响应。
-            _ = Task.Run(TouchSessionMetadata);
-        }
+        // 更新会话排序时间戳脱钩出 RPC 返回路径，避免同步写 desktop.db 拖慢 FUI 回车响应。
+        _ = Task.Run(TouchSessionMetadata);
         Publish(HostProtocol.Frames.Sent, HostProtocol.ToElement(new HostSent(client, args.Text, effectiveDelivery, images.Count)));
     }
 

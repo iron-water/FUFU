@@ -305,11 +305,25 @@ public sealed class ExtensionRuntime : IAsyncDisposable
                 await StopLockedAsync(id).ConfigureAwait(false);
             lock (_errors)
                 foreach (var id in _errors.Keys.Where(id => !desired.ContainsKey(id)).ToArray()) _errors.Remove(id);
-            foreach (var package in StartOrder(desired.Values))
+            var toStart = StartOrder(desired.Values)
+                .Where(package =>
+                {
+                    if (_active.ContainsKey(package.Id)) return false;
+                    lock (_errors) return !_errors.ContainsKey(package.Id);
+                })
+                .ToArray();
+            if (toStart.Length > 1 && _options.Factories is null)
             {
-                if (_active.ContainsKey(package.Id)) continue;
-                lock (_errors) if (_errors.ContainsKey(package.Id)) continue;
-                await StartLockedAsync(package, cancellationToken).ConfigureAwait(false);
+                // 并行预加载各扩展的 ALC 程序集与反射实例化（I/O 与 JIT 密集），再按拓扑顺序确定性注册进 KernelServices。
+                var preloaded = await Task.WhenAll(toStart.Select(package =>
+                    Task.Run(() => PreloadPackage(package), cancellationToken))).ConfigureAwait(false);
+                foreach (var item in preloaded)
+                    await StartLockedAsync(item.Package, cancellationToken, item).ConfigureAwait(false);
+            }
+            else
+            {
+                foreach (var package in toStart)
+                    await StartLockedAsync(package, cancellationToken, preloaded: null).ConfigureAwait(false);
             }
         }
         finally { _gate.Release(); }
@@ -383,15 +397,51 @@ public sealed class ExtensionRuntime : IAsyncDisposable
 
     private static string ModuleId(string id) => "ext:" + id;
 
-    private async Task StartLockedAsync(ExtensionPackage package, CancellationToken cancellationToken)
+    private sealed record PreloadedExtension(
+        ExtensionPackage Package,
+        ExtensionLoadContext? LoadContext,
+        IReadOnlyList<IExtension>? Parts,
+        string? PayloadStamp,
+        Exception? Error);
+
+    private PreloadedExtension PreloadPackage(ExtensionPackage package)
     {
         ExtensionLoadContext? loadContext = null;
         try
         {
+            loadContext = new ExtensionLoadContext(package.Id, package.Directory);
+            var list = new List<IExtension>();
+            if (_options.LoadFumoParts && package.Manifest.Fumo is { } fumo) list.Add(loadContext.CreatePart(fumo));
+            if (package.Manifest.FaceAssembly(Face) is { } face &&
+                (!_options.LoadFumoParts || !string.Equals(face, package.Manifest.Fumo, StringComparison.OrdinalIgnoreCase)))
+                list.Add(loadContext.CreatePart(face));
+            var stamp = ComputePayloadStamp(package);
+            return new(package, loadContext, list, stamp, null);
+        }
+        catch (Exception error)
+        {
+            loadContext?.Unload();
+            return new(package, null, null, null, error);
+        }
+    }
+
+    private async Task StartLockedAsync(ExtensionPackage package, CancellationToken cancellationToken,
+        PreloadedExtension? preloaded = null)
+    {
+        ExtensionLoadContext? loadContext = preloaded?.LoadContext;
+        try
+        {
             // Validate + persist dormant lock metadata before a handler can publish any capability.
             _locks.ExtensionKeys.Register(package.Manifest);
+            if (preloaded?.Error is { } preloadError)
+                throw preloadError;
+
             IReadOnlyList<IExtension> parts;
-            if (_options.Factories is { } factories && factories.TryGetValue(package.Id, out var factory))
+            if (preloaded?.Parts is { } preloadedParts)
+            {
+                parts = preloadedParts;
+            }
+            else if (_options.Factories is { } factories && factories.TryGetValue(package.Id, out var factory))
             {
                 parts = factory();
             }
@@ -423,7 +473,7 @@ public sealed class ExtensionRuntime : IAsyncDisposable
                 await registration.DisposeAsync().ConfigureAwait(false);
                 throw new InvalidOperationException(failure);
             }
-            _active[package.Id] = new Active(package, registration, loadContext, ComputePayloadStamp(package));
+            _active[package.Id] = new Active(package, registration, loadContext, preloaded?.PayloadStamp ?? ComputePayloadStamp(package));
             lock (_errors) _errors.Remove(package.Id);
         }
         catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested)

@@ -151,7 +151,7 @@ internal sealed class HostServer : IAsyncDisposable
         await Task.WhenAll(_connections.Keys.Select(c => c.CloseAsync())).ConfigureAwait(false);
         _stopping.Cancel();
         try { await _accept.ConfigureAwait(false); } catch (Exception e) when (e is OperationCanceledException or ObjectDisposedException) { }
-        try { await Task.WhenAll(_connections.Values).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); }
+        try { await Task.WhenAll(_connections.Values).WaitAsync(TimeSpan.FromSeconds(1.5)).ConfigureAwait(false); }
         catch (Exception e) { _runtime.Log.Write("connections did not close cleanly: " + e.Message); }
     }
 }

@@ -278,7 +278,8 @@ public sealed partial class KernelEventLog
     /// 轻量扫描事件日志：严格校验每行 JSON、Kind 与连续序号/代，但跳过无关嵌套对象分配，
     /// 仅统计事件/消息数并按需提取第一条候选用户消息文本（用于 /resume 列表与存在性校验）。
     /// </summary>
-    public static KernelLogSummary InspectSummary(Stream stream, Func<string, bool>? isPreviewCandidate = null, long after = 0)
+    public static KernelLogSummary InspectSummary(Stream stream, Func<string, bool>? isPreviewCandidate = null, long after = 0,
+        bool stopOnFirstContent = false)
     {
         ArgumentNullException.ThrowIfNull(stream);
         const int initialCapacity = 64 * 1024;
@@ -327,6 +328,8 @@ public sealed partial class KernelEventLog
                         lineSpan = lineSpan[3..];
                     InspectSummaryLine(lineSpan, ref after, ref count, ref messages, ref preview,
                         ref humanInboundIds, ref hasHumanMessage, ref hasNonHumanInbound, isPreviewCandidate);
+                    if (stopOnFirstContent && (messages > 0 || hasHumanMessage || hasNonHumanInbound))
+                        return new(count, messages, preview, hasHumanMessage, hasNonHumanInbound);
                     chunk = chunk[(nl + 1)..];
                 }
             }

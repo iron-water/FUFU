@@ -108,7 +108,7 @@ internal sealed partial class HostConnection(HostRuntime runtime, WebSocket sock
         // HostServer 先关输出再取消 serverStopping；先标记，防止对端提前回握手被误判为用户关窗。
         _serverClosing = true;
         _outbound.Writer.TryComplete();
-        try { await _writer.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); }
+        try { await _writer.WaitAsync(TimeSpan.FromMilliseconds(800)).ConfigureAwait(false); }
         catch (TimeoutException) { }
     }
 

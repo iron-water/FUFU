@@ -80,11 +80,21 @@ public static class SessionAdoption
         var unreadable = 0;
         try
         {
-            // 先给已登记的项目补标记：没有标记，将来丢行时收养就无从推断路径。
-            foreach (var project in metadata.ListProjects())
+            // 单次批量读取已有项目与会话 ID，避免启动期对数百个历史 .jsonl 逐一开关 SQLite。
+            var existingProjects = metadata.ListProjects();
+            var projectsByKey = new Dictionary<string, string>(existingProjects.Count, StringComparer.Ordinal);
+            foreach (var project in existingProjects)
+            {
                 WriteMarker(layout, project.Id, project.Path);
+                try
+                {
+                    projectsByKey[AppDataLayout.PathKey(AppDataLayout.NormalizePathWithoutExistence(project.Path))] = project.Id;
+                }
+                catch { }
+            }
 
             if (!Directory.Exists(layout.SessionsDirectory)) return new Result(0, 0, 0, 0);
+            var knownSessionIds = metadata.ListSessionIds();
             foreach (var directory in Directory.EnumerateDirectories(layout.SessionsDirectory))
             {
                 var directoryId = Path.GetFileName(directory);
@@ -103,7 +113,12 @@ public static class SessionAdoption
                     continue;
                 }
 
-                var targetId = metadata.TryGetProject(projectPath!)?.Id;
+                var pathKey = AppDataLayout.PathKey(AppDataLayout.NormalizePathWithoutExistence(projectPath!));
+                if (!projectsByKey.TryGetValue(pathKey, out var targetId))
+                {
+                    targetId = metadata.TryGetProject(projectPath!)?.Id;
+                    if (targetId is not null) projectsByKey[pathKey] = targetId;
+                }
                 if (targetId is null)
                 {
                     if (!metadata.TryInsertProjectWithId(directoryId, projectPath!))
@@ -112,6 +127,7 @@ public static class SessionAdoption
                         continue;
                     }
                     targetId = directoryId;
+                    projectsByKey[pathKey] = targetId;
                     var identity=new Fumo.WorkspaceService(layout.Root).Lookup(projectPath!)?.Identity;
                     if(identity?.ProjectId is not null && Directory.Exists(identity.ProjectPath))
                     { metadata.TryInsertProjectWithId(identity.ProjectId,identity.ProjectPath);metadata.BindChatView(targetId,projectPath!,metadata.GetOrCreateProject(identity.ProjectPath).Id); }
@@ -131,6 +147,9 @@ public static class SessionAdoption
                     foreach (var file in Directory.EnumerateFiles(fumoDirectory, "*.jsonl"))
                     {
                         var sessionId = Path.GetFileNameWithoutExtension(file);
+                        if (sameProject && knownSessionIds.Contains(sessionId))
+                            continue;
+
                         var finalPath = file;
                         var moved = false;
                         if (!sameProject)
@@ -161,13 +180,17 @@ public static class SessionAdoption
                         if (sameProject)
                         {
                             // 目录与项目一致：只补缺失行，已有一律不动（启动期不产生无谓写盘）。
-                            if (metadata.AdoptSession(sessionId, targetId, finalPath)) sessions++;
+                            if (metadata.AdoptSession(sessionId, targetId, finalPath))
+                            {
+                                knownSessionIds.Add(sessionId);
+                                sessions++;
+                            }
                             continue;
                         }
 
                         // 已有行随文件一起改挂，而不是只更新文件、留下指向旧路径的孤立行。
                         var repoint = metadata.TryRepointSession(sessionId, targetId, finalPath);
-                        if (repoint == SessionRepointOutcome.Repointed) continue;
+                        if (repoint == SessionRepointOutcome.Repointed) { knownSessionIds.Add(sessionId); continue; }
                         if (repoint == SessionRepointOutcome.FileClaimed)
                         {
                             // 检查与更新之间的竞态：尽力把已搬走的文件送回原处，让源行继续指向真实文件。
@@ -181,7 +204,11 @@ public static class SessionAdoption
                             }
                             continue;
                         }
-                        if (metadata.AdoptSession(sessionId, targetId, finalPath)) sessions++;
+                        if (metadata.AdoptSession(sessionId, targetId, finalPath))
+                        {
+                            knownSessionIds.Add(sessionId);
+                            sessions++;
+                        }
                     }
                 }
 

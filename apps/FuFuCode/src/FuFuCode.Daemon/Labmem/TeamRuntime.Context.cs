@@ -181,10 +181,11 @@ internal sealed partial class TeamRuntime
                 }
             }
             member = WithSessionModel(member, session.State);
-            // 运行中插话/排队若成员状态、归属、模型与推理强度均未发生任何变化，跳过冗余 team.jsonl 落盘，
-            // 避免抢占磁盘 I/O 与索引写入锁拖慢 FUI 回车响应。
-            if (!isDirectImmediate && member == before) return;
-            Save(Replace(team, member), "human-input");
+            // 成员状态、归属、模型与推理强度均未发生任何变化时跳过冗余 team.jsonl 写入；
+            // human-input 仅为瞬态运行投影（真实用户消息已由会话事件日志持久化，崩溃重启也会重算 running），
+            // 跳过 FlushFileBuffers 硬件刷盘以免阻塞 FUI 回车响应。
+            if (member == before) return;
+            Save(Replace(team, member), "human-input", flushToDisk: false);
         }
     }
 

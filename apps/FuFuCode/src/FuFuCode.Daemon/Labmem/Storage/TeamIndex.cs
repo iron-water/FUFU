@@ -118,7 +118,19 @@ internal sealed class TeamIndex : IDisposable
             DefaultTimeout = 1
         }.ToString());
         db.Open();
-        return db;
+        try
+        {
+            // synchronous 为连接级属性，每次打开已有索引库也须保持 NORMAL，避免回退 FULL 引发冗余 fsync。
+            using var pragma = db.CreateCommand();
+            pragma.CommandText = "PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=2000;";
+            pragma.ExecuteNonQuery();
+            return db;
+        }
+        catch
+        {
+            db.Dispose();
+            throw;
+        }
     }
 
     private static void TryDeleteFile(string path)

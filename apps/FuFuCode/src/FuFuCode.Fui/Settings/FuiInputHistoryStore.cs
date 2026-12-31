@@ -30,6 +30,7 @@ internal sealed class FuiInputHistoryStore
     private const int MaxSingleEntryChars = 2 * 1024 * 1024;
     private readonly string _databasePath;
     private readonly object _gate = new();
+    private long? _cachedTotalChars;
     private bool _initialized;
 
     private FuiInputHistoryStore(string databasePath) => _databasePath = databasePath;
@@ -66,24 +67,36 @@ internal sealed class FuiInputHistoryStore
             {
                 EnsureSchema();
                 using var connection = Open();
-                using var del = connection.CreateCommand();
-                del.CommandText = "DELETE FROM input_history WHERE text = $text;";
-                del.Parameters.AddWithValue("$text", stored);
-                del.ExecuteNonQuery();
+                using var tx = connection.BeginTransaction();
+                using (var del = connection.CreateCommand())
+                {
+                    del.Transaction = tx;
+                    del.CommandText = "DELETE FROM input_history WHERE text = $text;";
+                    del.Parameters.AddWithValue("$text", stored);
+                    del.ExecuteNonQuery();
+                }
 
-                using var insert = connection.CreateCommand();
-                insert.CommandText = """
-                    INSERT INTO input_history(text, project, session_id, committed_utc, atoms_json)
-                    VALUES($text, $project, $session, $utc, $atoms);
-                    """;
-                insert.Parameters.AddWithValue("$text", stored);
-                insert.Parameters.AddWithValue("$project", (object?)project ?? DBNull.Value);
-                insert.Parameters.AddWithValue("$session", (object?)sessionId ?? DBNull.Value);
-                insert.Parameters.AddWithValue("$utc", DateTimeOffset.UtcNow.ToString("O"));
-                insert.Parameters.AddWithValue("$atoms", (object?)atomsJson ?? DBNull.Value);
-                insert.ExecuteNonQuery();
+                using (var insert = connection.CreateCommand())
+                {
+                    insert.Transaction = tx;
+                    insert.CommandText = """
+                        INSERT INTO input_history(text, project, session_id, committed_utc, atoms_json)
+                        VALUES($text, $project, $session, $utc, $atoms);
+                        """;
+                    insert.Parameters.AddWithValue("$text", stored);
+                    insert.Parameters.AddWithValue("$project", (object?)project ?? DBNull.Value);
+                    insert.Parameters.AddWithValue("$session", (object?)sessionId ?? DBNull.Value);
+                    insert.Parameters.AddWithValue("$utc", DateTimeOffset.UtcNow.ToString("O"));
+                    insert.Parameters.AddWithValue("$atoms", (object?)atomsJson ?? DBNull.Value);
+                    insert.ExecuteNonQuery();
+                }
+                tx.Commit();
 
-                TrimToStorageBudget(connection);
+                var addedChars = stored.Length + (atomsJson?.Length ?? 0);
+                if (_cachedTotalChars is { } cached)
+                    _cachedTotalChars = cached + addedChars;
+                if (_cachedTotalChars is null || _cachedTotalChars.Value > MaxStoredTotalChars)
+                    TrimToStorageBudget(connection);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SqliteException)
             {
@@ -91,12 +104,16 @@ internal sealed class FuiInputHistoryStore
         }
     }
 
-    private static void TrimToStorageBudget(SqliteConnection connection)
+    private void TrimToStorageBudget(SqliteConnection connection)
     {
         using var sumCmd = connection.CreateCommand();
         sumCmd.CommandText = "SELECT COALESCE(SUM(LENGTH(text) + COALESCE(LENGTH(atoms_json), 0)), 0) FROM input_history;";
         var total = Convert.ToInt64(sumCmd.ExecuteScalar() ?? 0L);
-        if (total <= MaxStoredTotalChars) return;
+        if (total <= MaxStoredTotalChars)
+        {
+            _cachedTotalChars = total;
+            return;
+        }
 
         using var scan = connection.CreateCommand();
         scan.CommandText = "SELECT id, LENGTH(text) + COALESCE(LENGTH(atoms_json), 0) FROM input_history ORDER BY id ASC;";
@@ -117,12 +134,17 @@ internal sealed class FuiInputHistoryStore
             var newestId = Convert.ToInt64(maxCmd.ExecuteScalar() ?? -1L);
             toDelete.RemoveAll(id => id == newestId);
         }
-        if (toDelete.Count == 0) return;
+        if (toDelete.Count == 0)
+        {
+            _cachedTotalChars = total;
+            return;
+        }
 
         using var trim = connection.CreateCommand();
         trim.CommandText = "DELETE FROM input_history WHERE id <= $cutoff;";
         trim.Parameters.AddWithValue("$cutoff", toDelete[^1]);
         trim.ExecuteNonQuery();
+        _cachedTotalChars = Math.Max(0L, total);
     }
 
     internal IReadOnlyList<(string ExpandedText, ComposerDraftState? Draft)> RecentStructured(PasteCacheStore? pasteCache, int limit = 1000)
@@ -321,6 +343,11 @@ internal sealed class FuiInputHistoryStore
     {
         if (_initialized) return;
         using var connection = Open();
+        using (var wal = connection.CreateCommand())
+        {
+            wal.CommandText = "PRAGMA journal_mode=WAL;";
+            wal.ExecuteNonQuery();
+        }
         using var command = connection.CreateCommand();
         command.CommandText = """
             CREATE TABLE IF NOT EXISTS input_history (
@@ -473,6 +500,17 @@ internal sealed class FuiInputHistoryStore
             DefaultTimeout = 2
         }.ToString());
         connection.Open();
-        return connection;
+        try
+        {
+            using var pragma = connection.CreateCommand();
+            pragma.CommandText = "PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=1000;";
+            pragma.ExecuteNonQuery();
+            return connection;
+        }
+        catch
+        {
+            connection.Dispose();
+            throw;
+        }
     }
 }

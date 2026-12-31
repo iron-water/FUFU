@@ -483,7 +483,7 @@ internal sealed class TeamStore : IDisposable
     }
 
     public TeamSnapshot Append(string teamId, string kind, TeamSnapshot snapshot, TeamNotice? notice = null, TeamNotice[]? intents = null,
-        ProposalTrack[]? tracks = null)
+        ProposalTrack[]? tracks = null, bool flushToDisk = true)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(teamId);
         ArgumentException.ThrowIfNullOrWhiteSpace(kind);
@@ -565,7 +565,8 @@ internal sealed class TeamStore : IDisposable
                     {
                         stream.Write(bytes);
                         stream.WriteByte((byte)'\n');
-                        stream.Flush(flushToDisk: true);
+                        if (flushToDisk) stream.Flush(flushToDisk: true);
+                        else stream.Flush();
                     }
                     catch (IOException)
                     {
