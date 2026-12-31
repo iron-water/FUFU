@@ -69,7 +69,11 @@ public sealed record ExternalAgentTurnRequest(
     string? SystemPromptAppend = null,
     bool Sandbox = true,
     TimeSpan? Timeout = null,
-    string? JsonSchema = null);
+    string? JsonSchema = null)
+{
+    /// <summary>When present, the adapter must close any process using this working directory before returning.</summary>
+    public IReadOnlyDictionary<string, string>? SlotEnvironment { get; init; }
+}
 
 /// <summary>外部代理探测到的认证方式描述（仅元数据，绝不含凭据）。</summary>
 public sealed record ExternalAgentAuthMethod(string Id, string Name, string? Description = null);

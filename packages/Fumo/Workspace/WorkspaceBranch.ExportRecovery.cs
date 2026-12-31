@@ -11,7 +11,7 @@ public abstract partial class WorkspaceBranch
     private sealed record ExportIntent(string Branch, string Attempt, ExportBinding Previous, string Generation,
         string? Commit = null, string? Tree = null);
     private sealed record ExportJournal(ExportIntent Intent, string Checksum);
-    private string ExportIntentFile => Path.Combine(Location, "export-intent.json");
+    private string ExportIntentFile => Path.Combine(Location, Branch + ".export-intent.json");
     private static string ExportMember(ExportIntent intent) => "export-" + intent.Attempt;
     private string ExportIndex(ExportIntent intent) => Path.Combine(Location, ExportMember(intent) + ".index");
 
@@ -32,7 +32,7 @@ public abstract partial class WorkspaceBranch
     {
         // Only reopen and destroy the existing owned view; never capture or initialize a tree.
         var store = Starry.Store.SnapshotStore.Open(Location);
-        return new StoreLease(store, store.OpenWorkspace(view));
+        return new StoreLease(store.OpenWorkspace(view));
     }
 
     private static void SaveExportRecord<T>(string path, T value)
@@ -133,7 +133,7 @@ public abstract partial class WorkspaceBranch
             using var snapshot = ResumeExportView(intent);
             RemoveExportScratch(intent, snapshot);
         }
-        RemoveReference("export-" + intent.Generation, intent.Generation);
+        RemoveReference("export-" + Branch + "-" + intent.Generation, intent.Generation);
         File.Delete(ExportIntentFile);
     }
 
@@ -154,7 +154,7 @@ public abstract partial class WorkspaceBranch
         if (Matches(current, intent.Previous)) BindExport(next.Target, next.Generation, next.Attempt);
         else if (!Matches(current, next)) throw new InvalidDataException("导出期间 Git 基线已改变，保留现场。");
         // Also safe after a crash between the binding replacement and either cleanup operation.
-        RemoveReference("export-" + intent.Previous.Generation, intent.Previous.Generation);
+        RemoveReference("export-" + Branch + "-" + intent.Previous.Generation, intent.Previous.Generation);
         File.Delete(ExportIntentFile);
         return next;
     }

@@ -54,9 +54,7 @@ internal sealed partial class TeamRuntime
                 throw new InvalidOperationException("工作区已切换，请重新执行批次。");
             var workspace = OpenFork(member, ct);
             using var lease = workspace.Resume(member.ForkKey!);
-            // A deferred fork is complete only after this barrier. The dispatcher reports the same
-            // root, so a mismatched binding fails before any process starts.
-            var root = await lease.GetExecutionRootAsync(ct).ConfigureAwait(false);
+            var root = lease.Root;
             if (chat.Host is not { } host || !SamePath(host.Workspace, root))
                 throw new InvalidOperationException("成员会话的工作目录与该工作区租约不一致。");
             var last = lease.Current;

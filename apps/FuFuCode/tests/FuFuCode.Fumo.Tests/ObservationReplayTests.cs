@@ -117,8 +117,8 @@ internal static class ObservationReplayTests
             checks.Check(written.Observed is [{ Kind: ObservationKind.Absent }, { Kind: ObservationKind.File, Digest.Length: 64 }]
                 && !Path.Exists(root), "write uses pre-image and no checkout");
 
-            var storeRoot = Directory.EnumerateDirectories(storage).Single(dir => File.Exists(Path.Combine(dir, "format")));
-            var store = SnapshotStore.Open(storeRoot);
+            var store = branch.Project.Store;
+            var storeRoot = store.Root;
             var candidate = new GenerationId(written.StateAfter!);
             var basis = new GenerationId(branch.Head);
             var ownOnly = new ObservationReplay(store, candidate, basis);

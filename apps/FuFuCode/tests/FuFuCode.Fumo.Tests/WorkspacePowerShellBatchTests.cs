@@ -67,7 +67,7 @@ internal static class WorkspacePowerShellBatchTests
             dispatches++;
             using var doc = JsonDocument.Parse(call.ArgumentsJson);
             checks.Check(call.Name == "run_command" && doc.RootElement.GetProperty("shell").GetString() == "pwsh" &&
-                doc.RootElement.GetProperty("cwd").GetString() == lease.Root, "one inspectable pwsh call at the lease root");
+                doc.RootElement.GetProperty("cwd").GetString() == ".", "one inspectable pwsh call at the lease root");
             return dispatcher.DispatchAsync(call, token);
         }
         var result = await WorkspacePowerShellBatch.RunAsync(lease, Dispatch,
@@ -83,7 +83,7 @@ internal static class WorkspacePowerShellBatchTests
             checks.Check(published.Published && published.WorkspaceUpdateError == null && published.Head == id && id != expected,
                 "publish the completed step before acknowledging");
             checkpoints.Add(expected = id);
-            File.WriteAllText(Path.Combine(lease.Root, "gate"), step.ToString());
+            File.WriteAllText(Path.Combine(lease.GetExecutionRootAsync().Result, "gate"), step.ToString());
             return Task.CompletedTask;
         });
         checks.Check(result.Success && result.ExitCode == 0 && result.Content.Contains("ack 99") && result.Content.Contains("中文"),
@@ -97,7 +97,7 @@ internal static class WorkspacePowerShellBatchTests
             var next = await WorkspacePowerShellBatch.RunAsync(verify, clean.DispatchAsync,
                 [$"if ($env:{mark}) {{ throw 'environment leaked' }}"], (_, _) => Task.CompletedTask);
             checks.Check(next.Success && next.ExitCode == 0, "a fresh lease starts with a fresh process environment");
-            var lines = File.ReadAllLines(Path.Combine(verify.Root, "steps"));
+            var lines = File.ReadAllLines(Path.Combine(await verify.GetExecutionRootAsync(), "steps"));
             checks.Check(lines.SequenceEqual(Enumerable.Repeat(starts.Single().ToString(), 3)), "independent fork contains all three writes from the audited PID");
             var wrongRoot = await WorkspacePowerShellBatch.RunAsync(verify, dispatcher.DispatchAsync,
                 ["throw 'must not start'"], (_, _) => throw new CheckFailed("unexpected checkpoint"));
@@ -152,6 +152,6 @@ internal static class WorkspacePowerShellBatchTests
             ["Start-Sleep -Seconds 20", forbidden], Complete);
         checks.Check(!timeout.Success && timeout.Content.Contains("ExitCode: aborted") && done == 1,
             "the dispatcher deadline also stops a batch");
-        checks.Check(!File.Exists(Path.Combine(lease.Root, "forbidden")), "no step runs after a failure or cancellation");
+        checks.Check(!File.Exists(Path.Combine(await lease.GetExecutionRootAsync(), "forbidden")), "no step runs after a failure or cancellation");
     }
 }

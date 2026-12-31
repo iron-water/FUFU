@@ -56,7 +56,7 @@ public sealed class AntigravityAcpAdapter : IExternalAgentAdapter
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var client = await EnsureClientAsync(request.WorkingDirectory, request.Sandbox, request.AdditionalDirs, cancellationToken)
+            var client = await EnsureClientAsync(request.WorkingDirectory, request.Sandbox, request.AdditionalDirs, request.SlotEnvironment, cancellationToken)
                 .ConfigureAwait(false);
             var text = new StringBuilder();
             ExternalAgentUsage? latestUsage = null;
@@ -181,7 +181,15 @@ public sealed class AntigravityAcpAdapter : IExternalAgentAdapter
         }
         finally
         {
-            _gate.Release();
+            try
+            {
+                if (request.SlotEnvironment != null && _client is { } process)
+                {
+                    _client = null;
+                    await process.DisposeAsync().ConfigureAwait(false);
+                }
+            }
+            finally { _gate.Release(); }
         }
     }
 
@@ -208,9 +216,10 @@ public sealed class AntigravityAcpAdapter : IExternalAgentAdapter
         string workingDirectory,
         bool sandbox,
         IReadOnlyList<string>? additionalDirs,
+        IReadOnlyDictionary<string, string>? slotEnvironment,
         CancellationToken cancellationToken)
     {
-        if (_client is { HasExited: false } existing &&
+        if (slotEnvironment == null && _client is { HasExited: false } existing &&
             string.Equals(_activeWorkingDirectory, workingDirectory,
                 OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) &&
             _activeSandbox == sandbox)
@@ -241,12 +250,15 @@ public sealed class AntigravityAcpAdapter : IExternalAgentAdapter
         {
             ["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true",
         };
+        if (slotEnvironment != null)
+            foreach (var key in new[] { "FUMO_PORT_START", "FUMO_PORT_END" })
+                if (slotEnvironment.TryGetValue(key, out var value)) env[key] = value;
         var client = AcpJsonRpcClient.Start(new AcpClientOptions(
             _executable,
             args,
             workingDirectory,
             EnvironmentVariables: env,
-            ClientName: "fufucode-labmem"));
+            ClientName: "fufucode-labmem") { OwnProcessTree = slotEnvironment != null });
         try
         {
             _init = await client.InitializeAsync(cancellationToken).ConfigureAwait(false);

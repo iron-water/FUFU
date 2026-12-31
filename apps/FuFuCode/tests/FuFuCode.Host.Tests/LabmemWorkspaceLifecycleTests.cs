@@ -47,7 +47,7 @@ internal static class LabmemWorkspaceLifecycleTests
                 nested.Destroy();
                 branch.RetireChild();
             }
-            var restarted = LabmemWorkspace.Open(data, source, "shadow", initialize: false);
+            var restarted = LabmemWorkspace.Open(data, source, "shadow", initialize: false, storeAvailable: false);
             checks.Equal(CheckpointBackends.ShadowGit, restarted.Backend, "reopen preserves the backend and object namespace");
             using (var resumed = restarted.Resume("parent"))
             {
@@ -66,31 +66,31 @@ internal static class LabmemWorkspaceLifecycleTests
             string? older = null;
             if (root.Backend == CheckpointBackends.Refs)
             {
-                File.WriteAllText(Path.Combine(member.Root, "base"), "published-before-export");
+                File.WriteAllText(Path.Combine(await member.GetExecutionRootAsync(), "base"), "published-before-export");
                 older = member.Checkpoint();
                 checks.Check(root.PublishRetained(member, initial).Published && root.Head == older,
                     "first published checkpoint starts as a protected branch tip");
                 // Stand well outside Store's normal KeepLast window, without a board or child pin.
-                File.WriteAllText(Path.Combine(member.Root, "base"), "intermediate");
-                for (var i = 0; i < 33; i++) member.Checkpoint();
+                File.WriteAllText(Path.Combine(await member.GetExecutionRootAsync(), "base"), "intermediate");
+                for (var i = 0; i < 33; i++) { File.WriteAllText(Path.Combine(await member.GetExecutionRootAsync(), "base"), $"intermediate-{i}"); member.Checkpoint(); }
             }
-            File.WriteAllText(Path.Combine(member.Root, "base"), "parent");
+            File.WriteAllText(Path.Combine(await member.GetExecutionRootAsync(), "base"), "parent");
             var child = root.Child("child", member.Checkpoint());
             using (var view = child.Fork("worker"))
             {
-                File.WriteAllText(Path.Combine(view.Root, "base"), "sealed");
+                File.WriteAllText(Path.Combine(await view.GetExecutionRootAsync(), "base"), "sealed");
                 view.Checkpoint();
                 checks.Check(child.Publish(view, child.Head).Published && !member.RefreshFrom(child.Head).HasConflicts,
                     "nested merge uses the parent checkpoint instead of the original team baseline");
                 view.Destroy();
             }
             child.RetireChild();
-            File.WriteAllText(Path.Combine(member.Root, "new file.txt"), "new");
-            File.WriteAllText(Path.Combine(member.Root, "private.tmp"), "do not export");
-            File.Delete(Path.Combine(member.Root, "delete-me"));
+            File.WriteAllText(Path.Combine(await member.GetExecutionRootAsync(), "new file.txt"), "new");
+            File.WriteAllText(Path.Combine(await member.GetExecutionRootAsync(), "private.tmp"), "do not export");
+            File.Delete(Path.Combine(await member.GetExecutionRootAsync(), "delete-me"));
             member.Checkpoint();
             checks.Check(root.PublishRetained(member, root.Head).Published, "publish seals an exportable team revision");
-            File.WriteAllText(Path.Combine(member.Root, "base"), "not published");
+            File.WriteAllText(Path.Combine(await member.GetExecutionRootAsync(), "base"), "not published");
             var generation = root.Head;
             var stray = Path.Combine(source, "parallel");
             File.WriteAllText(stray, "user");
@@ -113,7 +113,7 @@ internal static class LabmemWorkspaceLifecycleTests
                 var historical = reopened.Child("history", older);
                 using (var inspect = historical.Fork("inspect"))
                 {
-                    checks.Equal("published-before-export", File.ReadAllText(Path.Combine(inspect.Root, "base")),
+                    checks.Equal("published-before-export", File.ReadAllText(Path.Combine(await inspect.GetExecutionRootAsync(), "base")),
                         "an older published tree survives restart, failed export and GC past KeepLast");
                     inspect.Destroy();
                 }
@@ -134,7 +134,7 @@ internal static class LabmemWorkspaceLifecycleTests
                 var unmerged = reopened.Child("unmerged", generation);
                 using (var draft = unmerged.Fork("draft"))
                 {
-                    var nestedPath = Path.Combine(draft.Root, "base");
+                    var nestedPath = Path.Combine(await draft.GetExecutionRootAsync(), "base");
                     File.WriteAllText(nestedPath, "nested sealed");
                     var sealedDraft = draft.Checkpoint();
                     File.WriteAllText(nestedPath, "nested unpublished");
@@ -149,13 +149,25 @@ internal static class LabmemWorkspaceLifecycleTests
                     checks.Throws<InvalidOperationException>(() => reopened.Child("expired", older),
                         "once exported and unpinned the older tip is eligible for ordinary Store expiration");
                     checks.Check(reopened.Head == generation && unmerged.Head == generation && draft.Current == sealedDraft &&
-                        File.ReadAllText(nestedPath) == "nested unpublished" && File.ReadAllText(Path.Combine(member.Root, "base")) == "not published",
+                        File.ReadAllText(nestedPath) == "nested unpublished" && File.ReadAllText(Path.Combine(await member.GetExecutionRootAsync(), "base")) == "not published",
                         "export cleanup preserves both branches, nested checkpoints and unsealed working files");
                     draft.Destroy();
                 }
                 unmerged.RetireChild();
             }
-            using var transient = root.Fork("transient");
+            using (var created = root.Fork("transient"))
+            {
+                if (!created.IsLogical)
+                    File.WriteAllText(Path.Combine(await created.GetExecutionRootAsync(), "orphan"), "retained");
+            }
+            if (root.SupportsLogicalFork)
+            {
+                // Do not accidentally pin the orphan with an idle execution slot.
+                var tools = new ProductionToolDispatcher(root.MemberRoot("transient")) { LogicalLeaseFactory = () => root.Resume("transient") };
+                var edit = await tools.DispatchAsync(new("orphan", "write_file", """{"path":"orphan","content":"retained"}"""));
+                checks.Check(edit.Success, "orphan generation created by logical write");
+            }
+            using var transient = root.Resume("transient");
             var orphan = transient.Checkpoint();
             checks.Check(root.TryPinReference("first", orphan) && root.TryPinReference("second", orphan), "board pins use independent owners");
             transient.Destroy();
@@ -202,15 +214,16 @@ internal static class LabmemWorkspaceLifecycleTests
             initialize: initialize, storeAvailable: storeAvailable);
         var root = Open(initialize: true);
         var binding = Directory.GetFiles(data, "*.export.json", SearchOption.AllDirectories).Single();
-        var location = binding[..^".export.json".Length];
-        var journal = Path.Combine(location, "export-intent.json");
+        var location = binding[..^("." + root.Branch + ".export.json").Length];
+        var journal = Path.Combine(location, root.Branch + ".export-intent.json");
         var legacy = JsonNode.Parse(File.ReadAllText(binding))!.AsObject();
         legacy.Remove("attempt");
         File.WriteAllText(binding, legacy.ToJsonString());
         using var member = root.Fork("writer");
+        var memberRoot = await member.GetExecutionRootAsync();
         string Publish(string content)
         {
-            File.WriteAllText(Path.Combine(member.Root, "base"), content);
+            File.WriteAllText(Path.Combine(memberRoot, "base"), content);
             member.Checkpoint();
             checks.Check(root.PublishRetained(member, root.Head).Published, "publish interrupted export fixture");
             return root.Head;
@@ -235,7 +248,7 @@ internal static class LabmemWorkspaceLifecycleTests
             return intent["commit"]!.GetValue<string>();
         }
 
-        File.WriteAllText(Path.Combine(member.Root, "omit"), "private");
+        File.WriteAllText(Path.Combine(memberRoot, "omit"), "private");
         var first = Publish("one");
         var info = Directory.CreateDirectory(Path.Combine(source, ".git", "info")).FullName;
         if (root.Backend == CheckpointBackends.ShadowGit)
@@ -316,7 +329,7 @@ internal static class LabmemWorkspaceLifecycleTests
         checks.Equal(commit, await Open().ExportAsync(source, second), "post-binding cleanup can be replayed once");
         await checks.ThrowsAsync<InvalidOperationException>(() => Open().ExportAsync(source, second), "completed export is not duplicated");
         member.Destroy();
-        checks.Throws<IOException>(root.RetireStorage, "an unknown view still blocks retirement");
+        if (!storeAvailable) checks.Throws<IOException>(root.RetireStorage, "an unknown view still blocks shadow retirement");
         Directory.Delete(decoy);
         File.Delete(foreign);
         root.RetireStorage();

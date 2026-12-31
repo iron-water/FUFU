@@ -14,7 +14,10 @@ public sealed record WorkspaceConfiguration(
     int? CheckpointMaxFiles = null,
     long? CheckpointMaxTotalBytes = null,
     string? RefsDaemonPipe = null,
-    int? RefsDaemonTimeoutMs = null)
+    int? RefsDaemonTimeoutMs = null,
+    string[]? ProjectFiles = null, string[]? Track = null, string[]? Derived = null, string[]? Exclude = null, string[]? Seeds = null,
+    string? Toolchain = null, string[]? Lockfiles = null, string? DerivedPolicy = null, int? SlotCapacity = null,
+    string? Check = null, string[]? CheckInputs = null, bool CheckExternal = false, string? CheckShell = null)
 {
     public static WorkspaceConfiguration Load(string project)
     {

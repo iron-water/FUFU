@@ -51,7 +51,7 @@ public static partial class WorkspacePowerShellBatch
                 PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly | PipeOptions.FirstPipeInstance);
             var call = new PureToolCall(Guid.NewGuid().ToString("N"), "run_command", JsonSerializer.Serialize(new
             {
-                shell = "pwsh", cwd = root, command = BuildScript(name, scripts)
+                shell = "pwsh", cwd = lease.IsLogical && lease.Execution != null ? "." : root, command = BuildScript(name, scripts)
             }));
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
             using var finished = new CancellationTokenSource();
@@ -88,7 +88,8 @@ public static partial class WorkspacePowerShellBatch
     // Only the matching in-process invocation can attach a controller. Tool arguments and stdout
     // carry no authority to request a host checkpoint. Use the actual process and command deadline.
     internal static bool OwnsExecution(PureToolCall call, string root) => Current.Value is { } batch &&
-        batch.Call == call && WorkspaceFiles.Comparer.Equals(batch.ExecutionRoot, root);
+        batch.Call == call && WorkspaceFiles.Comparer.Equals(batch.LogicalRoot, root);
+    internal static WorkspaceExecution? ExecutionFor(PureToolCall call) => Current.Value is { } batch && batch.Call == call ? batch.Execution : null;
 
     internal static void OnProcessStarted(PureToolCall call, ICommandProcess process, string cwd, CancellationToken ct)
     {
@@ -100,7 +101,8 @@ public static partial class WorkspacePowerShellBatch
         CancellationTokenSource stop, CancellationToken finished)
     {
         internal PureToolCall Call { get; } = call;
-        internal string ExecutionRoot => root;
+        internal string LogicalRoot => lease.Root;
+        internal WorkspaceExecution? Execution => lease.Execution;
         internal Task? Monitor { get; private set; }
         internal int Completed { get; private set; }
 

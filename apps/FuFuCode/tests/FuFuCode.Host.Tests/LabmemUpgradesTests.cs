@@ -248,25 +248,29 @@ internal static class LabmemUpgradesTests
         await UntilAsync(() => !hub.AnyBusy, token);
 
         // Worker A modifies a new file in its fork workspace and publishes it to the team branch.
-        var dirA = hub.Teams.WorkingDirectory(hub.Teams.Binding(forkA))!;
-        var dirB = hub.Teams.WorkingDirectory(hub.Teams.Binding(forkB))!;
-        await File.WriteAllTextAsync(Path.Combine(dirA, "from_a.txt"), "hello-from-a\n", token);
+        var project = LabmemWorkspace.Open(fixture.Layout.Root, fixture.ProjectDirectory, teamId, initialize: false);
+        using (var writer = project.Resume(hub.Teams.Binding(forkA)!.ForkKey!))
+            await File.WriteAllTextAsync(Path.Combine(await writer.GetExecutionRootAsync(token), "from_a.txt"), "hello-from-a\n", token);
         await client.TeamAsync(new("send", teamId, forkA, Body: "seal checkpoint"), token);
         await client.TeamAsync(new("wait", teamId, forkA), token);
         await UntilAsync(() => !hub.AnyBusy, token);
 
         var pub = await client.TeamAsync(new("publish", teamId, forkA), token);
         checks.Check(pub.Message?.Contains("已发布到分支", StringComparison.Ordinal) == true, $"forkA published cleanly: {pub.Message}");
-        checks.Check(!File.Exists(Path.Combine(dirB, "from_a.txt")), "forkB does not see forkA's file before team sync");
+        using (var peer = project.Resume(hub.Teams.Binding(forkB)!.ForkKey!))
+            checks.Check(!File.Exists(Path.Combine(await peer.GetExecutionRootAsync(token), "from_a.txt")), "forkB is isolated before sync");
 
         // Sync forkB from team branch (via CLI command contract + daemon execution).
         checks.Equal(new TeamCommand("sync", teamId, forkB), CliTeamCommands.Parse(["sync", teamId, forkB]), "CLI parses team sync");
         var syncRes = await client.TeamAsync(new("sync", teamId, forkB), token);
         checks.Check(syncRes.Message?.Contains("已将分支", StringComparison.Ordinal) == true, $"forkB synced cleanly: {syncRes.Message}");
+        using var synced = project.Resume(hub.Teams.Binding(forkB)!.ForkKey!);
+        var dirB = await synced.GetExecutionRootAsync(token);
         checks.Check(File.Exists(Path.Combine(dirB, "from_a.txt")) &&
             (await File.ReadAllTextAsync(Path.Combine(dirB, "from_a.txt"), token)).Contains("hello-from-a", StringComparison.Ordinal),
             "forkB receives forkA's published file after team sync");
 
+        synced.Dispose();
         var noopSync = await client.TeamAsync(new("sync", teamId, forkB), token);
         checks.Check(noopSync.Message?.Contains("无需同步", StringComparison.Ordinal) == true, "re-syncing an up-to-date fork is a clean no-op");
 

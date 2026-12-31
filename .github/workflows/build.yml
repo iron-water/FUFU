@@ -159,8 +159,8 @@ jobs:
           }
           foreach ($required in @('.gitattributes', 'LICENSE', 'build/Version.props', 'src/Starry/Starry.csproj',
               'src/Starry.Client/Starry.Client.csproj', 'src/Starry.Daemon/Starry.Daemon.csproj',
-              'src/Starry.Store/Starry.Store.csproj', 'src/Starry.Store/BranchMerge.cs',
-              'src/Starry.Store/DeferredFork.cs')) {
+              'src/Starry.Store/Starry.Store.csproj', 'src/Starry.Store/Compose.cs',
+              'src/Starry.Store/SlotPool.cs')) {
             if ($required -cnotin $onDisk) { throw "Incomplete vendored mirror: missing $mirror/$required" }
           }
           if ($tracked.Count -ne $onDisk.Count) { throw 'Incomplete vendored file set.' }

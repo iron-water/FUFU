@@ -16,7 +16,7 @@ $buildProps=@()
 if($StarryCheckout){
     if(!(Test-Path -LiteralPath $StarryCheckout -PathType Container)){throw "StarryCheckout not found: $StarryCheckout"}
     $checkout=(Resolve-Path -LiteralPath $StarryCheckout).Path
-    $required=@('build/Version.props','src/Starry/Starry.csproj','src/Starry/BatchRead.cs','src/Starry/SecurityAudit.cs','src/Starry.Store/Starry.Store.csproj','src/Starry.Store/BranchMerge.cs','src/Starry.Store/DeferredFork.cs','src/Starry.Store/BatchReads.cs','src/Starry.Client/Starry.Client.csproj','src/Starry.Client/DaemonClient.cs','src/Starry.Daemon/Starry.Daemon.csproj','LICENSE')
+    $required=@('build/Version.props','src/Starry/Starry.csproj','src/Starry/BatchRead.cs','src/Starry/SecurityAudit.cs','src/Starry.Store/Starry.Store.csproj','src/Starry.Store/Compose.cs','src/Starry.Store/SlotPool.cs','src/Starry.Store/BatchReads.cs','src/Starry.Client/Starry.Client.csproj','src/Starry.Client/DaemonClient.cs','src/Starry.Daemon/Starry.Daemon.csproj','LICENSE')
     $missing=@($required|Where-Object{!(Test-Path -LiteralPath (Join-Path $checkout $_) -PathType Leaf)})
     if($missing.Count){throw "Starry checkout missing required files: $($missing -join ', ')"}
     $commit=(& git -C $checkout rev-parse HEAD 2>$null)

@@ -46,8 +46,7 @@ internal static class WorkspacePolicyTests
                 </Project>
                 """);
             var branch = WorkspaceBranch.Open(storage, project.FullName, "team");
-            var store = SnapshotStore.Open(Directory.EnumerateDirectories(storage)
-                .Single(dir => File.Exists(Path.Combine(dir, "format"))));
+            var store = branch.Project.Store;
             void CheckManifest(string head)
             {
                 var manifest = store.Manifest(new GenerationId(head));
@@ -99,13 +98,13 @@ internal static class WorkspacePolicyTests
                     $"publication {result.Published}, conflicts [{string.Join(", ", result.Plan?.Conflicts ?? [])}], update {result.WorkspaceUpdateError}");
                 CheckManifest(branch.Head);
             }
-            using var merged = branch.Fork("merged");
-            foreach (var path in new[] { "A.cs", "B.cs" })
-                checks.Check(File.ReadAllText(Path.Combine(merged.Root, path)).Contains("Edited"), "published " + path);
-            checks.Check(File.ReadAllText(Path.Combine(project.FullName, ".env")) == secret &&
-                File.ReadAllText(Path.Combine(merged.Root, ".env")) == secret, "seed edits are private to the member");
             first.Destroy();
             second.Destroy();
+            using var merged = branch.Fork("merged");
+            foreach (var path in new[] { "A.cs", "B.cs" })
+                checks.Check(File.ReadAllText(Path.Combine(await merged.GetExecutionRootAsync(), path)).Contains("Edited"), "published " + path);
+            checks.Check(File.ReadAllText(Path.Combine(project.FullName, ".env")) == secret &&
+                File.ReadAllText(Path.Combine(await merged.GetExecutionRootAsync(), ".env")) == secret, "seed edits are private to the member");
             merged.Destroy();
             var seedBytes = System.Text.Encoding.UTF8.GetBytes(secret);
             checks.Check(!Directory.EnumerateFiles(store.Root, "*", SearchOption.AllDirectories)
@@ -117,7 +116,9 @@ internal static class WorkspacePolicyTests
             catch (UnauthorizedAccessException) when (OperatingSystem.IsWindows()) { }
             if (File.Exists(link))
             {
-                checks.Throws<IOException>(() => branch.Fork("linked").Dispose(), "refuse a replaced seed link");
+                using var linked = branch.Fork("linked");
+                await checks.ThrowsAsync<IOException>(() => linked.GetExecutionRootAsync().AsTask(), "refuse a replaced seed link");
+                linked.Destroy();
                 checks.Check(!Directory.Exists(branch.MemberRoot("linked")), "failed injection cleans up its new view");
             }
             branch.RetireStorage();

@@ -44,7 +44,6 @@ internal static class DaemonTests
 
         static bool IsSerialCase(string name) => name is
             "labmem: logical workspace" or
-            "labmem: deferred workspace" or
             "closure-cli: CLI chat, --detach, H6 resource pool & cross-process fufucode approve via FumoHost" or
             "process: client starts FumoHost on demand and stops it" or
             "elevation: HostWelcome, HostStatus and RemoteSession report host elevation accurately" or
@@ -123,12 +122,10 @@ internal static class DaemonTests
         await Case("labmem: window lifetime cancellation", LabmemRetirementTests.WaitAndCloseWindowAsync);
         await Case("labmem: root reusable after interrupt, stop and replay", LabmemRetirementTests.RootRemainsReusableAsync);
         await Case("labmem: publication verification", LabmemPublishCheckTests.RunAsync);
-        await Case("labmem: conflict watch and revocation", LabmemConflictTests.RunAsync);
         await Case("labmem: opt-in board scribe", LabmemScribeTests.RunAsync);
         await Case("labmem: workspace lifecycle", LabmemWorkspaceLifecycleTests.RunAsync);
         await Case("labmem: interrupted export (default)", () => LabmemWorkspaceLifecycleTests.InterruptedExportAsync(true));
         await Case("labmem: interrupted export (shadow)", () => LabmemWorkspaceLifecycleTests.InterruptedExportAsync(false));
-        await Case("labmem: deferred workspace", DeferredWorkspaceTests.RunAsync);
         await Case("labmem: headless human interactions", HumanInteractionTests.RunAsync);
         await Case("labmem: team frame wire and hook migration", TeamFrameTests.WireAndMigrationAsync);
         await Case("labmem: team stream reconnect and read-only observers", TeamClientTests.StreamAndReconnectAsync);

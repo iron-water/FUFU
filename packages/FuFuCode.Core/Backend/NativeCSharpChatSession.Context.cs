@@ -1022,6 +1022,8 @@ public sealed partial class NativeCSharpChatSession
     private string? BuildWorkspaceNote()
     {
         if (_workspaceRoot is null) return null;
+        if (_engine is PureCSharpAgentEngine { Primitives: ProductionToolDispatcher { LogicalLeaseFactory: not null } })
+            return $"逻辑根目录为 {ProductionToolDispatcher.LogicalRoot}。文件工具和命令 cwd 必须使用相对路径。";
         var extras = _sessionDirectories?.Snapshot();
         if (extras is null || extras.Count == 0)
             return $"当前工作区根目录：{_workspaceRoot}";

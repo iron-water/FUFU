@@ -72,7 +72,7 @@ internal static class CheckpointBackendTests
 
             // Store 已是硬依赖，仍要实际走一次运行期无法创建存储目录的降级路径（新会话回退影子 Git）。
             var blocked = Directory.CreateDirectory(Path.Combine(temp, "blocked")).FullName;
-            File.WriteAllText(Path.Combine(blocked, "workspace-history-starry-v3"), "occupied");
+            File.WriteAllText(Path.Combine(blocked, "project-starry-v4"), "occupied");
             var fallback = Open(mode: "refs", storage: blocked);
             check.Check(fallback is { Backend: "shadow-git", History: ShadowGitHistory, Notice.Length: > 0 } &&
                 (await fallback.History.CheckpointAsync(default)).Length is 40 or 64,
@@ -137,8 +137,8 @@ internal static class CheckpointBackendTests
                     check.Check(diff12.Contains("keep.txt", StringComparison.OrdinalIgnoreCase), "后续检查点正常记录普通文件变更");
                     check.Check(diff12.Contains("transient.lock", StringComparison.OrdinalIgnoreCase), "独占锁释放后下一次检查点自动恢复跟踪该文件");
 
-                    await setup.History.RestoreAsync(cp1, default);
-                    check.Equal("v1", File.ReadAllText(Path.Combine(dirtyRoot, "keep.txt")), "存在持久不可读目录时 RestoreAsync 仍可还原普通文件");
+                    await check.ThrowsAsync<NotSupportedException>(() => setup.History.RestoreAsync(cp1, default), "用户目录不可切换");
+                    check.Equal("v2", File.ReadAllText(Path.Combine(dirtyRoot, "keep.txt")), "用户目录保持不变");
                 }
                 finally
                 {
@@ -151,8 +151,8 @@ internal static class CheckpointBackendTests
                     }
                 }
 
-                // Store v3 语义与旧 v2 目录隔离验证：
-                // 1) 已有 FuFuReFS v2/v3 目录保持不变，新会话在独立 workspace-history-starry-v3 初始化；
+                // Store v4 语义与旧 v2 目录隔离验证：
+                // 1) 已有 FuFuReFS v2/v3 目录保持不变，新会话在独立 project-starry-v4 初始化；
                 // 2) 直接打开 v2 存储目录抛出 InvalidDataException 且不改写任何字节；
                 // 3) >= 1 MiB 文件使用 Merkle 根摘要（与 SnapshotStore.ContentDigest 一致、不同于平坦 SHA-256），
                 //    < 1 MiB 文件保留平坦 SHA-256，且 dual CompareShadowAsync（VisitFilesBatch QD=64）零差异通过；
@@ -174,7 +174,7 @@ internal static class CheckpointBackendTests
                 File.WriteAllText(legacySentinelPath, "legacy-v2-untouched");
 
                 check.Throws<InvalidDataException>(() => SnapshotStore.Open(legacyV2Dir),
-                    "Store v3 拒绝直接打开旧 v2 目录");
+                    "Store v4 拒绝直接打开旧 v2 目录");
                 check.Equal("\"FuFuReFS.Store/2/Windows\"", File.ReadAllText(legacyFormatPath),
                     "拒绝打开旧 v2 目录时绝不修改其 format 文件");
                 check.Equal("legacy-v2-untouched", File.ReadAllText(legacySentinelPath),
@@ -189,13 +189,13 @@ internal static class CheckpointBackendTests
                 check.Check(Reopen(legacyId) is { Backend: "refs", History: null, UnavailableReason.Length: > 0 } &&
                     !Directory.Exists(v3StorePath), "旧代标识不得创建新的空历史库");
                 var v3Setup = CheckpointBackends.Create(v3Root, v3Root, v3Data, "on", null, null, backendOverride: "refs");
-                check.Check(v3Setup is { Backend: "refs", History: RefsCheckpointHistory }, "存在旧 v2 目录时新建独立 v3 目录初始化成功");
+                check.Check(v3Setup is { Backend: "refs", History: RefsCheckpointHistory }, "存在旧 v2 目录时新建独立 v4 目录初始化成功");
                 var v3History = (RefsCheckpointHistory)v3Setup.History!;
                 var v3Cp = await v3History.CheckpointAsync(default);
-                check.Check(File.ReadAllText(Path.Combine(v3History.StorePath, "format")).Contains("Starry.Store/3/", StringComparison.Ordinal),
-                    "新初始化的历史库写入 Store v3 格式标记");
+                check.Check(File.ReadAllText(Path.Combine(v3History.StorePath, "format")).Contains("Starry.Store/4/", StringComparison.Ordinal),
+                    "新初始化的历史库写入 Store v4 格式标记");
                 check.Equal("legacy-v2-untouched", File.ReadAllText(legacySentinelPath),
-                    "初始化独立 v3 目录后旧 v2 目录完好无损");
+                    "初始化独立 v4 目录后旧 v2 目录完好无损");
 
                 check.Check(Reopen(v3Cp) is { History: RefsCheckpointHistory } &&
                     Reopen(legacyId) is { Backend: "refs", History: null, UnavailableReason.Length: > 0 },
@@ -218,7 +218,7 @@ internal static class CheckpointBackendTests
                 var dualReports = new List<string>();
                 var dualV3 = CheckpointBackends.Create(v3Root, v3Root, v3Data, "on", null, null,
                     report: dualReports.Add, backendOverride: "dual");
-                check.Check(dualV3 is { Backend: "dual", History: DualCheckpointHistory }, "Store v3 下 dual 模式创建成功");
+                check.Check(dualV3 is { Backend: "dual", History: DualCheckpointHistory }, "Store v4 下 dual 模式创建成功");
                 _ = await dualV3.History!.CheckpointAsync(default);
                 check.Check(dualReports.Any(m => m.Contains("不一致路径数=0", StringComparison.Ordinal)),
                     "Dual CompareShadowAsync 经 VisitFilesBatch(QD=64) 校验大小文件零差异：" + string.Join(" | ", dualReports));

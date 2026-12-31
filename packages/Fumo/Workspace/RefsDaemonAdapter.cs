@@ -7,7 +7,7 @@ using Starry.Store;
 namespace Fumo;
 
 /// <summary>由 <see cref="RefsDaemonAdapter"/> 颁发的托管工作区租约。</summary>
-public sealed record RefsDaemonLease(string Id, string Root, bool Warm);
+public sealed record RefsDaemonLease(string Id, string Root);
 
 /// <summary>工作区检查点摘要（来自常驻 Daemon 或进程内纯库回退）。</summary>
 public sealed record RefsDaemonCheckpoint(string Id, int ChangedPaths, bool Incremental, int JournalRecords, string? FallbackReason);
@@ -18,15 +18,9 @@ public sealed record RefsDaemonReclaim(bool Queued, string? Reason, long Logical
 /// <summary>Starry 常驻服务或本地纯库回退会话的运行态快照。</summary>
 public sealed record RefsDaemonStatus(
     int ActiveLeases,
-    int ReadyWorkspaces,
-    long Adopted,
-    long Recycled,
-    int Restored,
     int PendingReclaims,
     bool LocalFallback,
     int DrainErrors,
-    long ColdRents,
-    long Evicted,
     long JournalPolls,
     long JournalInvalidations,
     bool JournalHasNames);
@@ -36,7 +30,7 @@ public sealed record RefsDaemonStatus(
 /// <list type="bullet">
 ///   <item>按显式参数 &gt; 环境变量 <c>FUFUCODE_REFS_DAEMON_PIPE</c> &gt; 项目 <c>.fumo/workspace.json</c> 的
 ///         <c>refsDaemonPipe</c> 解析可选命名管道；</item>
-///   <item>在 Windows 且配置了管道名时连接同权限本地 <c>Starry.Daemon</c>（保活长连接 + 预热/跨重启复用池）；</item>
+///   <item>在 Windows 且配置了管道名时连接同权限本地 <c>Starry.Daemon</c>（保活长连接）；</item>
 ///   <item>未配置管道、Daemon 未启动、低权限环境无法连接或非 Windows 平台时，通过 <c>fallbackStore</c> 或直连
 ///         <see cref="SnapshotStore"/> 透明降级为纯库无服务模式，不强依赖任何后台守护进程。</item>
 /// </list>
@@ -232,7 +226,7 @@ public sealed class RefsDaemonAdapter : IDisposable
         public RefsDaemonLease Fork()
         {
             var lease = _client.Fork();
-            return new RefsDaemonLease(lease.Id, lease.Root, lease.Warm);
+            return new RefsDaemonLease(lease.Id, lease.Root);
         }
 
         public RefsDaemonCheckpoint Checkpoint(string leaseId)
@@ -253,8 +247,8 @@ public sealed class RefsDaemonAdapter : IDisposable
         {
             var s = _client.Status();
             return new RefsDaemonStatus(
-                s.Active, s.Ready, s.Adopted, s.Recycled, s.Restored, s.PendingReclaims,
-                s.IsLocal, s.DrainErrors, s.ColdRents, s.Evicted,
+                s.Active, s.PendingReclaims,
+                s.IsLocal, s.DrainErrors,
                 s.Journal.Polls, s.Journal.Invalidations, s.Journal.HasNames);
         }
 
@@ -273,7 +267,6 @@ public sealed class RefsDaemonAdapter : IDisposable
         private readonly string _branch;
         private readonly string _workRoot;
         private readonly Dictionary<string, Workspace> _leases = new(StringComparer.Ordinal);
-        private long _coldRents;
 
         public DirectStoreTransport(string storePath, string branch)
         {
@@ -333,8 +326,7 @@ public sealed class RefsDaemonAdapter : IDisposable
             var root = Path.Combine(_workRoot, id);
             var ws = _store.Fork(_branch, root);
             _leases.Add(id, ws);
-            _coldRents++;
-            return new RefsDaemonLease(id, root, Warm: false);
+            return new RefsDaemonLease(id, root);
         }
 
         public RefsDaemonCheckpoint Checkpoint(string leaseId)
@@ -349,7 +341,7 @@ public sealed class RefsDaemonAdapter : IDisposable
             var ws = RequireLease(leaseId);
             ws.Destroy();
             _leases.Remove(leaseId);
-            return false;
+            return true;
         }
 
         public RefsDaemonReclaim Destroy(string leaseId)
@@ -361,8 +353,8 @@ public sealed class RefsDaemonAdapter : IDisposable
         }
 
         public RefsDaemonStatus Status() =>
-            new(_leases.Count, ReadyWorkspaces: 0, Adopted: 0, Recycled: 0, Restored: 0, PendingReclaims: 0,
-                LocalFallback: true, DrainErrors: 0, ColdRents: _coldRents, Evicted: 0,
+            new(_leases.Count, PendingReclaims: 0,
+                LocalFallback: true, DrainErrors: 0,
                 JournalPolls: 0, JournalInvalidations: 0, JournalHasNames: false);
 
         public void ShutdownDaemon() { }

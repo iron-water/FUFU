@@ -15,7 +15,10 @@ public sealed record AcpClientOptions(
     string ClientName = "fufucode",
     string ClientVersion = "1.0.0",
     TimeSpan? RequestTimeout = null,
-    TimeSpan? ShutdownTimeout = null);
+    TimeSpan? ShutdownTimeout = null)
+{
+    public bool OwnProcessTree { get; init; }
+}
 
 public sealed class AcpProtocolException : Exception
 {
@@ -61,7 +64,7 @@ public sealed record AcpPromptOutcome(
 public sealed class AcpJsonRpcClient : IAsyncDisposable
 {
     private const int StderrTailLimit = 64 * 1024;
-    private readonly Process _process;
+    private readonly ExternalAgentProcess _process;
     private readonly AcpClientOptions _options;
     private readonly SemaphoreSlim _writeGate = new(1, 1);
     private readonly ConcurrentDictionary<long, (string Method, TaskCompletionSource<JsonElement> Waiter)> _pending = new();
@@ -82,7 +85,7 @@ public sealed class AcpJsonRpcClient : IAsyncDisposable
     public int? ExitCode => _process.HasExited ? _process.ExitCode : null;
     public int ProcessId => _process.Id;
 
-    private AcpJsonRpcClient(Process process, AcpClientOptions options)
+    private AcpJsonRpcClient(ExternalAgentProcess process, AcpClientOptions options)
     {
         _process = process;
         _options = options;
@@ -122,15 +125,15 @@ public sealed class AcpJsonRpcClient : IAsyncDisposable
                 if (!string.IsNullOrEmpty(key)) start.Environment[key] = value;
             }
         }
-        var process = new Process { StartInfo = start, EnableRaisingEvents = true };
+        ExternalAgentProcess? process = null;
         try
         {
-            process.Start();
+            process = ExternalAgentProcess.Start(start, options.OwnProcessTree);
             return new AcpJsonRpcClient(process, options);
         }
         catch (Exception ex)
         {
-            process.Dispose();
+            process?.Dispose();
             throw new AcpProtocolException($"无法启动 ACP 进程：{ex.Message}", inner: ex);
         }
     }
@@ -648,8 +651,10 @@ public sealed class AcpJsonRpcClient : IAsyncDisposable
         }
         catch (TimeoutException)
         {
-            try { if (!_process.HasExited) _process.Kill(entireProcessTree: true); } catch { }
+            _process.KillTree();
+            await _process.WaitForExitAsync().WaitAsync(wait).ConfigureAwait(false);
         }
+        finally { if (_options.OwnProcessTree) _process.KillTree(); }
         Fail(new AcpProtocolException("ACP 客户端已关闭。"));
         try { await _exitTask.WaitAsync(TimeSpan.FromSeconds(3)).ConfigureAwait(false); } catch { }
         _process.Dispose();

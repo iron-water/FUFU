@@ -13,6 +13,8 @@ namespace Fumo;
 [SupportedOSPlatform("windows")]
 public sealed class WindowsWriteSandbox(string workspace, string dataRoot, IReadOnlyList<string> additionalRoots) : ISandboxExecutionService
 {
+    private WorkspaceExecution? slot;
+    internal WindowsWriteSandbox ForSlot(WorkspaceExecution execution) => new(execution.Root, dataRoot, additionalRoots) { slot = execution };
     public string ProviderId => "windows-write-restricted";
     public ValueTask<ICommandProcess> StartAsync(ProcessStartInfo start, CancellationToken token)
     {
@@ -23,7 +25,7 @@ public sealed class WindowsWriteSandbox(string workspace, string dataRoot, IRead
         foreach (var root in roots)
         {
             if (root.Equals(Path.GetPathRoot(root), StringComparison.OrdinalIgnoreCase) || Within(home, root) || Within(temp, root) ||
-                Within(root, dataRoot) || Within(dataRoot, root)) throw new UnauthorizedAccessException("拒绝在家目录、盘根、整个 TEMP 或与私有数据重合的目录设置 ACL。");
+                Within(root, dataRoot) && !WorkspaceFiles.Comparer.Equals(root, slot?.Root) || Within(dataRoot, root)) throw new UnauthorizedAccessException("拒绝在家目录、盘根、整个 TEMP 或与私有数据重合的目录设置 ACL。");
         }
         var bytes = Guid.NewGuid().ToByteArray();
         var sid = new SecurityIdentifier($"S-1-5-21-{BitConverter.ToUInt32(bytes, 0)}-{BitConverter.ToUInt32(bytes, 4)}-{BitConverter.ToUInt32(bytes, 8)}-{BitConverter.ToUInt32(bytes, 12)}");

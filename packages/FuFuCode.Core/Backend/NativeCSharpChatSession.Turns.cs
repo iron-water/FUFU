@@ -1,3 +1,4 @@
+using Fumo;
 using Fumo.Kernel;
 using Fumo.Shell;
 using System;
@@ -184,6 +185,8 @@ public sealed partial class NativeCSharpChatSession
 
     private void HandleToolSuspendedToBackground(PureToolCall call, Task<PureToolResult> task)
     {
+        if (_engine is PureCSharpAgentEngine { Primitives: ProductionToolDispatcher dispatcher })
+            dispatcher.SuspendCommand(call.Id);
         var label = ExtractBackgroundPreview(call);
         var info = new BackgroundCommandInfo(call.Id, label, DateTimeOffset.UtcNow);
         var trackingId = Guid.NewGuid();

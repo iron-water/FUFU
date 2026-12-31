@@ -25,8 +25,7 @@ public static class CheckpointBackends
 
     public const string EnvironmentVariable = "FUFUCODE_CHECKPOINT_BACKEND";
     public const string ProjectKey = "history";
-    // FuFuReFS.Store/3 and Starry.Store/3 have distinct on-disk identities. Keep both roots for rollback.
-    internal const string RefsHistoryDirectoryName = "workspace-history-starry-v3";
+    internal const string RefsHistoryDirectoryName = "project-starry-v4";
     internal static string StorePathFor(string root, string dataRoot) => Path.Combine(
         Path.GetFullPath(dataRoot), RefsHistoryDirectoryName, WorkspaceFiles.Hash(WorkspaceFiles.Key(root)));
 

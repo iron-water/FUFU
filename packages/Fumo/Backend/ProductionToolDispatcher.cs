@@ -45,7 +45,15 @@ public sealed partial class ProductionToolDispatcher : CodingToolSet, IPureToolD
     /// <summary>Only a managed host can supply the short lease for an unmaterialized team member.</summary>
     public Func<WorkspaceBranch.Lease>? LogicalLeaseFactory { get; init; }
     private readonly SemaphoreSlim _logicalGate = new(1, 1);
-    private volatile bool _ordinaryFiles;
+    private readonly System.Threading.AsyncLocal<WorkspaceExecution?> _execution = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, WorkspaceExecution> _commands = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _background = new();
+    public static string LogicalRoot => OperatingSystem.IsWindows() ? @"C:\workspace" : "/workspace";
+    public void SuspendCommand(string callId)
+    {
+        if (!_background.TryUpdate(callId, true, false)) return;
+        if (_commands.TryGetValue(callId, out var execution)) execution.FollowChanges();
+    }
     /// <summary>记录实际进程的启动与退出，不参与放行决策。</summary>
     public Action<PureToolCall, string, int?>? HostExecutionAudit { get; set; }
     public Security.SecurityPolicyEvaluator? SecurityEvaluator { get; set; }
@@ -182,7 +190,7 @@ public sealed partial class ProductionToolDispatcher : CodingToolSet, IPureToolD
         HostExecutionAudit?.Invoke(call, "dispatching", null);
         try
         {
-            if (LogicalLeaseFactory != null && !_ordinaryFiles && call.Name is
+            if ((LogicalLeaseFactory != null || WorkspacePowerShellBatch.OwnsExecution(call, _workspaceRoot)) && call.Name is
                 "read_file" or "list_dir" or "glob_files" or "grep_search" or "write_file" or "edit_file" or "run_command")
             {
                 var logical = await DispatchLogicalAsync(call, cancellationToken).ConfigureAwait(false);
@@ -190,59 +198,6 @@ public sealed partial class ProductionToolDispatcher : CodingToolSet, IPureToolD
                 {
                     HostExecutionAudit?.Invoke(call, logical.Success ? "completed" : "failed", null);
                     return logical;
-                }
-            }
-            if (DeferredRefsFork.IsLocal(_workspaceRoot))
-            {
-                if (call.Name is "write_file" or "edit_file")
-                {
-                    var claims = BuildMultiOrSingleWriteClaims(call, _workspaceRoot, allowFilesArray: true);
-                    await DeferredRefsFork.BeforeWrite(_workspaceRoot, claims, cancellationToken).ConfigureAwait(false);
-                }
-                else if (call.Name == "run_command")
-                    await DeferredRefsFork.BeforeExecution(_workspaceRoot, cancellationToken).ConfigureAwait(false);
-                else if (call.Name is "read_file" or "list_dir" or "glob_files" or "grep_search")
-                {
-                    var accessTargets = new List<string>();
-                    using (var args = JsonDocument.Parse(call.ArgumentsJson))
-                    {
-                        void AddTarget(string raw)
-                        {
-                            var normalized = call.Name == "read_file" &&
-                                             !File.Exists(Path.IsPathRooted(raw) ? raw : Path.Combine(_workspaceRoot, raw))
-                                ? SplitReadSelector(raw).Item1
-                                : raw;
-                            accessTargets.Add(normalized);
-                        }
-
-                        if (ToolJsonArgs.ReadOptionalString(args.RootElement, "path", "file_path", "filePath")?.Trim() is { Length: > 0 } raw)
-                            AddTarget(raw);
-
-                        if (call.Name is "read_file" or "list_dir" && args.RootElement.ValueKind == JsonValueKind.Object)
-                        {
-                            foreach (var arrProp in (ReadOnlySpan<string>)["files", "paths"])
-                            {
-                                if (!args.RootElement.TryGetProperty(arrProp, out var arr) || arr.ValueKind != JsonValueKind.Array)
-                                    continue;
-                                foreach (var item in arr.EnumerateArray())
-                                {
-                                    if (item.ValueKind == JsonValueKind.String && item.GetString()?.Trim() is { Length: > 0 } s)
-                                        AddTarget(s);
-                                    else if (item.ValueKind == JsonValueKind.Object &&
-                                             ToolJsonArgs.ReadOptionalString(item, "path", "file_path", "filePath")?.Trim() is { Length: > 0 } o)
-                                        AddTarget(o);
-                                }
-                            }
-                        }
-                    }
-
-                    if (accessTargets.Count == 0)
-                        await DeferredRefsFork.BeforeAccess(_workspaceRoot, null, cancellationToken).ConfigureAwait(false);
-                    else
-                    {
-                        foreach (var accessTarget in accessTargets)
-                            await DeferredRefsFork.BeforeAccess(_workspaceRoot, accessTarget, cancellationToken).ConfigureAwait(false);
-                    }
                 }
             }
             var result = Registry.Value.TryGetValue(call.Name, out var primitive)
@@ -265,42 +220,72 @@ public sealed partial class ProductionToolDispatcher : CodingToolSet, IPureToolD
         }
     }
 
-    /// <summary>For host capabilities that require a real workspace, cross the very same barrier
-    /// as run_command. Idempotent on ordinary and already materialized views.</summary>
-    public async Task EnsureExecutionRootAsync(CancellationToken ct = default)
+    private async Task<PureToolResult?> DispatchLogicalAsync(PureToolCall call, CancellationToken ct)
     {
-        ct.ThrowIfCancellationRequested();
-        if (LogicalLeaseFactory != null && !_ordinaryFiles)
-            await DispatchLogicalAsync(null, ct).ConfigureAwait(false);
-        if (!Directory.Exists(_workspaceRoot)) throw new DirectoryNotFoundException("成员工作目录不可用。");
+        if (WorkspacePowerShellBatch.OwnsExecution(call, _workspaceRoot))
+        {
+            if (WorkspacePowerShellBatch.ExecutionFor(call) is not { } held) return null;
+            return await ExecuteInSlotAsync(held, call, ct).ConfigureAwait(false);
+        }
+        if (call.Name != "run_command") return await DispatchMemberToolAsync(call, ct).ConfigureAwait(false);
+        if (!_background.TryAdd(call.Id, false)) throw new IOException("命令编号冲突。");
+        try { return await DispatchMemberToolAsync(call, ct).ConfigureAwait(false); }
+        finally { _background.TryRemove(call.Id, out _); }
     }
 
-    private async Task<PureToolResult?> DispatchLogicalAsync(PureToolCall? call, CancellationToken ct)
+    private async Task<PureToolResult?> DispatchMemberToolAsync(PureToolCall call, CancellationToken ct)
     {
-        // A trusted batch already holds the exclusive lease for its entire lifetime, including ACKs.
-        // Binding is to this exact invocation, never to a model-controlled argument or a path alone.
-        if (call != null && WorkspacePowerShellBatch.OwnsExecution(call, _workspaceRoot)) return null;
+        ValueTask<WorkspaceExecution> pending;
         await _logicalGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            if (_ordinaryFiles) return null;
             using var lease = LogicalLeaseFactory!();
-            if (!WorkspaceFiles.Comparer.Equals(lease.Root, _workspaceRoot))
-                throw new IOException("成员租约与当前受管工作区不匹配。");
-            if (lease.IsLogical && call != null && call.Name != "run_command" &&
-                await TryLogicalAsync(lease, call, ct).ConfigureAwait(false) is { } result) return result;
-            // 仅访问主工作区之外路径（例如会话附加目录）的只读/检索工具不应误触发主工作区逻辑分叉永久物化。
-            if (call != null && IsReadOnlyCallOutsideWorkspace(call))
+            if (!WorkspaceFiles.Comparer.Equals(lease.Root, _workspaceRoot)) throw new IOException("成员租约与当前工作区不匹配。");
+            if (CommandExecutionRoute?.RequiresProvider == true || lease.Logical == null)
+            {
+                var ready = await lease.GetExecutionRootAsync(ct).ConfigureAwait(false);
+                if (!WorkspaceFiles.Comparer.Equals(ready, _workspaceRoot)) throw new IOException("执行绑定已更换。");
                 return null;
-            // No alternative tree or empty placeholder. Unsupported input (media, encoding, etc.) and
-            // external commands cross the same irreversible materialization barrier before dispatch.
-            string ready = await lease.GetExecutionRootAsync(ct).ConfigureAwait(false);
-            if (!WorkspaceFiles.Comparer.Equals(ready, _workspaceRoot) || !Directory.Exists(ready))
-                throw new IOException("执行目录未就绪或已更换。");
-            _ordinaryFiles = true;
-            return null;
+            }
+            if (call.Name != "run_command")
+            {
+                if (IsReadOnlyCallOutsideWorkspace(call)) return null;
+                var before = lease.Current;
+                var result = await TryLogicalAsync(lease, call, ct).ConfigureAwait(false);
+                if (lease.Current != before) WorkspaceExecution.Follow(_workspaceRoot, new(lease.Current));
+                return result ?? new PureToolResult(call.Id, false, "此路径或输入格式不支持逻辑操作，请使用工作区内的相对路径。");
+            }
+            // Admission may have to wait for a long-running command. Keep logical edits available
+            // while the pool is full, including edits needed for a running server to finish.
+            pending = lease.BorrowAsync(ct);
         }
         finally { _logicalGate.Release(); }
+        var execution = await pending.ConfigureAwait(false);
+        await using (execution.ConfigureAwait(false))
+        {
+            if (!_commands.TryAdd(call.Id, execution)) throw new IOException("命令编号冲突。");
+            try
+            {
+                if (_background.TryGetValue(call.Id, out var following) && following) execution.FollowChanges();
+                var result = await ExecuteInSlotAsync(execution, call, ct).ConfigureAwait(false);
+                return result with { Observed = [Observation.WholeTree(execution.Before)], StateAfter = execution.Capture() };
+            }
+            finally { _commands.TryRemove(call.Id, out _); }
+        }
+    }
+
+    private async Task<PureToolResult> ExecuteInSlotAsync(WorkspaceExecution execution, PureToolCall call, CancellationToken ct)
+    {
+        var previous = _execution.Value;
+        _execution.Value = execution;
+        try
+        {
+            var result = await Registry.Value[call.Name].Execute(this, call, ct).ConfigureAwait(false);
+            return result with { Content = execution.Redact(result.Content) };
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        { return new(call.Id, false, execution.Redact(ex.Message)); }
+        finally { _execution.Value = previous; }
     }
 
     private bool IsReadOnlyCallOutsideWorkspace(PureToolCall call)

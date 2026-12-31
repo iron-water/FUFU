@@ -9,6 +9,6 @@ internal static class LabmemWorkspace
 {
     internal static WorkspaceBranch Open(string dataRoot, string projectRoot, string teamId, CancellationToken ct = default,
         bool initialize = true, bool storeAvailable = true) =>
-        WorkspaceBranch.Open(Path.Combine(Path.GetFullPath(dataRoot), "labmem-workspaces-starry-v3"), projectRoot, teamId,
+        WorkspaceBranch.Open(Path.GetFullPath(dataRoot), projectRoot, teamId,
             ct, initialize, storeAvailable);
 }

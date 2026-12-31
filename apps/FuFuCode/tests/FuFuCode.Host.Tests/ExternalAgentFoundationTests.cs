@@ -123,6 +123,21 @@ internal static class ExternalAgentFoundationTests
             checks.Equal("end_turn", denied.StopReason, "ACP second prompt completed");
 
             await client.CloseSessionAsync(session.SessionId);
+            if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux())
+            {
+                var leasedOptions = new AcpClientOptions(exe, [.. prefix, "--mock-acp-server", "leased"], work)
+                    { OwnProcessTree = true };
+                int descendant;
+                await using (var leased = AcpJsonRpcClient.Start(leasedOptions))
+                {
+                    checks.Equal(1, (await leased.InitializeAsync()).ProtocolVersion, "leased ACP supports duplex stdio");
+                    descendant = int.Parse(await File.ReadAllTextAsync(Path.Combine(work, "child.pid")));
+                }
+                bool running;
+                try { using var child = System.Diagnostics.Process.GetProcessById(descendant); running = !child.HasExited; }
+                catch (ArgumentException) { running = false; }
+                checks.Check(!running && !client.HasExited, "leased ACP reaps descendants without closing the ordinary ACP session");
+            }
         }
         finally
         {
@@ -318,7 +333,9 @@ internal static class ExternalAgentFoundationTests
                 Template = "ext",
                 Permissions = rootPermissions.Delegate(),
             };
-            SeedMember(layout.Root, teamId, new TeamMember(childId, "ext-worker", "goal", "idle", rootId, "shared_ro", Identity: childIdentity, Project: project)
+            var workspace = LabmemWorkspace.Open(layout.Root, project, teamId);
+            using (workspace.ForkLogical(childId)) { }
+            SeedMember(layout.Root, teamId, new TeamMember(childId, "ext-worker", "goal", "idle", rootId, "fork", Identity: childIdentity, ForkKey: childId, Project: project)
             {
                 Backend = "fake-ext",
             }, rootId);
@@ -342,8 +359,18 @@ internal static class ExternalAgentFoundationTests
             fake.Next = new(ExternalAgentTurnStatus.Completed, "ext-s1", "done-1", Usage: new(100, 50, null, 150));
             var r1 = await teams.RunExternalMemberTurnAsync(teamId, childId, "first prompt");
             checks.Equal(ExternalAgentTurnStatus.Completed, r1.Status, "round 1 completed");
+            checks.Check(fake.LastRequest?.SlotEnvironment?.Count == 2 && fake.LastRequest.WorkingDirectory != project &&
+                !File.Exists(Path.Combine(project, "external.txt")) && !r1.Text.Contains(".slots"), "external CLI uses private cwd, port reservation and redacted output");
+            using (var reader = workspace.Resume(childId))
+            {
+                checks.Check(reader.IsLogical && !global::Fumo.WorkspaceExecution.ForegroundActive(reader.Root) &&
+                    workspace.Project.Store.Manifest(new(reader.Current)).GetEntry("external.txt") != null,
+                    "external CLI returns its lease and captures its edits before settlement");
+            }
             checks.Check(fake.LastRequest?.Prompt.Contains("[宿主通知]") == true, "board digest injected into external prompt");
-            checks.Equal("plan", fake.LastRequest?.Mode, "shared_ro maps conservatively to plan mode");
+            checks.Equal("auto", fake.LastRequest?.Mode, "full permission in an isolated writable workspace");
+            checks.Equal("plan", TeamRuntime.MapExternalExecutionMode(teams.Binding(childId)! with { Workspace = "shared_ro" }).Mode,
+                "read-only mode maps conservatively to plan mode");
             checks.Equal(true, fake.LastRequest?.Sandbox, "sandbox enabled by default");
             checks.Equal("fufucode-labmem", fake.LastRequest?.McpServers?.FirstOrDefault()?.Name, "member MCP spec injected");
             var m1 = teams.List().Single(t => t.Id == teamId).Members.Single(m => m.Id == childId);
@@ -380,8 +407,8 @@ internal static class ExternalAgentFoundationTests
         }
         finally
         {
-            try { Directory.Delete(root, recursive: true); } catch { }
-            try { Directory.Delete(project, recursive: true); } catch { }
+            Starry.Trees.DeleteDirectory(root);
+            Starry.Trees.DeleteDirectory(project);
         }
     }
 
@@ -450,8 +477,14 @@ internal static class ExternalAgentFoundationTests
             CancellationToken cancellationToken = default)
         {
             LastRequest = request;
-            onEvent?.Invoke(new ExternalAgentEvent.Completed(Next));
-            return Task.FromResult(Next);
+            var response = Next;
+            if (request.SlotEnvironment != null && request.Prompt.Contains("first prompt"))
+            {
+                File.WriteAllText(Path.Combine(request.WorkingDirectory, "external.txt"), "cli");
+                response = response with { Text = response.Text + " " + request.WorkingDirectory };
+            }
+            onEvent?.Invoke(new ExternalAgentEvent.Completed(response));
+            return Task.FromResult(response);
         }
 
         public Task CancelAsync(string? externalSessionId, CancellationToken cancellationToken = default) => Task.CompletedTask;
@@ -474,6 +507,17 @@ internal static class ExternalAgentFoundationTests
         await using var writer = new StreamWriter(Console.OpenStandardOutput(), utf8) { AutoFlush = true };
         long nextPermId = 900;
         var pendingPerms = new Dictionary<long, TaskCompletionSource<string>>();
+        if (mode == "sleep") { await Task.Delay(TimeSpan.FromSeconds(30)); return; }
+        if (mode == "leased")
+        {
+            var (exe, prefix) = SelfLaunch();
+            var start = new System.Diagnostics.ProcessStartInfo(exe) { UseShellExecute = false, CreateNoWindow = true };
+            foreach (var arg in prefix) start.ArgumentList.Add(arg);
+            start.ArgumentList.Add("--mock-acp-server");
+            start.ArgumentList.Add("sleep");
+            using var child = System.Diagnostics.Process.Start(start)!;
+            await File.WriteAllTextAsync("child.pid", child.Id.ToString());
+        }
 
         while (await reader.ReadLineAsync().ConfigureAwait(false) is { } line)
         {

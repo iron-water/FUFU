@@ -108,7 +108,7 @@ internal static class LabmemPublishCheckTests
         var workspace = LabmemWorkspace.Open(fixture.Layout.Root, fixture.ProjectDirectory, team.Id, initialize: false);
         using (var competitor = workspace.Fork("parallel-publisher"))
         {
-            File.WriteAllText(Path.Combine(competitor.Root, "candidate.txt"), "parallel");
+            File.WriteAllText(Path.Combine(await competitor.GetExecutionRootAsync(), "candidate.txt"), "parallel");
             competitor.Checkpoint();
             checks.Check(workspace.PublishRetained(competitor, workspace.Head).Published, "the competing branch advances the CAS target");
             competitor.Destroy();
@@ -129,7 +129,7 @@ internal static class LabmemPublishCheckTests
             "an attested conflicting attempt records the actual paths but no verified publication");
         workspace.CollectGarbage();
         using var preserved = workspace.Resume(fixture.Runtime.Hub.Teams.Binding(writer)!.ForkKey!);
-        checks.Check(preserved.Current == third && File.ReadAllText(Path.Combine(preserved.Root, "candidate.txt")) == "third",
+        checks.Check(preserved.Current == third && File.ReadAllText(Path.Combine(await preserved.GetExecutionRootAsync(), "candidate.txt")) == "third",
             "a failed publication leaves the losing checkpoint and working files available for inspection");
         checks.Check(!File.Exists(marker) && !File.Exists(Path.Combine(fixture.ProjectDirectory, "candidate.txt")),
             "doneWhen is never executed and publishing never changes the user checkout");

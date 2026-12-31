@@ -97,7 +97,7 @@ internal static class LabmemWorkspaceBatchTests
             workspace.Head == head,
             "a foreground batch never advances the team branch");
         using (var fork = workspace.Resume(fixture.Runtime.Hub.Teams.Binding(writer)!.ForkKey!))
-            checks.Check(File.ReadAllText(Path.Combine(fork.Root, "step-two.txt")).Trim() == "two" &&
+            checks.Check(File.ReadAllText(Path.Combine(await fork.GetExecutionRootAsync(), "step-two.txt")).Trim() == "two" &&
                 !File.Exists(Path.Combine(fixture.ProjectDirectory, "step-two.txt")),
                 "steps run inside the member fork view, never in the user checkout");
 
@@ -112,7 +112,7 @@ internal static class LabmemWorkspaceBatchTests
             Events().Last(e => e.Kind is "batch" or "batch_failed").Kind == "batch_failed",
             "a nonzero step stops the batch and records the failure without publishing");
         using (var fork = workspace.Resume(fixture.Runtime.Hub.Teams.Binding(writer)!.ForkKey!))
-            checks.Check(File.Exists(Path.Combine(fork.Root, "step-fail.txt")) && !File.Exists(Path.Combine(fork.Root, "never.txt")),
+            checks.Check(File.Exists(Path.Combine(await fork.GetExecutionRootAsync(), "step-fail.txt")) && !File.Exists(Path.Combine(await fork.GetExecutionRootAsync(), "never.txt")),
                 "the failed batch keeps the earlier sealed step and never runs the remaining one");
 
         var sealedLast = Generations()[^1];

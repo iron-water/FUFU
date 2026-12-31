@@ -29,6 +29,17 @@ public sealed partial class ProductionToolDispatcher
 
     internal override PureToolResult? ResolveCommandDirectory(PureToolCall call, string? relativeCwd, out string workingDirectory)
     {
+        if (_execution.Value is { } slot)
+        {
+            workingDirectory = slot.Root;
+            if (relativeCwd == null) return null;
+            if (Path.IsPathRooted(relativeCwd)) return new(call.Id, false, "请使用相对路径指定命令工作目录。");
+            var resolved = Security.CommandDirectoryGrants.AuthorizeStart(null, call, slot.Root, relativeCwd, out var error);
+            if (resolved == null) return new(call.Id, false, error);
+            WorkspaceFiles.NoLinksBelow(slot.Root, resolved);
+            workingDirectory = resolved;
+            return null;
+        }
         workingDirectory = _workspaceRoot;
         var route = CommandExecutionRoute;
         if (route?.RequiresProvider == true && relativeCwd is not null && OperatingSystem.IsWindows() &&
@@ -81,8 +92,9 @@ public sealed partial class ProductionToolDispatcher
         ProcessStartInfo psi;
         try
         {
-            (psi, tempScript) = CommandShells.CreateStartInfo(shell, cmd, workingDirectory,
-                new CommandShellLaunchOptions(fumo.LoadShellProfile, ProcessEnvironment));
+            var slot = _execution.Value;
+            (psi, tempScript) = CommandShells.CreateStartInfo(shell, slot?.MapInput(cmd) ?? cmd, workingDirectory,
+                new CommandShellLaunchOptions(fumo.LoadShellProfile, slot?.EnvironmentWithPorts(ProcessEnvironment) ?? ProcessEnvironment));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -125,6 +137,8 @@ public sealed partial class ProductionToolDispatcher
         {
             CommandExecutionRoute?.VerifyLocal();
             isolated = WriteIsolation?.Invoke(call);
+            if (OperatingSystem.IsWindows() && isolated is WindowsWriteSandbox sandbox && _execution.Value is { } execution)
+                isolated = sandbox.ForSlot(execution);
         }
         catch (SessionExecutionException error)
         {
@@ -171,7 +185,7 @@ public sealed partial class ProductionToolDispatcher
         if (escalate) span.Tag("escalate", true);
         if (Head(justification ?? string.Empty, 120) is { Length: > 0 } why) span.Tag("justification", why);
         span.Tag("shell", shell.Kind.Id);
-        span.Tag("cwd", workingDirectory);
+        span.Tag("cwd", _execution.Value?.Redact(workingDirectory) ?? workingDirectory);
         span.Tag("timeoutSeconds", timeoutSeconds);
 
         var startedAt = Stopwatch.GetTimestamp();
@@ -240,7 +254,7 @@ public sealed partial class ProductionToolDispatcher
         }
 
         // 根进程退出后不能让仍持有 stdout 的后代把排空管道卡住；先终止 Job 中剩余进程。
-        if (process.HasExited && process is IJobProcess) process.Kill();
+        if (process.HasExited && process is IJobProcess or LocalCommandProcess) process.Kill();
         if (process.HasExited) HostExecutionAudit?.Invoke(call, "process-exited", process.Id);
 
         // 区分"调度器 InvocationDeadline 超时"与"父回合/用户取消"：
@@ -324,20 +338,29 @@ public sealed partial class ProductionToolDispatcher
 
     internal readonly record struct CapturedOutput(string Head, string Tail, bool Dropped, long TotalChars);
 
-    private static async Task PumpStreamAsync(StreamReader reader, CommandStreamCapture capture, CancellationToken ct)
+    private async Task PumpStreamAsync(StreamReader reader, CommandStreamCapture capture, CancellationToken ct)
     {
         var buffer = new char[8192];
+        var execution = _execution.Value;
+        string pending = "";
         try
         {
             while (true)
             {
                 var read = await reader.ReadAsync(buffer.AsMemory(), ct).ConfigureAwait(false);
                 if (read == 0) break;
-                capture.Append(buffer.AsSpan(0, read));
+                if (execution == null) { capture.Append(buffer.AsSpan(0, read)); continue; }
+                // A physical path can straddle two pipe reads. Redact before writing to a spill file or trace.
+                pending = execution.Redact(string.Concat(pending.AsSpan(), buffer.AsSpan(0, read)));
+                if (pending.Length <= execution.PathOverlap) continue;
+                var count = SafeSliceLength(pending, pending.Length - execution.PathOverlap);
+                capture.Append(pending.AsSpan(0, count));
+                pending = pending[count..];
             }
         }
         catch (OperationCanceledException) { }
         catch (IOException) { }
+        finally { if (pending.Length != 0) capture.Append(pending); }
     }
 
     private static async Task SafeAwaitAsync(Task task)

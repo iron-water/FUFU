@@ -140,9 +140,12 @@ public static class NativeSessionFactory
         // FUFUCODE_CHECKPOINT_BACKEND 或项目 .fumo/workspace.json 的 history 可显式指定 shadow-git / refs / dual。
         var checkpoints = executionRoute.RequiresProvider
             ? new CheckpointBackends.HistorySetup(null, null, "provider", "此工作区不能用宿主检查点后端替代其执行提供者。", null)
+            : logicalLeaseFactory != null
+            ? new CheckpointBackends.HistorySetup(new RefsCheckpointHistory(logicalLeaseFactory, workspaces), null, CheckpointBackends.Refs, null, null)
             : CheckpointBackends.Create(workspaceRoot, projectRoot, settings.DataRoot,
                 current.Fumo?.Checkpoints, host.CheckpointsMode, workspaces,
                 report: detail => log.Append(new("history-compare", Detail: detail)), currentCheckpoint: log.CurrentCheckpoint);
+        logicalLeaseFactory ??= (checkpoints.History as RefsCheckpointHistory)?.LogicalLeaseFactory;
         if (checkpoints.Backend != CheckpointBackends.ShadowGit)
             log.Append(new("history-backend", Detail: checkpoints.Backend));
         if (checkpoints.Notice is { } historyNotice)
@@ -417,29 +420,8 @@ public static class NativeSessionFactory
             AgentGrantsProvider = CurrentGrants,
             OnChanged = (action, name, scope) => log.Append(new("mcp-changed", Detail: $"{action}:{scope}:{name}"))
         };
-        // 未物化的逻辑 fork 只有占位根路径（尚未实际创建）。mcp、动态脚本与外部扩展都先按需完整物化
-        // 成员自己的视图，再在同一目录内执行；物化失败返回工具错误，绝不改在真实项目目录或半成品目录上运行。
-        Capability Materialized(Capability capability, Func<PureToolCall, bool>? withoutSideEffects = null)
-        {
-            if (logicalLeaseFactory == null) return capability;
-            return capability with
-            {
-                Execute = async (call, ct) =>
-                {
-                    if (withoutSideEffects?.Invoke(call) == true)
-                        return await capability.Execute(call, ct).ConfigureAwait(false);
-                    try { await builtin.EnsureExecutionRootAsync(ct).ConfigureAwait(false); }
-                    catch (OperationCanceledException) { throw; }
-                    catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException
-                        or NotSupportedException or ObjectDisposedException or TimeoutException)
-                    {
-                        return new PureToolResult(call.Id, false,
-                            $"成员工作区尚未物化，未运行 {capability.Descriptor.Name}：{error.Message}");
-                    }
-                    return await capability.Execute(call, ct).ConfigureAwait(false);
-                }
-            };
-        }
+        // Host, script and extension capabilities keep the stable logical workspace identity. No
+        // persistent process may acquire a released command directory as its working directory.
         ICapabilityBus? activeBus = null;
         IPureToolDispatcher? activeDispatcher = null;
         var extGatewayTool = ExtensionGatewayCapability.For(
@@ -451,9 +433,9 @@ public static class NativeSessionFactory
         IEnumerable<Capability> BaseRoutes()
         {
             yield return kernelTool;
-            yield return Materialized(surfaceTool, SurfaceCapability.IsReadOnlyCall);
-            yield return Materialized(scripts.Tool(), ScriptCatalog.IsReadOnlyCall);
-            foreach (var script in scripts.Capabilities) yield return Materialized(script);
+            yield return surfaceTool;
+            yield return scripts.Tool();
+            foreach (var script in scripts.Capabilities) yield return script;
             foreach (var c in builtin.Capabilities) yield return c;
             foreach (var tool in timeline.Tools()) yield return tool;
             // 纯 C# 宿主按会话注入的受管能力：保留宿主声明的效应与资源锁，严禁覆盖内置原语或元工具。
@@ -466,7 +448,7 @@ public static class NativeSessionFactory
                     {
                         if (ProductionToolDispatcher.IsBuiltinToolName(capability.Descriptor.Name))
                             throw new InvalidOperationException($"宿主能力 '{capability.Descriptor.Name}' 与 FUMO 内置保留工具同名。");
-                        yield return Materialized(capability);
+                        yield return capability;
                     }
                 }
             }
@@ -475,7 +457,7 @@ public static class NativeSessionFactory
             {
                 if (CapabilityNames.IsLabmem(c.Descriptor.Name))
                     throw new InvalidOperationException($"扩展不能注册宿主协作能力 '{c.Descriptor.Name}'。");
-                yield return Materialized(c with
+                yield return c with
                 {
                     Descriptor = c.Descriptor with
                     {
@@ -488,7 +470,7 @@ public static class NativeSessionFactory
                         CustomClaim = null,
                         CustomClaims = null,
                     }
-                });
+                };
             }
             yield return new(CapabilityDescriptor.External(SkillRegistry.Definition, ToolSource.Meta, "gateway:skill") with
             {
@@ -497,15 +479,15 @@ public static class NativeSessionFactory
                 CustomClaim = SkillRegistry.BuildClaim,
                 Prompt = SkillRegistry.PromptMetadata,
             }, skills.DispatchAsync);
-            yield return Materialized(new(CapabilityDescriptor.External(McpGatewayDispatcher.Definition, ToolSource.Meta, "gateway:mcp") with
+            yield return new(CapabilityDescriptor.External(McpGatewayDispatcher.Definition, ToolSource.Meta, "gateway:mcp") with
             {
                 Pools = [new("mcp", 4)],
                 MaxResultChars = 48 * 1024,
                 IsReadOnlyCall = McpGatewayDispatcher.IsReadOnlyCall,
                 CustomClaim = McpGatewayDispatcher.BuildClaim,
                 Prompt = McpGatewayDispatcher.PromptMetadata,
-            }, gateway.DispatchAsync));
-            yield return Materialized(extGatewayTool, ExtensionGatewayCapability.IsReadOnlyCall);
+            }, gateway.DispatchAsync);
+            yield return extGatewayTool;
         }
         IEnumerable<Capability> Routes()
         {

@@ -6,7 +6,7 @@ using Fumo;
 namespace FuFuCode.Host.Tests;
 
 /// <summary>
-/// 真实测试仓 + git worktree add 对照，逐字节验证 starry 托管视图的可见结果。
+/// 真实测试仓 + git checkout 对照，逐字节验证 starry 托管视图的可见结果。
 /// 所有仓、对照 worktree、临时配置都在调用方传入的 fixture 根内，禁止向上发现外层 .git。
 /// </summary>
 internal static class StarryCheckoutTests
@@ -100,7 +100,7 @@ internal static class StarryCheckoutTests
         {
             await CompareVisibleAsync(pair, "autocrlf=true");
             Check(ReadBytes(pair.ViewRoot, "lf.txt").AsSpan().SequenceEqual(crlf), "autocrlf=true view checks out CRLF bytes");
-            Check(ReadBytes(pair.Worktree, "lf.txt").AsSpan().SequenceEqual(crlf), "autocrlf=true git worktree baseline is CRLF");
+            Check(ReadBytes(pair.Worktree, "lf.txt").AsSpan().SequenceEqual(crlf), "autocrlf=true git checkout baseline is CRLF");
         }
 
         // 同一 commit 只改 core.autocrlf：必须命中不同的缓存键/配置，不能复用上一份基线。
@@ -111,7 +111,7 @@ internal static class StarryCheckoutTests
         {
             await CompareVisibleAsync(pair, "autocrlf=false after true");
             Check(ReadBytes(pair.ViewRoot, "lf.txt").AsSpan().SequenceEqual(lf), "autocrlf=false view checks out LF bytes");
-            Check(ReadBytes(pair.Worktree, "lf.txt").AsSpan().SequenceEqual(lf), "autocrlf=false git worktree baseline is LF");
+            Check(ReadBytes(pair.Worktree, "lf.txt").AsSpan().SequenceEqual(lf), "autocrlf=false git checkout baseline is LF");
         }
     }
 
@@ -193,7 +193,7 @@ internal static class StarryCheckoutTests
         var worktreeStaged = (await GitText(pair.Worktree, "diff", "--cached", "--name-only")).Text;
         Check(string.Equals(viewStaged, worktreeStaged, StringComparison.Ordinal) &&
               !viewStaged.Contains("private-ignored.tmp", StringComparison.Ordinal),
-            "git add -A ignores info/exclude pattern exactly like git worktree add");
+            "git add -A ignores info/exclude pattern exactly like git checkout");
         var viewIgnore = await RunGit(pair.ViewRoot, ["check-ignore", "--", "private-ignored.tmp"]);
         var worktreeIgnore = await RunGit(pair.Worktree, ["check-ignore", "--", "private-ignored.tmp"]);
         Check(viewIgnore.Code == 0 && worktreeIgnore.Code == 0 &&
@@ -229,7 +229,7 @@ internal static class StarryCheckoutTests
 
         await using var pair = await OpenPairAsync(caseRoot, ws, repo, "lfs");
         var worktreeBytes = ReadBytes(pair.Worktree, "payload.bin");
-        Check(worktreeBytes.AsSpan().SequenceEqual(payload), "git worktree add baseline smudges the git-lfs payload byte-for-byte");
+        Check(worktreeBytes.AsSpan().SequenceEqual(payload), "git checkout baseline smudges the git-lfs payload byte-for-byte");
         await CompareVisibleAsync(pair, "lfs");
         Check(ReadBytes(pair.ViewRoot, "payload.bin").AsSpan().SequenceEqual(payload), "managed LFS view materializes the original payload bytes");
 
@@ -245,7 +245,7 @@ internal static class StarryCheckoutTests
         var worktreePointer = await GitOk(pair.Worktree, "show", ":payload.bin");
         var viewPointerText = Encoding.UTF8.GetString(viewPointer.Out);
         Check(viewPointer.Out.AsSpan().SequenceEqual(worktreePointer.Out),
-            "view stages the modified LFS payload as the same pointer blob as git worktree add");
+            "view stages the modified LFS payload as the same pointer blob as git checkout");
         Check(viewPointerText.StartsWith("version https://git-lfs.github.com/spec/v1", StringComparison.Ordinal) &&
               viewPointerText.Contains("oid sha256:" + newOid, StringComparison.Ordinal) &&
               viewPointerText.Contains("size " + updatedPayload.Length, StringComparison.Ordinal),
@@ -253,7 +253,7 @@ internal static class StarryCheckoutTests
         var viewPatch = await GitText(pair.ViewRoot, "diff", "--cached", "--", "payload.bin");
         var worktreePatch = await GitText(pair.Worktree, "diff", "--cached", "--", "payload.bin");
         Check(string.Equals(viewPatch.Text, worktreePatch.Text, StringComparison.Ordinal),
-            "view pointer patch matches git worktree add for modified LFS payload");
+            "view pointer patch matches git checkout for modified LFS payload");
         Check(viewPatch.Text.Contains("-oid sha256:" + oldOid, StringComparison.Ordinal) &&
               viewPatch.Text.Contains("+oid sha256:" + newOid, StringComparison.Ordinal) &&
               viewPatch.Text.Contains("-size " + payload.Length, StringComparison.Ordinal) &&
@@ -283,14 +283,14 @@ internal static class StarryCheckoutTests
         await CompareVisibleAsync(pair, "shallow");
         var worktreeShallow = (await GitText(pair.Worktree, "rev-parse", "--is-shallow-repository")).Text.Trim();
         if (worktreeShallow != "true")
-            throw new SkipCaseException("git worktree add did not preserve the shallow boundary on this Git");
+            throw new SkipCaseException("git checkout did not preserve the shallow boundary on this Git");
         var viewShallow = (await GitText(pair.ViewRoot, "rev-parse", "--is-shallow-repository")).Text.Trim();
         Check(viewShallow == "true", "managed shallow view preserves the shallow boundary");
         var worktreeCount = await RunGit(pair.Worktree, ["rev-list", "--count", "HEAD"]);
         var viewCount = await RunGit(pair.ViewRoot, ["rev-list", "--count", "HEAD"]);
         Check(worktreeCount.Code == 0 && viewCount.Code == 0 &&
               string.Equals(worktreeCount.Text, viewCount.Text, StringComparison.Ordinal),
-            $"shallow history walk matches git worktree add (worktree={worktreeCount.Text}, view={viewCount.Text})");
+            $"shallow history walk matches git checkout (worktree={worktreeCount.Text}, view={viewCount.Text})");
     }
 
     private static async Task PartialAsync(string caseRoot, WorkspaceService ws)
@@ -327,7 +327,7 @@ internal static class StarryCheckoutTests
         await CompareVisibleAsync(pair, "partial clone missing blob");
         var worktreeBytes = ReadBytes(pair.Worktree, "big.bin");
         if (!worktreeBytes.AsSpan().SequenceEqual(payload))
-            throw new SkipCaseException("git worktree add could not lazily fetch the missing blob on this Git/host");
+            throw new SkipCaseException("git checkout could not lazily fetch the missing blob on this Git/host");
         Check(ReadBytes(pair.ViewRoot, "big.bin").AsSpan().SequenceEqual(payload), "partial clone view lazily fetches and materializes the missing blob");
     }
 
@@ -348,7 +348,7 @@ internal static class StarryCheckoutTests
         await using (var pair = await OpenPairOrSkipAsync(caseRoot, ws, repo, repo, "sparse-keep"))
         {
             if (File.Exists(WinPath(Path.Combine(pair.Worktree, "drop", "b.txt"))))
-                throw new SkipCaseException("git worktree add did not inherit sparse-checkout patterns in this Git build");
+                throw new SkipCaseException("git checkout did not inherit sparse-checkout patterns in this Git build");
             await CompareVisibleAsync(pair, "sparse keep");
             Check(!File.Exists(WinPath(Path.Combine(pair.ViewRoot, "drop", "b.txt"))) &&
                   File.Exists(WinPath(Path.Combine(pair.ViewRoot, "keep", "a.txt"))),
@@ -360,7 +360,7 @@ internal static class StarryCheckoutTests
         await using (var pair = await OpenPairOrSkipAsync(caseRoot, ws, repo, repo, "sparse-drop"))
         {
             if (File.Exists(WinPath(Path.Combine(pair.Worktree, "keep", "a.txt"))))
-                throw new SkipCaseException("git worktree add did not apply updated sparse-checkout patterns in this Git build");
+                throw new SkipCaseException("git checkout did not apply updated sparse-checkout patterns in this Git build");
             await CompareVisibleAsync(pair, "sparse drop");
             Check(!File.Exists(WinPath(Path.Combine(pair.ViewRoot, "keep", "a.txt"))) &&
                   File.Exists(WinPath(Path.Combine(pair.ViewRoot, "drop", "b.txt"))),
@@ -439,7 +439,7 @@ internal static class StarryCheckoutTests
             "submodule .gitmodules visible in both view and worktree baseline");
         Check(Directory.Exists(WinPath(Path.Combine(pair.ViewRoot, "sub"))) ==
               Directory.Exists(WinPath(Path.Combine(pair.Worktree, "sub"))),
-            "submodule directory presence matches git worktree add");
+            "submodule directory presence matches git checkout");
     }
 
     private static async Task PrivateIdentityAsync(string caseRoot, WorkspaceService ws)
@@ -459,8 +459,8 @@ internal static class StarryCheckoutTests
         await using (var pair = await OpenPairAsync(caseRoot, ws, repo, "identity-one"))
         {
             await CompareVisibleAsync(pair, "private identity one");
-            await CheckConfigParityAsync(pair, "user.name", firstName, "view preserves private user.name like git worktree");
-            await CheckConfigParityAsync(pair, "user.email", firstEmail, "view preserves private user.email like git worktree");
+            await CheckConfigParityAsync(pair, "user.name", firstName, "view preserves private user.name like git checkout");
+            await CheckConfigParityAsync(pair, "user.email", firstEmail, "view preserves private user.email like git checkout");
             Check((await GitText(repo, "config", "--local", "--get", "user.name")).Text.Trim() == firstName,
                 "forking does not overwrite source private user.name");
         }
@@ -491,25 +491,13 @@ internal static class StarryCheckoutTests
     private sealed class Pair : IAsyncDisposable
     {
         public required WorkspaceView View { get; init; }
-        public required string WorktreeRepo { get; init; }
         public required string Worktree { get; init; }
         public string ViewRoot => View.Root;
 
         public async ValueTask DisposeAsync()
         {
             try { await View.DisposeAsync(); }
-            finally
-            {
-                try
-                {
-                    var removed = await RunGit(WorktreeRepo, ["worktree", "remove", "--force", Worktree]);
-                    if (removed.Code != 0) TryDelete(Worktree);
-                }
-                catch
-                {
-                    TryDelete(Worktree);
-                }
-            }
+            finally { TryDelete(Worktree); }
         }
     }
 
@@ -519,15 +507,28 @@ internal static class StarryCheckoutTests
         var worktree = Path.Combine(caseRoot, "wt-" + Guid.NewGuid().ToString("N")[..10]);
         try
         {
-            var wtRepo = compareRepo ?? repo;
-            var added = await RunGit(wtRepo, ["worktree", "add", "--detach", worktree, "HEAD"]);
+            // Preserve the fixture's private attributes, filters, shallow boundary and sparse rules.
+            // The reference checkout must own its own refs and create a fresh index from HEAD.
+            var git = Path.Combine(compareRepo ?? repo, ".git");
+            var target = Directory.CreateDirectory(Path.Combine(worktree, ".git")).FullName;
+            var options = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = false };
+            foreach (var entry in Directory.EnumerateFileSystemEntries(git, "*", options))
+            {
+                var relative = Path.GetRelativePath(git, entry);
+                if (relative is "index" or "index.lock") continue;
+                var destination = Path.Combine(target, relative);
+                if (Directory.Exists(entry)) Directory.CreateDirectory(destination);
+                else File.Copy(entry, destination);
+            }
+            var added = await RunGit(worktree, ["checkout", "--quiet", "--detach", "HEAD"]);
             if (added.Code != 0)
-                throw new IOException($"git worktree add failed for {label}: {added.ErrorText}");
-            return new Pair { View = view, WorktreeRepo = wtRepo, Worktree = worktree };
+                throw new IOException($"git checkout failed for {label}: {added.ErrorText}");
+            return new Pair { View = view, Worktree = worktree };
         }
         catch
         {
             try { await view.DisposeAsync(); } catch { }
+            TryDelete(worktree);
             throw;
         }
     }
@@ -538,9 +539,9 @@ internal static class StarryCheckoutTests
         {
             return await OpenPairAsync(caseRoot, ws, repo, label, compareRepo);
         }
-        catch (IOException error) when (error.Message.Contains("git worktree add failed", StringComparison.Ordinal))
+        catch (IOException error) when (error.Message.Contains("git checkout failed", StringComparison.Ordinal))
         {
-            throw new SkipCaseException($"git worktree add comparison baseline unavailable: {error.Message}");
+            throw new SkipCaseException($"git checkout comparison baseline unavailable: {error.Message}");
         }
     }
 
@@ -550,7 +551,7 @@ internal static class StarryCheckoutTests
         var worktree = CaptureVisible(pair.Worktree);
         if (!SnapshotsEqual(view, worktree, out var mismatch))
             throw new Exception($"FAIL starry-checkout/{_caseName}: visible tree mismatch ({label}): {mismatch}");
-        Check(true, $"visible tree matches git worktree add ({label}; {view.Count} entries)");
+        Check(true, $"visible tree matches git checkout ({label}; {view.Count} entries)");
     }
 
     private sealed record VisibleEntry(string RelativePath, bool IsDirectory, byte[]? Bytes, string? LinkTarget);

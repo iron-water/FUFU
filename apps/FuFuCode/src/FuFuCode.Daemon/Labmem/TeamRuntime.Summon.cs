@@ -444,7 +444,6 @@ internal sealed partial class TeamRuntime
                 throw;
             }
         }
-        if (created.Any(c => c.Forked)) await SyncConflictWatchAsync(team.Id).ConfigureAwait(false);
         if (schedule.Order is { } order)
         {
             // Admission order only. The shared host pool still decides when a turn can run.

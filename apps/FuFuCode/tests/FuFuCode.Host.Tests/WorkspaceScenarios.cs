@@ -455,7 +455,11 @@ internal static class WorkspaceScenarios
     private static async Task LegacyChatProtection(AppDataLayout layout, string repo, WorkspaceService service)
     {
         var metadata = new DesktopMetadataStore(layout); var src = metadata.GetOrCreateProject(repo); var parent = metadata.CreateSession(src); var old = Path.Combine(layout.Root, "workspace-views", Guid.NewGuid().ToString("N"));
-        await Git(repo, "worktree", "add", "--detach", old, "HEAD"); var record = metadata.GetOrCreateProject(old); var child = metadata.CreateForkSession(record, parent.Id, "event:1");
+        // Keep the legacy .git file layout without registering an extra checkout in the source repository.
+        Directory.CreateDirectory(Path.GetDirectoryName(old)!);
+        await Git(repo, "clone", "--no-local", "--separate-git-dir", old + ".git", "--", repo, old);
+        var record = metadata.GetOrCreateProject(old);
+        var child = metadata.CreateForkSession(record, parent.Id, "event:1");
         File.WriteAllText(Path.Combine(old, "scratch"), "dirty"); await Git(old, "add", "scratch"); File.WriteAllText(Path.Combine(old, "scratch"), "unstaged"); var staged = await Git(old, "diff", "--cached");
         await new ShadowGitHistory(old, layout.Root).CheckpointAsync(default);
         string[] viewsBefore = Directory.Exists(service.Pool.Views)
@@ -592,7 +596,7 @@ internal static class WorkspaceScenarios
                     return p;
                 }
 
-                // 首次启动：冷借 -> 归还入热池 -> 二次热借（Warm=true）-> 优雅关闭封存
+                // Daemon 租约归还后不应留下私有目录或修改原始分代。
                 using (var d1 = await StartDaemonAsync())
                 {
                     try
@@ -616,30 +620,29 @@ internal static class WorkspaceScenarios
                         File.WriteAllText(Path.Combine(l1.Root, "f000.txt"), "edited-1\n");
                         var cp1 = adapter.Checkpoint(l1.Id);
                         Check(Guid.TryParseExact(cp1.Id, "N", out _), "R: Starry.Daemon 首次 Fork + Checkpoint 成功");
-                        Check(adapter.Return(l1.Id), "R: Starry.Daemon Return 成功归还热复用池");
+                        Check(adapter.Return(l1.Id), "R: Starry.Daemon Return 成功清理");
 
                         var l2 = adapter.Fork();
-                        Check(l2.Warm, "R: Starry.Daemon 二次 Fork 命中热复用池（Warm=true）");
-                        Check(adapter.Return(l2.Id), "R: Starry.Daemon 二次 Return 再次入热池");
+                        Check(!Directory.Exists(l1.Root) && File.ReadAllText(Path.Combine(l2.Root, "f000.txt")) == "line-0\n", "Daemon 归还清理并隔离更改");
+                        Check(adapter.Return(l2.Id), "R: Starry.Daemon 二次 Return 清理成功");
 
                         adapter.ShutdownDaemon();
                         await d1.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
-                        Check(d1.ExitCode == 0, "R: Starry.Daemon 优雅关闭并封存重启复用池");
+                        Check(d1.ExitCode == 0, "R: Starry.Daemon 优雅关闭");
                     }
                     finally { if (!d1.HasExited) { d1.Kill(true); await d1.WaitForExitAsync(); } }
                 }
 
-                // 重启验证：恢复封存热池（Restored >= 1）
+                // 重启后重新读取持久状态。
                 using (var d2 = await StartDaemonAsync())
                 {
                     try
                     {
                         using var adapter = RefsDaemonAdapter.Open(storePath, "main", pipe, connectTimeoutMs: 3000);
                         var st = adapter.Status();
-                        Check(!st.LocalFallback && st.Restored >= 1 && st.ReadyWorkspaces >= 1,
-                            $"R: Starry.Daemon 重启后自动恢复签名热复用池（Restored={st.Restored}, Ready={st.ReadyWorkspaces}）");
+                        Check(!st.LocalFallback && st.ActiveLeases == 0, "重启后连接到空闲 Daemon");
                         var l3 = adapter.Fork();
-                        Check(l3.Warm, "R: Starry.Daemon 重启后首次 Fork 即命中恢复热池（Warm=true）");
+                        Check(Directory.Exists(l3.Root) && adapter.Status().ActiveLeases == 1, "重启后首次 Fork 获取独立目录");
                         var destroyReceipt = adapter.Destroy(l3.Id);
                         Check(destroyReceipt.Queued, "R: Starry.Daemon Destroy 异步回收队列受理成功");
                         adapter.ShutdownDaemon();

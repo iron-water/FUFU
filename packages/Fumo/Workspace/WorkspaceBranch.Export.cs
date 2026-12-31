@@ -7,7 +7,7 @@ public abstract partial class WorkspaceBranch
 {
     private sealed record GitTarget(string Project, string GitDir, string Branch, string Commit, string[] Dirty);
     private sealed record ExportBinding(GitTarget Target, string Generation, string? Attempt = null);
-    private string ExportFile => Location + ".export.json";
+    private string ExportFile => Location + "." + Branch + ".export.json";
     internal abstract IEnumerable<string> ChangedPaths(string from, string to, CancellationToken ct);
 
     private static Task<byte[]> UserGit(string project, string[] args, CancellationToken ct) => WorkspaceGit.Run(null,
@@ -44,7 +44,7 @@ public abstract partial class WorkspaceBranch
     }
     private void BindExport(GitTarget target, string generation, string? attempt = null)
     {
-        AddReference("export-" + generation, generation);
+        AddReference("export-" + Branch + "-" + generation, generation);
         SaveExportRecord(ExportFile, new ExportBinding(target, generation, attempt));
     }
     private static async Task<string> RequireClean(GitTarget expected, CancellationToken ct, string? prepared = null)
@@ -128,7 +128,7 @@ public abstract partial class WorkspaceBranch
         // No live view or temporary index crosses the Git/binding crash window. Protect both
         // generations and leave the previous binding authoritative until HEAD is verified.
         intent = intent with { Commit = commit, Tree = tree };
-        AddReference("export-" + expected, expected);
+        AddReference("export-" + Branch + "-" + expected, expected);
         WriteExportIntent(intent);
         await RequireClean(target, ct).ConfigureAwait(false);
         if (Head != expected) throw new InvalidOperationException("团队分支已推进，请重新导出。");

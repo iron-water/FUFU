@@ -19,13 +19,13 @@ internal static class LabmemWorkspaceTests
             var expected = team.Head;
             using var first = team.Fork("one");
             using var second = team.Fork("../../two", deferred: true);
-            await second.EnsureMaterializedAsync("base");
-            checks.Equal("base", File.ReadAllText(Path.Combine(second.Root, "base")), "deferred member read");
-            checks.Equal(second.Root, await second.GetExecutionRootAsync(), "barrier before external tools");
-            checks.Check(!File.Exists(Path.Combine(second.Root, ".git")) && Path.GetDirectoryName(first.Root) == Path.GetDirectoryName(second.Root),
+            checks.Check(!Directory.Exists(second.Root), "default logical lease has no persistent directory");
+            checks.Equal("base", File.ReadAllText(Path.Combine(await second.GetExecutionRootAsync(), "base")), "deferred member read");
+            checks.Check(second.Root != await second.GetExecutionRootAsync(), "command lease is separate from logical view");
+            checks.Check(!File.Exists(Path.Combine(await second.GetExecutionRootAsync(), ".git")) && Path.GetDirectoryName(first.Root) == Path.GetDirectoryName(second.Root),
                 "member id cannot change destination or inherit Git metadata");
-            File.WriteAllText(Path.Combine(first.Root, "one"), "one");
-            File.WriteAllText(Path.Combine(second.Root, "two"), "two");
+            File.WriteAllText(Path.Combine(await first.GetExecutionRootAsync(), "one"), "one");
+            File.WriteAllText(Path.Combine(await second.GetExecutionRootAsync(), "two"), "two");
             first.Checkpoint();
             second.Checkpoint();
             var results = await Task.WhenAll(Task.Run(() => team.Publish(first, expected)), Task.Run(() => team.Publish(second, expected)));
@@ -35,19 +35,22 @@ internal static class LabmemWorkspaceTests
             checks.Equal(team.Head, winner, "CAS loser observes the winning generation");
             checks.Check(!team.PlanMerge(loser.Current, winner).HasConflicts && team.Publish(loser, winner).Published,
                 "explicit three-way retry merges independent edits");
+            first.Destroy();
+            second.Destroy();
             using var merged = team.Fork("merged");
-            checks.Check(File.Exists(Path.Combine(merged.Root, "one")) && File.Exists(Path.Combine(merged.Root, "two")), "merged tree retains both edits");
+            checks.Check(File.Exists(Path.Combine(await merged.GetExecutionRootAsync(), "one")) && File.Exists(Path.Combine(await merged.GetExecutionRootAsync(), "two")), "merged tree retains both edits");
             var child = team.Child("nested", merged.Current);
             using var nested = child.Fork("n");
-            File.WriteAllText(Path.Combine(nested.Root, "base"), "nested");
+            File.WriteAllText(Path.Combine(await nested.GetExecutionRootAsync(), "base"), "nested");
             nested.Checkpoint();
             checks.Throws<ArgumentException>(() => team.Publish(nested, team.Head), "child cannot publish to parent branch");
             checks.Check(child.Publish(nested, child.Head).Published && merged.RefreshFrom(child.Head).Conflicts.Count == 0,
                 "nested branch refreshes explicitly");
-            checks.Equal("nested", File.ReadAllText(Path.Combine(merged.Root, "base")), "child delta imported into member");
+            checks.Equal("nested", File.ReadAllText(Path.Combine(await merged.GetExecutionRootAsync(), "base")), "child delta imported into member");
             checks.Equal("base", File.ReadAllText(Path.Combine(source, "base")), "user checkout unchanged");
+            nested.Destroy();
             using var competing = team.Fork("competing");
-            File.WriteAllText(Path.Combine(competing.Root, "base"), "competing");
+            File.WriteAllText(Path.Combine(await competing.GetExecutionRootAsync(), "base"), "competing");
             competing.Checkpoint();
             checks.Check(team.Publish(competing, team.Head).Published, "competing edit committed to team branch");
             var head = team.Head;
@@ -92,12 +95,12 @@ internal static class LabmemWorkspaceTests
 
                     var resilient = LabmemWorkspace.Open(data, dirtySource, "unreadable-skip");
                     using var isolated = resilient.Fork("worker-1");
-                    checks.Equal("keep-content", File.ReadAllText(Path.Combine(isolated.Root, "keep.txt")),
+                    checks.Equal("keep-content", File.ReadAllText(Path.Combine(await isolated.GetExecutionRootAsync(), "keep.txt")),
                         "fork succeeds and preserves normal files despite unreadable/locked source children");
-                    checks.Check(!File.Exists(Path.Combine(isolated.Root, ".work", "locked.tmp")),
+                    checks.Check(!File.Exists(Path.Combine(await isolated.GetExecutionRootAsync(), ".work", "locked.tmp")),
                         "exclusively locked child file is excluded from baseline");
                     if (deniedDir != null)
-                        checks.Check(!Directory.Exists(Path.Combine(isolated.Root, ".work", "denied-sandbox")),
+                        checks.Check(!Directory.Exists(Path.Combine(await isolated.GetExecutionRootAsync(), ".work", "denied-sandbox")),
                             "ACL-denied child directory is excluded from baseline");
                 }
                 finally

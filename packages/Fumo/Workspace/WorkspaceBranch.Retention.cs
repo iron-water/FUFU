@@ -8,7 +8,7 @@ public abstract partial class WorkspaceBranch
     // only retain an already published tip, never turn the losing draft into a publication.
     private string PublicationRef(string generation) => $"published-{Branch}-{generation}";
     private string RetentionLock => Path.Combine(Location, "publication.lock");
-    private string RetainedRoots => Path.Combine(Location, "published-roots");
+    private string RetainedRoots => Path.Combine(Location, "published-roots-" + Branch);
 
     public Publication PublishRetained(Lease member, string expected, CancellationToken ct = default)
     {

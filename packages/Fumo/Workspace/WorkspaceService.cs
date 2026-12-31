@@ -136,11 +136,6 @@ public sealed partial class WorkspaceService
         var r = ReadRouteRecord(path, pool);
         ThrowIfRemovedProvider(r.Provider);
         if (!HasExecutionIntent(r)) WorkspaceFiles.Direct(path, pool.Views);
-        if (!r.Ready && r.HistoryStoreKey != null)
-        {
-            r = DeferredRefsFork.CanOpen(path) ? r with { Ready = true } : ReadRouteRecord(path, pool);
-            ThrowIfRemovedProvider(r.Provider);
-        }
         if (r.Retired || !r.Ready) throw new IOException("视图尚未就绪或已退休：" + path);
         return r;
     }

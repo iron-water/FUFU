@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!--
     FUMO 标准编码底座与完整 SDK 聚合门面：
-    包含共享编码原语的桌面适配（Primitives/Shell）、影子 Git 与 ReFS 分叉工作区（Workspace）、
+    包含共享编码原语的桌面适配（Primitives/Shell）、Starry 项目状态与执行槽位（Workspace）、
     安全策略与写隔离沙箱（Security）、MCP/Skill 接入及成员模板（Agents），
     直接使用内核、脚本和编码能力。模型协议由会话宿主选择。
   -->
@@ -12,7 +12,7 @@
     <RootNamespace>Fumo</RootNamespace>
     <!--
       默认只使用仓内锁定镜像 third_party/Starry；显式 StarryCheckout 仅供开发整套联调。
-      Store、逻辑合并（BranchMerge）与延迟分叉（DeferredFork）是所有受支持版本的硬依赖，不再有缺件时的条件编译降级。
+      构建使用 Store/4、差量合成和执行槽位。
     -->
     <_StarryLockedCheckout>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../../third_party/Starry'))</_StarryLockedCheckout>
     <StarryCheckout Condition="'$(StarryCheckout)' == ''">$(_StarryLockedCheckout)</StarryCheckout>
@@ -20,6 +20,8 @@
     <_StarryIsExternal Condition="!$([System.String]::Equals('$(_StarryCheckoutFull)', '$(_StarryLockedCheckout)', System.StringComparison.OrdinalIgnoreCase))">true</_StarryIsExternal>
   </PropertyGroup>
   <ItemGroup>
+    <!-- Shell 与独立的 ACP 客户端共用同一份作业对象和双向管道实现。 -->
+    <Compile Include="../shared/Processes/WindowsJobTransport.cs" Link="Shell/WindowsJobTransport.cs" />
     <ProjectReference Include="../Fumo.Coding/Fumo.Coding.csproj" />
     <ProjectReference Include="../Fumo.Kernel/Fumo.Kernel.csproj" />
     <ProjectReference Include="../Fumo.Scripting/Fumo.Scripting.csproj" />
@@ -28,7 +30,7 @@
     <ProjectReference Include="$(StarryCheckout)/src/Starry.Client/Starry.Client.csproj" />
     <None Include="$(StarryCheckout)/LICENSE" Link="licenses/Starry-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
-  <!-- 缺 Store / 逻辑合并 / 延迟分叉源文件时立即报错，不静默降级到旧分支。 -->
+  <!-- 恢复前检查已锁定的 Starry 源码是否完整。 -->
   <Target Name="ValidateStarryCheckout" BeforeTargets="Restore;PrepareForBuild;ResolveProjectReferences">
     <ItemGroup>
       <_StarryRequiredFile Include="$(StarryCheckout)/build/Version.props" Kind="Starry 版本文件" />
@@ -36,8 +38,8 @@
       <_StarryRequiredFile Include="$(StarryCheckout)/src/Starry/BatchRead.cs" Kind="批量冷读（BatchRead）" />
       <_StarryRequiredFile Include="$(StarryCheckout)/src/Starry/SecurityAudit.cs" Kind="离线安全审计（SecurityAudit）" />
       <_StarryRequiredFile Include="$(StarryCheckout)/src/Starry.Store/Starry.Store.csproj" Kind="Starry.Store 项目" />
-      <_StarryRequiredFile Include="$(StarryCheckout)/src/Starry.Store/BranchMerge.cs" Kind="逻辑合并（BranchMerge）" />
-      <_StarryRequiredFile Include="$(StarryCheckout)/src/Starry.Store/DeferredFork.cs" Kind="延迟分叉（DeferredFork）" />
+      <_StarryRequiredFile Include="$(StarryCheckout)/src/Starry.Store/Compose.cs" Kind="差量合成（Compose）" />
+      <_StarryRequiredFile Include="$(StarryCheckout)/src/Starry.Store/SlotPool.cs" Kind="执行槽位（SlotPool）" />
       <_StarryRequiredFile Include="$(StarryCheckout)/src/Starry.Store/BatchReads.cs" Kind="快照批量冷读（BatchReads）" />
       <_StarryRequiredFile Include="$(StarryCheckout)/src/Starry.Client/Starry.Client.csproj" Kind="Starry.Client 项目" />
       <_StarryRequiredFile Include="$(StarryCheckout)/src/Starry.Client/DaemonClient.cs" Kind="常驻客户端（DaemonClient）" />

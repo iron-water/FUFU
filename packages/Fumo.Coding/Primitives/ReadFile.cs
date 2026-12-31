@@ -380,8 +380,8 @@ public abstract partial class CodingToolSet
         return FormatBatchReadResult(call.Id, specs, results);
     }
 
-    private async Task<PureToolResult> ExecuteReadSingleSpecAsync(
-        PureToolCall call, ReadFileSpec spec, int charLimit, CancellationToken ct)
+    internal async Task<PureToolResult> ExecuteReadSingleSpecAsync(
+        PureToolCall call, ReadFileSpec spec, int charLimit, CancellationToken ct, string? extracted = null, string? extractedDigest = null)
     {
         var rawPath = spec.RawPath;
         var (relPath, selector) = SplitReadSelector(rawPath);
@@ -421,6 +421,8 @@ public abstract partial class CodingToolSet
         if (!SecurityReadable(target))
             return new PureToolResult(call.Id, false, $"访问被拒绝：安全策略禁止读取 '{relPath}'。");
 
+        var observedPath = target;
+        target = extracted ?? target;
         if (Directory.Exists(target))
             return paged
                 ? new PureToolResult(call.Id, false, $"'{relPath}' 是目录；目录不支持行选区与分页。")
@@ -436,7 +438,7 @@ public abstract partial class CodingToolSet
         var (head, digest) = await ReadHeadAsync(target, IsWithinWorkspace(target), ct).ConfigureAwait(false);
         List<(int, int)> ranges = [];
         PureToolResult Observed(PureToolResult result, string? note) =>
-            ObserveRead(AppendOptionalReadNote(result, note), target, digest, ranges);
+            ObserveRead(AppendOptionalReadNote(result, note), observedPath, extractedDigest ?? digest, ranges);
         var kind = ClassifyRead(target, head);
         var hasBom = TextFileEncoding.DetectBomEncoding(head) is not null;
         var isPdf = kind == ReadKind.Document && Path.GetExtension(target).Equals(".pdf", StringComparison.OrdinalIgnoreCase);

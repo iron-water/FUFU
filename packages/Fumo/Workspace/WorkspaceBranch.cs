@@ -10,24 +10,13 @@ public abstract partial class WorkspaceBranch
     }
     public sealed record Publication(bool Published, string Head, Merge? Plan = null, string? WorkspaceUpdateError = null);
 
-    // Keep the optional Store assembly behind this boundary, including on shadow-only builds.
-    // Pending is the whole unresolved set, not just the new notifications from the last poll.
-    public sealed record PathConflict(string RelativePath, string[] Members);
-    public sealed record WatchFallback(string MemberId, bool Recovered);
-    public sealed record WatchPoll(PathConflict[] Pending, WatchFallback[] Fallbacks);
-    public interface IConflictWatch : IDisposable
-    {
-        void Add(string root, string memberId);
-        void Remove(string root);
-        WatchPoll Poll(CancellationToken ct);
-        void Resolve(string relativePath);
-    }
-
-    public static IConflictWatch? OpenConflictWatch(TimeSpan? rescanInterval = null) =>
-        CreateStoreWatch(rescanInterval);
-
     public abstract class Lease : IDisposable
     {
+        public virtual ProjectStore Project => throw new NotSupportedException();
+        public virtual void SetCurrent(string generation, CancellationToken ct = default) => throw new NotSupportedException();
+        public virtual void MarkAccepted(string generation) => throw new NotSupportedException();
+        public virtual ValueTask<WorkspaceExecution> BorrowAsync(CancellationToken ct = default) => throw new NotSupportedException();
+        internal virtual WorkspaceExecution? Execution => null;
         public abstract string Root { get; }
         public abstract string Base { get; }
         public abstract string Current { get; }
@@ -76,6 +65,23 @@ public abstract partial class WorkspaceBranch
             throw new IOException("工作区存储与源项目不能重叠。");
         WorkspaceFiles.NoLinks(parent);
         var branch = "team-" + Key(teamId);
+        var storePath = CheckpointBackends.StorePathFor(source, parent);
+        if (storeAvailable)
+        {
+            if (!initialize && !File.Exists(Path.Combine(storePath, "format"))) throw new InvalidDataException("项目库不存在。");
+            var projectStore = ProjectStore.Open(source, parent, ct);
+            using var guard = WorkspaceFiles.LockAsync(storePath + ".team.lock", ct).GetAwaiter().GetResult();
+            var workspace = new StoreBranch(projectStore, branch);
+            if (!projectStore.Store.TryHead(branch, out _))
+            {
+                if (!initialize) throw new InvalidDataException("团队状态不存在。");
+                var git = TryGitTarget(source, ct);
+                var generation = projectStore.Collect(ct);
+                if (!projectStore.Store.TryUpdateRef(new(branch), null, generation, ct)) throw new IOException("团队引用已建立。");
+                if (git != null) workspace.BindExport(git, generation.Value);
+            }
+            return workspace;
+        }
         var location = Path.Combine(parent, Key(Key(WorkspaceFiles.Key(source)) + branch));
         WorkspaceFiles.NoLinks(location);
         using var creation = initialize ? WorkspaceFiles.LockAsync(location + ".init.lock", ct).GetAwaiter().GetResult() : null;
@@ -93,11 +99,8 @@ public abstract partial class WorkspaceBranch
         // An absent optional component can change the choice only before the first capture. Never mask
         // cancellation, damaged metadata, policy violations or a failed snapshot by taking a second baseline.
         var target = fresh ? TryGitTarget(source, ct) : null;
-        WorkspaceBranch? result = null;
-        if (!shadow && storeAvailable)
-            result = OpenStore(location, branch, source, fresh, ct);
-        if (result == null && refs) throw new NotSupportedException("已有工作区依赖 Starry.Store，不能以影子 Git 接管。");
-        result ??= ShadowBranch.OpenShadow(location, branch, fresh ? source : null, ct);
+        if (refs) throw new NotSupportedException("不能使用影子 Git 打开已有的分代工作区。");
+        var result = ShadowBranch.OpenShadow(location, branch, fresh ? source : null, ct);
         if (target != null) result.BindExport(target, result.Head);
         return result;
     }
@@ -160,6 +163,16 @@ public abstract partial class WorkspaceBranch
     public void RetireStorage()
     {
         if (!Branch.StartsWith("team-", StringComparison.Ordinal)) throw new InvalidOperationException("不能从子分支删除存储。");
+        if (Backend == CheckpointBackends.Refs)
+        {
+            using var teamLock = WorkspaceFiles.LockAsync(Location + ".team.lock", default).GetAwaiter().GetResult();
+            VerifyRetired();
+            RemoveReference(Branch, Head);
+            foreach (var item in Project.Store.ListBranches().Where(b => b.Name.StartsWith("published-" + Branch + "-", StringComparison.Ordinal) ||
+                b.Name.StartsWith("export-" + Branch + "-", StringComparison.Ordinal))) RemoveReference(item.Name, item.Head.Value);
+            File.Delete(ExportFile);
+            return;
+        }
         using var guard = WorkspaceFiles.LockAsync(Location + ".init.lock", default).GetAwaiter().GetResult();
         WorkspaceFiles.NoLinks(Location);
         var parent = Location + ".views";

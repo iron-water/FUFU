@@ -15,30 +15,40 @@ internal sealed class WorkspaceEntryPolicy
     private static readonly string[] Seeds = [".env", ".env.local"];
     // Only relative ignore layers and path classifications survive reopening. Neither seed bytes
     // nor a redirectable path to the seed source belong in store metadata.
-    private sealed record Rules(Dictionary<string, string[]> Layers, string[] Files, string[] Unreadable);
+    private sealed record Rules(Dictionary<string, string[]> Layers, string[] Files, WorkspaceConfiguration Configuration);
+    internal string Location { get; }
+    internal WorkspaceConfiguration Configuration { get; }
+    private readonly GitIgnoreRules track, derived, exclude;
+    private readonly HashSet<string> seeds;
     private readonly string project;
     private readonly string metadata;
-    private readonly Dictionary<string, string[]> layers;
+    private readonly ConcurrentDictionary<string, string[]> layers;
     private readonly HashSet<string> files;
     private readonly ConcurrentDictionary<string, IgnoreStack> cache = new(WorkspaceFiles.Comparer);
     private bool capturing;
-    internal HashSet<string> Unreadable { get; }
 
     internal WorkspaceEntryPolicy(string project, string location, bool fresh)
     {
         this.project = project;
         metadata = Path.Combine(location, "labmem-policy.json");
         capturing = fresh;
-        var rules = fresh ? new Rules([], [], []) : WorkspaceFiles.Read<Rules>(metadata);
+        Location = location;
+        if (fresh) WorkspaceFiles.NoLinksBelow(project, Path.Combine(project, ".fumo", "workspace.json"));
+        var rules = fresh ? new Rules([], [], WorkspaceConfiguration.Load(project)) : WorkspaceFiles.Read<Rules>(metadata);
+        Configuration = rules.Configuration;
+        track = GitIgnoreRules.Parse(Configuration.Track ?? []);
+        derived = GitIgnoreRules.Parse(Configuration.Derived ?? []);
+        exclude = GitIgnoreRules.Parse(Configuration.Exclude ?? []);
+        seeds = new(Configuration.Seeds ?? Seeds, WorkspaceFiles.Comparer);
+        foreach (var name in seeds) WorkspaceConfiguration.ValidatePath(name);
         layers = new(rules.Layers, WorkspaceFiles.Comparer);
         files = new(rules.Files, WorkspaceFiles.Comparer);
-        Unreadable = new(rules.Unreadable, WorkspaceFiles.Comparer);
     }
 
     internal void Seal()
     {
         _ = ForPath(".gitignore");
-        WorkspaceFiles.Save(metadata, new Rules(layers, [.. files], [.. Unreadable]));
+        WorkspaceFiles.Save(metadata, new Rules(new(layers, WorkspaceFiles.Comparer), [.. files], Configuration));
         capturing = false;
     }
 
@@ -84,23 +94,26 @@ internal sealed class WorkspaceEntryPolicy
         name.Equals(".env", StringComparison.OrdinalIgnoreCase) ||
         name.StartsWith(".env.", StringComparison.OrdinalIgnoreCase) && !Templates.Contains(name);
 
-    internal static bool IgnoreForWatch(string relative)
-    {
-        var name = Path.GetFileName(relative);
-        return IsPrivate(name) || Outputs.Contains(name);
-    }
+    private static bool Matches(GitIgnoreRules rules, string path) =>
+        rules.Match(path, true) == true || rules.Match(path, false) == true;
 
     internal EntryPolicy Classify(string relative)
     {
         var path = relative.Replace(Path.DirectorySeparatorChar, '/');
         var name = Path.GetFileName(path);
-        if (IsPrivate(name) || Unreadable.Contains(path)) return EntryPolicy.Exclude;
-        return Outputs.Contains(name) || IsIgnored(path) ? EntryPolicy.Derived : EntryPolicy.Track;
+        if (IsPrivate(name) || seeds.Contains(path) || Matches(exclude, path)) return EntryPolicy.Exclude;
+        if (Matches(track, path)) return EntryPolicy.Track;
+        return Outputs.Contains(name) || Matches(derived, path) || IsIgnored(path) ||
+            Configuration.Dependencies?.Any(d => d.Share.Contains(path, WorkspaceFiles.Comparer)) == true
+            ? EntryPolicy.Derived : EntryPolicy.Track;
     }
 
-    internal void InjectSeeds(string root, CancellationToken ct)
+    internal string SeedIdentity() => WorkspaceFiles.Hash(string.Join('\n', SeedFiles(default).Order(StringComparer.Ordinal)
+        .Select(name => name + "\0" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(Path.Combine(project, name)))))));
+
+    private IEnumerable<string> SeedFiles(CancellationToken ct)
     {
-        foreach (var name in Seeds)
+        foreach (var name in seeds)
         {
             ct.ThrowIfCancellationRequested();
             if (!ForPath(name).IsIgnored(name, isDirectory: false)) continue;
@@ -110,9 +123,27 @@ internal sealed class WorkspaceEntryPolicy
             WorkspaceFiles.NoLinksBelow(project, source);
             if (PlatformFs.TryGetNonRegularFileKind(source, out _, followSymlinks: false))
                 throw new IOException("工作区种子必须是普通文件。");
+            yield return name;
+        }
+    }
+
+    internal void InjectSeeds(string root, CancellationToken ct)
+    {
+        // A deleted source seed must not leave a previous borrower's private copy behind.
+        WorkspaceFiles.NoLinks(root);
+        foreach (var name in seeds)
+        {
+            var file = Path.Combine(root, name);
+            WorkspaceFiles.NoLinksBelow(root, file);
+            if (File.Exists(file)) File.Delete(file);
+        }
+        foreach (var name in SeedFiles(ct))
+        {
+            var source = Path.Combine(project, name);
             WorkspaceFiles.NoLinks(root);
             var destination = Path.Combine(root, name);
             WorkspaceFiles.NoLinksBelow(root, destination);
+            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
             using var input = File.OpenRead(source);
             var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
             if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;

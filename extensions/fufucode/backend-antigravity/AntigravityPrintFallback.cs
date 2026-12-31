@@ -149,9 +149,11 @@ public static class AntigravityPrintFallback
         };
         foreach (var arg in args) start.ArgumentList.Add(arg);
         start.Environment["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true";
+        if (request.SlotEnvironment != null)
+            foreach (var key in new[] { "FUMO_PORT_START", "FUMO_PORT_END" })
+                if (request.SlotEnvironment.TryGetValue(key, out var value)) start.Environment[key] = value;
 
-        using var process = new Process { StartInfo = start };
-        process.Start();
+        using var process = ExternalAgentProcess.Start(start, request.SlotEnvironment != null);
         await process.StandardInput.WriteLineAsync(BuildStdinPromptLine(request.Prompt)).ConfigureAwait(false);
         await process.StandardInput.FlushAsync(cancellationToken).ConfigureAwait(false);
         process.StandardInput.Close();
@@ -164,7 +166,8 @@ public static class AntigravityPrintFallback
         }
         catch (OperationCanceledException)
         {
-            try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
+            process.KillTree();
+            await process.WaitForExitAsync().ConfigureAwait(false);
             return new ExternalAgentTurnResult(
                 ExternalAgentTurnStatus.Cancelled,
                 request.ExternalSessionId,

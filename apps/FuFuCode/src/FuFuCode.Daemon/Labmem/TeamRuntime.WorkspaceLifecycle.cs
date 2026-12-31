@@ -69,7 +69,6 @@ internal sealed partial class TeamRuntime
         var workspace = OpenFork(member, default);
         using var fork = workspace.Resume(member.ForkKey!);
         fork.Destroy();
-        NoteLogical(member.Id, false);
         if (!string.IsNullOrEmpty(member.ForkBranch)) workspace.RetireChild();
     }
 
@@ -81,9 +80,6 @@ internal sealed partial class TeamRuntime
         if (owners.Length == 0) return;
         EnqueueWorkspaceCleanup(() =>
         {
-            // Delete has already removed the durable team. Let the single-reader monitor finish
-            // any in-flight scan and dispose its subscriptions before deleting the view roots.
-            if (retire) SyncConflictWatchAsync(team.Id).GetAwaiter().GetResult();
             var superseded = team.Board.SelectMany(e => e.Supersedes ?? []).ToHashSet(StringComparer.Ordinal);
             foreach (var entry in team.Board.Where(e => retire || superseded.Contains(e.Id))) ReleaseBoardRefs(team, entry);
             if (retire)
@@ -108,7 +104,6 @@ internal sealed partial class TeamRuntime
         if (retiredForks.Length == 0) return;
         EnqueueWorkspaceCleanup(() =>
         {
-            SyncConflictWatchAsync(teamId).GetAwaiter().GetResult();
             foreach (var member in retiredForks.OrderByDescending(m => m.ForkBranch?.Length ?? 0))
             {
                 try { DestroyFork(member); }

@@ -15,15 +15,7 @@ using Starry.Store;
 
 namespace Fumo;
 
-/// <summary>
-/// ReFS 逻辑工作区上的工具分流：不物化工作目录，直接读 <see cref="LogicalWorkspace"/> 的快照、
-/// 以 <see cref="ChangeSet"/> 事务提交变更。只做「与物理原语逐字等价可证」的那部分：
-/// 参数解析、输出格式与页脚、编码/行尾规则、.gitignore 分层、默认排除目录、路径授权全部沿用宿主原语与策略；
-/// 任何无法保证等价的情形（媒体与文档抽取、非 UTF-8/UTF-16 编码、符号链接、目录树读取、无法按快照加载的
-/// .gitignore、工作区之外或 .git 路径、超限文件）一律返回 null，交由调用方在完整物化后
-/// 执行原物理原语。写操作只在一次 <see cref="ChangeSet"/> 提交里落地：提交抛错或未发布时什么都没写，
-/// 已发布后绝不回落（不存在部分提交）。
-/// </summary>
+/// <summary>Operate on immutable snapshots and atomic changesets. Extract only individual media or legacy-encoded inputs.</summary>
 public sealed partial class ProductionToolDispatcher
 {
     /// <summary>逻辑读取一次性解码的字节上限；更大的文件仍走物理流式实现。</summary>
@@ -32,7 +24,7 @@ public sealed partial class ProductionToolDispatcher
     private const long LogicalEditMaxBytes = 64L * 1024 * 1024;
 
     /// <summary>
-    /// 在租约的逻辑视图上尝试执行一次文件类工具调用。返回 null 表示「不能保证等价，请物化后走物理原语」。
+    /// 在租约的逻辑视图上尝试执行一次文件类工具调用。不支持的路径返回 null，由调用方拒绝。
     /// 调用方必须在现有权限与审批之后调用本方法，本方法不新增任何免审批入口。
     /// </summary>
     private async ValueTask<PureToolResult?> TryLogicalAsync(WorkspaceBranch.Lease lease, PureToolCall call, CancellationToken ct)
@@ -43,14 +35,13 @@ public sealed partial class ProductionToolDispatcher
         if (call.Name is not ("read_file" or "list_dir" or "glob_files" or "grep_search" or "write_file" or "edit_file"))
             return null;
         var logical = lease.Logical;
-        // 已物化的执行目录才是事实源：LogicalWorkspace 在物化期间也拒绝逻辑读写。
-        if (logical is null || logical.ExecutionRoot is not null) return null;
+        if (logical is null) return null;
         // 逻辑树以租约根为根，而工具坐标以调度器工作区根为准；两者不一致时不做任何猜测。
         if (!SameLogicalRoot(lease.Root)) return null;
         var before = logical.Head.Value;
         var result = call.Name switch
         {
-            "read_file" => TryLogicalReadFile(logical, call, ct),
+            "read_file" => await TryLogicalReadFileAsync(logical, call, ct).ConfigureAwait(false),
             "list_dir" => TryLogicalListDir(logical, call, ct),
             "glob_files" => TryLogicalGlobFiles(logical, call, ct),
             "grep_search" => TryLogicalGrepSearch(lease, logical, call, ct),
@@ -139,7 +130,7 @@ public sealed partial class ProductionToolDispatcher
 
     // ---------------------------------------------------------------- read_file
 
-    private PureToolResult? TryLogicalReadFile(LogicalWorkspace logical, PureToolCall call, CancellationToken ct)
+    private async ValueTask<PureToolResult?> TryLogicalReadFileAsync(LogicalWorkspace logical, PureToolCall call, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         var specs = new List<ReadFileSpec>();
@@ -150,18 +141,43 @@ public sealed partial class ProductionToolDispatcher
         }
 
         if (specs.Count == 1)
-            return TryLogicalReadSingle(logical, call, specs[0], FullReadCharLimit, ct);
+            return await ReadSpecAsync(specs[0], FullReadCharLimit).ConfigureAwait(false);
 
         var perItemLimit = BatchPerItemReadCharLimit(specs.Count);
         var results = new PureToolResult[specs.Count];
         for (var i = 0; i < specs.Count; i++)
         {
             ct.ThrowIfCancellationRequested();
-            var single = TryLogicalReadSingle(logical, call, specs[i], perItemLimit, ct);
+            var single = await ReadSpecAsync(specs[i], perItemLimit).ConfigureAwait(false);
             if (single is null) return null;
             results[i] = single;
         }
         return FormatBatchReadResult(call.Id, specs, results);
+
+        async ValueTask<PureToolResult?> ReadSpecAsync(ReadFileSpec spec, int limit)
+        {
+            if (TryLogicalReadSingle(logical, call, spec, limit, ct) is { } text) return text;
+            var raw = SplitReadSelector(spec.RawPath).Path;
+            if (ResolveReadablePath(raw, _workspaceRoot, out _) is not { } target || !SecurityReadable(target)) return null;
+            if (!TryLogicalRelative(target, out var relative))
+                return IsWithinWorkspace(target) ? null : await ExecuteReadSingleSpecAsync(call, spec, limit, ct).ConfigureAwait(false);
+            var entry = LogicalStat(logical, relative);
+            if (relative.Length == 0 || entry?.Kind == EntryKind.Directory)
+                return TryLogicalListSingle(logical, call.Id, new(raw, 0, 500), ct);
+            if (entry == null) return ObserveAbsent(new(call.Id, false, $"文件不存在：'{raw}'。"), target);
+            if (entry.Kind != EntryKind.File || entry.SnapshotOnly) return null;
+            var dir = Directory.CreateTempSubdirectory("fumo-read-");
+            try
+            {
+                var path = Path.Combine(dir.FullName, Path.GetFileName(entry.RelativePath));
+                using (var input = logical.OpenRead(entry.RelativePath))
+                await using (var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    await input.CopyToAsync(output, ct).ConfigureAwait(false);
+                var result = await ExecuteReadSingleSpecAsync(call, spec, limit, ct, path, entry.Sha256).ConfigureAwait(false);
+                return result with { Content = result.Content.Replace(path, raw, PathComparison) };
+            }
+            finally { dir.Delete(true); }
+        }
     }
 
     private PureToolResult? TryLogicalReadSingle(
@@ -545,7 +561,7 @@ public sealed partial class ProductionToolDispatcher
     }
 
     /// <summary>
-    /// 快照内规则叠加在物理祖先的忽略规则之上。遇到链接或不可读规则文件时再物化。
+    /// 快照内规则叠加在物理祖先的忽略规则之上，拒绝不可读的规则文件。
     /// </summary>
     private LogicalSearchScope? CreateLogicalSearchScope(LogicalWorkspace logical, string rootRelative, bool includeIgnored)
     {
@@ -585,14 +601,12 @@ public sealed partial class ProductionToolDispatcher
             var (currentDir, ignore) = pending.Pop();
             var children = scope.ChildrenOf(currentDir);
             if (children is null) continue;
-            // 物理遍历会跟随符号链接文件并深入目录链接；逻辑树不跟随，因此直接放弃本次逻辑执行。
-            foreach (var child in children)
-                if (child.Kind is not (EntryKind.File or EntryKind.Directory)) return null;
+
 
             var files = new List<TreeEntry>();
             var subDirs = new List<TreeEntry>();
             foreach (var child in children)
-                (child.Kind == EntryKind.Directory ? subDirs : files).Add(child);
+                if (child.Kind is EntryKind.Directory or EntryKind.File) (child.Kind == EntryKind.Directory ? subDirs : files).Add(child);
 
             if (!includeIgnored && !PathEquals(currentDir, scope.RootRelative))
             {
@@ -1116,7 +1130,7 @@ public sealed partial class ProductionToolDispatcher
             var entry = LogicalEntry(manifest, relative);
             if (entry is not null)
             {
-                // 目录、链接、仅快照项（不跟踪）与不同大小写的名字都交给物理实现。
+                // 不写目录、链接、仅快照项或大小写不一致的路径。
                 if (entry.Kind != EntryKind.File || entry.SnapshotOnly) return null;
                 if (!string.Equals(entry.RelativePath, relative, StringComparison.Ordinal)) return null;
                 if (entry.Length > WriteFileFullInspectBytes) return null;

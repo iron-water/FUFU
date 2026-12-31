@@ -1,3 +1,4 @@
+using Fumo;
 using Fumo.Acp;
 using Fumo.Kernel;
 using System.Collections.Concurrent;
@@ -113,7 +114,7 @@ internal sealed partial class TeamRuntime
     }
 
     /// <summary>在外部成员下一回合提示词头部注入未读事实板与下属结果摘要（对齐原生 PrepareTurn 语义）。</summary>
-    private string BuildExternalPromptWithDigest(string teamId, string memberId, string prompt, out string? workingDir, out bool isLogical)
+    private string BuildExternalPromptWithDigest(string teamId, string memberId, string prompt, out string? workingDir, out Func<WorkspaceBranch.Lease>? factory)
     {
         string? digest = null;
         string? projectPath;
@@ -150,7 +151,7 @@ internal sealed partial class TeamRuntime
         }
 
         var binding = WorkspaceBinding(member);
-        isLogical = binding.LogicalLease != null;
+        factory = binding.LogicalLease;
         workingDir = binding.Directory ?? projectPath;
         return digest is null ? prompt : $"{digest}\n\n{prompt}";
     }
@@ -187,10 +188,28 @@ internal sealed partial class TeamRuntime
         slot.ActiveTurnCts = turnCts;
         ExternalAgentTurnResult result;
         string? observedGeneration = null;
+        string? capturedGeneration = null;
+        WorkspaceExecution? active = null;
         try
         {
-            var effectivePrompt = BuildExternalPromptWithDigest(teamId, memberId, prompt, out var rawDir, out var isLogical);
-            var workingDir = ValidateExternalWorkspace(rawDir, isLogical);
+            var effectivePrompt = BuildExternalPromptWithDigest(teamId, memberId, prompt, out var rawDir, out var factory);
+            using var logical = factory?.Invoke();
+            await using var borrowed = logical == null ? null : await logical.BorrowAsync(turnCts.Token).ConfigureAwait(false);
+            active = borrowed;
+            var workingDir = ValidateExternalWorkspace(borrowed?.Root ?? rawDir, false);
+            ExternalAgentTurnResult Redact(ExternalAgentTurnResult response) => borrowed == null ? response : response with
+            {
+                Text = borrowed.Redact(response.Text), Error = response.Error == null ? null : borrowed.Redact(response.Error)
+            };
+            void Deliver(ExternalAgentEvent update) => onEvent?.Invoke(borrowed == null ? update : update switch
+            {
+                ExternalAgentEvent.TextDelta e => e with { Text = borrowed.Redact(e.Text) },
+                ExternalAgentEvent.ThinkingDelta e => e with { Text = borrowed.Redact(e.Text) },
+                ExternalAgentEvent.Diagnostic e => e with { Message = borrowed.Redact(e.Message) },
+                ExternalAgentEvent.ToolCallUpdated e => e with { Title = borrowed.Redact(e.Title), Output = e.Output == null ? null : borrowed.Redact(e.Output) },
+                ExternalAgentEvent.Completed e => new ExternalAgentEvent.Completed(Redact(e.Result)),
+                _ => update
+            });
 
             ExternalMcpServerSpec[] mcpServers = [];
             if (slot.Adapter.Capabilities.SupportsMcpInjection && _cliLocator?.Invoke() is { } cli)
@@ -228,10 +247,12 @@ internal sealed partial class TeamRuntime
                 AdditionalDirs: extraDirs,
                 McpServers: mcpServers,
                 Sandbox: sandbox,
-                SystemPromptAppend: BuildExternalSystemPrompt(member));
+                SystemPromptAppend: BuildExternalSystemPrompt(member) + (borrowed == null ? "" : " 工作区内仅使用相对路径。"))
+            { SlotEnvironment = borrowed?.Ports };
 
-            observedGeneration = ExternalGeneration(member) ?? "";
-            result = await slot.Adapter.RunTurnAsync(request, onEvent, onPermission, turnCts.Token).ConfigureAwait(false);
+            observedGeneration = borrowed?.Before ?? ExternalGeneration(member) ?? "";
+            result = Redact(await slot.Adapter.RunTurnAsync(request, Deliver, onPermission, turnCts.Token).ConfigureAwait(false));
+            capturedGeneration = borrowed?.Capture();
             if (!string.IsNullOrWhiteSpace(result.ExternalSessionId))
                 slot.ActiveSessionId = result.ExternalSessionId;
         }
@@ -258,7 +279,7 @@ internal sealed partial class TeamRuntime
                 status,
                 slot.ActiveSessionId ?? member.ExternalSessionId,
                 "",
-                ExternalAgentErrorClassifier.BuildUserMessage(status, ex.Message));
+                ExternalAgentErrorClassifier.BuildUserMessage(status, active?.Redact(ex.Message) ?? ex.Message));
         }
         finally
         {
@@ -266,7 +287,7 @@ internal sealed partial class TeamRuntime
             slot.TurnGate.Release();
         }
 
-        await SettleExternalMemberTurnAsync(teamId, memberId, slot, result, observedGeneration).ConfigureAwait(false);
+        await SettleExternalMemberTurnAsync(teamId, memberId, slot, result, observedGeneration, capturedGeneration).ConfigureAwait(false);
         return result;
     }
 
@@ -340,7 +361,7 @@ internal sealed partial class TeamRuntime
         string memberId,
         ExternalMemberSlot slot,
         ExternalAgentTurnResult result,
-        string? observedGeneration)
+        string? observedGeneration, string? capturedGeneration)
     {
         var turnSeq = Interlocked.Increment(ref slot.TurnSequence);
         var memberSnapshot = Member(Get(teamId), memberId);
@@ -355,7 +376,7 @@ internal sealed partial class TeamRuntime
             ? string.IsNullOrWhiteSpace(result.Error) ? result.Text : result.Error
             : result.Text;
 
-        string? stateAfter = null;
+        string? stateAfter = capturedGeneration;
         if (status is "idle" or "failed" && memberSnapshot.ForkKey != null && !IsTerminated(memberSnapshot))
         {
             try

@@ -52,13 +52,12 @@ internal static class LogicalWorkspaceToolTests
             }
             checks.Throws<IOException>(() => branch.RetireStorage(), "no retirement while logical branches remain");
             checks.Throws<IOException>(() => branch.Fork("writer").Dispose(), "ordinary fork cannot steal a logical root");
-            var expectLogical = true;
             async Task<PureToolResult> Call(ProductionToolDispatcher tools, string name, object args, bool ok = true)
             {
                 var call = new PureToolCall(Guid.NewGuid().ToString("N"), name, JsonSerializer.Serialize(args));
                 var result = await tools.DispatchAsync(call);
                 checks.Check(result.Success == ok, $"{name}: {result.Content}");
-                if (expectLogical) checks.Check(!Path.Exists(tools.WorkspaceRoot), name + " kept the fork logical");
+                checks.Check(!Path.Exists(tools.WorkspaceRoot), name + " kept the fork logical");
                 return result;
             }
             var read = await Call(a, "read_file", new { path = "seed.txt:2-2", limit = 200 });
@@ -123,41 +122,40 @@ internal static class LogicalWorkspaceToolTests
             }
             using (var copy = branch.Fork("ordinary"))
             {
-                checks.Check(File.ReadAllText(Path.Combine(copy.Root, "seed.txt")) == "writer\r\nsecond\r\n" &&
-                    File.ReadAllText(Path.Combine(copy.Root, "new", "deep.txt")) == "done" &&
-                    File.ReadAllText(Path.Combine(copy.Root, "peer.txt")) == "parallel", "writable sibling sees the merged tree");
+                checks.Check(File.ReadAllText(Path.Combine(await copy.GetExecutionRootAsync(), "seed.txt")) == "writer\r\nsecond\r\n" &&
+                    File.ReadAllText(Path.Combine(await copy.GetExecutionRootAsync(), "new", "deep.txt")) == "done" &&
+                    File.ReadAllText(Path.Combine(await copy.GetExecutionRootAsync(), "peer.txt")) == "parallel", "writable sibling sees the merged tree");
                 copy.Destroy();
             }
             await Call(a, "write_file", new { path = "pending.txt", content = "ready" });
-            expectLogical = false;
             if (OperatingSystem.IsWindows() && CommandShells.FindExecutable(CommandShells.Pwsh) != null)
             {
                 var command = await Call(a, "run_command", new { shell = "pwsh",
                     command = "if ((Get-Content pending.txt) -ne 'ready') { throw 'incomplete' }; Set-Content from-command.txt live" });
-                checks.Check(command.ExitCode == 0 && File.Exists(Path.Combine(a.WorkspaceRoot, "from-command.txt")),
+                checks.Check(command.ExitCode == 0 && command.Observed is [{ Kind: ObservationKind.WholeTree }] && command.StateAfter != null && !Path.Exists(a.WorkspaceRoot),
                     "first external command sees the complete latest tree: " + command.Content);
                 checks.Check((await Call(a, "read_file", new { path = "from-command.txt" })).Content.Contains("live"),
-                    "file tools switch to live files");
+                    "logical file tools see captured source");
             }
             using (var writer = branch.Resume("writer"))
             {
-                await writer.GetExecutionRootAsync();
-                checks.Check(!writer.IsLogical && writer.Current != writer.Base, "materialization does not mark pending work published");
-                File.WriteAllText(Path.Combine(writer.Root, "checkpoint.txt"), "sealed");
+                var execution = await writer.GetExecutionRootAsync();
+                checks.Check(writer.IsLogical && writer.Current != writer.Base, "materialization does not mark pending work published");
+                File.WriteAllText(Path.Combine(execution, "checkpoint.txt"), "sealed");
                 var sealedHead = writer.Checkpoint();
-                File.WriteAllText(Path.Combine(writer.Root, "checkpoint.txt"), "unsealed");
+                File.WriteAllText(Path.Combine(execution, "checkpoint.txt"), "unsealed");
                 var published = branch.Publish(writer, branch.Head);
                 checks.Check(published.Published && published.WorkspaceUpdateError == null && published.Head == sealedHead,
                     "publish only the reviewed physical checkpoint");
             }
             using (var writer = branch.Resume("writer"))
             {
-                checks.Check(writer.Base == writer.Current && !writer.IsLogical, "durable publication marker on reopen");
+                checks.Check(writer.Base != writer.Current && writer.IsLogical, "return captures later edits without moving the publication marker");
                 writer.Destroy();
             }
             using (var verify = branch.Fork("verify"))
             {
-                checks.Check(File.ReadAllText(Path.Combine(verify.Root, "checkpoint.txt")) == "sealed", "no unsealed publication");
+                checks.Check(File.ReadAllText(Path.Combine(await verify.GetExecutionRootAsync(), "checkpoint.txt")) == "sealed", "no unsealed publication");
                 verify.Destroy();
             }
             using (var orphan = branch.ForkLogical("orphan")) { }

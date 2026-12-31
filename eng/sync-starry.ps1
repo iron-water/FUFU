@@ -24,8 +24,8 @@ $required = @(
     'src/Starry/BatchRead.cs',
     'src/Starry/SecurityAudit.cs',
     'src/Starry.Store/Starry.Store.csproj',
-    'src/Starry.Store/BranchMerge.cs',
-    'src/Starry.Store/DeferredFork.cs',
+    'src/Starry.Store/Compose.cs',
+    'src/Starry.Store/SlotPool.cs',
     'src/Starry.Store/BatchReads.cs',
     'src/Starry.Client/Starry.Client.csproj',
     'src/Starry.Client/DaemonClient.cs',
@@ -37,6 +37,7 @@ if ($pin.commit -cnotmatch '^[0-9a-f]{40}$') { throw 'Pin a full commit in third
 $origin = git -C $checkout remote get-url origin
 if ($LASTEXITCODE -or (($origin -replace '^git@github.com:', 'https://github.com/') -replace '(\.git)?/$|\.git$','') -ne ($pin.repository -replace '\.git$','')) { throw 'Wrong upstream checkout.' }
 $base = Join-Path $root 'third_party/Starry'
+$oldPin = $pin.commit
 $previous = @{}
 if ($Revision) {
     if ($VerifyOnly -or $Revision -cnotmatch '^[0-9a-f]{40}$') { throw 'Supply a full local commit for an update without -VerifyOnly.' }
@@ -104,7 +105,7 @@ foreach ($path in $files.Keys) {
     $local = "third_party/Starry/$path"
     if (!(Test-Path -LiteralPath (Join-Path $root $local)) -or (git -C $root hash-object --path=$local -- $local) -cne $files[$path]) { throw "Upstream mismatch: $path" }
 }
-if ($Revision -and $Revision -cne (Get-Content -Raw -LiteralPath (Join-Path $root 'third_party/Starry.lock.json') | ConvertFrom-Json).commit) {
+if ($Revision -and $Revision -cne $oldPin) {
     $pin | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root 'third_party/Starry.lock.json') -Encoding utf8NoBOM
 }
 Write-Output "Verified $($files.Count) upstream blobs at $($pin.commit)"

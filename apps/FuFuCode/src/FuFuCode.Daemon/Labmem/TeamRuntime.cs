@@ -60,7 +60,6 @@ internal sealed partial class TeamRuntime : IDisposable
                 Save(current with { Members = current.Members.Select(m => IsRoot(m) && m.State == "canceled"
                     ? m with { State = "idle", WaitingFor = null, WaitCall = null, WaitDeadline = null } : m).ToArray() }, "root-restored");
         }
-        StartConflictWatch();
     }
 
     internal void BeginShutdown()
@@ -79,7 +78,6 @@ internal sealed partial class TeamRuntime : IDisposable
     public void Dispose()
     {
         BeginShutdown();
-        DrainConflictWatch();
         DrainWorkspaceCollection();
         DisposeMemberMcp();
         DisposeExternalMembers();
@@ -160,7 +158,7 @@ internal sealed partial class TeamRuntime : IDisposable
         _shutdown.Token.ThrowIfCancellationRequested();
         if (kind is "summon" or "attach" or "policy") team = WithPeerEdges(team);
         var edgeCount = team.Edges.Length;
-        team = RestrictConflictEdges(team);
+        if (team.Edges.Any(e => e.Kind == "conflict")) team = team with { Edges = team.Edges.Where(e => e.Kind != "conflict").ToArray() };
         var saved = _store.Append(team.Id, kind, team with { Updated = DateTimeOffset.UtcNow }, notice, intents);
         if (edgeCount != team.Edges.Length || kind is "connect" or "policy" or "canceled" or "root-stopped" ||
             kind == "intent" && notice?.Delivery is "ask" or "reply")
@@ -251,7 +249,6 @@ internal sealed partial class TeamRuntime : IDisposable
                 if (team.RunsWithoutWindow && (team.Members.Any(m => m.State == "suspended") || HasWindowBarrier(team.Id)))
                     await SetLifetimeAsync(team.Id, "resume").ConfigureAwait(false);
                 return new([View(Get(team.Id), null)]);
-            case "resolve_conflict" when actor == null: return ResolveConflict(team.Id, Require(command.Id));
             case "delete" when actor == null:
                 if (command.MemberId != null || command.TeamId == null) throw new ArgumentException("delete 仅接受团队 ID，不支持按成员删除。");
                 return await DeleteAsync(team.Id, token);
@@ -452,4 +449,11 @@ internal sealed partial class TeamRuntime : IDisposable
             TokenBudget = catalog.TokenBudget,
         };
     }
+    private static bool AcceptsIntroduction(TeamMember member)
+    {
+        bool Tool(string name) => (member.Tools == null || member.Tools.Contains(name)) && member.Excluded?.Contains(name) != true;
+        return member.Identity?.Permissions is { } policy && policy.Edges.HasFlag(AgentEdges.Introduction) &&
+            policy.Dispatch.AllowedEffects.HasFlag(ToolEffect.Session) && (Tool(CapabilityNames.Msg) || Tool(CapabilityNames.Team));
+    }
+
 }
