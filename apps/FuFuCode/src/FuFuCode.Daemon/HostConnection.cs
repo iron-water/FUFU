@@ -224,7 +224,14 @@ internal sealed partial class HostConnection(HostRuntime runtime, WebSocket sock
             case HostProtocol.Ops.ProjectRelocate:
                 return await hub.RelocateProjectAsync(Args<HostProjectRelocateArgs>(request), token).ConfigureAwait(false);
             case HostProtocol.Ops.Team:
-                return hub.Teams.WithActivity(await hub.Teams.ExecuteAsync(Args<TeamCommand>(request), null, token).ConfigureAwait(false));
+            case HostProtocol.Ops.TeamExportCheck:
+            {
+                var command = Args<TeamCommand>(request);
+                if (command.CheckOnly != (request.Op == HostProtocol.Ops.TeamExportCheck) ||
+                    (command.CheckOnly && command.Action != "export"))
+                    throw new ArgumentException("导出补验请求与操作不匹配。");
+                return hub.Teams.WithActivity(await hub.Teams.ExecuteAsync(command, null, token).ConfigureAwait(false));
+            }
             case HostProtocol.Ops.TeamExternal:
             {
                 var command = Args<TeamCommand>(request);

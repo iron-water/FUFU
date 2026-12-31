@@ -90,7 +90,8 @@ public sealed class FumoHostClient : IAsyncDisposable
     }
 
     public Task<TeamResult> TeamAsync(TeamCommand command, CancellationToken cancellationToken = default) =>
-        RequestAsync<TeamResult>(HostProtocol.Ops.Team, command, cancellationToken);
+        RequestAsync<TeamResult>(command.CheckOnly ? HostProtocol.Ops.TeamExportCheck : HostProtocol.Ops.Team,
+            command, cancellationToken);
 
     /// <summary>面向 MCP 的受限团队入口。接入关系只在当前连接存活，不能转为本机控制通道。</summary>
     public Task<TeamResult> TeamExternalAsync(TeamCommand command, CancellationToken cancellationToken = default) =>

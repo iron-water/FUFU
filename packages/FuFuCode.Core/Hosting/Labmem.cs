@@ -12,6 +12,8 @@ public sealed record TeamCommand(string Action, string? TeamId = null, string? M
 {
     // Host-only; keep the public positional constructor/deconstruction contract intact.
     public string[]? Steps { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CheckOnly { get; init; }
     public string? Summary { get; init; }
     public string? Ref { get; init; }
     /// <summary>仅 model 动作使用：目标模型标识。</summary>

@@ -5,6 +5,7 @@ using FuFuCode.Core.Hosting;
 using FuFuCode.Daemon;
 using Starry.Store;
 using System.Text.Json;
+using static FuFuCode.Host.Tests.WorkspaceScenarios;
 
 namespace FuFuCode.Host.Tests;
 
@@ -39,7 +40,7 @@ internal static class LabmemProposalTests
             using var reader = new StreamReader(stream);
             return reader.ReadToEnd().Trim();
         }
-        internal static async Task<Scenario> StartAsync(string check = "exit 0")
+        internal static async Task<Scenario> StartAsync(string check = "exit 0", bool git = false)
         {
             var fixture = await Fixture.CreateAsync();
             var dir = fixture.ProjectDirectory;
@@ -47,13 +48,19 @@ internal static class LabmemProposalTests
             Directory.CreateDirectory(Path.Combine(dir, "tests"));
             File.WriteAllText(Path.Combine(dir, ".fumo", "workspace.json"), JsonSerializer.Serialize(new
             {
-                check, checkShell = "pwsh", checkInputs = new[] { "tests/**/*.txt", "build.ps1" }
+                check, checkShell = "pwsh", checkInputs = new[] { "tests/**/*.txt", "build.ps1" }, slotCapacity = git ? 1 : (int?)null
             }));
             File.WriteAllText(Path.Combine(dir, "lines.txt"), "first\nmiddle\nlast\n");
             File.WriteAllText(Path.Combine(dir, "api.txt"), "original-api\n");
             File.WriteAllText(Path.Combine(dir, "usage.txt"), "ExampleCall()\n");
             File.WriteAllText(Path.Combine(dir, "tests", "baseline.txt"), "existing");
             File.WriteAllText(Path.Combine(dir, "build.ps1"), "exit 0");
+            if (git)
+            {
+                await Git(dir, "init", "--quiet", "--template=", "--initial-branch=main");
+                await Git(dir, "add", "--", ".fumo/workspace.json", "lines.txt", "api.txt", "usage.txt", "tests/baseline.txt", "build.ps1");
+                await Git(dir, "commit", "--quiet", "-m", "fixture");
+            }
             var client = await fixture.ConnectAsync("proposal-acceptance");
             var root = await client.RequestAsync<HostSessionInfo>(HostProtocol.Ops.Create,
                 new HostCreateArgs(dir, Trust: true, ExecutionMode: "full"));
@@ -90,6 +97,85 @@ internal static class LabmemProposalTests
             await Client.DisposeAsync();
             await Fixture.DisposeAsync();
         }
+    }
+
+    internal static async Task ExportAsync(Checks checks)
+    {
+        await using var s = await Scenario.StartAsync(git: true);
+        var project = s.Workspace.Project;
+        var dir = s.Fixture.ProjectDirectory;
+        var seed = await Git(dir, "rev-parse", "HEAD");
+        var index = File.ReadAllBytes(Path.Combine(dir, ".git", "index"));
+        var initial = new GenerationId(s.Head);
+        await using (await project.Slots.BorrowAsync(initial, project.KeyFor(initial))) { } // Warm the only slot.
+        await s.WriteAsync(s.A, "published.txt", "ready");
+        await s.ProposeAsync(s.A);
+        var head = new GenerationId(s.Head);
+        var state = s.Store.GetStateId(head).Value;
+        var export = new TeamCommand("export", s.Id, s.A);
+        var verify = export with { CheckOnly = true };
+        checks.Check(project.FindCheckEvidence(head, head) is { CleanSlot: false }, "proposal has only a hot check");
+        var missing = await checks.CapturesAsync<InvalidOperationException>(() => s.Host.ExecuteAsync(export, null, default));
+        checks.Check(missing?.Message.Contains("--check-only") == true, "ordinary export refuses hot evidence and explains how to recheck");
+        await checks.ThrowsAsync<UnauthorizedAccessException>(() => s.Host.ExecuteAsync(verify, s.Root, default), "root operator cannot request export checks");
+        await checks.ThrowsAsync<UnauthorizedAccessException>(() => s.Host.ExecuteExternalAsync(verify, [s.Id], [], default), "attached external operator cannot request export checks");
+        checks.Check(project.FindCheckEvidence(head, head, requireClean: true) == null, "refusals never execute the check");
+        var intents = s.Events().Count(e => e.Kind == "export_intent");
+        var result = await s.Client.TeamAsync(verify);
+        var clean = project.FindCheckEvidence(head, head, requireClean: true);
+        checks.Check(clean != null && result.Message!.Contains(state), "human check-only reports the clean root StateId");
+        // Exercise both mismatches after clean evidence exists, when an accidental export could succeed.
+        foreach (var (op, command) in new[]
+        {
+            (HostProtocol.Ops.Team, verify),
+            (HostProtocol.Ops.TeamExportCheck, export),
+            (HostProtocol.Ops.TeamExportCheck, verify with { Action = "status" })
+        })
+        {
+            var rejected = await checks.CapturesAsync<HostRequestException>(() => s.Client.RequestAsync<TeamResult>(op, command));
+            checks.Check(rejected?.Error.Contains("补验请求与操作不匹配") == true, $"reject mismatched {op} / {command.Action} / {command.CheckOnly}");
+        }
+        await s.Client.TeamAsync(verify with { MemberId = null });
+        checks.Check(project.FindCheckEvidence(head, head, requireClean: true) == clean && s.Head == head.Value &&
+            s.Events().Count(e => e.Kind == "export_intent") == intents && s.Events().All(e => e.Kind != "export") &&
+            await Git(dir, "rev-parse", "HEAD") == seed && index.SequenceEqual(File.ReadAllBytes(Path.Combine(dir, ".git", "index"))) &&
+            await Git(dir, "status", "--porcelain") == "", "repeat check reuses evidence without touching Git, export journal or team head");
+        await s.Client.TeamAsync(export);
+        checks.Check(await Git(dir, "rev-parse", "HEAD^") == seed && File.ReadAllText(Path.Combine(dir, "published.txt")) == "ready" &&
+            (await Git(dir, "log", "-1", "--format=%B")).Contains("StateId: " + state), "separate human export commits the clean StateId");
+
+        // A conflicting observation invalidates even a successful clean rerun for the same state.
+        await using (var slot = await project.Slots.BorrowAsync(head, project.KeyFor(head)))
+            slot.Record(clean!.Command, clean.Environment, 1, "failure");
+        var flaky = await checks.CapturesAsync<InvalidOperationException>(() => s.Host.ExecuteAsync(verify, null, default));
+        checks.Check(project.Slots.IsFlaky(new(state)) && flaky?.Message.Contains("不稳定") == true, "flaky checks cannot certify export");
+
+        foreach (var (config, diagnostic) in new[]
+        {
+            ("{}", "尚未配置"),
+            ("""{"check":"exit 23","checkExternal":true}""", "外部状态"),
+            ("""{"check":"exit 23"}""", "退出码 23"),
+            ("""{"check":"echo changed > api.txt"}""", "改变了源码")
+        })
+        {
+            using var writer = s.Workspace.ForkLogical("config-writer");
+            File.WriteAllText(Path.Combine(await writer.GetExecutionRootAsync(), ".fumo", "workspace.json"), config);
+            writer.Checkpoint();
+            checks.Check(s.Workspace.PublishRetained(writer, s.Head).Published, "fixture advances the root check configuration");
+            writer.Destroy();
+            var error = await checks.CapturesAsync<InvalidOperationException>(() => s.Host.ExecuteAsync(verify, null, default));
+            checks.Check(error?.Message.Contains(diagnostic) == true, $"check-only uses the head configuration and reports {diagnostic}: {error?.Message}");
+        }
+        // Keep the sole slot busy until the root has moved. No timing assumptions about the shell.
+        Task<TeamResult> pending;
+        await using (await project.Slots.BorrowAsync(initial, project.KeyFor(initial)))
+        {
+            checks.Check(s.Store.TryUpdateRef(new(s.Workspace.Branch), new(s.Head), initial), "fixture selects an unchecked head");
+            pending = s.Host.ExecuteAsync(verify, null, default);
+            checks.Check(!pending.IsCompleted && s.Store.TryUpdateRef(new(s.Workspace.Branch), initial, head), "root advances while check is waiting");
+        }
+        var stale = await checks.CapturesAsync<InvalidOperationException>(() => pending);
+        checks.Check(stale?.Message.Contains("重新补验") == true, "stale clean result cannot certify a different root head");
     }
 
     internal static async Task BuildAndWipAsync(Checks checks)

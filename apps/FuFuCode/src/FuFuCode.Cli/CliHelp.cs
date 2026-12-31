@@ -383,6 +383,7 @@ internal static class CliHelp
                 new("team propose <team> <member> [--summary TEXT] [--ref REF]", "封存成员当前状态并提交提案，默认目标为当前协作域", "Submit the member's current state to the default scope or a specified ref"),
                 new("team approve-proposal <team> <member> <noticeId> <generation>", "按待审批通知 ID 与完整候选代批准提案", "Approve the proposal using its notice ID and full candidate generation"),
                 new("team export <teamId> [memberId]", "导出已通过干净槽位验证的状态到 Git", "Export a clean-verified state to Git"),
+                new("team export <teamId> [memberId] --check-only", "在干净槽位验证团队根引用的当前状态，显示 StateId。仅限人类，不写入 Git", "Verify the current root ref in a clean slot and show its StateId. Human only. Leaves Git unchanged."),
                 new("team board list|read|post ...", "查看、阅读或发布团队事实板条目", "List, read, or post team board entries"),
                 new("team connect <team> <m1> <m2> [--timeout 秒]", "介绍两名成员建立协作通信", "Introduce two members to message each other"),
                 new("team attach <team> <sessionId> [ownerId]", "把团队挂载到会话", "Attach a team to a session"),

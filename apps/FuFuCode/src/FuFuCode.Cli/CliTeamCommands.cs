@@ -48,6 +48,8 @@ internal static partial class CliTeamCommands
                 ["status" or "bill" or "observe", var team] => new TeamCommand(args[0], team),
                 ["read_result" or "export" or "delete", var team] => new TeamCommand(args[0], team),
                 ["delete", ..] => throw new ArgumentException(DeleteUsage),
+                ["export", var team, "--check-only"] => new TeamCommand("export", team) { CheckOnly = true },
+                ["export", var team, var member, "--check-only"] => new TeamCommand("export", team, member) { CheckOnly = true },
                 ["read_result" or "export", var team, var member] => new TeamCommand(args[0], team, member),
                 ["wait", var team] => new TeamCommand("wait", team),
                 ["wait", var team, var arg] when int.TryParse(arg, out var secs) =>
@@ -84,8 +86,8 @@ internal static partial class CliTeamCommands
             if (command is null || string.IsNullOrWhiteSpace(command.Action)) throw new ArgumentException(Usage);
             if (command.Action == "delete" && (string.IsNullOrWhiteSpace(command.TeamId) || command.MemberId != null))
                 throw new ArgumentException(DeleteUsage);
-            if (command.Action == "export" && (string.IsNullOrWhiteSpace(command.TeamId) ||
-                command.MemberId is not null && string.IsNullOrWhiteSpace(command.MemberId)))
+            if (command.Action == "export" && (MissingId(command.TeamId) || command.MemberId != null && MissingId(command.MemberId)) ||
+                command.Action != "export" && command.CheckOnly)
                 throw new ArgumentException(Usage);
             if (command.Action is "publish" or "sync" or "resolve_conflict" ||
                 command.Action != "propose" && (command.Summary != null || command.Ref != null) ||

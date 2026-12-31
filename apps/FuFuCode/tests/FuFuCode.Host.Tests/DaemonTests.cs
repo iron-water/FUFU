@@ -132,6 +132,7 @@ internal static class DaemonTests
         await Case("labmem: proposal revert", () => LabmemProposalTests.RevertAsync(new()));
         await Case("labmem: proposal check inputs", () => LabmemProposalTests.InputsAsync(new()));
         await Case("labmem: opt-in board scribe", LabmemScribeTests.RunAsync);
+        await Case("labmem: clean export check", () => LabmemProposalTests.ExportAsync(new()));
         await Case("labmem: workspace lifecycle", LabmemWorkspaceLifecycleTests.RunAsync);
         await Case("labmem: interrupted export (default)", LabmemWorkspaceLifecycleTests.InterruptedExportAsync);
         await Case("labmem: headless human interactions", HumanInteractionTests.RunAsync);

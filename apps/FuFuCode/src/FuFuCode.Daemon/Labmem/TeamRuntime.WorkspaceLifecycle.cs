@@ -129,9 +129,10 @@ internal sealed partial class TeamRuntime
         });
     }
 
-    private async Task<TeamResult> ExportAsync(TeamSnapshot team, string? memberId, string? actor, CancellationToken token)
+    private async Task<TeamResult> ExportAsync(TeamSnapshot team, TeamCommand command, string? actor, CancellationToken token)
     {
-        if (actor != null) throw new UnauthorizedAccessException("导出到真实 Git 仓库必须由人类单独发起。");
+        if (actor != null) throw new UnauthorizedAccessException("导出和导出前补验必须由人类单独发起。");
+        var memberId = command.MemberId;
         team = Get(team.Id);
         var owners = ForkOwners(team).Where(m => m.TargetRef?.StartsWith("team-", StringComparison.Ordinal) == true);
         var choices = (memberId == null ? owners.DistinctBy(m => m.Project) : owners.Where(m => m.Id == memberId)).Take(2).ToArray();
@@ -148,7 +149,22 @@ internal sealed partial class TeamRuntime
             if (bound.ForkKey != member.ForkKey || bound.Project != member.Project || bound.TargetRef != member.TargetRef)
                 throw new InvalidOperationException("工作区已切换，请重新导出。");
             token.ThrowIfCancellationRequested();
-            Save(current, "export_intent", intent);
+            if (!command.CheckOnly) Save(current, "export_intent", intent);
+        }
+        if (command.CheckOnly)
+        {
+            var project = workspace.Project;
+            var head = new Starry.Store.GenerationId(expected);
+            if (project.ConfigurationAt(head).CheckExternal)
+                throw new InvalidOperationException("依赖外部状态的 check 不能用作导出凭证。");
+            var check = await project.CheckAsync(head, head, requireClean: true, token).ConfigureAwait(false);
+            if (check.ExitCode != 0) throw new InvalidOperationException($"干净槽位 check 失败，退出码 {check.ExitCode}。");
+            if (check.Before != check.After) throw new InvalidOperationException("check 改变了源码，不能用作导出凭证。");
+            // Re-read through the same gate as export after slot return and any pending rechecks.
+            var evidence = project.FindCheckEvidence(head, head, requireClean: true, token)
+                ?? throw new InvalidOperationException("check 结果不稳定或缺少有效的 CleanSlot 通过记录。");
+            if (workspace.Head != expected) throw new InvalidOperationException("团队分支已推进，请重新补验。");
+            return new([View(Get(team.Id), actor)], $"干净槽位 check 通过，StateId 为 {evidence.Before.Value}，未写入 Git。");
         }
         string commit;
         try { commit = await workspace.ExportAsync(member.Project!, expected, token).ConfigureAwait(false); }

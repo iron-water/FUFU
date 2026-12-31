@@ -40,6 +40,14 @@ internal static class LabmemCliTests
             checks.Throws<ArgumentException>(() => CliTeamCommands.Parse([action, "t", "m", "extra"]), $"CLI {action} rejects extras");
         }
         checks.Equal(new TeamCommand("export", "t", "m"), CliTeamCommands.Parse(["export", "t", "m"]), "CLI still exports one member");
+        var check = new TeamCommand("export", "t") { CheckOnly = true };
+        checks.Equal(check, CliTeamCommands.Parse(CliOptions.Parse(["team", "export", "t", "--check-only"]).Arguments),
+            "CLI requests a clean check without exporting the team");
+        checks.Equal(check with { MemberId = "m" }, CliTeamCommands.Parse(CliOptions.Parse(["team", "export", "t", "m", "--check-only", "--json"]).Arguments),
+            "CLI clean check preserves the member selector");
+        checks.Throws<ArgumentException>(() => CliTeamCommands.Parse(["export", "--check-only"]), "check-only requires a team");
+        checks.Throws<ArgumentException>(() => CliTeamCommands.Parse(["export", "t", "--check-only", "--check-only"]), "duplicate check-only rejected");
+        checks.Throws<ArgumentException>(() => CliTeamCommands.Parse(["invoke"], """{"action":"list","checkOnly":true}"""), "checkOnly is specific to export");
         checks.Throws<ArgumentException>(() => CliTeamCommands.Parse(["delete", "t", "m"]),
             "CLI never widens a member deletion to the whole team");
         checks.Equal(new TeamCommand("delete", "t"), CliTeamCommands.Parse(["invoke"], """{"action":"delete","teamId":"t"}"""),
@@ -394,6 +402,7 @@ internal static class LabmemCliTests
             """{"action":"propose","teamId":"t","memberId":"m"}""",
             """{"action":"delete","teamId":"t"}""",
             """{"action":"export","teamId":"t"}""",
+            """{"action":"export","teamId":"t","checkOnly":true}""",
             """{"action":"wait","teamId":"t","timeoutSeconds":0}""",
             """{"action":"send","teamId":"t","memberId":"m","body":"hi","body":"different"}"""
         };

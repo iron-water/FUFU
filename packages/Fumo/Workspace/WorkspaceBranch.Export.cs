@@ -62,7 +62,7 @@ public abstract partial class WorkspaceBranch
     {
         var head = new Starry.Store.GenerationId(generation);
         var evidence = Project.FindCheckEvidence(head, head, requireClean: true, ct)
-            ?? throw new InvalidOperationException("当前 StateId 缺少同命令、同环境的有效 CleanSlot check 通过记录，拒绝导出。");
+            ?? throw new InvalidOperationException("当前 StateId 缺少同命令、同环境的有效 CleanSlot check 通过记录，拒绝导出。请由人类运行 fufucode team export <teamId> [memberId] --check-only 补验后再导出。");
         return evidence.Before.Value;
     }
 

@@ -187,7 +187,7 @@ internal sealed partial class TeamRuntime
         {
             return command.Action switch
             {
-                "export" => await ExportAsync(team, command.MemberId, actor, token).ConfigureAwait(false),
+                "export" => await ExportAsync(team, command, actor, token).ConfigureAwait(false),
                 _ => await ProposeAsync(team, command, actor, token).ConfigureAwait(false),
             };
         }

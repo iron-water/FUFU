@@ -38,6 +38,8 @@ public static class HostProtocol
         public const string ProjectRelocate = "host.project.relocate";
         public const string List = "sessions.list";
         public const string Team = "team.command";
+        // A host that ignores unknown JSON fields must never turn a check into a Git commit.
+        public const string TeamExportCheck = "team.export.check";
         public const string TeamExternal = "team.external";
         public const string TeamSubscribe = "team.subscribe";
         public const string TeamUnsubscribe = "team.unsubscribe";
@@ -577,7 +579,7 @@ public static class HostProtocol
         Ops.Send => typeof(HostSendArgs),
         Ops.ToolResult => typeof(HostToolCallResultArgs),
         Ops.Create => typeof(HostCreateArgs),
-        Ops.Team or Ops.TeamExternal => typeof(TeamCommand),
+        Ops.Team or Ops.TeamExportCheck or Ops.TeamExternal => typeof(TeamCommand),
         Ops.TeamSubscribe => typeof(HostTeamSubscribeArgs),
         _ => null,
     };
