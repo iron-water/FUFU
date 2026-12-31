@@ -26,6 +26,7 @@ internal static class SessionDirectoriesHostTests
         await TestBrowserRelayDirectoriesAndGitAsync();
         await TestPrimaryWorkspaceHotSwitchIsolationAndCheckpointsAsync();
         await TestAiToolProactiveMidTurnWorkspaceSwitchAsync();
+        await TestLabmemRootAiWorkspaceSwitchDoesNotSelfBlockAsync();
         await TestPrimarySwitchTrustGateAndBrowserRelayAsync();
         TestCliOptionsParsing();
     }
@@ -452,6 +453,124 @@ internal static class SessionDirectoriesHostTests
             "continuation request after AI workspace switch loaded Project B's AGENTS.md");
         Assert(requests[2].Contains("B_ONLY_PAYLOAD_999", StringComparison.Ordinal),
             "read_file with relative path in continued turn read Project B's file");
+
+        await cts.CancelAsync();
+        try { await pump; } catch (OperationCanceledException) { }
+    }
+
+    private static async Task TestLabmemRootAiWorkspaceSwitchDoesNotSelfBlockAsync()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var projA = fixture.ProjectDirectory;
+        var projB = Directory.CreateDirectory(Path.Combine(fixture.Root, "labmem-root-target-b")).FullName;
+        File.WriteAllText(Path.Combine(projA, "a.txt"), "from-A\n");
+        File.WriteAllText(Path.Combine(projB, "b_file.txt"), "LABMEM_ROOT_SWITCH_B_555\n");
+
+        fixture.Model.Chunks = ["subordinate done"];
+        await using var client = await RemoteSession.CreateAsync(
+            fixture.RemoteOptions("fui-labmem-root"),
+            new HostCreateArgs(projA, Trust: true, ExecutionMode: "full"));
+        var rootId = client.Id;
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+
+        // 1. Summon one subordinate in Project A, wait for it to finish, then retire it.
+        var teams = fixture.Runtime.Hub.Teams;
+        var summoned = await teams.ExecuteAsync(
+            new TeamCommand("summon", Goal: "initial work in A", Workspace: "ro",
+                Tasks: [new TeamTask("inspect projA", Name: "sub-a", Workspace: "ro")]),
+            actor: rootId,
+            cts.Token);
+        var teamId = summoned.Teams[0].Id;
+        var subId = summoned.Teams[0].Members.Single(m => m.Id != rootId).Id;
+
+        var waitDeadline = DateTime.UtcNow.AddSeconds(15);
+        while (DateTime.UtcNow < waitDeadline)
+        {
+            var snap = teams.FindTeamForMember(rootId);
+            var sub = snap?.Members.FirstOrDefault(m => m.Id == subId);
+            if (sub is not null && sub.State != "running" && sub.State != "waiting") break;
+            await Task.Delay(50, cts.Token);
+        }
+        await teams.ExecuteAsync(new TeamCommand("retire", teamId, MemberId: subId), actor: rootId, cts.Token);
+
+        var beforeSwitch = teams.FindTeamForMember(rootId);
+        Assert(beforeSwitch is not null && beforeSwitch.Members.Single(m => m.Id == subId).State == "ended",
+            "subordinate is retired before root switches workspace");
+
+        // 2. Now root session calls workspace(action="switch") mid-turn while root itself is State="running" in the team!
+        fixture.Model.ToolCalls.Enqueue(("workspace", JsonSerializer.Serialize(new { action = "switch", path = projB })));
+        fixture.Model.ToolCalls.Enqueue(("read_file", JsonSerializer.Serialize(new { path = "b_file.txt" })));
+        fixture.Model.Chunks = ["root switched to B without self-blocking"];
+
+        var switchedAndCompleted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sawResyncedToB = false;
+        var pump = Task.Run(async () =>
+        {
+            await foreach (var upd in client.Updates.ReadAllAsync(cts.Token))
+            {
+                if (upd is RemoteUpdate.Resynced { Snapshot: var snap } &&
+                    string.Equals(snap.Session.ProjectPath, projB, PlatformFs.PathComparison))
+                {
+                    sawResyncedToB = true;
+                }
+                else if (sawResyncedToB && upd is RemoteUpdate.Event { Value: SessionEvent.TurnSettled { Outcome: SessionOutcome.Completed } })
+                {
+                    switchedAndCompleted.TrySetResult(true);
+                    break;
+                }
+            }
+        });
+
+        await client.SendAsync("switch workspace to projB and read b_file.txt", HostDelivery.Immediate, cancellationToken: cts.Token);
+        Assert(await switchedAndCompleted.Task.WaitAsync(TimeSpan.FromSeconds(20)),
+            "Labmem root session AI mid-turn workspace(action=\"switch\") succeeded without self-blocking");
+        await WaitForResyncToAsync(client, projB, cts.Token);
+
+        Assert(string.Equals(client.Info.ProjectPath, projB, PlatformFs.PathComparison),
+            "root session ProjectPath updated to Project B");
+        Assert(fixture.Model.Requests.Last().Contains("LABMEM_ROOT_SWITCH_B_555", StringComparison.Ordinal),
+            "continued turn read Project B file after Labmem root switch");
+
+        // 3. Root member's persisted Project is updated to Project B and State settled back to idle.
+        var afterSwitch = teams.FindTeamForMember(rootId);
+        var rootMember = afterSwitch?.Members.Single(m => m.Id == rootId);
+        Assert(rootMember is not null && string.Equals(rootMember.Project, projB, PlatformFs.PathComparison),
+            $"Labmem root member Project updated to Project B (actual: {rootMember?.Project})");
+
+        // 4. Subsequent summon in Project B succeeds (no owner.Project mismatch in PrepareView).
+        fixture.Model.Chunks = ["subordinate in B done"];
+        var summonedB = await teams.ExecuteAsync(
+            new TeamCommand("summon", TeamId: teamId, Goal: "work in B", Workspace: "ro",
+                Tasks: [new TeamTask("inspect projB", Name: "sub-b", Workspace: "ro")]),
+            actor: rootId,
+            cts.Token);
+        var subBId = summonedB.Teams[0].Members.Single(m => m.Name == "sub-b").Id;
+        var subBMember = teams.FindTeamForMember(rootId)!.Members.Single(m => m.Id == subBId);
+        Assert(string.Equals(subBMember.Project, projB, PlatformFs.PathComparison),
+            $"new subordinate summoned after root switch binds cleanly to Project B (actual: {subBMember.Project})");
+
+        // 5. While another subordinate is actively running, switching is still rejected.
+        var blockGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Model.Chunks = ["busy-part-1", "busy-part-2"];
+        fixture.Model.Hold = blockGate.Task;
+        try
+        {
+            var summonedBusy = await teams.ExecuteAsync(
+                new TeamCommand("summon", TeamId: teamId, Goal: "busy work in B", Workspace: "ro",
+                    Tasks: [new TeamTask("stay busy", Name: "sub-busy", Workspace: "ro")]),
+                actor: rootId,
+                cts.Token);
+            var blocked = await fixture.Runtime.Hub.PrepareAiWorkspaceSwitchAsync(
+                rootId, new WorkspaceSwitchRequest(projA, false, false), cts.Token);
+            Assert(!blocked.Success && blocked.Message.Contains("其他成员处于运行/等待状态", StringComparison.Ordinal),
+                $"switching while another subordinate is active must still be blocked (got: {blocked.Message})");
+        }
+        finally
+        {
+            fixture.Model.Hold = null;
+            blockGate.TrySetResult();
+        }
 
         await cts.CancelAsync();
         try { await pump; } catch (OperationCanceledException) { }

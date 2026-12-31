@@ -42,6 +42,20 @@ internal sealed partial class TeamRuntime : IDisposable
     internal TeamCatalogEntry[] ListCatalog() => _store.ListCatalog();
     internal int EvictColdIdleTeams(TimeSpan maxIdle, int keepHot = 6) => _store.EvictColdIdle(maxIdle, keepHot);
 
+    /// <summary>当团队根会话热切换主工作区后，同步其持久化的根成员项目路径，保证后续在目标项目调集新成员时工作区归属一致。</summary>
+    internal void UpdateRootProject(string sessionId, string projectPath)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId) || string.IsNullOrWhiteSpace(projectPath)) return;
+        lock (_gate)
+        {
+            if (_shutdown.IsCancellationRequested || _store.ForMember(sessionId) is not { } team) return;
+            var member = team.Members.FirstOrDefault(m => string.Equals(m.Id, sessionId, StringComparison.Ordinal));
+            if (member is null || !IsRoot(member) || member.ForkKey is not null) return;
+            if (PlatformFs.PathComparer.Equals(member.Project, projectPath)) return;
+            Save(Replace(team, member with { Project = projectPath }), "workspace-switched");
+        }
+    }
+
     internal TeamRuntime(SessionHub hub, HostServices services)
     {
         _hub = hub;

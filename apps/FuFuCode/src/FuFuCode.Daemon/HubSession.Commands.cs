@@ -626,6 +626,10 @@ internal sealed partial class HubSession
             RefreshState();
             EmitNotice("info", $"主工作区已热切换至 {Info.ProjectPath}（已重载项目约定、权限与检查点）");
         }
+        else if (_services.Teams is { } teams)
+        {
+            await teams.SettledAsync(this).ConfigureAwait(false);
+        }
     }
 
     /// <summary>重发当前分支最后一条有文字的真实用户消息；历史不改。</summary>

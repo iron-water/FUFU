@@ -527,11 +527,15 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
         if (member is { OperatorId: not null } || member is { ForkKey: not null })
             throw new InvalidOperationException("受管团队子成员或隔离分叉工作区会话不支持切换主工作区。");
 
-        foreach (var team in Teams.List())
+        if (Teams.FindTeamForMember(sessionId) is { } team)
         {
-            var hasActiveMembers = team.Members.Any(m => m.State is "running" or "waiting");
-            if (hasActiveMembers && team.Members.Any(m => string.Equals(m.Id, sessionId, StringComparison.Ordinal)))
-                throw new InvalidOperationException($"当前会话正关联运行中的 Labmem 团队（{team.Id}），请先结束团队后再切换主工作区。");
+            // 仅检查除当前会话本身之外的其他成员：根会话在 AI 工具回合内触发热切换时，自身在团队中的状态天然为 running，不能自我阻塞。
+            var activeOthers = team.Members
+                .Where(m => !string.Equals(m.Id, sessionId, StringComparison.Ordinal) && m.State is "running" or "waiting")
+                .ToArray();
+            if (activeOthers.Length > 0)
+                throw new InvalidOperationException(
+                    $"当前会话正关联运行中的 Labmem 团队（{team.Id}，仍有 {activeOthers.Length} 个其他成员处于运行/等待状态），请先结束或停止其他成员后再切换主工作区。");
         }
     }
 
@@ -675,6 +679,7 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
         }
         finally { _gate.Release(); }
 
+        Teams.UpdateRootProject(newSession.Info.Id, switched.NewProject.Path);
         ScheduleIdleCheck(newSession, allowImmediateReclaim: false);
         SetFocused(newSession.Info.Id, newSession.Info.ProjectPath);
         var (checkpointsAvailable, checkpointsNote) = ReadCheckpointAvailability(newSession);
@@ -701,6 +706,8 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
     {
         var sessionId = oldSession.Info.Id;
         HubSession? newSession = null;
+        HubSession? recoveredToSettle = null;
+        SessionWorkspaceSwitchResult? switched = null;
         await _gate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
         try
         {
@@ -712,7 +719,7 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
 
             try
             {
-                _ = SessionPrimaryWorkspaceSwitch.Execute(
+                switched = SessionPrimaryWorkspaceSwitch.Execute(
                     services.Manager.Layout,
                     services.Manager.Metadata,
                     sessionId,
@@ -732,6 +739,7 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
                         .ConfigureAwait(false);
                     var restoredHub = Track(recovered);
                     restoredHub.EmitNotice("error", $"主工作区热切换失败，已保持原工作区：{ex.Message}");
+                    recoveredToSettle = restoredHub;
                 }
                 return;
             }
@@ -751,8 +759,18 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
             services.Log.Write($"AI workspace switch reload failed for {sessionId}: {ex.Message}");
             return;
         }
-        finally { _gate.Release(); }
+        finally
+        {
+            _gate.Release();
+            if (recoveredToSettle is not null)
+            {
+                ScheduleIdleCheck(recoveredToSettle, allowImmediateReclaim: false);
+                await Teams.SettledAsync(recoveredToSettle).ConfigureAwait(false);
+            }
+        }
 
+        if (switched is not null)
+            Teams.UpdateRootProject(sessionId, switched.NewProject.Path);
         ScheduleIdleCheck(newSession, allowImmediateReclaim: false);
         if (string.Equals(_focusedSessionId, sessionId, StringComparison.Ordinal))
             SetFocused(sessionId, newSession.Info.ProjectPath);
