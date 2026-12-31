@@ -27,6 +27,8 @@ internal static class DiagramRenderTests
         TestVennDiagram();
         TestUpSetPlot();
         TestDispatcherLanguagesAndErrors();
+        TestMermaidReflowAndSkiaVector();
+        TestRichViewportAndWideTablePan();
     }
 
     // ───────────────────────── D1: Mermaid ─────────────────────────
@@ -1002,5 +1004,138 @@ internal static class DiagramRenderTests
     private static void Check(bool condition, string message)
     {
         if (!condition) throw new InvalidOperationException("DiagramRenderTests failed: " + message);
+    }
+
+    private static void TestMermaidReflowAndSkiaVector()
+    {
+        // Parallel subgraphs with long Chinese labels inspired by the real overflow screenshot.
+        const string wideFlow = """
+            flowchart TD
+                U[人类用户] --> A[多 Agent 团队]
+                subgraph L[Labmem · 协作编排层]
+                    A[多 Agent 团队]
+                    B[候选提交与自动推进]
+                    C[权限、预算、交付]
+                end
+                subgraph F[FUMO · Agent 内核层]
+                    D[工具与观测]
+                    E[执行、分身、回退]
+                    G[记忆与轨迹管理]
+                end
+                A --> B --> C --> D --> E --> G
+            """;
+
+        Check(MermaidDiagram.TryRenderUnclipped(wideFlow, 68, out var lines, out var natW, out var reason),
+            "wide parallel-subgraph flowchart renders: " + reason);
+        var joined = string.Join('\n', lines);
+        Check(joined.Contains("Labmem · 协作编排层", StringComparison.Ordinal) &&
+              joined.Contains("FUMO · Agent 内核层", StringComparison.Ordinal) &&
+              joined.Replace("\n", "").Replace(" ", "").Replace("│", "").Contains("记忆与轨迹", StringComparison.Ordinal),
+            "adaptive reflow preserves both subgraph titles and node text instead of clipping right edge:\n" + joined);
+        Check(natW <= 76, $"adaptive reflow keeps parallel subgraphs stacked compactly (got naturalWidth={natW})");
+
+        // Multi-line label wrapping inside node boxes.
+        var wrapped = MermaidDiagram.WrapLabelLines("记忆与轨迹管理及权限预算交付说明", 10, maxLines: 3);
+        Check(wrapped.Length >= 2 && wrapped.All(w => TerminalText.Width(w) <= 10),
+            "WrapLabelLines wraps long CJK labels cleanly within box width");
+
+        // Skia vector SIXEL renderer for flowchart & sequence diagram (dark + light + bitmap zoom).
+        Check(MermaidSkiaRenderer.CanVectorRender(wideFlow), "flowchart supports Skia vector rendering");
+        Check(MermaidSkiaRenderer.TryRenderInlineRaster(wideFlow, 100, DarkCell, isDark: true, out var merDark, out var merErr) &&
+              merDark is not null && merDark.Strips.Count > 0 &&
+              merDark.Strips.Any(s => s.StartsWith("\x1bP0;1;0q", StringComparison.Ordinal)),
+            "Mermaid flowchart renders crisp SIXEL dark strips: " + merErr);
+        Check(MermaidSkiaRenderer.TryRenderInlineRaster(wideFlow, 100, LightCell, isDark: false, out var merLight, out _) &&
+              merLight is not null && !merDark!.Strips.SequenceEqual(merLight.Strips),
+            "Mermaid flowchart dark and light SIXEL rasters differ");
+
+        const string seq = """
+            sequenceDiagram
+                title 协作调用流程
+                participant U as 人类用户
+                participant L as Labmem
+                participant F as FUMO 内核
+                U->>L: 发起任务
+                L->>F: 派发工具调用
+                F-->>L: 返回结果
+            """;
+        Check(MermaidSkiaRenderer.CanVectorRender(seq), "sequenceDiagram supports Skia vector rendering");
+        var seqBmp = MermaidSkiaRenderer.TryRenderBitmap(seq, isDark: true, 1200, 900);
+        Check(seqBmp is { Width: > 100, Height: > 80, FormatLabel: "MERMAID" },
+            "Mermaid sequenceDiagram renders high-resolution vector bitmap for fullscreen zoom");
+
+        // Too-small inline budget refuses to crush CJK glyphs so UI falls back to unclipped text + expand button.
+        Check(!MermaidSkiaRenderer.TryRenderInlineRaster(wideFlow, 22, DarkCell, isDark: true, out _, out var denseReason, maxRows: 6) &&
+              denseReason.Contains("密度", StringComparison.Ordinal),
+            "tiny inline Mermaid slot gracefully reports high density instead of crushing CJK text");
+
+        // SliceColumns CJK safety (never splits a wide 2-cell rune at left or right edge).
+        var sliced = TerminalText.SliceColumns("你好世界ABC", 1, 4, out var s0, out var s1);
+        Check(s0 == 1 && s1 == 4 && TerminalText.Width(sliced) == 3 && sliced == " 好",
+            $"SliceColumns pads straddling left CJK glyph and avoids splitting right CJK glyph (got '{sliced}', [{s0},{s1}))");
+        var slicedWide = TerminalText.SliceColumns("你好世界ABC", 1, 5, out var w0, out var w1);
+        Check(w0 == 1 && w1 == 6 && TerminalText.Width(slicedWide) == 5 && slicedWide == " 好世",
+            $"SliceColumns includes full CJK glyph when exact budget allows (got '{slicedWide}', [{w0},{w1}))");
+    }
+
+    private static void TestRichViewportAndWideTablePan()
+    {
+        // Wide table overflow preserves readable column widths + unclipped lines.
+        var tableMd = new[]
+        {
+            new MarkdownLines.SourceLine("| 列一 | 列二 | 列三 | 列四 | 列五 | 列六 | 列七 | 列八 |", true),
+            new MarkdownLines.SourceLine("| --- | --- | --- | --- | --- | --- | --- | --- |", true),
+            new MarkdownLines.SourceLine("| 数据A1 | 数据B1 | 数据C1 | 数据D1 | 数据E1 | 数据F1 | 数据G1 | 数据H1 |", true)
+        };
+        var tableRows = new List<MarkdownLines.Row>();
+        Check(MarkdownTable.TryFormatWithWideOverflow(tableMd, 0, 48, tableRows, out _,
+                out var unclippedTable, out var tableNatW, out var overflowed) &&
+              overflowed && unclippedTable is { Length: > 0 } && tableNatW > 48,
+            "wide 8-column table triggers overflow mode with unclipped lines");
+
+        // RichRows emits action header + RichBlock metadata for Mermaid, diagrams, wide tables, and wide code blocks.
+        var layout = new TerminalLayout();
+        var msg = """
+            ```mermaid
+            flowchart TD
+                A[起始] --> B[中间]
+                subgraph G1[第一组]
+                    B --> C[节点一]
+                    C --> D[节点二]
+                end
+            ```
+
+            | 列一 | 列二 | 列三 | 列四 | 列五 | 列六 | 列七 | 列八 |
+            | --- | --- | --- | --- | --- | --- | --- | --- |
+            | 数据A1 | 数据B1 | 数据C1 | 数据D1 | 数据E1 | 数据F1 | 数据G1 | 数据H1 |
+            """;
+        var view = new TuiView("", "s1", "m", "就绪", [new("assistant", msg)], "", 0, 0, null);
+        var frame = layout.Arrange(view, 72, 36);
+        Check(frame.Mouse?.RichBlockHits is { Length: > 0 } hits &&
+              hits.Any(h => h.Block.Kind == FuiRichBlockKind.Mermaid && h.HeaderZones is { Length: > 0 } hz &&
+                            hz.Any(z => z.Action.StartsWith("rich:expand:", StringComparison.Ordinal))) &&
+              hits.Any(h => h.Block.Kind == FuiRichBlockKind.Table && h.Block.AllowInlinePan),
+            "TerminalLayout exposes clickable [展开] headers and inline-pan hit regions for Mermaid and wide tables");
+
+        // Fullscreen FuiRichViewport renders both image mode and text/source mode with pan & zoom.
+        var merHit = frame.Mouse!.RichBlockHits!.First(h => h.Block.Kind == FuiRichBlockKind.Mermaid);
+        var vp = new FuiRichViewport(merHit.Block, preferImage: true);
+        vp.ZoomBy(50);
+        Check(vp.ZoomPercent == 150 && !vp.AutoFit, "FuiRichViewport zooms cleanly");
+        vp.PanBy(4, 2);
+        var imgRows = vp.RenderRegion(90, 24, isDark: true, DarkCell, out var barRow, out var barZones, out _, out _);
+        Check(barRow == 0 && barZones.Any(z => z.Action == "rv:close") &&
+              imgRows.Any(r => r.Images is { Count: > 0 }),
+            "FuiRichViewport renders fullscreen SIXEL image with clickable toolbar");
+        vp.CycleMode();
+        Check(vp.Mode == FuiRichViewportMode.Text, "FuiRichViewport cycles to Text mode");
+        var txtRows = vp.RenderRegion(90, 24, isDark: true, DarkCell, out _, out _, out _, out _);
+        Check(txtRows.Any(r => r.Text.Contains("第一组", StringComparison.Ordinal)),
+            "FuiRichViewport Text mode shows unclipped Mermaid content");
+        vp.CycleMode();
+        Check(vp.Mode == FuiRichViewportMode.Source, "FuiRichViewport cycles to Source mode");
+        vp.ResetFit();
+        Check(vp.AutoFit && vp.ZoomPercent == 100 && vp.PanX == 0 && vp.PanY == 0,
+            "FuiRichViewport ResetFit restores fit & pan origin");
     }
 }

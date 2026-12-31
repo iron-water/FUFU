@@ -301,4 +301,65 @@ internal sealed class FormulaRaster
             return null;
         }
     }
+
+    internal static bool TryRenderBitmap(string source, bool display, FormulaRenderOptions options, out DecodedImage? bitmap)
+    {
+        bitmap = null;
+        if (string.IsNullOrWhiteSpace(source)) return false;
+        var opt = ResolveOptions(null, options);
+        var maxW = opt.MaxWidthPxOverride > 0 ? Math.Clamp(opt.MaxWidthPxOverride, 64, MaxWidthPx) : MaxWidthPx;
+        var maxH = opt.MaxHeightPxOverride > 0 ? Math.Clamp(opt.MaxHeightPxOverride, 64, MaxHeightPx) : MaxHeightPx;
+        var settings = new FormulaOptions(opt.IsDark, display ? 22f : 16f, Math.Clamp(opt.Scale, 0.5f, 3.0f),
+            opt.Brightness, opt.ColorMode, ResolveForeground(null, opt.IsDark), maxW, maxH, FitToBounds: true);
+        var rendered = LatexPreprocessor.IsMixedLatexDocument(source)
+            ? FormulaRenderer.TryRenderTextBlock(source, out _, settings)
+            : FormulaRenderer.TryRenderMath(source, display, out _, settings);
+        if (rendered is null) return false;
+        bitmap = new DecodedImage(rendered.Rgba, rendered.Width, rendered.Height, "LATEX");
+        return true;
+    }
+
+    internal static DecodedImage? RasterizeSvgToBitmap(ReadOnlySpan<byte> svgBytes, int maxW, int maxH,
+        FormulaRenderOptions options, float contentScale = 1.0f, bool applyAlphaLift = true)
+    {
+        if (svgBytes.IsEmpty) return null;
+        try
+        {
+            var audited = ImageDecoder.UnpackAndAuditSvg(svgBytes);
+            if (audited is null) return null;
+            using var svg = new SKSvg();
+            using var stream = new MemoryStream(audited, writable: false);
+            var picture = svg.Load(stream);
+            if (picture is null) return null;
+            var rect = picture.CullRect;
+            if (!(rect.Width > 0 && rect.Height > 0 && float.IsFinite(rect.Width) && float.IsFinite(rect.Height)))
+                return null;
+            var cw = Math.Clamp(maxW, 64, MaxWidthPx);
+            var ch = Math.Clamp(maxH, 64, MaxHeightPx);
+            var fitScale = Math.Min(Math.Max(16f, cw - 8) / rect.Width, Math.Max(16f, ch - 8) / rect.Height);
+            var finalScale = fitScale * Math.Clamp(contentScale, 0.5f, 2.5f);
+            if (!(finalScale > 0 && float.IsFinite(finalScale))) return null;
+            const int margin = 4;
+            var targetW = Math.Clamp((int)MathF.Ceiling(rect.Width * finalScale) + margin * 2, 16, cw);
+            var targetH = Math.Clamp((int)MathF.Ceiling(rect.Height * finalScale) + margin * 2, 16, ch);
+            var ssaaFactor = GetSsaaFactor(targetW, targetH);
+            using var ssaa = new SKBitmap(new SKImageInfo(targetW * ssaaFactor, targetH * ssaaFactor, SKColorType.Rgba8888, SKAlphaType.Premul));
+            using (var canvas = new SKCanvas(ssaa))
+            {
+                canvas.Clear(SKColors.Transparent);
+                canvas.Scale(ssaaFactor);
+                canvas.Translate(margin, margin);
+                canvas.Scale(finalScale);
+                canvas.Translate(-rect.Left, -rect.Top);
+                canvas.DrawPicture(picture);
+                canvas.Flush();
+            }
+            var bmp = FormulaPixels.Downsample(ssaa, targetW, targetH, options.Brightness, applyAlphaLift);
+            return bmp is null ? null : new DecodedImage(bmp.Rgba, bmp.Width, bmp.Height, "SVG");
+        }
+        catch (Exception error) when (error is not (OutOfMemoryException or OperationCanceledException))
+        {
+            return null;
+        }
+    }
 }

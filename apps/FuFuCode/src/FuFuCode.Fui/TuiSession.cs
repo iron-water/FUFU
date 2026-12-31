@@ -66,7 +66,11 @@ internal sealed record TuiView(string Project, string Session, string Model, str
     string KeyboardProtocol = "auto",
     IReadOnlyList<SessionDirectoryBinding>? AdditionalDirectories = null,
     int ComposerScroll = 0,
-    long TranscriptGeneration = -1);
+    long TranscriptGeneration = -1,
+    FuiRichViewport? RichViewport = null,
+    IReadOnlyDictionary<string, int>? RichPanX = null,
+    IReadOnlySet<string>? RichTextModeKeys = null,
+    long RichModeVersion = 0);
 
 internal abstract record TuiEvent
 {

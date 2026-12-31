@@ -34,9 +34,23 @@ internal static partial class MarkdownTable
 
     internal static bool TryFormat(IReadOnlyList<MarkdownLines.SourceLine> lines, int start, int width,
         List<MarkdownLines.Row> rows, out int next, MarkdownDocumentContext? context = null,
-        bool allowMath = true, FormulaRenderOptions? mathOptions = null, Ink bodyInk = Ink.Plain)
+        bool allowMath = true, FormulaRenderOptions? mathOptions = null, Ink bodyInk = Ink.Plain) =>
+        TryFormatCore(lines, start, width, rows, out next, out _, out _, out _, context, allowMath, mathOptions, bodyInk, allowWideOverflow: false);
+
+    internal static bool TryFormatWithWideOverflow(IReadOnlyList<MarkdownLines.SourceLine> lines, int start, int width,
+        List<MarkdownLines.Row> rows, out int next, out string[]? unclippedLines, out int naturalWidth, out bool overflowed,
+        MarkdownDocumentContext? context = null, bool allowMath = true, FormulaRenderOptions? mathOptions = null, Ink bodyInk = Ink.Plain) =>
+        TryFormatCore(lines, start, width, rows, out next, out unclippedLines, out naturalWidth, out overflowed,
+            context, allowMath, mathOptions, bodyInk, allowWideOverflow: true);
+
+    private static bool TryFormatCore(IReadOnlyList<MarkdownLines.SourceLine> lines, int start, int width,
+        List<MarkdownLines.Row> rows, out int next, out string[]? unclippedLines, out int naturalWidth, out bool overflowed,
+        MarkdownDocumentContext? context, bool allowMath, FormulaRenderOptions? mathOptions, Ink bodyInk, bool allowWideOverflow)
     {
         next = start;
+        unclippedLines = null;
+        naturalWidth = 0;
+        overflowed = false;
         if (start + 1 >= lines.Count || !lines[start].Complete || !HasUnescapedPipe(lines[start].Text)) return false;
         if (StartsBlock(lines[start].Text)) return false;
 
@@ -117,9 +131,40 @@ internal static partial class MarkdownTable
 
         var overhead = boxed ? boxedOverhead : Gap.Length * (count - 1);
         var available = width - overhead;
-        if (available < count) return false;
+        if (available < count)
+        {
+            if (!allowWideOverflow || count < 2) return false;
+            available = count * 10;
+            boxed = true;
+            overhead = boxedOverhead;
+            overflowed = true;
+        }
+        else if (allowWideOverflow && count >= 5 && available / count < 10)
+        {
+            // Keep wide multi-column tables readable instead of crushing cells into tall skinny strips.
+            var desiredNatural = 0;
+            for (var colIdx = 0; colIdx < count; colIdx++)
+            {
+                var maxNatural = 6;
+                foreach (var hr in headerRows)
+                    foreach (var cellItem in hr.Cells)
+                        if (cellItem.StartCol == colIdx && cellItem.ColSpan == 1)
+                            maxNatural = Math.Max(maxNatural, Math.Min(26, TerminalText.Width(cellItem.Text)));
+                foreach (var br in bodyRows)
+                    foreach (var cellItem in br.Cells)
+                        if (cellItem.StartCol == colIdx && cellItem.ColSpan == 1)
+                            maxNatural = Math.Max(maxNatural, Math.Min(26, TerminalText.Width(cellItem.Text)));
+                desiredNatural += Math.Clamp(maxNatural, 8, 22);
+            }
+            if (desiredNatural > available)
+            {
+                available = Math.Min(desiredNatural, 260);
+                overflowed = true;
+            }
+        }
 
         var widths = ComputeColumnWidths(headerRows, bodyRows, count, available);
+        var startRowCount = rows.Count;
         if (boxed)
         {
             rows.Add(new(BoxRule(null, headerRows[0], widths), Ink.ToolBorder));
@@ -153,6 +198,20 @@ internal static partial class MarkdownTable
         {
             var prefix = width >= 3 ? "  " : "";
             rows.Add(new(prefix + TerminalText.Clip(partial, Math.Max(1, width - prefix.Length)), Ink.Quiet));
+        }
+        if (overflowed)
+        {
+            var tableLines = new string[rows.Count - startRowCount];
+            var maxW = 0;
+            for (var ti = 0; ti < tableLines.Length; ti++)
+            {
+                var t = rows[startRowCount + ti].Text;
+                tableLines[ti] = t;
+                var tw = TerminalText.Width(t);
+                if (tw > maxW) maxW = tw;
+            }
+            unclippedLines = tableLines;
+            naturalWidth = maxW;
         }
         next = end;
         return true;

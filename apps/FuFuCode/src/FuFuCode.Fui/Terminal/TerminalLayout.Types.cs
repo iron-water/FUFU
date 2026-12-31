@@ -37,7 +37,7 @@ internal readonly record struct StyledSpan(
     int? BgRgb = null);
 internal readonly record struct ImageStrip(int Column, string Sixel);
 internal readonly record struct ScreenRow(string Text, Ink Ink = Ink.Plain, IReadOnlyList<ImageStrip>? Images = null,
-    int ImageIndent = 0, StyledSpanList? Spans = null);
+    int ImageIndent = 0, StyledSpanList? Spans = null, FuiRichRowMeta? Rich = null);
 internal sealed record PaneColumnsSnapshot(
     ScreenRow[]? LeftRows, int LeftWidth, bool LeftFocused, bool LeftDragging,
     ScreenRow[] ChatRows, int ChatOffsetX, int ChatWidth,

@@ -17,7 +17,9 @@ internal sealed partial class TerminalLayout
         MarkdownRenderOptions? markdownOptions = null,
         FormulaRenderOptions? mathOptions = null,
         IReadOnlyList<string>? additionalRoots = null,
-        long transcriptGeneration = -1)
+        long transcriptGeneration = -1,
+        IReadOnlySet<string>? richTextModeKeys = null,
+        long richModeVersion = 0)
     {
         var mdOpts = markdownOptions ?? MarkdownRenderOptions.Default;
         var fmOpts = mathOptions ?? FormulaRenderOptions.Default;
@@ -53,6 +55,7 @@ internal sealed partial class TerminalLayout
             busy == _cachedBusy &&
             imageGeneration == _cachedImageGeneration &&
             diagramGen == _cachedDiagramGeneration &&
+            richModeVersion == _cachedRichModeVersion &&
             hotTailCount == _cachedHotBlockCount &&
             string.Equals(approvalText, _cachedApprovalText, StringComparison.Ordinal))
         {
@@ -228,7 +231,7 @@ internal sealed partial class TerminalLayout
                 _runningToolBlocks.Add(i);
             block.Update(line, columns, blockExpand, blockDetailed, showThinking, cards, suppressed, spaced, live,
                 cell, resolveImage, imageGeneration, toolGroup, showRoleHeader, mdOpts, fmOpts, project,
-                showAssistantRail, _blockScratchRows, _additionalRoots, spinnerFrame);
+                showAssistantRail, _blockScratchRows, _additionalRoots, spinnerFrame, richTextModeKeys, richModeVersion);
             if (i < coldCutoff) block.TrimColdCaches();
             block.First = row;
             row += block.RowCount;
@@ -246,6 +249,7 @@ internal sealed partial class TerminalLayout
         _cachedApprovalText = approvalText;
         _cachedImageGeneration = imageGeneration;
         _cachedDiagramGeneration = diagramGen;
+        _cachedRichModeVersion = richModeVersion;
         _cachedHotBlockCount = hotTailCount;
         _cachedSpinnerFrame = spinnerFrame;
         _cachedTranscriptTotal = row;

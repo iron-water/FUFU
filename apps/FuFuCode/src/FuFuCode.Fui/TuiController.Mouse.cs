@@ -80,9 +80,20 @@ internal sealed partial class TuiController
             _selectingComposer = false;
             if (_settings.MouseWheel)
             {
+                if (VisibleRichViewport is not null)
+                {
+                    RichViewportMouse(mouse, hit);
+                    return;
+                }
                 if (mouse.Wheel == MouseWheel.None && mouse.HorizontalWheel != 0)
                 {
                     if (VisibleLabmem is not null) LabmemMouse(mouse, hit);
+                    else TryPanInlineRichBlock(mouse, mouse.HorizontalWheel);
+                    return;
+                }
+                if (mouse.Wheel != MouseWheel.None && mouse.Shift && _approvals.Count == 0 && _picker is null && _dialog is null &&
+                    VisibleLabmem is null && TryPanInlineRichBlock(mouse, mouse.Wheel == MouseWheel.Up ? -1 : 1))
+                {
                     return;
                 }
                 var nowMs = mouse.TimestampMs ?? _clock();
@@ -202,6 +213,7 @@ internal sealed partial class TuiController
             _draggingDivider = 0;
             _draggingLabmemCanvas = false;
             _labmemCanvasDragged = false;
+            _draggingRichViewport = false;
             _pendingTranscriptPress = null;
             _selectingComposer = false;
         }
@@ -283,6 +295,11 @@ internal sealed partial class TuiController
                     UpdateComposerSelectionDrag(composerPos);
                 return;
             }
+            if (VisibleRichViewport is not null)
+            {
+                RichViewportMouse(mouse, hit);
+                return;
+            }
             if (VisibleLabmem is not null)
             {
                 LabmemMouse(mouse, hit);
@@ -293,6 +310,11 @@ internal sealed partial class TuiController
 
         if (mouse.IsLeftRelease)
         {
+            if (_draggingRichViewport)
+            {
+                _draggingRichViewport = false;
+                return;
+            }
             if (_draggingDialogSlider is not null || _draggingDialogScrollbar)
             {
                 _draggingDialogSlider = null;
@@ -551,6 +573,20 @@ internal sealed partial class TuiController
 
         _sidePanelFocused = false;
         _rightPanelFocused = false;
+
+        if (VisibleRichViewport is not null)
+        {
+            RichViewportMouse(mouse, hit);
+            return;
+        }
+
+        if (hit.Kind == MouseHitKind.RichBlockAction && !string.IsNullOrEmpty(hit.Action) &&
+            _lastFrame?.Mouse?.RichBlockHits is { Length: > 0 } richHits &&
+            hit.Index >= 0 && hit.Index < richHits.Length)
+        {
+            HandleRichBlockAction(hit.Action, richHits[hit.Index].Block);
+            return;
+        }
 
         if (hit.Kind == MouseHitKind.LabmemAction && VisibleLabmem is not null)
         {

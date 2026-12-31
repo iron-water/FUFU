@@ -183,6 +183,99 @@ internal static class TypstRaster
         return true;
     }
 
+    internal static bool TryRenderDocumentBitmap(string typstSource, int maxW, int maxH,
+        FormulaRenderOptions? options, out DecodedImage? bitmap, out string diagnostic)
+    {
+        bitmap = null;
+        diagnostic = "";
+        if (string.IsNullOrWhiteSpace(typstSource)) { diagnostic = "Typst 源码为空"; return false; }
+        var opt = FormulaRaster.ResolveOptions(null, options);
+        var binary = DetectBinary();
+        if (binary is null) { diagnostic = "未检测到 typst 可执行文件"; return false; }
+        var fullSource = BuildDocumentSource(typstSource, opt.IsDark);
+        var pages = CompileSvgPagesCached(binary, fullSource, out diagnostic);
+        if (pages is null || pages.Length == 0) return false;
+        bitmap = RasterizePagesToBitmap(pages, maxW, maxH, opt, contentScale: 1.05f);
+        if (bitmap is null) diagnostic = "Typst SVG 栅格化失败";
+        return bitmap is not null;
+    }
+
+    internal static bool TryRenderMathBitmap(string typstMath, bool display, int maxW, int maxH,
+        FormulaRenderOptions? options, out DecodedImage? bitmap, out string diagnostic)
+    {
+        bitmap = null;
+        diagnostic = "";
+        if (string.IsNullOrWhiteSpace(typstMath)) { diagnostic = "Typst 公式为空"; return false; }
+        var opt = FormulaRaster.ResolveOptions(null, options);
+        var binary = DetectBinary();
+        if (binary is null) { diagnostic = "未检测到 typst 可执行文件"; return false; }
+        var ptSize = display ? 16f : 12f;
+        var fullSource = BuildMathSource(typstMath, display, opt.IsDark, ptSize);
+        var pages = CompileSvgPagesCached(binary, fullSource, out diagnostic);
+        if (pages is null || pages.Length == 0) return false;
+        bitmap = FormulaRaster.RasterizeSvgToBitmap(pages[0], maxW, maxH, opt, contentScale: 1.05f, applyAlphaLift: true);
+        if (bitmap is null) diagnostic = "Typst 数学 SVG 栅格化失败";
+        return bitmap is not null;
+    }
+
+    private static DecodedImage? RasterizePagesToBitmap(byte[][] pages, int maxW, int maxH,
+        FormulaRenderOptions opt, float contentScale)
+    {
+        if (pages.Length == 1)
+            return FormulaRaster.RasterizeSvgToBitmap(pages[0], maxW, maxH, opt, contentScale, applyAlphaLift: true);
+        var loaded = new List<(SKSvg Svg, SKPicture Pic, SKRect Rect)>();
+        try
+        {
+            foreach (var raw in pages)
+            {
+                var audited = ImageDecoder.UnpackAndAuditSvg(raw);
+                if (audited is null) continue;
+                var svg = new SKSvg();
+                using var ms = new MemoryStream(audited, writable: false);
+                var pic = svg.Load(ms);
+                if (pic is null || !(pic.CullRect.Width > 0 && pic.CullRect.Height > 0)) { svg.Dispose(); continue; }
+                loaded.Add((svg, pic, pic.CullRect));
+            }
+            if (loaded.Count == 0) return null;
+            const float pageGap = 8f;
+            var maxPicW = loaded.Max(p => p.Rect.Width);
+            var totalPicH = loaded.Sum(p => p.Rect.Height) + pageGap * (loaded.Count - 1);
+            var cw = Math.Clamp(maxW, 64, FormulaRaster.MaxWidthPx);
+            var ch = Math.Clamp(maxH, 64, FormulaRaster.MaxHeightPx);
+            var fitScale = Math.Min(Math.Max(16f, cw - 8) / maxPicW, Math.Max(16f, ch - 8) / totalPicH);
+            var scale = fitScale * Math.Clamp(contentScale, 0.5f, 2.5f);
+            if (!(scale > 0 && float.IsFinite(scale))) return null;
+            const int margin = 4;
+            var targetW = Math.Clamp((int)MathF.Ceiling(maxPicW * scale) + margin * 2, 16, cw);
+            var targetH = Math.Clamp((int)MathF.Ceiling(totalPicH * scale) + margin * 2, 16, ch);
+            var ssaaFactor = FormulaRaster.GetSsaaFactor(targetW, targetH);
+            using var ssaa = new SKBitmap(new SKImageInfo(targetW * ssaaFactor, targetH * ssaaFactor, SKColorType.Rgba8888, SKAlphaType.Premul));
+            using (var canvas = new SKCanvas(ssaa))
+            {
+                canvas.Clear(SKColors.Transparent);
+                canvas.Scale(ssaaFactor);
+                canvas.Translate(margin, margin);
+                canvas.Scale(scale);
+                float y = 0f;
+                foreach (var (_, pic, rect) in loaded)
+                {
+                    canvas.Save();
+                    canvas.Translate(-rect.Left, y - rect.Top);
+                    canvas.DrawPicture(pic);
+                    canvas.Restore();
+                    y += rect.Height + pageGap;
+                }
+                canvas.Flush();
+            }
+            var bmp = FuFuCode.Rendering.FormulaPixels.Downsample(ssaa, targetW, targetH, opt.Brightness, applyAlphaLift: true);
+            return bmp is null ? null : new DecodedImage(bmp.Rgba, bmp.Width, bmp.Height, "TYPST");
+        }
+        finally
+        {
+            foreach (var item in loaded) item.Svg.Dispose();
+        }
+    }
+
     // ─── Preamble Builders ───────────────────────────────────────────────────
 
     internal static string BuildDocumentSource(string userSource, bool isDark)

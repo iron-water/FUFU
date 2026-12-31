@@ -318,4 +318,57 @@ internal static class TerminalText
             substitute = null;
         }
     }
+
+    /// <summary>
+    /// Slices a single line horizontally by display columns (CJK/grapheme-safe, never splits wide glyphs).
+    /// Returns exact display-column coverage [actualStart, actualEnd).
+    /// </summary>
+    internal static string SliceColumns(string text, int startCol, int maxCols, out int actualStart, out int actualEnd)
+    {
+        actualStart = Math.Max(0, startCol);
+        actualEnd = actualStart;
+        if (string.IsNullOrEmpty(text) || maxCols <= 0) return "";
+        var span = text.AsSpan();
+        var col = 0;
+        var pos = 0;
+        int? sliceStartChar = null;
+        var sliceEndChar = 0;
+        var prefixPad = 0;
+        while (pos < span.Length)
+        {
+            var len = NextGlyph(span[pos..], out var gw);
+            var nextCol = col + gw;
+            if (sliceStartChar is null)
+            {
+                if (nextCol > actualStart)
+                {
+                    if (col < actualStart)
+                    {
+                        // A wide glyph straddles the left viewport edge: skip it cleanly and pad 1 space.
+                        prefixPad = nextCol - actualStart;
+                        col = nextCol;
+                        pos += len;
+                        sliceStartChar = pos;
+                        sliceEndChar = pos;
+                        actualEnd = col;
+                        if (actualEnd - actualStart >= maxCols) break;
+                        continue;
+                    }
+                    sliceStartChar = pos;
+                    actualStart = col;
+                }
+            }
+            if (sliceStartChar is not null)
+            {
+                if (nextCol - actualStart > maxCols) break;
+                sliceEndChar = pos + len;
+                actualEnd = nextCol;
+            }
+            col = nextCol;
+            pos += len;
+        }
+        if (sliceStartChar is null) return "";
+        var body = sliceEndChar > sliceStartChar.Value ? text[sliceStartChar.Value..sliceEndChar] : "";
+        return prefixPad > 0 ? new string(' ', prefixPad) + body : body;
+    }
 }

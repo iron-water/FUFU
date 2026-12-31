@@ -70,4 +70,31 @@ internal static class TikzRaster
         var image = TikzRenderer.TryRender(tikz, out _, settings);
         return FormulaRaster.EncodePixels(image, availableColumns, cell, opt, maxHalfBlockRows: 24);
     }
+
+    internal static bool TryRenderBitmap(string tikz, FormulaRenderOptions options, out DecodedImage? bitmap, out string error)
+    {
+        bitmap = null;
+        error = "";
+        if (string.IsNullOrWhiteSpace(tikz)) { error = "TikZ 源码为空"; return false; }
+        var opt = FormulaRaster.ResolveOptions(null, options);
+        var mode = (opt.TikzMode ?? "builtin").Trim().ToLowerInvariant();
+        var maxW = opt.MaxWidthPxOverride > 0 ? Math.Clamp(opt.MaxWidthPxOverride, 64, FormulaRaster.MaxWidthPx) : FormulaRaster.MaxWidthPx;
+        var maxH = opt.MaxHeightPxOverride > 0 ? Math.Clamp(opt.MaxHeightPxOverride, 64, FormulaRaster.MaxHeightPx) : FormulaRaster.MaxHeightPx;
+        if (mode is "typst" or "t3")
+        {
+            if (TypstRaster.TryRenderDocumentBitmap(tikz, maxW, maxH, opt, out bitmap, out error))
+                return true;
+        }
+        var settings = new FormulaOptions(opt.IsDark, 16f, Math.Clamp(opt.Scale, 0.5f, 3.0f), opt.Brightness, opt.ColorMode,
+            FormulaRaster.ResolveForeground(null, opt.IsDark), maxW, maxH, FitToBounds: true);
+        var image = TikzRenderer.TryRender(tikz, out error, settings);
+        if (image is not null)
+        {
+            bitmap = new DecodedImage(image.Rgba, image.Width, image.Height, "TIKZ");
+            return true;
+        }
+        if (mode is "auto" or "tex" or "t2" or "external")
+            return ExternalTexRaster.TryRenderTikzBitmap(tikz, maxW, maxH, opt, out bitmap, out error);
+        return false;
+    }
 }

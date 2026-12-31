@@ -83,7 +83,9 @@ internal enum MouseHitKind
     TimelinePageNext,
     SidebarCloseLeft,
     SidebarCloseRight,
-    LabmemAction
+    LabmemAction,
+    RichBlockAction,
+    RichViewportAction
 }
 
 internal readonly record struct MouseHit(MouseHitKind Kind, int Index = -1, string? Action = null, int Extra = -1)
@@ -207,7 +209,12 @@ internal sealed record MouseRegions(
     LabmemHit[]? LabmemHits = null,
     int ComposerDraftWidth = 0,
     int ComposerScroll = 0,
-    int DialogScroll = 0);
+    int DialogScroll = 0,
+    RichBlockHit[]? RichBlockHits = null,
+    MouseZone[]? RichViewportBarZones = null,
+    int RichViewportBarRow = -1,
+    int RichViewportTop = -1,
+    int RichViewportBottom = -1);
 
 internal readonly record struct MouseZone(int Start, int End, string Action);
 
@@ -498,6 +505,20 @@ internal static class MouseInput
             }
         }
 
+        if (regions.RichViewportBarRow >= 0)
+        {
+            if (mouse.Row == regions.RichViewportBarRow && regions.RichViewportBarZones is { Length: > 0 } rvZones)
+            {
+                foreach (var zone in rvZones)
+                    if (chatColumn >= zone.Start && chatColumn < zone.End)
+                        return new(MouseHitKind.RichViewportAction, Action: zone.Action);
+                return MouseHit.None;
+            }
+            if (mouse.Row >= regions.RichViewportTop && mouse.Row <= regions.RichViewportBottom)
+                return new(MouseHitKind.ChatArea);
+            return MouseHit.None;
+        }
+
         if (regions.LabmemHits is { } labmemTargets)
         {
             foreach (var target in labmemTargets)
@@ -570,6 +591,20 @@ internal static class MouseInput
             foreach (var zone in welcomeZones)
                 if (chatColumn >= zone.Start && chatColumn < zone.End)
                     return new(MouseHitKind.WelcomeAction, Action: zone.Action);
+        }
+
+        if (regions.RichBlockHits is { Length: > 0 } richBlocks)
+        {
+            for (var i = 0; i < richBlocks.Length; i++)
+            {
+                var rb = richBlocks[i];
+                if (rb.HeaderRow == mouse.Row && rb.HeaderZones is { Length: > 0 } hz)
+                {
+                    foreach (var zone in hz)
+                        if (chatColumn >= zone.Start && chatColumn < zone.End)
+                            return new(MouseHitKind.RichBlockAction, Index: i, Action: zone.Action);
+                }
+            }
         }
 
         if (regions.TranscriptLinks is not null && regions.TranscriptLinks.TryGetValue(mouse.Row, out var linkZones))

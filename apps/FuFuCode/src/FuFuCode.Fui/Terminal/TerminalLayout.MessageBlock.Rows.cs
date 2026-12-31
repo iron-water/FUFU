@@ -232,7 +232,8 @@ internal sealed partial class TerminalLayout
                         Text = bandPrefix + row.Text,
                         Ink = bodyInk,
                         ImageIndent = row.ImageIndent + TerminalText.Width(bandPrefix),
-                        Spans = FrameSpans(row, bandPrefix, "", -1, railInk, bodyInk)
+                        Spans = FrameSpans(row, bandPrefix, "", -1, railInk, bodyInk),
+                        Rich = row.Rich is { } rm ? rm with { BandPrefix = bandPrefix, BandPrefixInk = railInk } : null
                     });
                 }
                 return;

@@ -14,9 +14,9 @@ internal static partial class MermaidDiagram
     private const int MaxNodes = 48;
     private const int MaxEdges = 96;
 
-    private enum NodeShape { Default, Square, Round, Diamond, Stadium, Circle }
+    internal enum NodeShape { Default, Square, Round, Diamond, Stadium, Circle }
 
-    private sealed class Node(string id)
+    internal sealed class Node(string id)
     {
         public string Id { get; } = id;
         public string Label { get; set; } = "";
@@ -24,9 +24,96 @@ internal static partial class MermaidDiagram
         public string? Subgraph { get; set; }
     }
 
-    private sealed record SubgraphDef(string Id, string Title, string? ParentId);
+    internal sealed record SubgraphDef(string Id, string Title, string? ParentId);
 
-    private sealed record Edge(Node From, Node To, string Label, bool Dashed = false, bool Bidirectional = false);
+    internal sealed record Edge(Node From, Node To, string Label, bool Dashed = false, bool Bidirectional = false);
+
+    internal sealed record FlowchartModel(
+        List<Node> Order,
+        List<Edge> Edges,
+        List<SubgraphDef> Subgraphs,
+        string Direction);
+
+    internal sealed record SequenceModel(
+        string? Title,
+        List<SeqParticipant> Participants,
+        List<SeqStep> Steps);
+
+    [ThreadStatic]
+    private static bool _disableClip;
+
+    private static string[] FinalizeLines(IEnumerable<string> lines, int width) =>
+        _disableClip ? lines.ToArray() : lines.Select(line => TerminalText.Clip(line, width)).ToArray();
+
+    internal static bool TryRenderUnclipped(string source, int width, out string[] output, out int naturalWidth, out string reason)
+    {
+        var prev = _disableClip;
+        _disableClip = true;
+        try
+        {
+            var ok = TryRender(source, width, out output, out reason);
+            naturalWidth = output.Length == 0 ? 0 : output.Max(l => TerminalText.Width(l));
+            return ok;
+        }
+        finally
+        {
+            _disableClip = prev;
+        }
+    }
+
+    internal static string[] WrapLabelLines(string text, int maxInnerWidth, int maxLines = 3)
+    {
+        if (string.IsNullOrEmpty(text)) return [""];
+        var cap = Math.Max(4, maxInnerWidth);
+        if (TerminalText.Width(text) <= cap) return [text];
+        var slices = new List<TerminalText.Slice>();
+        TerminalText.Wrap(text, cap, 0, slices);
+        if (slices.Count <= maxLines)
+            return slices.Select(s => s.Text).ToArray();
+        var result = new string[maxLines];
+        for (var i = 0; i < maxLines - 1; i++)
+            result[i] = slices[i].Text;
+        var rest = string.Concat(slices.Skip(maxLines - 1).Select(s => s.Text));
+        result[maxLines - 1] = TerminalText.Clip(rest, cap);
+        return result;
+    }
+
+    internal static bool TryParseSource(string source, out FlowchartModel? flowchart, out SequenceModel? sequence, out string reason)
+    {
+        flowchart = null;
+        sequence = null;
+        reason = "";
+        if (string.IsNullOrWhiteSpace(source) || source.Length > MaxSourceLength)
+        {
+            reason = "图表内容为空或超出限制";
+            return false;
+        }
+        var rawLines = source.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').Split('\n');
+        var lines = new List<string>();
+        foreach (var raw in rawLines)
+        {
+            var trimmed = StripComment(raw).Trim();
+            if (trimmed.Length == 0) continue;
+            lines.Add(trimmed);
+            if (lines.Count > MaxLines)
+            {
+                reason = "图表行数超出限制";
+                return false;
+            }
+        }
+        if (lines.Count == 0)
+        {
+            reason = "缺少图表头部";
+            return false;
+        }
+        var header = lines[0];
+        if (header.Equals("sequenceDiagram", StringComparison.OrdinalIgnoreCase))
+            return TryParseSequence(lines, out sequence, out reason);
+        if (TryHeader(header, out var direction))
+            return TryParseFlowchart(lines, direction, out flowchart, out reason);
+        reason = "暂不支持矢量直绘的类型：" + header;
+        return false;
+    }
 
     [GeneratedRegex(@"^Note\s+(left of|right of|over)\s+([^:]+)\s*:\s*(.*)$", RegexOptions.IgnoreCase)]
     private static partial Regex SeqNoteRegex();
@@ -117,10 +204,10 @@ internal static partial class MermaidDiagram
 
     // ───────────────────────── Flowchart / Graph ─────────────────────────
 
-    private static bool TryRenderFlowchart(List<string> lines, string direction, int width,
-        out string[] output, out string reason)
+    private static bool TryParseFlowchart(List<string> lines, string direction,
+        out FlowchartModel? model, out string reason)
     {
-        output = [];
+        model = null;
         reason = "";
         var nodes = new Dictionary<string, Node>(StringComparer.Ordinal);
         var order = new List<Node>();
@@ -182,7 +269,20 @@ internal static partial class MermaidDiagram
             reason = "没有解析到节点";
             return false;
         }
+        model = new FlowchartModel(order, edges, subgraphOrder, direction);
+        return true;
+    }
 
+    private static bool TryRenderFlowchart(List<string> lines, string direction, int width,
+        out string[] output, out string reason)
+    {
+        output = [];
+        if (!TryParseFlowchart(lines, direction, out var model, out reason) || model is null)
+            return false;
+
+        var order = model.Order;
+        var edges = model.Edges;
+        var subgraphOrder = model.Subgraphs;
         var isHorizontal = direction is "LR" or "RL";
         var primary = isHorizontal
             ? RenderFlowHorizontal(order, edges, subgraphOrder, reversed: direction == "RL", width)
@@ -198,7 +298,7 @@ internal static partial class MermaidDiagram
                 chosen = vertical;
         }
 
-        output = chosen.Select(line => TerminalText.Clip(line, width)).ToArray();
+        output = FinalizeLines(chosen, width);
         return output.Length > 0;
     }
 
@@ -217,9 +317,10 @@ internal static partial class MermaidDiagram
         return (clean, clean);
     }
 
-    private sealed record FlowBox(Node Node, int Layer, int Rank, int X, int Y, int W, int H, string DisplayText);
+    internal sealed record FlowBox(Node Node, int Layer, int Rank, int X, int Y, int W, int H, string DisplayText,
+        string[]? DisplayLines = null);
 
-    private static (Dictionary<string, int> Layers, List<Edge> ForwardEdges, List<Edge> BackEdges, List<Edge> SelfLoops)
+    internal static (Dictionary<string, int> Layers, List<Edge> ForwardEdges, List<Edge> BackEdges, List<Edge> SelfLoops)
         AssignLayers(List<Node> order, List<Edge> edges)
     {
         var outgoing = order.ToDictionary(n => n.Id, _ => new List<Edge>(), StringComparer.Ordinal);
@@ -397,8 +498,9 @@ internal static partial class MermaidDiagram
 
         var canvas = new Canvas(canvasW, canvasH);
         var occupiedLabels = new List<(int X1, int X2, int Y)>();
+        var titleOverlays = new List<(int X, int Y, string Text)>();
 
-        DrawSubgraphFrames(canvas, subgraphs, boxes.Values.ToList(), occupiedLabels);
+        DrawSubgraphFrames(canvas, subgraphs, boxes.Values.ToList(), occupiedLabels, titleOverlays);
 
         foreach (var box in boxes.Values)
             DrawNodeBox(canvas, box);
@@ -536,6 +638,8 @@ internal static partial class MermaidDiagram
             }
         }
 
+        foreach (var (tx, ty, text) in titleOverlays)
+            canvas.PutText(tx, ty, text);
         return canvas.ToLines();
     }
 
@@ -587,64 +691,170 @@ internal static partial class MermaidDiagram
         }
 
         var texts = order.ToDictionary(n => n.Id, FormatNodeLabel, StringComparer.Ordinal);
-        var maxBoxBudget = Math.Max(10, maxWidth - leftMargin - 8);
-        var boxWidths = order.ToDictionary(n => n.Id,
-            n => Math.Clamp(TerminalText.Width(texts[n.Id]) + 4, 6, maxBoxBudget), StringComparer.Ordinal);
+        var innerMaxBudget = Math.Max(8, maxWidth - leftMargin - 10);
+        var baseColGap = 3;
 
-        const int boxH = 3;
-        const int baseColGap = 3;
+        // First compute ideal single-line widths; if any logical layer overflows maxWidth, wrap wide node labels
+        // and split overflowing layers into visual sub-rows (grouping by subgraph first so parallel subgraphs
+        // stack cleanly vertically instead of running off the right edge!).
+        var wrappedLabels = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        var boxWidths = new Dictionary<string, int>(StringComparer.Ordinal);
+        var boxHeights = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var n in order)
+        {
+            var linesForNode = WrapLabelLines(texts[n.Id], innerMaxBudget, maxLines: 3);
+            wrappedLabels[n.Id] = linesForNode;
+            var lw = linesForNode.Max(s => TerminalText.Width(s));
+            boxWidths[n.Id] = Math.Max(6, lw + 4);
+            boxHeights[n.Id] = 2 + linesForNode.Length;
+        }
 
-        // Determine per-layer subgraph spans for vertical spacing.
+        var visualBudget = Math.Max(16, maxWidth - leftMargin - (hasSubgraphs ? 4 : 2));
+        var visualRows = new List<(int LogicalLayer, List<Node> Nodes)>();
+
+        int MeasureSpanWidth(IReadOnlyList<Node> items)
+        {
+            var sum = 0;
+            for (var i = 0; i < items.Count; i++)
+            {
+                sum += boxWidths[items[i].Id] + selfReserveW[items[i].Id];
+                if (i < items.Count - 1)
+                {
+                    var crossesSg = !string.Equals(items[i].Subgraph, items[i + 1].Subgraph, StringComparison.Ordinal) &&
+                        (items[i].Subgraph is not null || items[i + 1].Subgraph is not null);
+                    sum += crossesSg ? 7 : baseColGap;
+                }
+            }
+            return sum;
+        }
+
+        // If a layer is still wider than the viewport, gently tighten label wrap width for multi-node layers
+        // before splitting subgraphs/nodes across stacked sub-rows.
+        for (var l = 0; l <= maxLayer; l++)
+        {
+            var r = rows[l];
+            var curW = MeasureSpanWidth(r);
+            if (curW > visualBudget && r.Count >= 2)
+            {
+                var targetInner = Math.Clamp((visualBudget - (r.Count - 1) * baseColGap) / Math.Min(r.Count, 3) - 4, 8, 22);
+                foreach (var n in r)
+                {
+                    var lw = TerminalText.Width(texts[n.Id]);
+                    if (lw > targetInner)
+                    {
+                        var wrapped = WrapLabelLines(texts[n.Id], targetInner, maxLines: 3);
+                        wrappedLabels[n.Id] = wrapped;
+                        boxWidths[n.Id] = Math.Max(6, wrapped.Max(s => TerminalText.Width(s)) + 4);
+                        boxHeights[n.Id] = 2 + wrapped.Length;
+                    }
+                }
+                curW = MeasureSpanWidth(r);
+            }
+
+            if (curW <= visualBudget || r.Count <= 1)
+            {
+                visualRows.Add((l, r));
+                continue;
+            }
+
+            // Pack contiguous subgraph groups together first, then split individual oversized groups.
+            var groups = new List<List<Node>>();
+            foreach (var n in r)
+            {
+                if (groups.Count > 0 && string.Equals(groups[^1][0].Subgraph, n.Subgraph, StringComparison.Ordinal))
+                    groups[^1].Add(n);
+                else
+                    groups.Add([n]);
+            }
+
+            var currentBand = new List<Node>();
+            foreach (var group in groups)
+            {
+                if (currentBand.Count > 0)
+                {
+                    var candidate = currentBand.Concat(group).ToList();
+                    if (MeasureSpanWidth(candidate) <= visualBudget)
+                    {
+                        currentBand.AddRange(group);
+                        continue;
+                    }
+                    visualRows.Add((l, currentBand));
+                    currentBand = [];
+                }
+                if (MeasureSpanWidth(group) <= visualBudget || group.Count <= 1)
+                {
+                    currentBand.AddRange(group);
+                }
+                else
+                {
+                    foreach (var n in group)
+                    {
+                        if (currentBand.Count > 0)
+                        {
+                            var cand = currentBand.Concat([n]).ToList();
+                            if (MeasureSpanWidth(cand) > visualBudget)
+                            {
+                                visualRows.Add((l, currentBand));
+                                currentBand = [];
+                            }
+                        }
+                        currentBand.Add(n);
+                    }
+                }
+            }
+            if (currentBand.Count > 0)
+                visualRows.Add((l, currentBand));
+        }
+
+        // Map each node to its visual row band index so subgraph frames and edge routing use exact Y bands.
+        var visualRowOfNode = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (var vi = 0; vi < visualRows.Count; vi++)
+            foreach (var n in visualRows[vi].Nodes)
+                visualRowOfNode[n.Id] = vi;
+
         var sgLayerMin = new Dictionary<string, int>(StringComparer.Ordinal);
         var sgLayerMax = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var n in order)
         {
             if (n.Subgraph is null) continue;
-            var l = layerMap[n.Id];
+            var l = visualRowOfNode[n.Id];
             sgLayerMin[n.Subgraph] = sgLayerMin.TryGetValue(n.Subgraph, out var mn) ? Math.Min(mn, l) : l;
             sgLayerMax[n.Subgraph] = sgLayerMax.TryGetValue(n.Subgraph, out var mx) ? Math.Max(mx, l) : l;
         }
 
         var topMargin = sgLayerMin.Values.Any(v => v == 0) ? 2 : 0;
-        var rowGaps = new int[Math.Max(0, maxLayer)];
-        for (var l = 0; l < rowGaps.Length; l++)
+        var rowGaps = new int[Math.Max(0, visualRows.Count - 1)];
+        for (var vi = 0; vi < rowGaps.Length; vi++)
         {
-            var endsHere = sgLayerMax.Values.Any(v => v == l);
-            var startsNext = sgLayerMin.Values.Any(v => v == l + 1);
-            rowGaps[l] = (endsHere && startsNext) ? 5 : (endsHere || startsNext) ? 4 : 3;
+            var endsHere = sgLayerMax.Values.Any(v => v == vi);
+            var startsNext = sgLayerMin.Values.Any(v => v == vi + 1);
+            rowGaps[vi] = (endsHere && startsNext) ? 5 : (endsHere || startsNext) ? 4 : 3;
         }
 
-        var rowWidths = new int[maxLayer + 1];
-        for (var l = 0; l <= maxLayer; l++)
+        var rowWidths = new int[visualRows.Count];
+        var bandHeights = new int[visualRows.Count];
+        for (var vi = 0; vi < visualRows.Count; vi++)
         {
-            var r = rows[l];
-            var wSum = 0;
-            for (var c = 0; c < r.Count; c++)
-            {
-                wSum += boxWidths[r[c].Id] + selfReserveW[r[c].Id];
-                if (c < r.Count - 1)
-                {
-                    var crossesSg = !string.Equals(r[c].Subgraph, r[c + 1].Subgraph, StringComparison.Ordinal) &&
-                        (r[c].Subgraph is not null || r[c + 1].Subgraph is not null);
-                    wSum += crossesSg ? 7 : baseColGap;
-                }
-            }
-            rowWidths[l] = wSum;
+            var r = visualRows[vi].Nodes;
+            rowWidths[vi] = MeasureSpanWidth(r);
+            bandHeights[vi] = r.Count == 0 ? 3 : r.Max(n => boxHeights[n.Id]);
         }
         var gridW = Math.Max(12, rowWidths.DefaultIfEmpty(12).Max());
 
         var boxes = new Dictionary<string, FlowBox>(StringComparer.Ordinal);
         var curY = topMargin;
-        for (var l = 0; l <= maxLayer; l++)
+        for (var vi = 0; vi < visualRows.Count; vi++)
         {
-            var r = rows[l];
-            var startX = leftMargin + Math.Max(0, (gridW - rowWidths[l]) / 2);
+            var r = visualRows[vi].Nodes;
+            var startX = leftMargin + Math.Max(0, (gridW - rowWidths[vi]) / 2);
             var cx = startX;
             for (var c = 0; c < r.Count; c++)
             {
                 var n = r[c];
                 var w = boxWidths[n.Id];
-                boxes[n.Id] = new(n, l, c, cx, curY, w, boxH, texts[n.Id]);
+                var h = boxHeights[n.Id];
+                var oy = (bandHeights[vi] - h) / 2;
+                boxes[n.Id] = new(n, vi, c, cx, curY + oy, w, h, texts[n.Id], wrappedLabels[n.Id]);
                 cx += w + selfReserveW[n.Id];
                 if (c < r.Count - 1)
                 {
@@ -653,8 +863,9 @@ internal static partial class MermaidDiagram
                     cx += crossesSg ? 7 : baseColGap;
                 }
             }
-            if (l < rowGaps.Length) curY += boxH + rowGaps[l];
+            if (vi < rowGaps.Length) curY += bandHeights[vi] + rowGaps[vi];
         }
+        maxLayer = Math.Max(0, visualRows.Count - 1);
 
         // Partition forward edges into direct vs corridor-routed (when vertical path hits intermediate boxes).
         var directForward = new List<Edge>();
@@ -712,8 +923,9 @@ internal static partial class MermaidDiagram
         var canvasH = bottomGridY + Math.Max(sgBottomExtra, backBottomExtra) + 1;
         var canvas = new Canvas(Math.Max(1, canvasW), Math.Max(1, canvasH));
         var occupiedLabels = new List<(int X1, int X2, int Y)>();
+        var titleOverlays = new List<(int X, int Y, string Text)>();
 
-        DrawSubgraphFrames(canvas, subgraphs, boxes.Values.ToList(), occupiedLabels);
+        DrawSubgraphFrames(canvas, subgraphs, boxes.Values.ToList(), occupiedLabels, titleOverlays);
 
         foreach (var box in boxes.Values)
             DrawNodeBox(canvas, box);
@@ -927,6 +1139,8 @@ internal static partial class MermaidDiagram
             }
         }
 
+        foreach (var (tx, ty, text) in titleOverlays)
+            canvas.PutText(tx, ty, text);
         return canvas.ToLines();
     }
 
@@ -965,7 +1179,7 @@ internal static partial class MermaidDiagram
     }
 
     private static void DrawSubgraphFrames(Canvas canvas, List<SubgraphDef> subgraphs, List<FlowBox> boxes,
-        List<(int X1, int X2, int Y)> occupiedLabels)
+        List<(int X1, int X2, int Y)> occupiedLabels, List<(int X, int Y, string Text)>? titleOverlays = null)
     {
         foreach (var sg in subgraphs)
         {
@@ -997,6 +1211,7 @@ internal static partial class MermaidDiagram
                     var tag = " " + title + " ";
                     canvas.PutText(minX + 1, minY, tag);
                     occupiedLabels.Add((minX + 1, minX + TerminalText.Width(tag), minY));
+                    titleOverlays?.Add((minX + 1, minY, tag));
                 }
                 for (var y = minY + 1; y < maxY; y++)
                 {
@@ -1063,23 +1278,33 @@ internal static partial class MermaidDiagram
             _ => ('┌', '┐', '└', '┘')
         };
         var inner = Math.Max(1, box.W - 2);
+        var lines = box.DisplayLines is { Length: > 0 } dl ? dl : [box.DisplayText];
+        var bodyRows = Math.Max(1, box.H - 2);
         canvas.Put(box.X, box.Y, tl);
         for (var dx = 1; dx <= inner; dx++) canvas.Put(box.X + dx, box.Y, '─');
         canvas.Put(box.X + box.W - 1, box.Y, tr);
 
-        canvas.Put(box.X, box.Y + 1, '│');
-        var text = TerminalText.Clip(box.DisplayText, inner);
-        var textW = TerminalText.Width(text);
-        var padLeft = Math.Max(0, (inner - textW) / 2);
-        canvas.PutText(box.X + 1 + padLeft, box.Y + 1, text);
-        canvas.Put(box.X + box.W - 1, box.Y + 1, '│');
+        for (var rowIdx = 0; rowIdx < bodyRows; rowIdx++)
+        {
+            var py = box.Y + 1 + rowIdx;
+            canvas.Put(box.X, py, '│');
+            if (rowIdx < lines.Length)
+            {
+                var text = TerminalText.Clip(lines[rowIdx], inner);
+                var textW = TerminalText.Width(text);
+                var padLeft = Math.Max(0, (inner - textW) / 2);
+                canvas.PutText(box.X + 1 + padLeft, py, text);
+            }
+            canvas.Put(box.X + box.W - 1, py, '│');
+        }
 
-        canvas.Put(box.X, box.Y + 2, bl);
-        for (var dx = 1; dx <= inner; dx++) canvas.Put(box.X + dx, box.Y + 2, '─');
-        canvas.Put(box.X + box.W - 1, box.Y + 2, br);
+        var bottomY = box.Y + box.H - 1;
+        canvas.Put(box.X, bottomY, bl);
+        for (var dx = 1; dx <= inner; dx++) canvas.Put(box.X + dx, bottomY, '─');
+        canvas.Put(box.X + box.W - 1, bottomY, br);
     }
 
-    private static string FormatNodeLabel(Node node)
+    internal static string FormatNodeLabel(Node node)
     {
         var label = node.Label.Length == 0 ? node.Id : node.Label;
         return node.Shape switch
@@ -1092,13 +1317,13 @@ internal static partial class MermaidDiagram
 
     // ───────────────────────── Sequence Diagram ─────────────────────────
 
-    private sealed record SeqParticipant(string Id, string Label);
-    private abstract record SeqStep;
-    private sealed record SeqMsg(int From, int To, string Label, bool Dashed, bool Cross, bool Bidirectional = false) : SeqStep;
-    private sealed record SeqNote(int StartIdx, int EndIdx, string Placement, string Text) : SeqStep;
-    private sealed record SeqFrameStart(string Kind, string Label) : SeqStep;
-    private sealed record SeqFrameElse(string Label) : SeqStep;
-    private sealed record SeqFrameEnd : SeqStep;
+    internal sealed record SeqParticipant(string Id, string Label);
+    internal abstract record SeqStep;
+    internal sealed record SeqMsg(int From, int To, string Label, bool Dashed, bool Cross, bool Bidirectional = false) : SeqStep;
+    internal sealed record SeqNote(int StartIdx, int EndIdx, string Placement, string Text) : SeqStep;
+    internal sealed record SeqFrameStart(string Kind, string Label) : SeqStep;
+    internal sealed record SeqFrameElse(string Label) : SeqStep;
+    internal sealed record SeqFrameEnd : SeqStep;
 
     private static bool TryParseSeqMessage(string line, out string from, out string arrow, out string to, out string label)
     {
@@ -1165,9 +1390,9 @@ internal static partial class MermaidDiagram
         return -1;
     }
 
-    private static bool TryRenderSequence(List<string> lines, int width, out string[] output, out string reason)
+    private static bool TryParseSequence(List<string> lines, out SequenceModel? model, out string reason)
     {
-        output = [];
+        model = null;
         reason = "";
         var participants = new List<SeqParticipant>();
         var idToIndex = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -1275,6 +1500,18 @@ internal static partial class MermaidDiagram
             reason = "未识别到时序图参与者或消息";
             return false;
         }
+        model = new SequenceModel(title, participants, steps);
+        return true;
+    }
+
+    private static bool TryRenderSequence(List<string> lines, int width, out string[] output, out string reason)
+    {
+        output = [];
+        if (!TryParseSequence(lines, out var model, out reason) || model is null)
+            return false;
+        var title = model.Title;
+        var participants = model.Participants;
+        var steps = model.Steps;
 
         var count = participants.Count;
         var boxW = participants.Select(p => Math.Max(6, TerminalText.Width(p.Label) + 4)).ToArray();
@@ -1461,7 +1698,7 @@ internal static partial class MermaidDiagram
             }
         }
 
-        output = canvas.ToLines().Select(line => TerminalText.Clip(line, width)).ToArray();
+        output = FinalizeLines(canvas.ToLines(), width);
         return output.Length > 0;
     }
 
@@ -1595,7 +1832,7 @@ internal static partial class MermaidDiagram
         var rendered = direction is "LR" or "RL"
             ? RenderFlowHorizontal(order, edges, subgraphs, direction == "RL", width)
             : RenderFlowVertical(order, edges, subgraphs, direction == "BT", width);
-        output = rendered.Select(l => TerminalText.Clip(l, width)).ToArray();
+        output = FinalizeLines(rendered, width);
         return output.Length > 0;
     }
 
@@ -1923,7 +2160,7 @@ internal static partial class MermaidDiagram
             }
         }
 
-        return rows.Select(l => TerminalText.Clip(l, width)).ToArray();
+        return FinalizeLines(rows, width);
     }
 
     // ───────────────────────── XYChart & Pie ─────────────────────────
@@ -1989,7 +2226,7 @@ internal static partial class MermaidDiagram
             }
         }
         rows.Add("  " + new string(' ', labelW) + " └" + new string('─', Math.Min(barBudget + 6, Math.Max(4, width - labelW - 4))));
-        output = rows.Select(l => TerminalText.Clip(l, width)).ToArray();
+        output = FinalizeLines(rows, width);
         return true;
     }
 
@@ -2033,7 +2270,7 @@ internal static partial class MermaidDiagram
             var len = Math.Max(1, (int)Math.Round(val / sum * barBudget));
             rows.Add($"  {PadRight(TerminalText.Clip(label, labelW), labelW)} │ {new string('█', len)} {pct:0.0}%");
         }
-        output = rows.Select(l => TerminalText.Clip(l, width)).ToArray();
+        output = FinalizeLines(rows, width);
         return true;
     }
 
@@ -2300,7 +2537,7 @@ internal static partial class MermaidDiagram
 
         rows.Add("  └" + new string('─', leftInnerW) + "┴" + new string('─', barW) + "┘");
         rows.Add("  ✓ 完成  ▶ 进行中  ! 关键  ◆ 里程碑");
-        output = rows.Select(l => TerminalText.Clip(l, width)).ToArray();
+        output = FinalizeLines(rows, width);
         return true;
     }
 
@@ -2416,7 +2653,7 @@ internal static partial class MermaidDiagram
             EmitChildren(root.Children, "    ");
         }
 
-        output = rows.Select(l => TerminalText.Clip(l, width)).ToArray();
+        output = FinalizeLines(rows, width);
         return true;
     }
 
@@ -2566,7 +2803,7 @@ internal static partial class MermaidDiagram
             }
         }
 
-        output = rows.Select(l => TerminalText.Clip(l, width)).ToArray();
+        output = FinalizeLines(rows, width);
         return true;
     }
 
@@ -2745,7 +2982,7 @@ internal static partial class MermaidDiagram
             rows.Add($"  {paddedRail}  {TerminalText.Clip(desc, textBudget)}");
         }
 
-        output = rows.Select(l => TerminalText.Clip(l, width)).ToArray();
+        output = FinalizeLines(rows, width);
         return true;
     }
 
@@ -2858,7 +3095,7 @@ internal static partial class MermaidDiagram
 
         var overallAvg = tasks.Average(t => t.Score);
         rows.Add($"  共 {tasks.Count} 项 · 综合评分 {overallAvg:0.0} / {scale:0.#}");
-        output = rows.Select(l => TerminalText.Clip(l, width)).ToArray();
+        output = FinalizeLines(rows, width);
         return true;
     }
 
@@ -3075,7 +3312,7 @@ internal static partial class MermaidDiagram
         foreach (var item in overflowLegend)
             rows.Add("  " + item);
 
-        output = rows.Select(l => TerminalText.Clip(l, width)).ToArray();
+        output = FinalizeLines(rows, width);
         return true;
     }
 
@@ -3151,7 +3388,7 @@ internal static partial class MermaidDiagram
             }
         }
 
-        output = rows.Select(l => TerminalText.Clip(l, width)).ToArray();
+        output = FinalizeLines(rows, width);
         return true;
     }
 
@@ -3346,7 +3583,7 @@ internal static partial class MermaidDiagram
             }
         }
 
-        output = canvas.ToLines().Select(l => TerminalText.Clip(l, width)).ToArray();
+        output = FinalizeLines(canvas.ToLines(), width);
         return output.Length > 0;
     }
 

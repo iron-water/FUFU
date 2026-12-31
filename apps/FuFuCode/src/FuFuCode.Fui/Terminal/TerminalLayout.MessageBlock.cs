@@ -21,6 +21,7 @@ internal sealed partial class TerminalLayout
             _hasDiagram, _showRoleHeader = true, _showAssistantRail;
         private long _imageGeneration;
         private long _diagramGeneration = -1;
+        private long _richModeVersion = -1;
         private int _spinnerFrame = -1;
         private int _toolHeadRowIndex = -1;
         private ToolGroupContext _toolGroup;
@@ -170,7 +171,7 @@ internal sealed partial class TerminalLayout
             ToolGroupContext toolGroup = default, bool showRoleHeader = true,
             MarkdownRenderOptions? markdownOptions = null, FormulaRenderOptions? mathOptions = null, string? projectRoot = null,
             bool showAssistantRail = false, List<ScreenRow>? scratchRows = null, IReadOnlyList<string>? additionalRoots = null,
-            int currentSpinnerFrame = -1)
+            int currentSpinnerFrame = -1, IReadOnlySet<string>? richTextModeKeys = null, long richModeVersion = 0)
         {
             scratchRows ??= [];
             var hidden = suppressed || line.Kind == "thinking" && !showThinking;
@@ -188,6 +189,7 @@ internal sealed partial class TerminalLayout
             if (sameLine &&
                 !(_hasRemoteImage && _imageGeneration != imageGeneration) &&
                 !(_hasDiagram && _diagramGeneration != diagramGen) &&
+                _richModeVersion == richModeVersion &&
                 _spinnerFrame == spinnerFrame &&
                 _toolGroup == toolGroup &&
                 _showRoleHeader == showRoleHeader &&
@@ -221,6 +223,7 @@ internal sealed partial class TerminalLayout
             _columns = columns;
             _imageGeneration = imageGeneration;
             _diagramGeneration = diagramGen;
+            _richModeVersion = richModeVersion;
             _spinnerFrame = spinnerFrame;
             _toolGroup = toolGroup;
             if (_hidden != hidden || _collapsed != collapsed || _detailed != detailed) _plain = false;
@@ -263,6 +266,8 @@ internal sealed partial class TerminalLayout
                  RichRows.MayContainMermaid(line.Text) ||
                  MarkdownImages.MayContainImage(line.Text) ||
                  RichRows.MayContainDiagramFile(line.Text) ||
+                 RichRows.MayContainWideTable(line.Text) ||
+                 RichRows.MayContainWideCodeFence(line.Text, contentWidth) ||
                  line.Images is { Count: > 0 } ||
                  MarkdownImages.MayContainDataUri(line.Text)))
             {
@@ -270,7 +275,8 @@ internal sealed partial class TerminalLayout
                 _markdown = null;
                 _rich ??= new();
                 _rich.Project(line.Text, contentWidth, cell, allowMarkdown: true, allowMath: true, resolveImage, line.Images,
-                    Ink.Assistant, markdownOptions, mathOptions, projectRoot, additionalRoots: _additionalRoots);
+                    Ink.Assistant, markdownOptions, mathOptions, projectRoot, additionalRoots: _additionalRoots,
+                    richTextModeKeys: richTextModeKeys, richModeVersion: richModeVersion);
                 _plain = false;
                 AddRows(_rich.Rows, card, band, rail, showCompactLabel, compactLabel);
                 return;

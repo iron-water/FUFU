@@ -16,6 +16,8 @@ internal sealed partial class TerminalLayout
         height = Math.Max(1, height);
         if (view.Labmem is { } labmem && view.Approval is null && view.Dialog is null)
             return ArrangeLabmemWorkspace(view, labmem, width, height);
+        if (view.RichViewport is { } richViewport && view.Approval is null && view.Dialog is null)
+            return ArrangeRichViewportWorkspace(view, richViewport, width, height, cell);
         var totalColumns = width - 1; // leave the terminal's wrap-pending cell unused, even on the bottom line
         FuiSidePanelCatalog.ComputeWidths(totalColumns, view.SidePanel, view.RightPanel,
             out var sidebarWidth, out var rightSidebarWidth);
@@ -159,7 +161,7 @@ internal sealed partial class TerminalLayout
         };
         var total = UpdateTranscript(view.Lines, columns, view.ExpandTools, view.DetailedTools, view.ShowThinking, view.Busy, view.Approval,
             view.Project, cell, cardLayout, view.ResolveImage, view.ImageGeneration, view.ToolOverrides, markdownOptions, mathOptions, additionalRoots,
-            view.TranscriptGeneration);
+            view.TranscriptGeneration, view.RichTextModeKeys, view.RichModeVersion);
 
         var allowScrollChrome = overlay is null && view.Approval is null && bodyRows >= 6;
         var selectionCoversTop = view.TranscriptSelection is { } selTop &&
@@ -225,6 +227,7 @@ internal sealed partial class TerminalLayout
         List<int>? thinkingRows = null;
         Dictionary<int, MouseZone[]>? transcriptLinks = null;
         Dictionary<int, MouseZone[]>? welcomeRowZones = null;
+        List<RichBlockHit>? richBlockHits = null;
         if (view.ShowWelcome && view.Lines.Count == 0 && transcriptRows > 0)
         {
             var welcomeStart = row;
@@ -262,6 +265,56 @@ internal sealed partial class TerminalLayout
                 {
                     var painted = block.Visible(i, columns);
                     var paintedRowIndex = row;
+                    if (painted.Rich is { } rm)
+                    {
+                        var prefix = rm.BandPrefix ?? "";
+                        var prefixW = prefix.Length == 0 ? 0 : TerminalText.Width(prefix);
+                        var innerW = Math.Max(1, columns - (columns >= 24 ? 1 : 0) - prefixW);
+                        var panX = view.RichPanX is not null && view.RichPanX.TryGetValue(rm.Block.Key, out var px) ? px : 0;
+                        if (rm.IsActionHeader)
+                        {
+                            var canToggle = rm.Block.SupportsImageMode && rm.Block.SupportsTextMode;
+                            var headerRow = rm.Block.BuildActionHeaderRow(innerW, panX, canToggle, out var rawZones);
+                            var zones = prefixW == 0
+                                ? rawZones
+                                : rawZones.Select(z => new MouseZone(z.Start + prefixW, z.End + prefixW, z.Action)).ToArray();
+                            if (prefixW > 0)
+                            {
+                                var combined = new List<StyledSpan>((headerRow.Spans?.Count ?? 1) + 1) { new(prefix, rm.BandPrefixInk) };
+                                if (headerRow.Spans is { Count: > 0 } hs) combined.AddRange(hs);
+                                else combined.Add(new(headerRow.Text, headerRow.Ink));
+                                headerRow = new(prefix + headerRow.Text, headerRow.Ink, Spans: StyledSpanList.From(combined), Rich: rm);
+                            }
+                            else
+                            {
+                                headerRow = headerRow with { Rich = rm };
+                            }
+                            painted = headerRow;
+                            richBlockHits ??= [];
+                            richBlockHits.Add(new RichBlockHit(paintedRowIndex, paintedRowIndex, rm.Block, paintedRowIndex, zones));
+                        }
+                        else
+                        {
+                            if (rm.LineIndex >= 0 && rm.Block.AllowInlinePan && rm.Block.NaturalTextWidth > innerW)
+                            {
+                                painted = prefixW > 0
+                                    ? FuiRichBlock.SliceTextRowWithPrefix(painted, rm.Block, rm.LineIndex, panX,
+                                        innerW + prefixW, prefix, rm.BandPrefixInk)
+                                    : FuiRichBlock.SliceTextRow(painted, rm.Block, rm.LineIndex, panX, innerW);
+                            }
+                            richBlockHits ??= [];
+                            if (richBlockHits.Count > 0 &&
+                                string.Equals(richBlockHits[^1].Block.Key, rm.Block.Key, StringComparison.Ordinal) &&
+                                richBlockHits[^1].RowEnd == paintedRowIndex - 1)
+                            {
+                                richBlockHits[^1] = richBlockHits[^1] with { RowEnd = paintedRowIndex };
+                            }
+                            else
+                            {
+                                richBlockHits.Add(new RichBlockHit(paintedRowIndex, paintedRowIndex, rm.Block));
+                            }
+                        }
+                    }
                     rows[row++] = painted;
                     if (painted.Spans is { Count: > 0 } rowSpans)
                     {
@@ -677,7 +730,8 @@ internal sealed partial class TerminalLayout
                 composerPreviewMaxScroll, leftSidebarBodyZones, rightSidebarBodyZones, pickerDetailScroll,
                 ComposerDraftWidth: draftWidth,
                 ComposerScroll: start,
-                DialogScroll: dialogScroll),
+                DialogScroll: dialogScroll,
+                RichBlockHits: richBlockHits is null ? null : richBlockHits.ToArray()),
             panes, scrollbarSnapshot);
     }
 }

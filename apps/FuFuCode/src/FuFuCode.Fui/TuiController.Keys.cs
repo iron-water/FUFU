@@ -26,6 +26,12 @@ internal sealed partial class TuiController
         if (key.Key != 0) _pendingCompletionRefresh = 0;
         if (ctrl && key.Key == ConsoleKey.D) { RequestExit(); return; }
         if (_dialog?.Id == ExitDialogId && HandleDialogKey(key)) return;
+        if (VisibleRichViewport is not null)
+        {
+            if (TryHandleTabShortcutKey(key)) return;
+            RichViewportKey(key);
+            return;
+        }
         if (VisibleLabmem is not null)
         {
             if (TryHandleTabShortcutKey(key)) return;

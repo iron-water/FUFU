@@ -129,6 +129,39 @@ internal static class ExternalTexRaster
         return raster;
     }
 
+    internal static bool TryRenderTikzBitmap(string tikz, int maxW, int maxH, FormulaRenderOptions opt,
+        out DecodedImage? bitmap, out string diagnostic)
+    {
+        bitmap = null;
+        diagnostic = "";
+        if (ContainsUnsafeTexPrimitive(tikz))
+        {
+            diagnostic = "安全策略已拦截危险 TeX 原语";
+            return false;
+        }
+        var tc = DetectToolchain();
+        if (!tc.IsAvailable)
+        {
+            diagnostic = GetDiagnosticSummary();
+            return false;
+        }
+        var fullDoc = EnsureStandaloneWrapper(WrapTikzDocument(tikz, opt.IsDark), opt.IsDark);
+        var cacheKey = $"{tc.CompilerKind}|{tc.SvgConverterKind}|{fullDoc}";
+        byte[]? svgBytes;
+        lock (CacheGate)
+        {
+            if (SvgCache.TryGetValue(cacheKey, out var cachedSvg))
+                svgBytes = cachedSvg;
+            else
+                svgBytes = null;
+        }
+        svgBytes ??= CompileToSvg(tc, fullDoc, out diagnostic);
+        if (svgBytes is null) return false;
+        bitmap = FormulaRaster.RasterizeSvgToBitmap(svgBytes, maxW, maxH, opt, contentScale: 1.0f, applyAlphaLift: true);
+        if (bitmap is null) diagnostic = "TeX SVG 栅格化失败";
+        return bitmap is not null;
+    }
+
     internal static string WrapTikzDocument(string tikz, bool isDark)
     {
         var trimmed = tikz.Trim();

@@ -112,6 +112,8 @@ internal sealed partial class RichRows
     private FuiDiagramHost? _diagramHostOverride;
     private long _diagramGeneration = -1;
     private IReadOnlyList<TuiImage>? _attached;
+    private IReadOnlySet<string>? _richTextModeKeys;
+    private long _richModeVersion = -1;
     private int _safePrefixChars;
     private int _safeRowCount;
     private MarkdownLines.Fence _safeFence;
@@ -224,6 +226,31 @@ internal sealed partial class RichRows
          text.Contains(".pu", StringComparison.OrdinalIgnoreCase) ||
          FuiDiagramHost.Default.MayContainRegisteredSuffix(text));
 
+    internal static bool MayContainWideTable(string text)
+    {
+        if (string.IsNullOrEmpty(text) || !text.Contains('|')) return false;
+        return text.Contains("---", StringComparison.Ordinal) ||
+               text.Contains(":-", StringComparison.Ordinal) ||
+               text.Contains("-:", StringComparison.Ordinal);
+    }
+
+    internal static bool MayContainWideCodeFence(string text, int width)
+    {
+        if (string.IsNullOrEmpty(text) || width < 20) return false;
+        if (!text.Contains("```", StringComparison.Ordinal) && !text.Contains("~~~", StringComparison.Ordinal))
+            return false;
+        var pos = 0;
+        while (pos < text.Length)
+        {
+            var nl = text.IndexOf('\n', pos);
+            var end = nl < 0 ? text.Length : nl;
+            if (end - pos > width) return true;
+            if (nl < 0) break;
+            pos = nl + 1;
+        }
+        return false;
+    }
+
     internal void Project(
         string rawText,
         int width,
@@ -237,7 +264,9 @@ internal sealed partial class RichRows
         FormulaRenderOptions? mathOptions = null,
         string? projectRoot = null,
         bool allowDiagrams = true,
-        IReadOnlyList<string>? additionalRoots = null)
+        IReadOnlyList<string>? additionalRoots = null,
+        IReadOnlySet<string>? richTextModeKeys = null,
+        long richModeVersion = 0)
     {
         width = Math.Max(1, width);
         var mdOpts = markdownOptions ?? MarkdownRenderOptions.Default;
@@ -248,7 +277,8 @@ internal sealed partial class RichRows
             allowMath != _allowMath || allowDiagrams != _allowDiagrams || baseInk != _baseInk || mdOpts != _markdownOptions ||
             resolvedMathOpts != _mathOptions || !string.Equals(projectRoot, _projectRoot, StringComparison.Ordinal) ||
             !MarkdownLines.SameRoots(_additionalRoots, additionalRoots) ||
-            diagramGen != _diagramGeneration;
+            diagramGen != _diagramGeneration ||
+            richModeVersion != _richModeVersion;
 
         if (!configChanged && !_hasLoadingImage && ReferenceEquals(rawText, _rawSource) && ReferenceEquals(attached, _attached))
             return;
@@ -310,6 +340,8 @@ internal sealed partial class RichRows
         _projectRoot = projectRoot;
         _additionalRoots = MarkdownLines.CopyRoots(additionalRoots);
         _diagramGeneration = diagramGen;
+        _richTextModeKeys = richTextModeKeys;
+        _richModeVersion = richModeVersion;
         _resolveImage = resolveImage;
         _attached = attached;
         _sawLoadingImageInPass = false;
@@ -365,7 +397,7 @@ internal sealed partial class RichRows
             {
                 inList = false;
                 orderedCounters.Clear();
-                RenderMermaidSource(mermaidSource, width);
+                RenderMermaidSource(mermaidSource, width, cell: cell, monoNoGraphics: monoNoGraphics, mathOpts: resolvedMathOpts);
                 fence = default;
                 fenceLine = 0;
                 i = mermaidNext;
@@ -394,10 +426,14 @@ internal sealed partial class RichRows
             {
                 inList = false;
                 orderedCounters.Clear();
+                var tikzKey = FuiRichBlock.ComputeKey(FuiRichBlockKind.Formula, "tikz", bareTikz);
                 if (GetUnifiedFormula(bareTikz, display: true, width, cell, resolvedMathOpts, "tikz") is { } tikzRaster &&
                     tikzRaster.Strips.Count > 0)
                 {
-                    AddFormulaRows(tikzRaster, baseInk);
+                    var tikzBlock = new FuiRichBlock(tikzKey, FuiRichBlockKind.Formula, "TikZ", "tikz", bareTikz,
+                        SupportsImageMode: true, SupportsTextMode: false, IsCurrentlyImage: true, MathOptions: resolvedMathOpts);
+                    EmitRichActionHeader(tikzBlock, width);
+                    AddFormulaRows(tikzRaster, baseInk, tikzBlock);
                     fence = default;
                     fenceLine = 0;
                     i = tikzEnd + 1;
@@ -472,6 +508,30 @@ internal sealed partial class RichRows
                 inList = false;
                 orderedCounters.Clear();
                 fenceLine = 0;
+                if (prior.Count == 0 && allowMarkdown && width >= 20 &&
+                    MarkdownLines.TryClosingFence(lines, i + 1, fence, out var codeClose))
+                {
+                    var hasWideLine = false;
+                    for (var ck = i + 1; ck < codeClose; ck++)
+                    {
+                        if (TerminalText.Width(lines[ck].Text) > width) { hasWideLine = true; break; }
+                    }
+                    if (hasWideLine)
+                    {
+                        var codeBody = JoinFenceBody(lines, i, codeClose);
+                        var codeLang = string.IsNullOrWhiteSpace(fence.Language) ? "text" : fence.Language;
+                        var codeTitle = string.IsNullOrWhiteSpace(fence.Title) ? $"代码 ({codeLang})" : fence.Title;
+                        var codeLines = codeBody.Split('\n');
+                        var natW = codeLines.Max(l => TerminalText.Width(l));
+                        var codeBlock = new FuiRichBlock(
+                            FuiRichBlock.ComputeKey(FuiRichBlockKind.Code, codeLang, codeBody),
+                            FuiRichBlockKind.Code, codeTitle, codeLang, codeBody,
+                            SupportsImageMode: false, SupportsTextMode: true,
+                            UnclippedTextLines: codeLines, NaturalTextWidth: natW,
+                            AllowInlinePan: false, IsCurrentlyImage: false);
+                        EmitRichActionHeader(codeBlock, width);
+                    }
+                }
                 if (allowMarkdown) RenderFenceLine(line, prior, fence, width);
                 else Plain(line, Ink.CodeFence, width);
                 i++;
@@ -627,31 +687,44 @@ internal sealed partial class RichRows
         var normLang = SyntaxHighlighter.NormalizeLanguage(rawLang);
         var source = JoinFenceBody(lines, open, close);
 
-        // 1. Mermaid (including flowchart/sequence/state/class/er/xychart/pie + gantt/mindmap/timeline)
+        // 1. Mermaid (Skia 2x SSAA SIXEL on SIXEL terminals when legible, otherwise adaptive-reflowed unclipped Unicode)
         if (allowMarkdown && normLang == "mermaid")
         {
-            RenderMermaidSource(source, width, lines[open].Text, lines[close].Text);
+            RenderMermaidSource(source, width, lines[open].Text, lines[close].Text, cell, monoNoGraphics, mathOpts);
             return;
         }
 
-        // 2. Built-in rich diagrams (mindmap, plot/chart/flot, wavedrom, relation/network, decision, venn, upset)
+        // 2. Built-in rich diagrams (mindmap, plot/chart/flot, wavedrom, relation/network, decision, venn, upset, dot)
         if (allowMarkdown && FuiRichDiagramDispatcher.IsSupportedLanguage(rawLang))
         {
-            if (monoNoGraphics && TryRenderRichDiagramTextOnly(rawLang, source, width))
+            var diagKey = FuiRichBlock.ComputeKey(FuiRichBlockKind.Diagram, rawLang.ToLowerInvariant(), source);
+            var forceText = _richTextModeKeys?.Contains(diagKey) == true || monoNoGraphics;
+            var diagTitle = rawLang.ToUpperInvariant();
+            if (forceText && TryRenderRichDiagramTextOnly(rawLang, source, width, diagKey, diagTitle))
                 return;
 
             if (FuiRichDiagramDispatcher.TryRender(rawLang, source, width, cell, mathOpts.IsDark,
                 out var diagRaster, out var textFallback, out var diagError))
             {
-                if (diagRaster is not null && !monoNoGraphics)
+                if (diagRaster is not null && !forceText)
                 {
-                    AddImageRows(diagRaster);
+                    var block = new FuiRichBlock(diagKey, FuiRichBlockKind.Diagram, diagTitle, rawLang, source,
+                        SupportsImageMode: true, SupportsTextMode: true, IsCurrentlyImage: true);
+                    EmitRichActionHeader(block, width);
+                    AddImageRows(diagRaster, richMeta: new FuiRichRowMeta(block));
                     return;
                 }
                 if (textFallback is { Length: > 0 })
                 {
-                    foreach (var row in textFallback)
-                        _rows.Add(new(TerminalText.Clip(row, width), Ink.Assistant));
+                    var naturalW = textFallback.Max(r => TerminalText.Width(r));
+                    var block = new FuiRichBlock(diagKey, FuiRichBlockKind.Diagram, diagTitle, rawLang, source,
+                        SupportsImageMode: !monoNoGraphics, SupportsTextMode: true,
+                        UnclippedTextLines: textFallback, NaturalTextWidth: naturalW,
+                        AllowInlinePan: naturalW > width, IsCurrentlyImage: false);
+                    EmitRichActionHeader(block, width);
+                    for (var ti = 0; ti < textFallback.Length; ti++)
+                        _rows.Add(new(TerminalText.Clip(textFallback[ti], width), Ink.Assistant,
+                            Rich: new FuiRichRowMeta(block, ti)));
                     return;
                 }
             }
@@ -666,7 +739,11 @@ internal sealed partial class RichRows
             var res = DiagramHost.RenderFence(rawLang, source, width, cell, isDark: mathOpts.IsDark);
             if (res.Status == DiagramHostStatus.Rendered && res.Raster is not null && !monoNoGraphics)
             {
-                AddImageRows(res.Raster);
+                var pKey = FuiRichBlock.ComputeKey(FuiRichBlockKind.PluginDiagram, rawLang.ToLowerInvariant(), source);
+                var pBlock = new FuiRichBlock(pKey, FuiRichBlockKind.PluginDiagram, rawLang.ToUpperInvariant(), rawLang, source,
+                    SupportsImageMode: true, SupportsTextMode: false, IsCurrentlyImage: true);
+                EmitRichActionHeader(pBlock, width);
+                AddImageRows(res.Raster, richMeta: new FuiRichRowMeta(pBlock));
                 return;
             }
             if (!string.IsNullOrWhiteSpace(res.Notice))
@@ -684,7 +761,12 @@ internal sealed partial class RichRows
                 GetUnifiedFormula(source, display: true, width, cell, fenceMathOpts, "tikz") is { } tikzRaster &&
                 tikzRaster.Strips.Count > 0)
             {
-                AddFormulaRows(tikzRaster, _baseInk);
+                var tBlock = new FuiRichBlock(
+                    FuiRichBlock.ComputeKey(FuiRichBlockKind.Formula, "tikz", source),
+                    FuiRichBlockKind.Formula, "TikZ", "tikz", source,
+                    SupportsImageMode: true, SupportsTextMode: false, IsCurrentlyImage: true, MathOptions: fenceMathOpts);
+                EmitRichActionHeader(tBlock, width);
+                AddFormulaRows(tikzRaster, _baseInk, tBlock);
                 return;
             }
             RenderFallbackCodeBlock(lines, open, close, fence, mdOpts, width, allowMarkdown);
@@ -700,7 +782,12 @@ internal sealed partial class RichRows
                 var docRaster = GetTypstDocument(source, width, cell, fenceMathOpts, out var diag);
                 if (docRaster is not null && docRaster.Strips.Count > 0)
                 {
-                    AddFormulaRows(docRaster, _baseInk);
+                    var dBlock = new FuiRichBlock(
+                        FuiRichBlock.ComputeKey(FuiRichBlockKind.TypstDoc, "typst", source),
+                        FuiRichBlockKind.TypstDoc, "Typst", "typst", source,
+                        SupportsImageMode: true, SupportsTextMode: false, IsCurrentlyImage: true, MathOptions: fenceMathOpts);
+                    EmitRichActionHeader(dBlock, width);
+                    AddFormulaRows(docRaster, _baseInk, dBlock);
                     return;
                 }
                 if (!string.IsNullOrWhiteSpace(diag))
@@ -717,7 +804,12 @@ internal sealed partial class RichRows
             TypstRaster.TryRenderMath(source, display: true, width, cell, fenceMathOpts, out var tmRaster, out var tmUni, out _);
             if (!monoNoGraphics && tmRaster is not null && tmRaster.Strips.Count > 0)
             {
-                AddFormulaRows(tmRaster, _baseInk);
+                var tmBlock = new FuiRichBlock(
+                    FuiRichBlock.ComputeKey(FuiRichBlockKind.Formula, "typst-math", source),
+                    FuiRichBlockKind.Formula, "Typst 公式", "typst-math", source,
+                    SupportsImageMode: true, SupportsTextMode: false, IsCurrentlyImage: true, MathOptions: fenceMathOpts);
+                EmitRichActionHeader(tmBlock, width);
+                AddFormulaRows(tmRaster, _baseInk, tmBlock);
                 return;
             }
             if (!string.IsNullOrWhiteSpace(tmUni))
@@ -744,7 +836,12 @@ internal sealed partial class RichRows
                 var mathRaster = GetUnifiedFormula(source, display: true, width, cell, fenceMathOpts, hint);
                 if (mathRaster is not null && (mathRaster.Strips.Count > 0 || !string.IsNullOrEmpty(mathRaster.UnicodeFallback)))
                 {
-                    AddFormulaRows(mathRaster, _baseInk);
+                    var mBlock = new FuiRichBlock(
+                        FuiRichBlock.ComputeKey(FuiRichBlockKind.Formula, hint, source),
+                        FuiRichBlockKind.Formula, "公式", hint, source,
+                        SupportsImageMode: true, SupportsTextMode: false, IsCurrentlyImage: mathRaster.Strips.Count > 0, MathOptions: fenceMathOpts);
+                    if (mathRaster.Strips.Count >= 3) EmitRichActionHeader(mBlock, width);
+                    AddFormulaRows(mathRaster, _baseInk, mBlock);
                     return;
                 }
             }
@@ -970,13 +1067,23 @@ internal sealed partial class RichRows
         return true;
     }
 
-    private bool TryRenderRichDiagramTextOnly(string rawLang, string source, int width)
+    private bool TryRenderRichDiagramTextOnly(string rawLang, string source, int width,
+        string? richKey = null, string? richTitle = null)
     {
         if (FuiRichDiagramDispatcher.TryRender(rawLang, source, width, null, isDark: true, out _, out var textOnly, out _) &&
             textOnly is { Length: > 0 })
         {
-            foreach (var row in textOnly)
-                _rows.Add(new(TerminalText.Clip(row, width), Ink.Assistant));
+            var natW = textOnly.Max(r => TerminalText.Width(r));
+            var block = new FuiRichBlock(
+                richKey ?? FuiRichBlock.ComputeKey(FuiRichBlockKind.Diagram, rawLang.ToLowerInvariant(), source),
+                FuiRichBlockKind.Diagram, richTitle ?? rawLang.ToUpperInvariant(), rawLang, source,
+                SupportsImageMode: true, SupportsTextMode: true,
+                UnclippedTextLines: textOnly, NaturalTextWidth: natW,
+                AllowInlinePan: natW > width, IsCurrentlyImage: false);
+            EmitRichActionHeader(block, width);
+            for (var ti = 0; ti < textOnly.Length; ti++)
+                _rows.Add(new(TerminalText.Clip(textOnly[ti], width), Ink.Assistant,
+                    Rich: new FuiRichRowMeta(block, ti)));
             return true;
         }
         return false;
@@ -1036,7 +1143,12 @@ internal sealed partial class RichRows
             TypstRaster.TryRenderMath(source, display: true, width, cell, mathOpts, out var typstRaster, out var typstUni, out _);
             if (!monoNoGraphics && typstRaster is not null && typstRaster.Strips.Count > 0)
             {
-                AddFormulaRows(typstRaster, baseInk);
+                var tBlock = new FuiRichBlock(
+                    FuiRichBlock.ComputeKey(FuiRichBlockKind.Formula, "typst-math", source),
+                    FuiRichBlockKind.Formula, "Typst 公式", "typst-math", source,
+                    SupportsImageMode: true, SupportsTextMode: false, IsCurrentlyImage: true, MathOptions: mathOpts);
+                if (typstRaster.Strips.Count >= 3) EmitRichActionHeader(tBlock, width);
+                AddFormulaRows(typstRaster, baseInk, tBlock);
                 return true;
             }
             if (!string.IsNullOrWhiteSpace(typstUni))
@@ -1051,7 +1163,12 @@ internal sealed partial class RichRows
 
         var formula = GetUnifiedFormula(source, display: true, width, cell, mathOpts, languageHint: "");
         if (formula is null || formula.Strips.Count == 0) return false;
-        AddFormulaRows(formula, baseInk);
+        var fBlock = new FuiRichBlock(
+            FuiRichBlock.ComputeKey(FuiRichBlockKind.Formula, "latex", source),
+            FuiRichBlockKind.Formula, "公式", "latex", source,
+            SupportsImageMode: true, SupportsTextMode: false, IsCurrentlyImage: true, MathOptions: mathOpts);
+        if (formula.Strips.Count >= 3) EmitRichActionHeader(fBlock, width);
+        AddFormulaRows(formula, baseInk, fBlock);
         return true;
     }
 
@@ -1223,7 +1340,14 @@ internal sealed partial class RichRows
         return rendered;
     }
 
-    private void AddFormulaRows(FormulaRaster raster, Ink fallbackInk)
+    private void EmitRichActionHeader(FuiRichBlock block, int width)
+    {
+        var canToggle = block.SupportsImageMode && block.SupportsTextMode;
+        var row = block.BuildActionHeaderRow(width, panX: 0, canToggle, out _);
+        _rows.Add(row with { Rich = new FuiRichRowMeta(block, IsActionHeader: true) });
+    }
+
+    private void AddFormulaRows(FormulaRaster raster, Ink fallbackInk, FuiRichBlock? richBlock = null)
     {
         if (raster.Strips.Count == 0)
         {
@@ -1231,10 +1355,11 @@ internal sealed partial class RichRows
                 Plain(raster.UnicodeFallback, fallbackInk, _width);
             return;
         }
+        var meta = richBlock is null ? null : new FuiRichRowMeta(richBlock);
         foreach (var strip in raster.Strips)
         {
-            if (strip.Length == 0) _rows.Add(new("", fallbackInk));
-            else _rows.Add(new("", fallbackInk, [new ImageStrip(0, strip)]));
+            if (strip.Length == 0) _rows.Add(new("", fallbackInk, Rich: meta));
+            else _rows.Add(new("", fallbackInk, [new ImageStrip(0, strip)], Rich: meta));
         }
     }
 
@@ -1365,7 +1490,7 @@ internal sealed partial class RichRows
         var textBuilder = new StringBuilder(line.Length);
         var literalFallbacks = new List<(string Text, Ink Ink)>();
         var audioCards = new List<AudioCardInfo>();
-        var blocks = new List<ImageRaster>();
+        var blocks = new List<(ImageRaster Raster, FuiRichBlock? RichBlock)>();
         var copied = 0;
 
         var rawPrefixCols = Math.Max(SpanListWidth(firstPrefix), SpanListWidth(contPrefix));
@@ -1385,16 +1510,53 @@ internal sealed partial class RichRows
             }
 
             var raster = GetEmbeddedMedia(item, mediaWidth, cell, resolveImage, out var loading, out var pluginNotice);
+            FuiRichBlock? richBlock = null;
+            if (raster is not null)
+            {
+                var pathOnly = StripQueryAndFragment(item.Target);
+                var isPluginFile = !MarkdownImages.IsDataUri(item.Target) && !MarkdownImages.IsRemoteUrl(item.Target) && DiagramHost.CanHandleFile(pathOnly);
+                var localPath = !MarkdownImages.IsDataUri(item.Target) && !MarkdownImages.IsRemoteUrl(item.Target) ? TryResolveLocalFilePath(pathOnly) : null;
+                byte[]? imgBytes = null;
+                string? imgMime = null;
+                if (MarkdownImages.IsDataUri(item.Target) && MarkdownImages.TryDecodeDataUri(item.Target, out var dm, out var db))
+                {
+                    imgBytes = db;
+                    imgMime = dm;
+                }
+                else if (resolveImage?.Invoke(item.Target) is { } resImg)
+                {
+                    imgBytes = resImg.Bytes;
+                    imgMime = resImg.MimeType;
+                }
+                var label = !string.IsNullOrWhiteSpace(item.Alt) ? item.Alt : Path.GetFileName(pathOnly);
+                if (string.IsNullOrWhiteSpace(label)) label = "图片";
+                if (isPluginFile)
+                {
+                    richBlock = new FuiRichBlock(
+                        FuiRichBlock.ComputeKey(FuiRichBlockKind.PluginDiagram, pathOnly, localPath ?? pathOnly),
+                        FuiRichBlockKind.PluginDiagram, label, pathOnly, "",
+                        SupportsImageMode: true, SupportsTextMode: false, IsCurrentlyImage: true,
+                        LocalFilePath: localPath, ImageBytes: imgBytes, ImageMime: imgMime);
+                }
+                else if (imgBytes is { Length: > 0 } || (localPath is not null && File.Exists(localPath)))
+                {
+                    richBlock = new FuiRichBlock(
+                        FuiRichBlock.ComputeKey(FuiRichBlockKind.Image, imgMime ?? "image", item.Target),
+                        FuiRichBlockKind.Image, label, imgMime ?? "image", "",
+                        SupportsImageMode: true, SupportsTextMode: false, IsCurrentlyImage: true,
+                        ImageBytes: imgBytes, ImageMime: imgMime, LocalFilePath: localPath);
+                }
+            }
             if (item.KeepText)
             {
                 textBuilder.Append(line, item.Start, item.Length);
-                if (raster is not null) blocks.Add(raster);
+                if (raster is not null) blocks.Add((raster, richBlock));
                 else if (pluginNotice is { Length: > 0 }) literalFallbacks.Add((pluginNotice, Ink.Info));
                 else if (loading) literalFallbacks.Add(($"[图片加载中：{item.Target}]", Ink.Quiet));
             }
             else if (raster is not null)
             {
-                blocks.Add(raster);
+                blocks.Add((raster, richBlock));
             }
             else if (pluginNotice is { Length: > 0 })
             {
@@ -1456,9 +1618,12 @@ internal sealed partial class RichRows
             }
             hasPrefixRows = true;
         }
-        foreach (var raster in blocks)
+        foreach (var (raster, richBlock) in blocks)
         {
-            AddImageRows(raster, hasPrefixRows ? contPrefix : (firstPrefix ?? contPrefix), contPrefix ?? firstPrefix);
+            if (richBlock is not null && raster.Strips.Count >= 3 && !hasProse)
+                EmitRichActionHeader(richBlock, width);
+            AddImageRows(raster, hasPrefixRows ? contPrefix : (firstPrefix ?? contPrefix), contPrefix ?? firstPrefix,
+                richMeta: richBlock is null ? null : new FuiRichRowMeta(richBlock));
             hasPrefixRows = true;
         }
     }
@@ -1479,7 +1644,8 @@ internal sealed partial class RichRows
     private void AddImageRows(
         ImageRaster raster,
         IReadOnlyList<StyledSpan>? firstRowPrefix = null,
-        IReadOnlyList<StyledSpan>? nextRowPrefix = null)
+        IReadOnlyList<StyledSpan>? nextRowPrefix = null,
+        FuiRichRowMeta? richMeta = null)
     {
         var firstWidth = SpanListWidth(firstRowPrefix);
         var nextWidth = SpanListWidth(nextRowPrefix);
@@ -1487,8 +1653,8 @@ internal sealed partial class RichRows
         {
             foreach (var strip in raster.Strips)
             {
-                if (strip.Length == 0) _rows.Add(new("", Ink.Plain));
-                else _rows.Add(new("", Ink.Plain, [new ImageStrip(0, strip)]));
+                if (strip.Length == 0) _rows.Add(new("", Ink.Plain, Rich: richMeta));
+                else _rows.Add(new("", Ink.Plain, [new ImageStrip(0, strip)], Rich: richMeta));
             }
             return;
         }
@@ -1502,9 +1668,9 @@ internal sealed partial class RichRows
             var text = spans?.Text ?? "";
             var indent = i == 0 ? (firstWidth > 0 ? firstWidth : nextWidth) : (nextWidth > 0 ? nextWidth : firstWidth);
             if (strip.Length == 0)
-                _rows.Add(new(text, Ink.Plain, Spans: spans));
+                _rows.Add(new(text, Ink.Plain, Spans: spans, Rich: richMeta));
             else
-                _rows.Add(new(text, Ink.Plain, [new ImageStrip(0, strip)], ImageIndent: indent, Spans: spans));
+                _rows.Add(new(text, Ink.Plain, [new ImageStrip(0, strip)], ImageIndent: indent, Spans: spans, Rich: richMeta));
         }
     }
 
@@ -2703,8 +2869,28 @@ internal sealed partial class RichRows
         out int next)
     {
         _tableScratch.Clear();
-        if (!MarkdownTable.TryFormat(lines, start, width, _tableScratch, out next, docContext, _allowMath, _mathOptions, baseInk))
+        if (!MarkdownTable.TryFormatWithWideOverflow(lines, start, width, _tableScratch, out next,
+            out var unclippedLines, out var naturalWidth, out var overflowed,
+            docContext, _allowMath, _mathOptions, baseInk))
             return false;
+        if (overflowed && unclippedLines is { Length: > 0 })
+        {
+            var rawTable = JoinFenceBody(lines, start - 1, next);
+            var tBlock = new FuiRichBlock(
+                FuiRichBlock.ComputeKey(FuiRichBlockKind.Table, "table", rawTable),
+                FuiRichBlockKind.Table, "宽表", "markdown", rawTable,
+                SupportsImageMode: false, SupportsTextMode: true,
+                UnclippedTextLines: unclippedLines, NaturalTextWidth: naturalWidth,
+                AllowInlinePan: naturalWidth > width, IsCurrentlyImage: false);
+            EmitRichActionHeader(tBlock, width);
+            for (var k = 0; k < _tableScratch.Count; k++)
+            {
+                var row = _tableScratch[k];
+                _rows.Add(new(TerminalText.Clip(row.Text, width), row.Ink == Ink.Plain ? baseInk : row.Ink,
+                    Spans: row.Spans, Rich: new FuiRichRowMeta(tBlock, k)));
+            }
+            return true;
+        }
         for (var k = 0; k < _tableScratch.Count; k++)
         {
             var row = _tableScratch[k];
@@ -3039,17 +3225,58 @@ internal sealed partial class RichRows
         foreach (var item in attached)
         {
             var raster = GetAttachedImage(item, width, cell);
-            if (raster is not null) AddImageRows(raster);
+            if (raster is not null)
+            {
+                var bytes = item.Bytes ?? item.LoadBytes?.Invoke();
+                var imgBlock = bytes is { Length: > 0 }
+                    ? new FuiRichBlock(
+                        FuiRichBlock.ComputeKey(FuiRichBlockKind.Image, item.MimeType ?? "image", item.Label + "|" + bytes.Length),
+                        FuiRichBlockKind.Image, string.IsNullOrWhiteSpace(item.Label) ? "图片" : item.Label,
+                        item.MimeType ?? "image", "",
+                        SupportsImageMode: true, SupportsTextMode: false, IsCurrentlyImage: true,
+                        ImageBytes: bytes, ImageMime: item.MimeType)
+                    : null;
+                if (imgBlock is not null && raster.Strips.Count >= 3)
+                    EmitRichActionHeader(imgBlock, width);
+                AddImageRows(raster, richMeta: imgBlock is null ? null : new FuiRichRowMeta(imgBlock));
+            }
             else _rows.Add(new(TerminalText.Clip($"[图片不可读：{item.Label}]", width), Ink.Quiet));
         }
     }
 
-    private void RenderMermaidSource(string source, int width, string? openFence = null, string? closeFence = null)
+    private void RenderMermaidSource(string source, int width, string? openFence = null, string? closeFence = null,
+        ImageCells? cell = null, bool monoNoGraphics = false, FormulaRenderOptions? mathOpts = null)
     {
-        if (MermaidDiagram.TryRender(source, width, out var diagram, out var reason))
+        var resolvedOpts = mathOpts ?? _mathOptions;
+        var key = FuiRichBlock.ComputeKey(FuiRichBlockKind.Mermaid, "mermaid", source);
+        var canVector = MermaidSkiaRenderer.CanVectorRender(source);
+        var forceText = _richTextModeKeys?.Contains(key) == true || monoNoGraphics;
+        string? denseHint = null;
+
+        if (canVector && !forceText && cell is not null)
         {
-            foreach (var line in diagram)
-                _rows.Add(new(TerminalText.Clip(line, width), Ink.Assistant));
+            if (MermaidSkiaRenderer.TryRenderInlineRaster(source, width, cell, resolvedOpts.IsDark,
+                out var vecRaster, out var vecReason) && vecRaster is not null)
+            {
+                var imgBlock = new FuiRichBlock(key, FuiRichBlockKind.Mermaid, "Mermaid", "mermaid", source,
+                    SupportsImageMode: true, SupportsTextMode: true, IsCurrentlyImage: true);
+                EmitRichActionHeader(imgBlock, width);
+                AddImageRows(vecRaster, richMeta: new FuiRichRowMeta(imgBlock));
+                return;
+            }
+            denseHint = vecReason.Contains("密度过高", StringComparison.Ordinal) ? "大图建议展开" : null;
+        }
+
+        if (MermaidDiagram.TryRenderUnclipped(source, width, out var diagram, out var naturalWidth, out var reason))
+        {
+            var textBlock = new FuiRichBlock(key, FuiRichBlockKind.Mermaid, "Mermaid", "mermaid", source,
+                SupportsImageMode: canVector && !monoNoGraphics, SupportsTextMode: true,
+                UnclippedTextLines: diagram, NaturalTextWidth: naturalWidth,
+                AllowInlinePan: naturalWidth > width, IsCurrentlyImage: false, HintOverride: denseHint);
+            EmitRichActionHeader(textBlock, width);
+            for (var i = 0; i < diagram.Length; i++)
+                _rows.Add(new(TerminalText.Clip(diagram[i], width), Ink.Assistant,
+                    Rich: new FuiRichRowMeta(textBlock, i)));
             return;
         }
 

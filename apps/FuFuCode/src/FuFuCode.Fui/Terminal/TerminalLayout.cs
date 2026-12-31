@@ -59,6 +59,7 @@ internal sealed partial class TerminalLayout
     private string? _cachedApprovalText;
     private long _cachedImageGeneration = -1;
     private long _cachedDiagramGeneration = -1;
+    private long _cachedRichModeVersion = -1;
     private int _cachedHotBlockCount = -1;
     private int _cachedSpinnerFrame = -1;
     private int _cachedTranscriptTotal;

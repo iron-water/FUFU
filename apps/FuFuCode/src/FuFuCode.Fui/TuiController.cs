@@ -318,7 +318,11 @@ internal sealed partial class TuiController
         KeyboardProtocol: _settings.KeyboardProtocol,
         AdditionalDirectories: CurrentAdditionalDirectories is { Count: > 0 } extraDirs ? extraDirs : null,
         ComposerScroll: _composerScroll,
-        TranscriptGeneration: _transcriptGeneration);
+        TranscriptGeneration: _transcriptGeneration,
+        RichViewport: VisibleRichViewport,
+        RichPanX: _richPanX.Count == 0 ? null : new Dictionary<string, int>(_richPanX, StringComparer.Ordinal),
+        RichTextModeKeys: _richTextModeKeys.Count == 0 ? null : new HashSet<string>(_richTextModeKeys, StringComparer.Ordinal),
+        RichModeVersion: _richModeVersion);
     }
 
     private double NowSeconds() => _clock() / 1000.0;
