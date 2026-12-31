@@ -1240,30 +1240,54 @@ internal static class ToolCardTests
         Check(builtinRows[11].Text.StartsWith("╰ ○ 命令  $", StringComparison.Ordinal),
             $"cancelled row uses muted circle glyph without 已取消: [{builtinRows[11].Text}]");
 
-        // Dynamic group-wide verb column alignment when English/unmapped tool names share a group.
+        // Dynamic group-wide verb column alignment when unmapped English custom script tool names share a group.
         var mixedEnglishLines = new TuiLine[]
         {
             new("tool", "run_command", new ToolCallSnapshot("run_command", """{"command":"git status"}""", ToolCallStatus.Completed, null, null, false, 15)),
-            new("tool", "ext", new ToolCallSnapshot("ext", """{"action":"list"}""", ToolCallStatus.Completed, null, null, false, 10)),
-            new("tool", "kernel", new ToolCallSnapshot("kernel", """{"action":"guide"}""", ToolCallStatus.Completed, null, null, false, 8)),
-            new("tool", "workspace", new ToolCallSnapshot("workspace", """{"action":"status"}""", ToolCallStatus.Completed, null, null, false, 12)),
+            new("tool", "db", new ToolCallSnapshot("db", """{"action":"list"}""", ToolCallStatus.Completed, null, null, false, 10)),
+            new("tool", "linter", new ToolCallSnapshot("linter", """{"action":"guide"}""", ToolCallStatus.Completed, null, null, false, 8)),
+            new("tool", "deployctl", new ToolCallSnapshot("deployctl", """{"action":"status"}""", ToolCallStatus.Completed, null, null, false, 12)),
             new("tool", "super_long_custom_tool_name_xyz", new ToolCallSnapshot("super_long_custom_tool_name_xyz", """{"name":"payload"}""", ToolCallStatus.Completed, null, null, false, 20)),
         };
         var englishFrame = layout.Arrange(new TuiView(@"C:\Projects\FuFuCode", "S", "M", "就绪", mixedEnglishLines, "", 0, 0, null), cols, 30);
         var englishRows = englishFrame.Rows.Where(r => r.Text.StartsWith("├ ", StringComparison.Ordinal) || r.Text.StartsWith("╰ ", StringComparison.Ordinal)).ToArray();
         Eq(5, englishRows.Length, "all 5 mixed Chinese/English tool rows rendered");
-        // Max aligned verb width in run = "workspace" (9 cells), ignoring 31-cell outlier (> 12).
+        // Max aligned verb width in run = "deployctl" (9 cells), ignoring 31-cell outlier (> 12).
         // Column = prefix(2) + glyph(2) + verbSlot(9) + gap(2) = 15.
         Eq(15, TerminalText.Width(englishRows[0].Text.AsSpan(0, englishRows[0].Text.IndexOf("$ git", StringComparison.Ordinal))),
-            $"Chinese verb pads to match 'workspace' in group: [{englishRows[0].Text}]");
+            $"Chinese verb pads to match 'deployctl' in group: [{englishRows[0].Text}]");
         Eq(15, TerminalText.Width(englishRows[1].Text.AsSpan(0, englishRows[1].Text.IndexOf("list", StringComparison.Ordinal))),
-            $"short English verb 'ext' pads to match 'workspace': [{englishRows[1].Text}]");
+            $"short English verb 'db' pads to match 'deployctl': [{englishRows[1].Text}]");
         Eq(15, TerminalText.Width(englishRows[2].Text.AsSpan(0, englishRows[2].Text.IndexOf("guide", StringComparison.Ordinal))),
-            $"English verb 'kernel' pads to match 'workspace': [{englishRows[2].Text}]");
+            $"English verb 'linter' pads to match 'deployctl': [{englishRows[2].Text}]");
         Eq(15, TerminalText.Width(englishRows[3].Text.AsSpan(0, englishRows[3].Text.IndexOf("status", StringComparison.Ordinal))),
-            $"English verb 'workspace' starts target at aligned column 15: [{englishRows[3].Text}]");
+            $"English verb 'deployctl' starts target at aligned column 15: [{englishRows[3].Text}]");
         Check(englishRows[4].Text.Contains("super_long_custom_tool_name_xyz  payload", StringComparison.Ordinal),
             $"overly long custom tool name uses normal 2-space gap without blowing out siblings: [{englishRows[4].Text}]");
+
+        // All 9 meta tools + browser_* + external_browser_* + af_* map to uniform 2-char Chinese verbs (4 cells).
+        var metaAndExtExpectations = new (string ToolName, string Args, string ExpectedVerb, string ExpectedTarget)[]
+        {
+            ("kernel", """{"action":"guide","name":"shell"}""", "内核", "guide · shell"),
+            ("kernel_rollback", """{"action":"revert"}""", "回滚", "revert"),
+            ("workspace", """{"action":"switch","path":"C:/Projects/Foo"}""", "空间", "switch · C:/Projects/Foo"),
+            ("recall", """{"action":"list"}""", "回溯", "list"),
+            ("mcp", """{"action":"list"}""", "协议", "list"),
+            ("ext", """{"action":"call","tool":"sound"}""", "扩展", "call · sound"),
+            ("skill", """{"action":"load","name":"cloudflare"}""", "技能", "load · cloudflare"),
+            ("script", """{"action":"list"}""", "脚本", "list"),
+            ("surface", """{"action":"inspect"}""", "界面", "inspect"),
+            ("browser_navigate", """{"url":"https://example.test"}""", "浏览", "navigate · https://example.test"),
+            ("external_browser_action", """{"action":"click","selector":"#go"}""", "浏览", "click · #go"),
+            ("af_disasm", """{"name":"main"}""", "逆向", "disasm · main"),
+        };
+        foreach (var (toolName, args, expectedVerb, expectedTarget) in metaAndExtExpectations)
+        {
+            var card = Project(toolName, args, ToolCallStatus.Completed, "ok", false, 5);
+            Eq(expectedVerb, card.Verb, $"meta/ext verb for {toolName}");
+            Eq(4, TerminalText.Width(card.Verb), $"meta/ext verb width is 4 cells for {toolName}");
+            Eq(expectedTarget, card.Target, $"meta/ext target for {toolName}");
+        }
     }
 
     private static void SoundToolCardAndRunningSpinnerAnimation()
@@ -1310,14 +1334,14 @@ internal static class ToolCardTests
         var frame0 = layout.Arrange(view, 90, 24);
         var fullPassesAfter0 = layout.TranscriptFullPassCountForTesting;
         var runRow0 = frame0.Rows.First(r => r.Text.Contains("dotnet build", StringComparison.Ordinal)).Text;
-        var pendingRow0 = frame0.Rows.First(r => r.Text.StartsWith("╰ ", StringComparison.Ordinal) && r.Text.Contains("kernel", StringComparison.Ordinal)).Text;
+        var pendingRow0 = frame0.Rows.First(r => r.Text.StartsWith("╰ ", StringComparison.Ordinal) && r.Text.Contains("guide", StringComparison.Ordinal)).Text;
         Check(runRow0.Contains("├ ⠋ 命令", StringComparison.Ordinal), $"frame 0 renders braille ⠋: [{runRow0}]");
-        Check(pendingRow0.Contains("╰ · kernel", StringComparison.Ordinal), $"frame 0 pending renders static dot: [{pendingRow0}]");
+        Check(pendingRow0.Contains("╰ · 内核", StringComparison.Ordinal), $"frame 0 pending renders static dot: [{pendingRow0}]");
 
         layout.SpinnerFrameOverrideForTesting = 1;
         var frame1 = layout.Arrange(view, 90, 24);
         var runRow1 = frame1.Rows.First(r => r.Text.Contains("dotnet build", StringComparison.Ordinal)).Text;
-        var pendingRow1 = frame1.Rows.First(r => r.Text.StartsWith("╰ ", StringComparison.Ordinal) && r.Text.Contains("kernel", StringComparison.Ordinal)).Text;
+        var pendingRow1 = frame1.Rows.First(r => r.Text.StartsWith("╰ ", StringComparison.Ordinal) && r.Text.Contains("guide", StringComparison.Ordinal)).Text;
         Check(runRow1.Contains("├ ⠙ 命令", StringComparison.Ordinal), $"frame 1 advances braille spinner to ⠙ on cached transcript generation: [{runRow1}]");
         Eq(pendingRow0, pendingRow1, "pending row stays static across spinner frames");
         Eq(fullPassesAfter0, layout.TranscriptFullPassCountForTesting,

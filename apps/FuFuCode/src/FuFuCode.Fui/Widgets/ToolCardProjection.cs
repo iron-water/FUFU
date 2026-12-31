@@ -21,6 +21,14 @@ internal enum ToolCardKind
     MemberReport,
     BackgroundCommand,
     Sound,
+    Kernel,
+    Workspace,
+    Mcp,
+    Skill,
+    Script,
+    Surface,
+    Browser,
+    Reverse,
     Extension,
     WebSearch,
     Fetch,
@@ -134,6 +142,16 @@ internal static class ToolCardRegistry
             ["sound"] = ToolCardKind.Sound,
             ["tool.sound"] = ToolCardKind.Sound,
 
+            ["kernel"] = ToolCardKind.Kernel,
+            ["kernel_rollback"] = ToolCardKind.Kernel,
+            ["workspace"] = ToolCardKind.Workspace,
+            ["recall"] = ToolCardKind.Workspace,
+            ["mcp"] = ToolCardKind.Mcp,
+            ["ext"] = ToolCardKind.Extension,
+            ["skill"] = ToolCardKind.Skill,
+            ["script"] = ToolCardKind.Script,
+            ["surface"] = ToolCardKind.Surface,
+
             ["web_search"] = ToolCardKind.WebSearch,
             ["websearch"] = ToolCardKind.WebSearch,
             ["search_web"] = ToolCardKind.WebSearch,
@@ -155,6 +173,11 @@ internal static class ToolCardRegistry
         if (Exact.TryGetValue(name, out var kind)) return kind;
 
         var normalized = name.ToLowerInvariant();
+        if (normalized.StartsWith("browser_", StringComparison.Ordinal) ||
+            normalized.StartsWith("external_browser_", StringComparison.Ordinal))
+            return ToolCardKind.Browser;
+        if (normalized.StartsWith("af_", StringComparison.Ordinal))
+            return ToolCardKind.Reverse;
         return normalized.StartsWith("mcp__", StringComparison.Ordinal) ||
                normalized.StartsWith("mcp.", StringComparison.Ordinal) ||
                normalized.StartsWith("mcp_", StringComparison.Ordinal) ||
@@ -249,7 +272,7 @@ internal static class ToolCallProjection
         var grep = kind == ToolCardKind.Grep ? ReadGrep(output) : GrepFacts.Empty;
         var glob = kind == ToolCardKind.Glob ? ReadGlob(output) : GlobFacts.Empty;
 
-        var target = ReadTarget(kind, root, output, plan, command);
+        var target = ReadTarget(kind, name, root, output, plan, command);
         var stats = ReadStats(snapshot, kind, root, output, plan, command, list, grep, glob);
         IReadOnlyList<ToolCardSection> sections;
         if (includeSections)
@@ -623,7 +646,7 @@ internal static class ToolCallProjection
         sections.Add(Bound(title, args, "json", maxLines: ArgumentLineLimit, maxChars: ArgumentCharLimit));
     }
 
-    private static string? ReadTarget(ToolCardKind kind, JsonElement? root, string? output, PlanFacts plan, CommandFacts command)
+    private static string? ReadTarget(ToolCardKind kind, string toolName, JsonElement? root, string? output, PlanFacts plan, CommandFacts command)
     {
         root = TryObject(root, out var args) ? args : null;
         return kind switch
@@ -647,13 +670,26 @@ internal static class ToolCallProjection
             ToolCardKind.Team => root is { } r ? ReadTeamTarget(r) : null,
             ToolCardKind.MemberReport => ReadMemberReportTarget(root, output),
             ToolCardKind.Sound => ReadSoundTarget(root, output),
+            ToolCardKind.Kernel or ToolCardKind.Workspace or ToolCardKind.Mcp or
+                ToolCardKind.Skill or ToolCardKind.Script or ToolCardKind.Surface => root is { } r
+                    ? ReadGatewayMetaTarget(r)
+                    : null,
+            ToolCardKind.Browser => root is { } r
+                ? ReadBrowserTarget(toolName, r)
+                : ShortToolSuffix(toolName),
+            ToolCardKind.Reverse => ReadReverseTarget(toolName, root),
             ToolCardKind.WebSearch => root is { } r
                 ? FirstLine(StringArg(r, "query", "q", "search_query"))
                 : null,
             ToolCardKind.Fetch => root is { } r
                 ? FirstLine(StringArg(r, "url", "uri", "path"))
                 : null,
-            ToolCardKind.Extension or ToolCardKind.Unknown => root is { } r
+            ToolCardKind.Extension => root is { } r
+                ? (string.Equals(toolName, "ext", StringComparison.OrdinalIgnoreCase)
+                    ? ReadGatewayMetaTarget(r)
+                    : FirstLine(FirstMeaningfulString(r)))
+                : null,
+            ToolCardKind.Unknown => root is { } r
                 ? FirstLine(FirstMeaningfulString(r))
                 : null,
             _ => null
@@ -775,6 +811,14 @@ internal static class ToolCallProjection
             case ToolCardKind.Sound:
                 AddSoundStats(stats, output);
                 break;
+            case ToolCardKind.Kernel:
+            case ToolCardKind.Workspace:
+            case ToolCardKind.Mcp:
+            case ToolCardKind.Skill:
+            case ToolCardKind.Script:
+            case ToolCardKind.Surface:
+            case ToolCardKind.Browser:
+            case ToolCardKind.Reverse:
             case ToolCardKind.WebSearch:
             case ToolCardKind.Fetch:
             case ToolCardKind.Extension:
@@ -1302,6 +1346,14 @@ internal static class ToolCallProjection
         },
         ToolCardKind.BackgroundCommand => "后台",
         ToolCardKind.Sound => "音效",
+        ToolCardKind.Kernel => string.Equals(name, "kernel_rollback", StringComparison.OrdinalIgnoreCase) ? "回滚" : "内核",
+        ToolCardKind.Workspace => string.Equals(name, "recall", StringComparison.OrdinalIgnoreCase) ? "回溯" : "空间",
+        ToolCardKind.Mcp => "协议",
+        ToolCardKind.Skill => "技能",
+        ToolCardKind.Script => "脚本",
+        ToolCardKind.Surface => "界面",
+        ToolCardKind.Browser => "浏览",
+        ToolCardKind.Reverse => "逆向",
         ToolCardKind.Extension => "扩展",
         ToolCardKind.WebSearch => "搜网",
         ToolCardKind.Fetch => "抓取",
@@ -1333,6 +1385,48 @@ internal static class ToolCallProjection
             return trimmed;
         }
         return null;
+    }
+
+    private static string? ReadGatewayMetaTarget(JsonElement root)
+    {
+        var action = FirstLine(StringArg(root, "action"));
+        var sub = FirstLine(StringArg(root, "tool", "name", "server", "extension", "id", "key", "path", "query", "target"));
+        if (!string.IsNullOrWhiteSpace(action) && !string.IsNullOrWhiteSpace(sub) &&
+            !string.Equals(action, sub, StringComparison.OrdinalIgnoreCase))
+            return $"{action} · {sub}";
+        return action ?? sub ?? FirstLine(FirstMeaningfulString(root));
+    }
+
+    private static string? ReadBrowserTarget(string toolName, JsonElement root)
+    {
+        var action = FirstLine(StringArg(root, "action")) ?? ShortToolSuffix(toolName);
+        var detail = FirstLine(StringArg(root, "url", "selector", "text", "key", "method"));
+        if (!string.IsNullOrWhiteSpace(action) && !string.IsNullOrWhiteSpace(detail) &&
+            !string.Equals(action, detail, StringComparison.OrdinalIgnoreCase))
+            return $"{action} · {detail}";
+        return detail ?? action ?? FirstLine(FirstMeaningfulString(root));
+    }
+
+    private static string? ReadReverseTarget(string toolName, JsonElement? root)
+    {
+        var op = ShortToolSuffix(toolName);
+        var detail = root is { } r ? FirstLine(FirstMeaningfulString(r)) : null;
+        if (!string.IsNullOrWhiteSpace(op) && !string.IsNullOrWhiteSpace(detail) &&
+            !string.Equals(op, detail, StringComparison.OrdinalIgnoreCase))
+            return $"{op} · {detail}";
+        return op ?? detail;
+    }
+
+    private static string? ShortToolSuffix(string toolName)
+    {
+        if (string.IsNullOrWhiteSpace(toolName)) return null;
+        if (toolName.StartsWith("external_browser_", StringComparison.OrdinalIgnoreCase))
+            return toolName["external_browser_".Length..];
+        if (toolName.StartsWith("browser_", StringComparison.OrdinalIgnoreCase))
+            return toolName["browser_".Length..];
+        if (toolName.StartsWith("af_", StringComparison.OrdinalIgnoreCase))
+            return toolName["af_".Length..];
+        return toolName;
     }
 
     private static string? ReadSoundTarget(JsonElement? root, string? output)
