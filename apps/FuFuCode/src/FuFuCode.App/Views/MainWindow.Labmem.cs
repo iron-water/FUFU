@@ -244,7 +244,8 @@ public partial class MainWindow
         if (id is null) { await Commands.NewChatAsync(); return; }
         if (id != CurrentSessionId) await SwitchSessionAsync(id);
         if (id == CurrentSessionId) await NavigateWorkspaceAsync(AppPage.Chat);
-    }, () => NavigateWorkspaceAsync(AppPage.Chat), AcceptTeams, OpenSidebarInboxAsync, LabmemCommandBar, SetLabmemFullWatch);
+    }, () => NavigateWorkspaceAsync(AppPage.Chat), AcceptTeams, OpenSidebarInboxAsync, LabmemCommandBar, SetLabmemFullWatch,
+        projectPath: () => _host?.ProjectPath);
 
     internal async Task OpenTeamInboxAsync(string teamId, string memberId)
     {

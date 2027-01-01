@@ -452,7 +452,7 @@ internal sealed partial class TeamRuntime : IDisposable
             var m = t.Members[i];
             members[i] = new TeamMember(
                 m.Id, m.Name, "", m.State, m.OperatorId, m.Workspace,
-                WaitingFor: m.WaitingFor, WaitCall: m.WaitCall, IsScribe: m.IsScribe)
+                WaitingFor: m.WaitingFor, Project: m.Project, WaitCall: m.WaitCall, IsScribe: m.IsScribe)
             {
                 Relation = m.Relation,
             };

@@ -23,6 +23,7 @@ internal sealed partial class LabmemView : Grid
 {
     private readonly Func<TeamCommand, CancellationToken, Task<TeamResult>> _query;
     private readonly Func<string?> _origin;
+    private readonly Func<string?>? _projectPath;
     private readonly Func<string?, Task> _open;
     private readonly Func<Task>? _openInbox;
     private readonly Action<TeamSnapshot[]>? _accept;
@@ -53,6 +54,8 @@ internal sealed partial class LabmemView : Grid
     internal bool IsInspectorOpenForTesting => _inspector.IsVisible;
     internal bool IsSummonOpenForTesting => _summonCard.IsVisible;
     internal bool IsStatsOpenForTesting => _statsCard.IsVisible;
+    internal string? SelectedTeamIdForTesting => _team?.Id;
+    internal string StatusTextForTesting => _status.Text ?? "";
 
     internal LabmemView(
         Func<TeamCommand, CancellationToken, Task<TeamResult>> query,
@@ -62,13 +65,15 @@ internal sealed partial class LabmemView : Grid
         Action<TeamSnapshot[]>? accept = null,
         Func<Task>? openInbox = null,
         LabmemCommandBarSettings? barSettings = null,
-        Action<bool>? onFullWatchChanged = null)
+        Action<bool>? onFullWatchChanged = null,
+        Func<string?>? projectPath = null)
     {
         _accept = accept;
         _onFullWatchChanged = onFullWatchChanged;
         _openInbox = openInbox;
         _query = query;
         _origin = origin;
+        _projectPath = projectPath;
         _open = open;
         _barSettings = barSettings ?? new LabmemCommandBarSettings();
         _transform = new LayoutTransformControl { LayoutTransform = _scaleTransform };
@@ -135,6 +140,7 @@ internal sealed partial class LabmemView : Grid
             CancelConfirmation();
             _summonCard.IsVisible = false;
             _statsCard.IsVisible = false;
+            _team = null;
             var previous = _visible;
             _visible = null;
             _busy = false;
@@ -245,15 +251,27 @@ internal sealed partial class LabmemView : Grid
         {
             _teams.ItemsSource = _snapshots.Select(TeamCaption).ToArray();
             var index = Array.FindIndex(_snapshots, t => t.Id == id);
+            var match = index >= 0 ? TeamFocusMatch.Explicit : TeamFocusMatch.None;
+            var opening = id is null && _requestedTeam is null;
             if (index < 0 && _requestedTeam is null)
             {
-                var origin = _origin();
-                index = Array.FindIndex(_snapshots, t => t.Members.Any(m => m.Id == origin));
-                if (index < 0 && _snapshots.Length > 0) index = 0;
+                var (selected, resolvedMatch) = TeamPresentation.SelectInitialTeam(
+                    _snapshots, null, _origin(), _projectPath?.Invoke());
+                match = resolvedMatch;
+                index = selected is null ? -1 : Array.FindIndex(_snapshots, t => t.Id == selected.Id);
             }
             _teams.SelectedIndex = index;
             Show(index < 0 ? null : _snapshots[index], forceOpenInspector: _requestedOpenInspector);
-            if (index < 0 && _requestedTeam is not null) _status.Text = "目标团队已不可用，请刷新侧栏收件箱。";
+            if (index < 0 && _requestedTeam is not null)
+            {
+                _status.Text = "目标团队已不可用，请刷新侧栏收件箱。";
+            }
+            else if (opening && TeamPresentation.UnattachedSessionNotice(match) is { } notice)
+            {
+                _status.Text = index >= 0 && !string.IsNullOrWhiteSpace(_status.Text)
+                    ? $"{notice} · {_status.Text}"
+                    : notice;
+            }
         }
         finally
         {

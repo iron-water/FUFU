@@ -1,4 +1,16 @@
+using Fumo.Kernel;
+
 namespace FuFuCode.Core.Hosting;
+
+/// <summary>拓扑打开时团队初始定位命中来源。</summary>
+public enum TeamFocusMatch
+{
+    None,
+    Explicit,
+    Conversation,
+    Project,
+    Fallback,
+}
 
 /// <summary>Human-facing snapshot labels and notifications, not scheduling or command authority.</summary>
 public static class TeamPresentation
@@ -77,4 +89,78 @@ public static class TeamPresentation
         "result" => "成员报告",
         _ => "新消息",
     };
+
+    /// <summary>
+    /// 为当前会话选择拓扑初始团队（输入须已按 Updated 降序排列）：
+    /// 显式目标 > 当前会话所在团队 > 当前项目最近团队（根成员优先） > 全局顺位 1。
+    /// </summary>
+    public static (TeamSnapshot? Team, TeamFocusMatch Match) SelectInitialTeam(
+        IReadOnlyList<TeamSnapshot> sortedTeams,
+        string? explicitTeamId,
+        string? conversationId,
+        string? projectPath)
+    {
+        if (sortedTeams.Count == 0)
+            return (null, TeamFocusMatch.None);
+
+        if (!string.IsNullOrWhiteSpace(explicitTeamId))
+        {
+            for (var i = 0; i < sortedTeams.Count; i++)
+                if (string.Equals(sortedTeams[i].Id, explicitTeamId, StringComparison.Ordinal))
+                    return (sortedTeams[i], TeamFocusMatch.Explicit);
+        }
+
+        if (!string.IsNullOrWhiteSpace(conversationId))
+        {
+            for (var i = 0; i < sortedTeams.Count; i++)
+                if (sortedTeams[i].Members.Any(m => string.Equals(m.Id, conversationId, StringComparison.Ordinal)))
+                    return (sortedTeams[i], TeamFocusMatch.Conversation);
+        }
+
+        if (NormalizeProjectKey(projectPath) is { } targetProject)
+        {
+            for (var i = 0; i < sortedTeams.Count; i++)
+            {
+                if (sortedTeams[i].Members.Any(m => m.OperatorId is null &&
+                    MatchesNormalizedProject(m.Project, targetProject)))
+                    return (sortedTeams[i], TeamFocusMatch.Project);
+            }
+            for (var i = 0; i < sortedTeams.Count; i++)
+            {
+                if (sortedTeams[i].Members.Any(m => MatchesNormalizedProject(m.Project, targetProject)))
+                    return (sortedTeams[i], TeamFocusMatch.Project);
+            }
+        }
+
+        return (sortedTeams[0], TeamFocusMatch.Fallback);
+    }
+
+    public static string? UnattachedSessionNotice(TeamFocusMatch match, string? actionHint = null)
+    {
+        var suffix = string.IsNullOrWhiteSpace(actionHint) ? "" : actionHint;
+        return match switch
+        {
+            TeamFocusMatch.Project => "当前会话没有相关 Labmem 团队，已定位到本项目最近团队" + suffix,
+            TeamFocusMatch.Fallback => "当前会话及本项目没有相关 Labmem 团队，当前显示最近团队" + suffix,
+            TeamFocusMatch.None => "当前会话没有相关 Labmem 团队" + suffix,
+            _ => null,
+        };
+    }
+
+    private static bool MatchesNormalizedProject(string? candidate, string normalizedTarget) =>
+        NormalizeProjectKey(candidate) is { } normalized &&
+        string.Equals(normalized, normalizedTarget, PlatformFs.PathComparison);
+
+    private static string? NormalizeProjectKey(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return null;
+        var trimmed = path.Trim();
+        try
+        {
+            if (Path.IsPathRooted(trimmed))
+                return AppDataLayout.NormalizeProjectPath(trimmed);
+        }
+        catch { }
+        return trimmed.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+    }
 }

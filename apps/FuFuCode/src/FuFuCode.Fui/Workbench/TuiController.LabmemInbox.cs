@@ -591,7 +591,7 @@ internal sealed partial class TuiController
                 {
                     _labmemTeams = teams;
                     if (_labmem is { } cur)
-                        _labmem = cur.Refresh(teams, cur.Team?.Id, LabmemConversationId);
+                        _labmem = cur.Refresh(teams, cur.Team?.Id, LabmemConversationId, _active.Project);
                 }
             }
         }

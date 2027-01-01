@@ -141,15 +141,17 @@ internal sealed partial record LabmemView(
             .FirstOrDefault();
     }
 
-    internal LabmemView Refresh(TeamSnapshot[] teams, string? focus, string? fallbackConversationId = null)
+    internal LabmemView Refresh(
+        TeamSnapshot[] teams,
+        string? focus,
+        string? fallbackConversationId = null,
+        string? fallbackProjectPath = null)
     {
         var sorted = teams.OrderByDescending(t => t.Updated).ThenBy(t => t.Id, StringComparer.Ordinal).ToArray();
         var previous = Team;
         var prunedBranches = PruneBranches(sorted, SaveCurrentBranch());
         var targetId = focus ?? previous?.Id;
-        var target = sorted.FirstOrDefault(x => x.Id == targetId)
-            ?? FindTeamForConversation(sorted, fallbackConversationId)
-            ?? sorted.FirstOrDefault();
+        var (target, _) = TeamPresentation.SelectInitialTeam(sorted, targetId, fallbackConversationId, fallbackProjectPath);
 
         if (previous == null || target is null || target.Id != previous.Id)
         {

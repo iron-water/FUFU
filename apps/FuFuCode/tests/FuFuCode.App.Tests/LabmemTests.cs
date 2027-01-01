@@ -30,6 +30,17 @@ internal static class LabmemTests
         var unrelated = snapshot with { Id = "other", Updated = now.AddMinutes(1), Members = [root with { Id = "other-root" }], Edges = [], Inbox = [] };
         checks.Equal(snapshot.Id, LabmemView.SummonedTeamId(new("summon", MemberId: root.Id), new([unrelated, snapshot])),
             "Labmem does not select the most recently updated unrelated team");
+        var projTeamA = snapshot with { Id = "proj-a", Updated = now, Members = [root with { Id = "root-a", Project = @"C:\Projects\FuFuVrm" }] };
+        var projTeamB = snapshot with { Id = "proj-b", Updated = now.AddMinutes(5), Members = [root with { Id = "root-b", Project = @"C:\Projects\Shirobako" }] };
+        var projView = new LabmemView((_, _) => Task.FromResult(new TeamResult([projTeamB, projTeamA])),
+            () => "unattached-session", _ => Task.CompletedTask, () => Task.CompletedTask,
+            projectPath: () => @"C:\Projects\FuFuVrm\");
+        projView.RefreshAsync().GetAwaiter().GetResult();
+        checks.Equal("proj-a", projView.SelectedTeamIdForTesting,
+            "App topology selects current project's team instead of unrelated newer slot 1 when session has no team");
+        checks.Check(projView.StatusTextForTesting.Contains("当前会话没有相关 Labmem 团队", StringComparison.Ordinal) &&
+            projView.StatusTextForTesting.Contains("本项目最近团队", StringComparison.Ordinal),
+            "App topology displays unattached session notice when landing on project fallback team");
         checks.Check(MainWindow.SessionModelOnly(null, root.Id) && MainWindow.SessionModelOnly([snapshot], child.Id) &&
             !MainWindow.SessionModelOnly([unrelated], child.Id), "Labmem unknown or member sessions do not edit global model defaults");
         var commands = new List<TeamCommand>();

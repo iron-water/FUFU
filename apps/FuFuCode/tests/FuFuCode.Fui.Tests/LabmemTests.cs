@@ -672,12 +672,12 @@ internal static class LabmemTests
     {
         var now = DateTimeOffset.UnixEpoch;
         var newer = new TeamSnapshot("newer", "最新团队", now.AddMinutes(10),
-            [new("n1", "root-newer", "lead", "running", null, "rw"),
-             new("n2", "worker-newer", "work", "idle", "n1", "ro")],
+            [new("n1", "root-newer", "lead", "running", null, "rw", Project: @"C:\Projects\Shirobako"),
+             new("n2", "worker-newer", "work", "idle", "n1", "ro", Project: @"C:\Projects\Shirobako")],
             [new("n1", "n2", "summon")], [], [],
             new(1, 1, 1, 10, 1, 0, 0, 0, 0));
         var middle = new TeamSnapshot("middle", "次新团队", now.AddMinutes(5),
-            [new("m1", "root-mid", "lead", "idle", null, "rw")],
+            [new("m1", "root-mid", "lead", "idle", null, "rw", Project: @"C:\Projects\FuFuVrm")],
             [], [], [],
             new(1, 1, 1, 10, 1, 0, 0, 0, 0));
         var mine = nested with { Id = "mine", Updated = now };
@@ -686,15 +686,15 @@ internal static class LabmemTests
         var rootSession = new Session("aa");
         var rootUi = new TuiController(rootSession, CancellationToken.None);
         rootUi.ApplyLabmem(new(rootSession, new("list"), new([newer, middle, mine])));
-        Check(rootUi.View().Labmem is { Team.Id: "mine", Member.Id: "aa", InspectorOpen: false },
-            "Opening topology from a team root selects that session's team instead of the first team");
+        Check(rootUi.View().Labmem is { Team.Id: "mine", Member.Id: "aa", InspectorOpen: false, Message: null },
+            "Opening topology from a team root selects that session's team with no unattached notice");
 
         // 2) Active session is a collapsed nested member ('cc' under 'bb') -> opens its team, expands ancestor, selects 'cc'.
         var deepSession = new Session("cc");
         var deepUi = new TuiController(deepSession, CancellationToken.None);
         deepUi.ApplyLabmem(new(deepSession, new("list"), new([newer, middle, mine])));
         var deepView = deepUi.View().Labmem;
-        Check(deepView is { Team.Id: "mine", Member.Id: "cc", InspectorOpen: false } &&
+        Check(deepView is { Team.Id: "mine", Member.Id: "cc", InspectorOpen: false, Message: null } &&
             deepView.Topology.Nodes.Any(n => n.Member.Id == "cc"),
             "Opening topology from a nested team member selects that team, expands collapsed ancestors, and focuses the member without forcing Inspector open");
 
@@ -715,14 +715,31 @@ internal static class LabmemTests
         Check(deepUi.View().Labmem is { Team.Id: "mine", Member.Id: "cc", InspectorOpen: false },
             "Re-opening topology after closing focuses the active session's team and node again");
 
-        // 5) Standalone conversation (not in any team) still falls back to the first team ordered by Updated desc.
-        var standalone = new Session("ordinary-standalone");
+        // 5) Standalone conversation in Project A (FuFuVrm) -> lands on Project A's team instead of unrelated slot 1, and notifies unattached session.
+        var projectStandalone = new Session("3adad34de4c5", @"C:\Projects\FuFuVrm\");
+        var projectUi = new TuiController(projectStandalone, CancellationToken.None);
+        projectUi.ApplyLabmem(new(projectStandalone, new("list"), new([mine, newer, middle])));
+        Check(projectUi.View().Labmem is { Team.Id: "middle", Member.Id: "m1", InspectorOpen: false, Message: { } projMsg } &&
+            projMsg.Contains("当前会话没有相关 Labmem 团队", StringComparison.Ordinal) &&
+            projMsg.Contains("本项目最近团队", StringComparison.Ordinal),
+            "Standalone conversation in a project with teams lands on that project's latest team and displays unattached notice");
+
+        // 6) Standalone conversation in a project with NO teams -> falls back to slot 1 and clearly displays unattached notice.
+        var standalone = new Session("ordinary-standalone", @"C:\Projects\Unrelated");
         var standaloneUi = new TuiController(standalone, CancellationToken.None);
         standaloneUi.ApplyLabmem(new(standalone, new("list"), new([mine, newer, middle])));
-        Check(standaloneUi.View().Labmem is { Team.Id: "newer", Member.Id: "n1", InspectorOpen: false },
-            "Standalone conversation falls back to the first (most recently updated) team");
+        Check(standaloneUi.View().Labmem is { Team.Id: "newer", Member.Id: "n1", InspectorOpen: false, Message: { } fallbackMsg } &&
+            fallbackMsg.Contains("当前会话及本项目没有相关 Labmem 团队", StringComparison.Ordinal),
+            "Standalone conversation in a project without teams falls back to slot 1 with explicit unattached notice");
 
-        // 6) Inbox deep-link into another team is preserved when its follow-up list response arrives.
+        // 7) Standalone conversation when zero teams exist globally -> shows explicit unattached notice.
+        var emptyUi = new TuiController(standalone, CancellationToken.None);
+        emptyUi.ApplyLabmem(new(standalone, new("list"), new([])));
+        Check(emptyUi.View().Labmem is { Team: null, Message: { } emptyMsg } &&
+            emptyMsg.Contains("当前会话没有相关 Labmem 团队", StringComparison.Ordinal),
+            "Opening topology with zero teams shows explicit unattached notice");
+
+        // 8) Inbox deep-link into another team is preserved when its follow-up list response arrives.
         var deepLinkSession = new Session("cc");
         var deepLinkUi = new TuiController(deepLinkSession, CancellationToken.None);
         deepLinkUi.ApplyLabmem(new(deepLinkSession, new("list"), new([newer, middle, mine]), OpenView: false));
@@ -817,9 +834,9 @@ internal static class LabmemTests
         public FuiClipboardResult CopyText(string text) { LastText = text; return new(true, text.Length, text.Length, null); }
     }
 
-    private sealed class Session(string id) : ITuiSession
+    private sealed class Session(string id, string project = "fixture") : ITuiSession
     {
-        public string Project => "fixture";
+        public string Project => project;
         public string Id => id;
         public string Model => "fixture";
         public IReadOnlyList<TuiLine> History => [];

@@ -85,15 +85,24 @@ internal sealed partial class TuiController
         }
         var opening = _labmem is null;
         var conversationId = LabmemConversationId;
+        var projectPath = _active.Project;
         var focus = command.Action == "summon"
             ? (result.Teams.SingleOrDefault()?.Id ?? LabmemView.FindTeamForConversation(result.Teams, command.MemberId ?? conversationId)?.Id)
             : _labmem?.Team?.Id;
         var baseView = _labmem ?? CreateLabmemView([]);
-        var next = baseView.Refresh(_labmemTeams, focus, conversationId);
-        if (opening && conversationId is not null && next.Team is { } openTeam &&
-            openTeam.Members.Any(m => m.Id == conversationId))
+        var next = baseView.Refresh(_labmemTeams, focus, conversationId, projectPath);
+        if (opening && conversationId is not null)
         {
-            next = next.FocusMember(openTeam.Id, conversationId, openInspector: false);
+            if (next.Team is { } openTeam && openTeam.Members.Any(m => m.Id == conversationId))
+            {
+                next = next.FocusMember(openTeam.Id, conversationId, openInspector: false);
+            }
+            else if (string.IsNullOrWhiteSpace(message))
+            {
+                var (_, match) = TeamPresentation.SelectInitialTeam(next.Teams, focus, conversationId, projectPath);
+                var hint = match == TeamFocusMatch.None ? "（按 N 调集成员）" : "（N 调集 · A 接入）";
+                message = TeamPresentation.UnattachedSessionNotice(match, hint);
+            }
         }
         _labmem = next.ClearConfirmation() with { Message = message };
         if (!string.IsNullOrWhiteSpace(message)) _status = TerminalText.SingleLine(message);
@@ -143,7 +152,7 @@ internal sealed partial class TuiController
             if (needsFullWatch && !snapshot.IsActivityOnly) Dirty = true;
             return; // 后台推送绝不自行弹出拓扑或打断编辑。
         }
-        _labmem = _labmem.Refresh(snapshot.Teams, _labmem.Team?.Id, LabmemConversationId);
+        _labmem = _labmem.Refresh(snapshot.Teams, _labmem.Team?.Id, LabmemConversationId, _active.Project);
         Dirty = true;
     }
 
