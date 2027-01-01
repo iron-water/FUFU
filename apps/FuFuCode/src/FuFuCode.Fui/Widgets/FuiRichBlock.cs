@@ -12,7 +12,9 @@ internal enum FuiRichBlockKind
     TypstDoc,
     Table,
     Image,
-    Code
+    Code,
+    Tool,
+    File
 }
 
 /// <summary>
@@ -42,7 +44,8 @@ internal sealed record FuiRichBlock(
     int? SourceHeightPx = null,
     Func<int, int, bool, DecodedImage?>? DynamicBitmapProvider = null,
     Func<byte[]?>? LoadImageBytes = null,
-    StyledSpanList?[]? UnclippedTextSpans = null)
+    StyledSpanList?[]? UnclippedTextSpans = null,
+    FuiInspectorDocument? Inspector = null)
 {
     internal static string ComputeKey(FuiRichBlockKind kind, string language, string source)
     {

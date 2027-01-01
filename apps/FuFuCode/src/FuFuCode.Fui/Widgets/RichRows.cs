@@ -234,22 +234,29 @@ internal sealed partial class RichRows
                text.Contains("-:", StringComparison.Ordinal);
     }
 
-    internal static bool MayContainWideCodeFence(string text, int width)
+    internal const int InspectableCodeMinLines = 16;
+
+    internal static bool MayContainInspectableCodeFence(string text, int width)
     {
         if (string.IsNullOrEmpty(text) || width < 20) return false;
         if (!text.Contains("```", StringComparison.Ordinal) && !text.Contains("~~~", StringComparison.Ordinal))
             return false;
         var pos = 0;
+        var totalLines = 0;
         while (pos < text.Length)
         {
             var nl = text.IndexOf('\n', pos);
             var end = nl < 0 ? text.Length : nl;
-            if (end - pos > width) return true;
+            totalLines++;
+            if (end - pos > width || totalLines >= InspectableCodeMinLines) return true;
             if (nl < 0) break;
             pos = nl + 1;
         }
         return false;
     }
+
+    internal static bool MayContainWideCodeFence(string text, int width) =>
+        MayContainInspectableCodeFence(text, width);
 
     internal void Project(
         string rawText,
@@ -511,24 +518,18 @@ internal sealed partial class RichRows
                 if (prior.Count == 0 && allowMarkdown && width >= 20 &&
                     MarkdownLines.TryClosingFence(lines, i + 1, fence, out var codeClose))
                 {
-                    var hasWideLine = false;
-                    for (var ck = i + 1; ck < codeClose; ck++)
+                    var codeLineCount = Math.Max(0, codeClose - i - 1);
+                    var hasWideLine = codeLineCount >= InspectableCodeMinLines;
+                    for (var ck = i + 1; !hasWideLine && ck < codeClose; ck++)
                     {
-                        if (TerminalText.Width(lines[ck].Text) > width) { hasWideLine = true; break; }
+                        if (TerminalText.Width(lines[ck].Text) > width) hasWideLine = true;
                     }
                     if (hasWideLine)
                     {
                         var codeBody = JoinFenceBody(lines, i, codeClose);
                         var codeLang = string.IsNullOrWhiteSpace(fence.Language) ? "text" : fence.Language;
                         var codeTitle = string.IsNullOrWhiteSpace(fence.Title) ? $"代码 ({codeLang})" : fence.Title;
-                        var codeLines = codeBody.Split('\n');
-                        var natW = codeLines.Max(l => TerminalText.Width(l));
-                        var codeBlock = new FuiRichBlock(
-                            FuiRichBlock.ComputeKey(FuiRichBlockKind.Code, codeLang, codeBody),
-                            FuiRichBlockKind.Code, codeTitle, codeLang, codeBody,
-                            SupportsImageMode: false, SupportsTextMode: true,
-                            UnclippedTextLines: codeLines, NaturalTextWidth: natW,
-                            AllowInlinePan: false, IsCurrentlyImage: false);
+                        var codeBlock = FuiInspectorDocumentBuilder.BuildForCodeBlock(codeTitle, codeLang, codeBody);
                         EmitRichActionHeader(codeBlock, width);
                     }
                 }

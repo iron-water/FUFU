@@ -1275,6 +1275,142 @@ internal static class DiagramRenderTests
         var attachView = new TuiView("", "s2", "m", "就绪", [new("assistant", "附图", Images: [lazyAttach])], "", 0, 0, null);
         _ = layout.Arrange(attachView, 80, 28, bigCell);
         Check(attachLoads == 1, $"TuiImage.LoadBytes is invoked only once for inline raster, not duplicated for FuiRichBlock (got {attachLoads})");
+
+        TestCodeToolFileDiffInspector();
+    }
+
+    private static void TestCodeToolFileDiffInspector()
+    {
+        // 1. Full LCS Unified Diff engine (untruncated, 3-line context hunks, accurate +N/-M counts).
+        var oldSrc = string.Join('\n', Enumerable.Range(1, 20).Select(i => i == 8 ? "var mode = \"old\";" : i == 15 ? "return 42;" : $"line {i};"));
+        var newSrc = string.Join('\n', Enumerable.Range(1, 20).Select(i => i == 8 ? "var mode = \"new\";\nvar extra = true;" : i == 15 ? "return 99;" : $"line {i};"));
+        var diff = FuiInspectorDocumentBuilder.BuildUnifiedDiff(oldSrc, newSrc, "Demo.cs", out var addCnt, out var remCnt);
+        Check(addCnt == 3 && remCnt == 2 &&
+              diff.Contains("--- a/Demo.cs", StringComparison.Ordinal) &&
+              diff.Contains("+++ b/Demo.cs", StringComparison.Ordinal) &&
+              diff.Contains("@@ -", StringComparison.Ordinal) &&
+              diff.Contains("-var mode = \"old\";", StringComparison.Ordinal) &&
+              diff.Contains("+var mode = \"new\";", StringComparison.Ordinal) &&
+              diff.Contains("+var extra = true;", StringComparison.Ordinal),
+            "BuildUnifiedDiff produces accurate unified diff hunks and stats:\n" + diff);
+
+        // 2. Edit tool call produces full Diff + Result + Args tabs without truncation.
+        var editArgs = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            path = "src/App.cs",
+            old_string = oldSrc,
+            new_string = newSrc
+        });
+        var editLine = new TuiLine("tool", "", Tool: new ToolCallSnapshot("edit_file", editArgs,
+            FuFuCode.App.Abstractions.ToolCallStatus.Completed, Output: "Applied 1 edit to src/App.cs"));
+        var editBlock = FuiInspectorDocumentBuilder.BuildForTool(editLine, 0, null);
+        Check(editBlock.Kind == FuiRichBlockKind.Tool &&
+              editBlock.Inspector is { Tabs.Count: >= 3 } &&
+              editBlock.Inspector.Tabs[0].Id == "diff" &&
+              editBlock.Inspector.Tabs[0].Language == "diff" &&
+              editBlock.Inspector.Tabs[0].Content.Contains("+var extra = true;", StringComparison.Ordinal),
+            "edit_file tool builds full Diff tab first alongside Result and Args tabs");
+
+        // 3. Shell run_command with 300-line stdout & stderr builds untruncated STDOUT / STDERR / 命令与参数 tabs.
+        var bigStdout = string.Join('\n', Enumerable.Range(1, 300).Select(i => i == 150 ? "NEEDLE_MIDDLE_LINE_150" : $"stdout line #{i} payload"));
+        var cmdOutput = $"ExitCode: 0\nSTDOUT:\n{bigStdout}\nSTDERR:\nwarn: sample warning";
+        var cmdLine = new TuiLine("tool", "", Tool: new ToolCallSnapshot("run_command",
+            "{\"command\":\"dotnet test\",\"cwd\":\"C:/repo\",\"shell\":\"pwsh\"}",
+            FuFuCode.App.Abstractions.ToolCallStatus.Completed, Output: cmdOutput, DurationMs: 1234));
+        var cmdBlock = FuiInspectorDocumentBuilder.BuildForTool(cmdLine, 1, "C:/repo");
+        Check(cmdBlock.Inspector is { Tabs.Count: 3 } &&
+              cmdBlock.Inspector.Tabs[0].Label == "STDOUT" &&
+              cmdBlock.Inspector.Tabs[0].Content.Contains("NEEDLE_MIDDLE_LINE_150", StringComparison.Ordinal) &&
+              cmdBlock.Inspector.Tabs[1].Label == "STDERR" &&
+              cmdBlock.Inspector.Tabs[2].Label == "命令与参数",
+            "run_command builds untruncated STDOUT, STDERR, and Command tabs preserving middle line #150");
+
+        // 4. Unified viewport: multi-tab switch, soft-wrap toggle, live search + n/N navigation, go-to-line.
+        var vp = new FuiRichViewport(cmdBlock, preferImage: false);
+        var r0 = vp.RenderRegion(90, 22, isDark: true, null, out _, out var barZones, out var tabRow, out var tabZones, out _, out _);
+        Check(tabRow == 1 && tabZones.Length == 3 &&
+              barZones.Any(z => z.Action == "rv:dock") &&
+              barZones.Any(z => z.Action == "rv:wrap") &&
+              barZones.Any(z => z.Action == "rv:open"),
+            "multi-tab inspector exposes tab bar and dock/wrap/open chips");
+
+        // Live search jumps straight to line 150!
+        vp.BeginSearch();
+        foreach (var ch in "NEEDLE_MIDDLE_LINE_150")
+            vp.HandlePromptKey(new ConsoleKeyInfo(ch, (ConsoleKey)0, false, false, false));
+        vp.HandlePromptKey(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false));
+        var rSearch = vp.RenderRegion(90, 22, isDark: true, null, out _, out _, out _, out _, out _, out _);
+        Check(vp.SearchMatchCount == 1 &&
+              rSearch.Any(row => row.Text.Contains("NEEDLE_MIDDLE_LINE_150", StringComparison.Ordinal) &&
+                                 row.Spans is { Count: > 0 } sp && sp.Any(s => s.Ink == Ink.Selection)),
+            "in-viewer search locates middle line #150 and highlights match with Ink.Selection");
+
+        // Go-to-line jumps to line 260.
+        vp.BeginGotoLine();
+        foreach (var ch in "260")
+            vp.HandlePromptKey(new ConsoleKeyInfo(ch, (ConsoleKey)0, false, false, false));
+        vp.HandlePromptKey(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false));
+        var rGoto = vp.RenderRegion(90, 22, isDark: true, null, out _, out _, out _, out _, out _, out _);
+        Check(rGoto.Any(row => row.Text.Contains("stdout line #260", StringComparison.Ordinal)),
+            "go-to-line jumps directly to line 260");
+
+        // Tab switch to STDERR and wrap toggle.
+        vp.SelectTab(1);
+        var rErr = vp.RenderRegion(90, 22, isDark: true, null, out _, out _, out _, out _, out _, out _);
+        Check(rErr.Any(row => row.Text.Contains("sample warning", StringComparison.Ordinal)),
+            "SelectTab switches cleanly to STDERR tab");
+        var wrapBefore = vp.WrapLines;
+        vp.ToggleWrap();
+        Check(vp.WrapLines != wrapBefore, "ToggleWrap flips wrap state cleanly");
+
+        // 5. Local file link range parsing (#L12-L15) + auto-focus highlight + right-docked split layout!
+        var tempDir = Path.Combine(Path.GetTempPath(), "fui-inspector-test-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var sampleFile = Path.Combine(tempDir, "Sample.cs");
+            File.WriteAllLines(sampleFile, Enumerable.Range(1, 50).Select(i => $"public int Value{i} => {i};"));
+            int? lStart = null, lEnd = null;
+            var okRange = FuiFileLinks.TryResolveExisting("Sample.cs:12-15", tempDir, out var rangeUri) &&
+                FuiFileLinks.TryParseLocalFileUriRange(rangeUri, out var parsedPath, out lStart, out lEnd, out _) &&
+                string.Equals(parsedPath, sampleFile, StringComparison.OrdinalIgnoreCase);
+            Check(okRange && lStart == 12 && lEnd == 15,
+                $"FuiFileLinks parses #L12-L15 range cleanly (uri={rangeUri}, start={lStart}, end={lEnd})");
+
+            var fileBlock = FuiInspectorDocumentBuilder.BuildForFile(rangeUri, tempDir);
+            Check(fileBlock.Kind == FuiRichBlockKind.File &&
+                  fileBlock.Inspector?.Tabs[0].FocusStartLine == 12 &&
+                  fileBlock.Inspector.Tabs[0].FocusEndLine == 15,
+                "BuildForFile preserves line range 12..15 for gutter highlight");
+
+            var dockedVp = new FuiRichViewport(fileBlock, preferImage: false, docked: true);
+            var layout = new TerminalLayout();
+            var dockedView = new TuiView(tempDir, "s-dock", "m", "就绪",
+                [new("assistant", "查看文件 Sample.cs:12-15"), cmdLine], "", 0, 0, null,
+                ExpandTools: true,
+                RichViewport: dockedVp,
+                RichViewportFocused: true,
+                RichViewportRatio: 0.45);
+            var dockedFrame = layout.Arrange(dockedView, 140, 32);
+            Check(dockedFrame.Mouse is { RichViewportDocked: true, RichViewportStartCol: > 50, RichViewportWidth: >= 40 } &&
+                  dockedFrame.Rows.Any(r => r.Text.Contains("▶ 12│", StringComparison.Ordinal) &&
+                                            r.Text.Contains("Value12", StringComparison.Ordinal)),
+                "docked right inspector renders alongside chat with ▶ gutter focus on line 12");
+            Check(dockedFrame.Mouse!.ToolInspectZones is { Count: > 0 },
+                "expanded tool card footer exposes clickable [审阅全文] ToolInspectZone");
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+
+        // 6. Long narrow Markdown code fence (>= 16 lines) emits [展开] with FuiInspectorDocument.
+        var longNarrowCode = "```csharp\n" + string.Join('\n', Enumerable.Range(1, 20).Select(i => $"var x{i} = {i};")) + "\n```";
+        var codeLayout = new TerminalLayout();
+        var codeFrame = codeLayout.Arrange(new TuiView("", "s-code", "m", "就绪", [new("assistant", longNarrowCode)], "", 0, 0, null), 80, 30);
+        Check(codeFrame.Mouse?.RichBlockHits is { Length: > 0 } codeHits &&
+              codeHits.Any(h => h.Block.Kind == FuiRichBlockKind.Code && h.Block.Inspector is { Tabs.Count: 1 }),
+            "long narrow Markdown code fence (>= 16 lines) exposes [展开] inspector block");
     }
 
     private static string[] ExtractSixelStrips(ScreenRow[] rows) =>

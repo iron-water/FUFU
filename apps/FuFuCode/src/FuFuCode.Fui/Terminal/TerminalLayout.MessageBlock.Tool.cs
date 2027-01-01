@@ -54,12 +54,19 @@ internal sealed partial class TerminalLayout
             _toolHeadRowIndex = _rows.Count;
             _rows.Add(BuildToolHeadRow(tool, collapsed: false, detailed, safeCols, group, spinnerFrame));
             var innerWidth = Math.Max(1, safeCols - 3);
+            var hasTruncatedSection = tool.Sections.Any(s => s.Truncated);
+            var inspectLabel = tool.Kind == ToolCardKind.Edit
+                ? "[审阅完整Diff]"
+                : hasTruncatedSection ? "[审阅全文]" : "[审阅]";
             if (detailed)
             {
                 AddToolSections(tool, safeCols, borderInk, cell, resolveImage, markdownOptions, mathOptions, projectRoot);
                 AddToolAttachments(line.Images, innerWidth, cell, markdownOptions, mathOptions, projectRoot);
                 if (safeCols >= 8)
-                    _rows.Add(BuildRailFooterRow("点击折叠", safeCols, borderInk));
+                {
+                    _toolFooterRowIndex = _rows.Count;
+                    _rows.Add(BuildRailFooterRow("点击折叠", safeCols, borderInk, inspectLabel, out _toolInspectStart, out _toolInspectEnd));
+                }
             }
             else
             {
@@ -70,7 +77,8 @@ internal sealed partial class TerminalLayout
                     var footerText = omitted > 0
                         ? $"还有 {omitted} 段 · 再点查看详情"
                         : "再点查看详情";
-                    _rows.Add(BuildRailFooterRow(footerText, safeCols, borderInk));
+                    _toolFooterRowIndex = _rows.Count;
+                    _rows.Add(BuildRailFooterRow(footerText, safeCols, borderInk, inspectLabel, out _toolInspectStart, out _toolInspectEnd));
                 }
             }
         }
@@ -109,11 +117,32 @@ internal sealed partial class TerminalLayout
             return new(TerminalText.Clip(list.Text, columns), Ink.ToolBorder, Spans: list);
         }
 
-        private static ScreenRow BuildRailFooterRow(string hint, int columns, Ink borderInk)
+        private static ScreenRow BuildRailFooterRow(string hint, int columns, Ink borderInk,
+            string? inspectChip, out int chipStart, out int chipEnd)
         {
-            var shown = TerminalText.Clip(hint, Math.Max(0, columns - 4));
-            var spans = new List<StyledSpan>(2) { new("╰── ", borderInk) };
-            if (shown.Length > 0) spans.Add(new(shown, Ink.ToolPath));
+            chipStart = -1;
+            chipEnd = -1;
+            const string prefix = "╰── ";
+            var prefixW = TerminalText.Width(prefix);
+            var chipW = string.IsNullOrEmpty(inspectChip) ? 0 : TerminalText.Width(inspectChip);
+            var canShowChip = chipW > 0 && columns >= prefixW + chipW + 6;
+            var hintBudget = Math.Max(0, columns - prefixW - (canShowChip ? chipW + 2 : 0));
+            var shown = TerminalText.Clip(hint, hintBudget);
+            var spans = new List<StyledSpan>(4) { new(prefix, borderInk) };
+            var col = prefixW;
+            if (shown.Length > 0)
+            {
+                spans.Add(new(shown, Ink.ToolPath));
+                col += TerminalText.Width(shown);
+            }
+            if (canShowChip)
+            {
+                spans.Add(new("  ", Ink.Plain));
+                col += 2;
+                chipStart = col;
+                spans.Add(new(inspectChip!, Ink.Link));
+                chipEnd = col + chipW;
+            }
             var list = StyledSpanList.From(spans);
             return new(TerminalText.Clip(list.Text, columns), borderInk, Spans: list);
         }

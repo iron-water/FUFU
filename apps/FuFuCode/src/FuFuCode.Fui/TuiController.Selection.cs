@@ -131,7 +131,7 @@ internal sealed partial class TuiController
     private void TickTranscriptDragAutoScroll()
     {
         if (!_selectingTranscript || _transcriptSelection is null ||
-            VisibleLabmem is not null || VisibleRichViewport is not null)
+            VisibleLabmem is not null || FullscreenRichViewport is not null)
         {
             _dragAutoScroll.Reset();
             return;
@@ -269,9 +269,16 @@ internal sealed partial class TuiController
             if (_job is null)
             {
                 if (hit.Index >= 0 && hit.Index < _lines.Count && _lines[hit.Index].Kind == "tool")
-                    ToggleSingleToolCard(hit.Index, pending.Row);
+                {
+                    if (pending.Alt)
+                        OpenToolInspector(hit.Index);
+                    else
+                        ToggleSingleToolCard(hit.Index, pending.Row);
+                }
                 else
+                {
                     ToggleSetting("expand-tools", preserveScroll: true, anchorRow: pending.Row);
+                }
             }
         }
         else if (hit.Kind == MouseHitKind.ThinkingBlock)
@@ -281,7 +288,21 @@ internal sealed partial class TuiController
         }
         else if (hit.Kind == MouseHitKind.TranscriptLink && !string.IsNullOrWhiteSpace(hit.Action))
         {
-            if (FuiFileLinks.IsLocalFileUri(hit.Action) || (pending.Ctrl && TuiHyperlinkPolicy.IsSafeUrl(hit.Action)))
+            if (FuiFileLinks.IsLocalFileUri(hit.Action))
+            {
+                var preferExternal = string.Equals(_settings.FileLinkClick, "external", StringComparison.OrdinalIgnoreCase);
+                var openExternal = pending.Ctrl || (preferExternal ? !pending.Alt : pending.Alt);
+                if (openExternal)
+                {
+                    var opened = _openLink(hit.Action);
+                    _status = opened.Message;
+                }
+                else
+                {
+                    OpenFileInspector(hit.Action);
+                }
+            }
+            else if (pending.Ctrl && TuiHyperlinkPolicy.IsSafeUrl(hit.Action))
             {
                 var opened = _openLink(hit.Action);
                 _status = opened.Message;

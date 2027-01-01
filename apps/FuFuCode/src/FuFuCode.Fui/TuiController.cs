@@ -67,7 +67,7 @@ internal sealed partial class TuiController
     private int? _scrollAnchorRow;
     private bool _userScrollChanged;
     private enum SelectionGranularity { Character, Word, Line }
-    private sealed record PendingTranscriptPress(MouseHit Hit, int Row, int ChatCol, bool Ctrl, int Streak);
+    private sealed record PendingTranscriptPress(MouseHit Hit, int Row, int ChatCol, bool Ctrl, int Streak, bool Alt = false);
 
     private const double MultiClickWindowMs = 650.0;
     private const int MultiClickColumnTolerance = 2;
@@ -193,7 +193,7 @@ internal sealed partial class TuiController
         _approvals.Count > 0 || _dialog is { IsExtensionDialog: true };
     internal bool IsTranscriptAutoScrolling =>
         _selectingTranscript && _transcriptSelection is not null &&
-        VisibleLabmem is null && VisibleRichViewport is null &&
+        VisibleLabmem is null && FullscreenRichViewport is null &&
         _dragAutoScroll.IsActive &&
         CanTranscriptAutoScrollInDirection(_dragAutoScroll.Direction);
     internal ChannelReader<TuiEvent> ActiveEvents => _active.Events;
@@ -331,7 +331,9 @@ internal sealed partial class TuiController
         RichViewport: VisibleRichViewport,
         RichPanX: _richPanX.Count == 0 ? null : new Dictionary<string, int>(_richPanX, StringComparer.Ordinal),
         RichTextModeKeys: _richTextModeKeys.Count == 0 ? null : new HashSet<string>(_richTextModeKeys, StringComparer.Ordinal),
-        RichModeVersion: _richModeVersion);
+        RichModeVersion: _richModeVersion,
+        RichViewportFocused: _richViewportFocused,
+        RichViewportRatio: _richViewportRatio);
     }
 
     private double NowSeconds() => _clock() / 1000.0;

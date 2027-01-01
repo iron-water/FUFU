@@ -293,10 +293,18 @@ internal sealed partial class TuiController
         }
         else if (_draggingDivider == 2)
         {
-            _rightPanelZoomed = false;
             var desiredWidth = Math.Clamp(totalCols - mouseColumn - 1, FuiSidePanelCatalog.MinPanelColumns, totalCols - FuiSidePanelCatalog.MinChatColumns);
-            _rightPanelRatio = Math.Clamp(desiredWidth / (double)totalCols, FuiSidePanelCatalog.MinRatio, FuiSidePanelCatalog.MaxRatio);
-            _status = $"右侧栏宽度：{(int)Math.Round(_rightPanelRatio * 100)}%";
+            if (DockedRichViewport is not null)
+            {
+                _richViewportRatio = Math.Clamp(desiredWidth / (double)totalCols, 0.24, 0.68);
+                _status = $"审阅窗宽度：{(int)Math.Round(_richViewportRatio * 100)}%";
+            }
+            else
+            {
+                _rightPanelZoomed = false;
+                _rightPanelRatio = Math.Clamp(desiredWidth / (double)totalCols, FuiSidePanelCatalog.MinRatio, FuiSidePanelCatalog.MaxRatio);
+                _status = $"右侧栏宽度：{(int)Math.Round(_rightPanelRatio * 100)}%";
+            }
             Dirty = true;
         }
     }
@@ -304,8 +312,10 @@ internal sealed partial class TuiController
     private void FinishDividerDrag()
     {
         if (_draggingDivider == 0) return;
+        var wasInspector = _draggingDivider == 2 && DockedRichViewport is not null;
         _draggingDivider = 0;
-        PersistSidePanelSettings();
+        if (!wasInspector)
+            PersistSidePanelSettings();
         Dirty = true;
     }
 

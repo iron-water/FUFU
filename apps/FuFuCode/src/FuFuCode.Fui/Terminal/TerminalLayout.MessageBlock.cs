@@ -24,6 +24,9 @@ internal sealed partial class TerminalLayout
         private long _richModeVersion = -1;
         private int _spinnerFrame = -1;
         private int _toolHeadRowIndex = -1;
+        private int _toolFooterRowIndex = -1;
+        private int _toolInspectStart = -1;
+        private int _toolInspectEnd = -1;
         private ToolGroupContext _toolGroup;
         private TuiLine[]? _cachedRunMembers;
         private string? _cachedRunSummary;
@@ -54,6 +57,9 @@ internal sealed partial class TerminalLayout
 
         internal int RowCount => _hidden ? 0 : _rows.Count;
         internal int ContentRowOffset => _spaced ? 1 : 0;
+        internal int ToolFooterRowIndex => _toolFooterRowIndex;
+        internal int ToolInspectStart => _toolInspectStart;
+        internal int ToolInspectEnd => _toolInspectEnd;
         internal string Kind => _kind;
         internal string SourceText => _line?.Text ?? "";
         internal bool HasImages => _line?.Images is { Count: > 0 };
@@ -230,6 +236,9 @@ internal sealed partial class TerminalLayout
             (_hidden, _collapsed, _detailed) = (hidden, collapsed, detailed);
             _rows.Clear();
             _toolHeadRowIndex = -1;
+            _toolFooterRowIndex = -1;
+            _toolInspectStart = -1;
+            _toolInspectEnd = -1;
             _kind = line.Kind;
             _roleInk = RoleInk(_kind);
             if (hidden)
@@ -267,7 +276,7 @@ internal sealed partial class TerminalLayout
                  MarkdownImages.MayContainImage(line.Text) ||
                  RichRows.MayContainDiagramFile(line.Text) ||
                  RichRows.MayContainWideTable(line.Text) ||
-                 RichRows.MayContainWideCodeFence(line.Text, contentWidth) ||
+                 RichRows.MayContainInspectableCodeFence(line.Text, contentWidth) ||
                  line.Images is { Count: > 0 } ||
                  MarkdownImages.MayContainDataUri(line.Text)))
             {

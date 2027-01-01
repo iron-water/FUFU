@@ -19,7 +19,7 @@ internal sealed partial class TerminalLayout
         };
 
         var painted = viewport.RenderRegion(totalColumns, height, isDark, cell,
-            out var barRow, out var barZones, out var contentTop, out var contentBottom);
+            out var barRow, out var barZones, out var tabRow, out var tabZones, out var contentTop, out var contentBottom);
         for (var i = 0; i < painted.Length && i < rows.Length; i++)
             rows[i] = painted[i];
 
@@ -39,6 +39,8 @@ internal sealed partial class TerminalLayout
                 RichViewportBarZones: barZones,
                 RichViewportBarRow: barRow,
                 RichViewportTop: contentTop,
-                RichViewportBottom: contentBottom));
+                RichViewportBottom: contentBottom,
+                RichViewportTabRow: tabRow,
+                RichViewportTabZones: tabZones));
     }
 }

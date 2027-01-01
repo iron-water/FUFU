@@ -819,11 +819,23 @@ internal static class FuiSidePanelCatalog
             }
 
             var spanList = StyledSpanList.From(spans);
+            IReadOnlyList<ImageStrip>? mergedImages = center.Images;
+            var mergedIndent = center.ImageIndent + chatOffset;
+            if (rightRows is not null && rightWidth > 0 && rightRows[r].Images is { Count: > 0 } rImgs)
+            {
+                var rightBase = chatOffset + chatWidth + DividerColumns + rightRows[r].ImageIndent;
+                var list = new List<ImageStrip>((center.Images?.Count ?? 0) + rImgs.Count);
+                if (center.Images is { Count: > 0 } cImgs)
+                    foreach (var img in cImgs) list.Add(new(img.Column + mergedIndent, img.Sixel));
+                foreach (var img in rImgs) list.Add(new(img.Column + rightBase, img.Sixel));
+                mergedImages = list;
+                mergedIndent = 0;
+            }
             composed[r] = new(
                 TerminalText.Clip(spanList.Text, totalColumns),
                 center.Ink,
-                center.Images,
-                center.ImageIndent + chatOffset,
+                mergedImages,
+                mergedIndent,
                 spanList);
         }
         return composed;

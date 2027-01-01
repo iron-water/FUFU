@@ -90,6 +90,7 @@ internal sealed record FuiSettings
         init => _toolDetail = value ? "compact" : "collapsed";
     }
     public string Hyperlinks { get; init; } = "auto";
+    public string FileLinkClick { get; init; } = "preview";
     public string DesktopNotifications { get; init; } = "auto";
     public bool NotificationSound { get; init; } = true;
     public string SoundOnComplete { get; init; } = FuiAudioPlayer.DefaultCompleteId;
@@ -426,6 +427,8 @@ internal sealed class FuiSettingsStore
         RequireOneOf(tikzRenderer, "tikzRenderer", FuiSettingCatalog.TikzRendererValues);
         var graphicsMode = ReadString(root, "graphicsMode", "auto");
         RequireOneOf(graphicsMode, "graphicsMode", FuiSettingCatalog.GraphicsModeValues);
+        var fileLinkClick = ReadString(root, "fileLinkClick", "preview");
+        RequireOneOf(fileLinkClick, "fileLinkClick", FuiSettingCatalog.FileLinkClickValues);
         var terminalProgress = ReadString(root, "terminalProgress", "auto");
         RequireOneOf(terminalProgress, "terminalProgress", FuiSettingCatalog.TerminalProgressValues);
         var keyboardProtocol = ReadString(root, "keyboardProtocol", "auto");
@@ -460,6 +463,7 @@ internal sealed class FuiSettingsStore
             ShowThinking = ReadBool(root, "showThinking", true),
             ToolDetail = toolDetail,
             Hyperlinks = hyperlinks,
+            FileLinkClick = fileLinkClick,
             DesktopNotifications = notifications,
             NotificationSound = ReadBool(root, "notificationSound", true),
             SoundOnComplete = soundComplete,
@@ -514,7 +518,7 @@ internal sealed class FuiSettingsStore
     private static readonly HashSet<string> KnownJsonProperties = new(StringComparer.Ordinal)
     {
         "version", "theme", "borderColor", "showThinking", "toolDetail", "expandTools",
-        "planDockMode", "timelinePageSize", "hyperlinks", "desktopNotifications",
+        "planDockMode", "timelinePageSize", "hyperlinks", "fileLinkClick", "desktopNotifications",
         "notificationSound", "soundOnComplete", "soundOnAttention", "soundOnError", "soundOnBackground",
         "statusSegments", "statusTools", "compactCards", "copyOnSelect", "mouseWheel", "wheelLines",
         "largePasteLines", "maxDraftRows", "emojiAutocomplete", "vimMode", "composerShape",
@@ -536,6 +540,8 @@ internal sealed class FuiSettingsStore
             throw new ArgumentException($"无效框线配色：{settings.BorderColor}（可选：{string.Join(" / ", FuiBorderColors.PresetIds)} 或 #RRGGBB）。");
         if (!FuiSettingCatalog.HyperlinkValues.Contains(settings.Hyperlinks, StringComparer.Ordinal))
             throw new ArgumentException($"无效链接设置：{settings.Hyperlinks}。");
+        if (!FuiSettingCatalog.FileLinkClickValues.Contains(settings.FileLinkClick, StringComparer.Ordinal))
+            throw new ArgumentException($"无效文件链接点击设置：{settings.FileLinkClick}。");
         if (!FuiSettingCatalog.NotificationValues.Contains(settings.DesktopNotifications, StringComparer.Ordinal))
             throw new ArgumentException($"无效通知设置：{settings.DesktopNotifications}。");
         if (!FuiSettingCatalog.EmojiValues.Contains(settings.EmojiAutocomplete, StringComparer.Ordinal))
@@ -645,6 +651,7 @@ internal sealed class FuiSettingsStore
             writer.WriteString("planDockMode", settings.PlanDockMode);
             writer.WriteNumber("timelinePageSize", settings.TimelinePageSize);
             writer.WriteString("hyperlinks", settings.Hyperlinks);
+            writer.WriteString("fileLinkClick", settings.FileLinkClick);
             writer.WriteString("desktopNotifications", settings.DesktopNotifications);
             writer.WriteBoolean("notificationSound", settings.NotificationSound);
             writer.WriteString("soundOnComplete", settings.SoundOnComplete);

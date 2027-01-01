@@ -56,7 +56,7 @@ internal static partial class FuiFileLinks
 
     // Matches trailing #L123, #L123-L145, #L123-145, #L123C5, :123, :123:5, :123-145
     [GeneratedRegex(
-        @"^(?<base>.+?)(?:(?:#L(?<hl>\d+)(?:C(?<hc>\d+)|-L?\d+)?)|(?::(?<cl>\d+)(?::(?<cc>\d+)|-\d+)?))$",
+        @"^(?<base>.+?)(?:(?:#L(?<hl>\d+)(?:C(?<hc>\d+)|-L?(?<he>\d+))?)|(?::(?<cl>\d+)(?::(?<cc>\d+)|-(?<ce>\d+))?))$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex LineAnchorSuffixRegex();
 
@@ -100,9 +100,9 @@ internal static partial class FuiFileLinks
 
         if (target.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
         {
-            if (!TryParseLocalFileUri(target, out var localPath, out var line, out var col))
+            if (!TryParseLocalFileUriRange(target, out var localPath, out var line, out var endLine, out var col))
                 return false;
-            fileUri = BuildFileUri(localPath, line, col);
+            fileUri = BuildFileUri(localPath, line, col, endLine);
             return TuiHyperlinkPolicy.IsSafeLocalFileUri(fileUri);
         }
 
@@ -148,10 +148,10 @@ internal static partial class FuiFileLinks
 
         if (token.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
         {
-            if (!TryParseLocalFileUri(token, out var uriPath, out var uLine, out var uCol))
+            if (!TryParseLocalFileUriRange(token, out var uriPath, out var uLine, out var uEndLine, out var uCol))
                 return false;
             if (!ProbeExists(uriPath, out _)) return false;
-            fileUri = BuildFileUri(uriPath, uLine, uCol);
+            fileUri = BuildFileUri(uriPath, uLine, uCol, uEndLine);
             return TuiHyperlinkPolicy.IsSafeLocalFileUri(fileUri);
         }
 
@@ -171,10 +171,13 @@ internal static partial class FuiFileLinks
                 int? line = ParseOptionalPositiveInt(anchor.Groups["hl"].Success
                     ? anchor.Groups["hl"].Value
                     : anchor.Groups["cl"].Value);
+                int? endLine = ParseOptionalPositiveInt(anchor.Groups["he"].Success
+                    ? anchor.Groups["he"].Value
+                    : anchor.Groups["ce"].Value);
                 int? col = ParseOptionalPositiveInt(anchor.Groups["hc"].Success
                     ? anchor.Groups["hc"].Value
                     : anchor.Groups["cc"].Value);
-                fileUri = BuildFileUri(full, line, col);
+                fileUri = BuildFileUri(full, line, col, endLine);
                 return TuiHyperlinkPolicy.IsSafeLocalFileUri(fileUri);
             }
         }
@@ -220,10 +223,15 @@ internal static partial class FuiFileLinks
         }
     }
 
-    internal static bool TryParseLocalFileUri(string? target, out string localPath, out int? line, out int? column)
+    internal static bool TryParseLocalFileUri(string? target, out string localPath, out int? line, out int? column) =>
+        TryParseLocalFileUriRange(target, out localPath, out line, out _, out column);
+
+    internal static bool TryParseLocalFileUriRange(string? target, out string localPath,
+        out int? startLine, out int? endLine, out int? column)
     {
         localPath = "";
-        line = null;
+        startLine = null;
+        endLine = null;
         column = null;
         if (!TuiHyperlinkPolicy.IsSafeLocalFileUri(target)) return false;
         if (!Uri.TryCreate(target, UriKind.Absolute, out var uri) || !uri.IsFile || uri.IsUnc) return false;
@@ -231,7 +239,7 @@ internal static partial class FuiFileLinks
         var path = uri.LocalPath;
         if (string.IsNullOrWhiteSpace(path)) return false;
 
-        // Parse fragment #L123, #L123-L145, #L123C5
+        // Parse fragment #L123, #L123-L145, #L123-145, #L123C5
         if (!string.IsNullOrEmpty(uri.Fragment))
         {
             var frag = uri.Fragment.TrimStart('#');
@@ -240,23 +248,36 @@ internal static partial class FuiFileLinks
                 var rest = frag[1..];
                 var sep = rest.IndexOfAny(['C', 'c', '-', ':']);
                 var linePart = sep >= 0 ? rest[..sep] : rest;
-                line = ParseOptionalPositiveInt(linePart);
-                if (sep >= 0 && rest[sep] is 'C' or 'c' or ':')
-                    column = ParseOptionalPositiveInt(rest[(sep + 1)..]);
+                startLine = ParseOptionalPositiveInt(linePart);
+                if (sep >= 0)
+                {
+                    var tail = rest[(sep + 1)..];
+                    if (rest[sep] is 'C' or 'c' or ':')
+                        column = ParseOptionalPositiveInt(tail);
+                    else if (rest[sep] == '-')
+                    {
+                        if (tail.StartsWith('L') || tail.StartsWith('l')) tail = tail[1..];
+                        endLine = ParseOptionalPositiveInt(tail);
+                    }
+                }
             }
         }
 
-        // Also tolerate file:///C:/foo.cs:42[:5] without '#'
-        if (line is null)
+        // Also tolerate file:///C:/foo.cs:42[:5] or :42-58 without '#'
+        if (startLine is null)
         {
             var colonAnchor = LineAnchorSuffixRegex().Match(path);
             if (colonAnchor.Success)
             {
                 path = colonAnchor.Groups["base"].Value;
-                line = ParseOptionalPositiveInt(colonAnchor.Groups["cl"].Value);
+                startLine = ParseOptionalPositiveInt(colonAnchor.Groups["cl"].Value);
+                endLine = ParseOptionalPositiveInt(colonAnchor.Groups["ce"].Value);
                 column = ParseOptionalPositiveInt(colonAnchor.Groups["cc"].Value);
             }
         }
+
+        if (startLine is > 0 && endLine is > 0 && endLine.Value < startLine.Value)
+            endLine = startLine;
 
         try
         {
@@ -269,15 +290,18 @@ internal static partial class FuiFileLinks
         }
     }
 
-    internal static string BuildFileUri(string fullPath, int? line = null, int? column = null)
+    internal static string BuildFileUri(string fullPath, int? line = null, int? column = null, int? endLine = null)
     {
         var normalized = Path.GetFullPath(fullPath);
         var uriBuilder = new Uri(normalized).AbsoluteUri;
         if (line is > 0)
         {
-            uriBuilder += column is > 0
-                ? $"#L{line.Value.ToString(CultureInfo.InvariantCulture)}C{column.Value.ToString(CultureInfo.InvariantCulture)}"
-                : $"#L{line.Value.ToString(CultureInfo.InvariantCulture)}";
+            if (endLine is > 0 && endLine.Value > line.Value)
+                uriBuilder += $"#L{line.Value.ToString(CultureInfo.InvariantCulture)}-L{endLine.Value.ToString(CultureInfo.InvariantCulture)}";
+            else if (column is > 0)
+                uriBuilder += $"#L{line.Value.ToString(CultureInfo.InvariantCulture)}C{column.Value.ToString(CultureInfo.InvariantCulture)}";
+            else
+                uriBuilder += $"#L{line.Value.ToString(CultureInfo.InvariantCulture)}";
         }
         return uriBuilder;
     }

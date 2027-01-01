@@ -16,11 +16,21 @@ internal sealed partial class TerminalLayout
         height = Math.Max(1, height);
         if (view.Labmem is { } labmem && view.Approval is null && view.Dialog is null)
             return ArrangeLabmemWorkspace(view, labmem, width, height);
-        if (view.RichViewport is { } richViewport && view.Approval is null && view.Dialog is null && view.Overlay is null)
+        if (view.RichViewport is { Docked: false } richViewport && view.Approval is null && view.Dialog is null && view.Overlay is null)
             return ArrangeRichViewportWorkspace(view, richViewport, width, height, cell);
         var totalColumns = width - 1; // leave the terminal's wrap-pending cell unused, even on the bottom line
-        FuiSidePanelCatalog.ComputeWidths(totalColumns, view.SidePanel, view.RightPanel,
+        var dockedInspector = view.RichViewport is { Docked: true } drv && view.Approval is null &&
+            view.Dialog is null && view.Overlay is null && totalColumns >= FuiSidePanelCatalog.MinTotalColumns
+            ? drv
+            : null;
+        var effectiveRightPanel = dockedInspector is not null
+            ? new FuiSidePanelView("inspector", view.RichViewportFocused, false,
+                Math.Clamp(view.RichViewportRatio, 0.24, 0.68), 0, [], [], "", FuiSidePanelSide.Right, TimelineExpanded: false)
+            : view.RightPanel;
+        FuiSidePanelCatalog.ComputeWidths(totalColumns, view.SidePanel, effectiveRightPanel,
             out var sidebarWidth, out var rightSidebarWidth);
+        if (dockedInspector is not null && rightSidebarWidth <= 0)
+            dockedInspector = null;
         var chatOffsetX = sidebarWidth > 0 ? sidebarWidth + FuiSidePanelCatalog.DividerColumns : 0;
         var rightTotalWidth = rightSidebarWidth > 0 ? rightSidebarWidth + FuiSidePanelCatalog.DividerColumns : 0;
         var columns = Math.Max(0, totalColumns - chatOffsetX - rightTotalWidth);
@@ -224,6 +234,7 @@ internal sealed partial class TerminalLayout
 
         List<int>? toolRows = null;
         Dictionary<int, int>? toolRowBlocks = null;
+        Dictionary<int, (int Start, int End, int BlockIndex)>? toolInspectZones = null;
         List<int>? thinkingRows = null;
         Dictionary<int, MouseZone[]>? transcriptLinks = null;
         Dictionary<int, MouseZone[]>? welcomeRowZones = null;
@@ -252,8 +263,15 @@ internal sealed partial class TerminalLayout
                     toolRowBlocks ??= [];
                     for (var i = 0; i < to - from; i++)
                     {
-                        toolRows.Add(row + i);
-                        toolRowBlocks[row + i] = blockIdx;
+                        var absRow = row + i;
+                        var localRow = from + i;
+                        toolRows.Add(absRow);
+                        toolRowBlocks[absRow] = blockIdx;
+                        if (localRow == block.ToolFooterRowIndex && block.ToolInspectStart >= 0 && block.ToolInspectEnd > block.ToolInspectStart)
+                        {
+                            toolInspectZones ??= [];
+                            toolInspectZones[absRow] = (block.ToolInspectStart, block.ToolInspectEnd, blockIdx);
+                        }
                     }
                 }
                 else if (to > from && block.Kind == "thinking")
@@ -638,6 +656,12 @@ internal sealed partial class TerminalLayout
         var leftDividerCol = sidebarWidth > 0 ? sidebarWidth : -1;
         var rightDividerCol = rightSidebarWidth > 0 ? chatOffsetX + columns + (FuiSidePanelCatalog.DividerColumns - 1) : -1;
         var rightSidebarStart = rightSidebarWidth > 0 ? rightDividerCol + 1 : -1;
+        var dockedRvBarRow = -1;
+        MouseZone[]? dockedRvBarZones = null;
+        var dockedRvTabRow = -1;
+        MouseZone[]? dockedRvTabZones = null;
+        var dockedRvTop = -1;
+        var dockedRvBottom = -1;
         PaneColumnsSnapshot? panes = null;
 
         if (sidebarWidth > 0 || rightSidebarWidth > 0)
@@ -670,7 +694,14 @@ internal sealed partial class TerminalLayout
                 leftSidebarBodyZones = painted.BodyRowZones;
                 sidebarTabRow = 0;
             }
-            if (rightSidebarWidth > 0 && view.RightPanel is { } rightPanel)
+            if (rightSidebarWidth > 0 && dockedInspector is not null)
+            {
+                rightRows = dockedInspector.RenderRegion(rightSidebarWidth, height, isDark, cell,
+                    out dockedRvBarRow, out dockedRvBarZones,
+                    out dockedRvTabRow, out dockedRvTabZones,
+                    out dockedRvTop, out dockedRvBottom);
+            }
+            else if (rightSidebarWidth > 0 && view.RightPanel is { } rightPanel)
             {
                 var painted = FuiSidePanelCatalog.PaintDetailed(
                     rightPanel with { Side = FuiSidePanelSide.Right, TimelineTicks = ticks },
@@ -698,7 +729,7 @@ internal sealed partial class TerminalLayout
             var chatRows = rows;
             var leftFocused = view.SidePanel?.Focused == true;
             var leftDragging = view.DraggingDivider == 1;
-            var rightFocused = view.RightPanel?.Focused == true;
+            var rightFocused = dockedInspector is not null ? view.RichViewportFocused : view.RightPanel?.Focused == true;
             var rightDragging = view.DraggingDivider == 2;
             panes = new PaneColumnsSnapshot(
                 leftRows, sidebarWidth, leftFocused, leftDragging,
@@ -750,8 +781,18 @@ internal sealed partial class TerminalLayout
                 ComposerScroll: start,
                 DialogScroll: dialogScroll,
                 RichBlockHits: richBlockHits is null ? null : richBlockHits.ToArray(),
+                RichViewportBarZones: dockedRvBarZones,
+                RichViewportBarRow: dockedRvBarRow,
+                RichViewportTop: dockedRvTop,
+                RichViewportBottom: dockedRvBottom,
                 TranscriptViewportFirst: first,
-                TranscriptTotalRows: total),
+                TranscriptTotalRows: total,
+                RichViewportDocked: dockedInspector is not null,
+                RichViewportStartCol: dockedInspector is not null ? rightSidebarStart : -1,
+                RichViewportWidth: dockedInspector is not null ? rightSidebarWidth : 0,
+                RichViewportTabRow: dockedRvTabRow,
+                RichViewportTabZones: dockedRvTabZones,
+                ToolInspectZones: toolInspectZones),
             panes, scrollbarSnapshot, ReadLogicalRowText);
     }
 }

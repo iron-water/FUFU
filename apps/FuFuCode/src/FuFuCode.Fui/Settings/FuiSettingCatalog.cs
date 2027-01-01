@@ -57,6 +57,7 @@ internal static class FuiSettingCatalog
     internal static readonly string[] ThemeValues = ["auto", "dark", "light", "mono"];
     internal static readonly string[] BorderColorValues = FuiBorderColors.PresetIds;
     internal static readonly string[] HyperlinkValues = ["auto", "on", "off"];
+    internal static readonly string[] FileLinkClickValues = ["preview", "external"];
     internal static readonly string[] NotificationValues = ["auto", "off", "on"];
     internal static readonly string[] EmojiValues = ["auto", "off"];
     internal static readonly string[] ComposerShapeValues = ["box", "band", "rail", "borderless"];
@@ -168,7 +169,10 @@ internal static class FuiSettingCatalog
             ["progress"] = "terminal-progress",
             ["keyboardProtocol"] = "keyboard-protocol",
             ["keyboard"] = "keyboard-protocol",
-            ["kitty"] = "keyboard-protocol"
+            ["kitty"] = "keyboard-protocol",
+            ["fileLinkClick"] = "file-link-click",
+            ["file-link"] = "file-link-click",
+            ["fileLink"] = "file-link-click"
         };
 
     internal static string AutoTitleModeLabel(string mode, int interval = 1) => mode switch
@@ -238,6 +242,7 @@ internal static class FuiSettingCatalog
         "plan-dock" => "输入框上方待办/计划底栏显示方式：紧凑、展开或隐藏。",
         "timeline-page-size" => "侧栏会话刻度每页显示条数（6–40，默认 16；支持直接输入修改）。",
         "hyperlinks" => "自动按终端/复用器能力处理，或强制开启/关闭 OSC 8 链接。",
+        "file-link-click" => "单击对话中本地文件链接时的默认动作：preview（默认在 FUI 审阅窗定位高亮打开，Ctrl+单击或按 O 外部打开）或 external（直接外部打开，Alt+单击/中键进 FUI 审阅）。",
         "desktop-notifications" => "回合完成、需要人工确认或报错后的终端协议桌面通知。环境变量可强制关闭。",
         "notification-sound" => "总提示音开关（默认开启）：内置 8 种音色且支持将 .wav / .json 配方放入 <dataRoot>/sounds/ 扩充，同时管控模型 sound 扩展播报。",
         "sound-complete" => "模型完成本轮回复时播放的提示音；按 Enter 打开音色试听列表，或按 ←→ 切换并立即试听。",
@@ -329,6 +334,10 @@ internal static class FuiSettingCatalog
                 Options(ToolDetailValues, ("collapsed", "折叠"), ("compact", "紧凑展开"), ("detailed", "详细展开")),
                 false, settings => settings.ToolDetail,
                 (settings, value) => settings with { ToolDetail = value }),
+            new("file-link-click", "阅读", "文件链接单击", FuiSettingKind.Choice,
+                Options(FileLinkClickValues, ("preview", "FUI 内审阅"), ("external", "外部默认打开")),
+                false, settings => settings.FileLinkClick,
+                (settings, value) => settings with { FileLinkClick = value }),
             new("compact-cards", "阅读", "紧凑卡片", FuiSettingKind.Toggle,
                 Options(["true", "false"], ("true", "卡片"), ("false", "紧凑行")),
                 false, settings => settings.CompactCards ? "true" : "false",

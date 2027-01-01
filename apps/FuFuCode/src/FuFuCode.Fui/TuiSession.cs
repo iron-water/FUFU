@@ -78,7 +78,9 @@ internal sealed record TuiView(string Project, string Session, string Model, str
     FuiRichViewport? RichViewport = null,
     IReadOnlyDictionary<string, int>? RichPanX = null,
     IReadOnlySet<string>? RichTextModeKeys = null,
-    long RichModeVersion = 0);
+    long RichModeVersion = 0,
+    bool RichViewportFocused = false,
+    double RichViewportRatio = 0.44);
 
 internal abstract record TuiEvent
 {

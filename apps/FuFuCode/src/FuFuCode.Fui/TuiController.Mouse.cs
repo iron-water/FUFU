@@ -81,7 +81,15 @@ internal sealed partial class TuiController
             _selectingComposer = false;
             if (_settings.MouseWheel)
             {
-                if (VisibleRichViewport is not null)
+                if (FullscreenRichViewport is not null)
+                {
+                    RichViewportMouse(mouse, hit);
+                    return;
+                }
+                if (DockedRichViewport is not null &&
+                    _lastFrame?.Mouse is { RichViewportDocked: true, RichViewportStartCol: >= 0 } drm &&
+                    mouse.Column >= drm.RichViewportStartCol &&
+                    mouse.Column < drm.RichViewportStartCol + drm.RichViewportWidth)
                 {
                     RichViewportMouse(mouse, hit);
                     return;
@@ -292,7 +300,7 @@ internal sealed partial class TuiController
                     UpdateComposerSelectionDrag(composerPos);
                 return;
             }
-            if (VisibleRichViewport is not null)
+            if (_draggingRichViewport && VisibleRichViewport is not null)
             {
                 RichViewportMouse(mouse, hit);
                 return;
@@ -439,6 +447,42 @@ internal sealed partial class TuiController
             return;
         }
 
+        // Middle-click opens full inspector directly from any tool row (including collapsed 1-line rows),
+        // rich block, or local file link (inverting the default click action).
+        if (mouse.IsMiddleClick && _approvals.Count == 0 && _dialog is null && _picker is null &&
+            FullscreenRichViewport is null && VisibleLabmem is null)
+        {
+            if (hit.Kind == MouseHitKind.Tool && hit.Index >= 0 && hit.Index < _lines.Count &&
+                _lines[hit.Index].Kind == "tool")
+            {
+                OpenToolInspector(hit.Index);
+                return;
+            }
+            if (hit.Kind == MouseHitKind.ToolInspect && hit.Index >= 0 && hit.Index < _lines.Count &&
+                _lines[hit.Index].Kind == "tool")
+            {
+                OpenToolInspector(hit.Index);
+                return;
+            }
+            if (hit.Kind == MouseHitKind.RichBlockAction && !string.IsNullOrEmpty(hit.Action) &&
+                _lastFrame?.Mouse?.RichBlockHits is { Length: > 0 } midRichHits &&
+                hit.Index >= 0 && hit.Index < midRichHits.Length)
+            {
+                HandleRichBlockAction(hit.Action, midRichHits[hit.Index].Block);
+                return;
+            }
+            if (hit.Kind == MouseHitKind.TranscriptLink && !string.IsNullOrWhiteSpace(hit.Action) &&
+                FuiFileLinks.IsLocalFileUri(hit.Action))
+            {
+                if (string.Equals(_settings.FileLinkClick, "external", StringComparison.OrdinalIgnoreCase))
+                    OpenFileInspector(hit.Action);
+                else
+                    _status = _openLink(hit.Action).Message;
+                return;
+            }
+            return;
+        }
+
         if (!mouse.LeftClick || mouse.Release || mouse.Motion || hit.Kind == MouseHitKind.None) return;
 
         // Track click streak for double-click word select & triple-click line select.
@@ -502,11 +546,11 @@ internal sealed partial class TuiController
             _status = "拖动调整左侧栏宽度";
             return;
         }
-        if (hit.Kind == MouseHitKind.SidebarDividerRight && _rightPanelOpen)
+        if (hit.Kind == MouseHitKind.SidebarDividerRight && (_rightPanelOpen || DockedRichViewport is not null))
         {
             _transcriptSelection = null;
             _draggingDivider = 2;
-            _status = "拖动调整右侧栏宽度";
+            _status = DockedRichViewport is not null ? "拖动调整审阅窗宽度" : "拖动调整右侧栏宽度";
             return;
         }
         if (hit.Kind == MouseHitKind.TimelineToggle)
@@ -572,9 +616,25 @@ internal sealed partial class TuiController
         _sidePanelFocused = false;
         _rightPanelFocused = false;
 
-        if (VisibleRichViewport is not null)
+        if (FullscreenRichViewport is not null)
         {
             RichViewportMouse(mouse, hit);
+            return;
+        }
+
+        if (hit.Kind == MouseHitKind.RichViewportAction && DockedRichViewport is not null)
+        {
+            _richViewportFocused = true;
+            RichViewportMouse(mouse, hit);
+            return;
+        }
+
+        _richViewportFocused = false;
+
+        if (hit.Kind == MouseHitKind.ToolInspect && hit.Index >= 0 && hit.Index < _lines.Count &&
+            _lines[hit.Index].Kind == "tool")
+        {
+            OpenToolInspector(hit.Index);
             return;
         }
 
@@ -725,7 +785,7 @@ internal sealed partial class TuiController
             var chatOffsetX = _lastFrame?.Mouse?.ChatOffsetX ?? 0;
             var chatWidth = _lastFrame?.Mouse?.ChatWidth ?? Math.Max(1, (_lastFrame?.Width ?? 80) - chatOffsetX);
             var chatCol = Math.Clamp(mouse.Column - chatOffsetX, 0, chatWidth);
-            _pendingTranscriptPress = new(hit, mouse.Row, chatCol, mouse.Ctrl, _clickStreak);
+            _pendingTranscriptPress = new(hit, mouse.Row, chatCol, mouse.Ctrl, _clickStreak, mouse.Alt);
         }
         else if (hit.Kind == MouseHitKind.Composer)
         {

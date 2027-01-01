@@ -113,7 +113,7 @@ internal static class FuiSettingsSections
             Section(SettingsSections.Config,
                 G("配置管理"), B(BlockConfigMeta)),
             Section(SettingsSections.Functions,
-                G("消息显示"), U("show-thinking", "expand-tools", "compact-cards", "timeline-page-size"),
+                G("消息显示"), U("show-thinking", "expand-tools", "file-link-click", "compact-cards", "timeline-page-size"),
                 G("输入区"), U("enter-scheme", "vim-mode", "copy-on-select", "emoji-autocomplete",
                     "large-paste-lines", "max-draft-rows"),
                 G("会话命名"), U("auto-title", "auto-title-interval", "title-model")),

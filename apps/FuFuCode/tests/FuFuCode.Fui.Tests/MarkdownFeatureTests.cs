@@ -379,22 +379,31 @@ internal static class MarkdownFeatureTests
 
                 var chatOffsetX = frame.Mouse!.ChatOffsetX;
 
-                // Plain left-click on local file link -> opens file.
+                // Plain left-click on local file link -> opens FUI Inspector focused on #L42 (Scheme A default).
                 var clickDemo = new MouseEvent(0, chatOffsetX + demoLink!.Value.Zone.Start, demoLink.Value.Row, false, MouseWheel.None, false, true);
                 var hitDemo = MouseInput.HitTest(frame.Mouse, clickDemo);
                 Eq(MouseHitKind.TranscriptLink, hitDemo.Kind, "plain left-click hits transcript file link");
                 ui.Mouse(clickDemo, 20, frame.MaxScroll, 10, hitDemo);
                 ui.Mouse(new MouseEvent(0, chatOffsetX + demoLink.Value.Zone.Start, demoLink.Value.Row, true, MouseWheel.None, false, false), 20, frame.MaxScroll, 10, MouseHit.None);
-                Eq(1, openedTargets.Count, "plain left-click opens local file link");
-                Eq(expectedDemoL42, openedTargets[0], "opened target preserves #L42");
+                Require(ui.View().RichViewport is { Block.Kind: FuiRichBlockKind.File } demoVp &&
+                        demoVp.ActiveTab?.FocusStartLine == 42,
+                    "plain left-click opens local file in FUI Inspector at line 42");
+                Eq(0, openedTargets.Count, "plain left-click does not launch external program immediately");
+                // Pressing O inside inspector opens externally, then Esc returns to chat.
+                Key(ui, ConsoleKey.O);
+                Eq(1, openedTargets.Count, "pressing O in inspector opens local file externally");
+                Eq(expectedDemoL42, openedTargets[0], "external open from inspector preserves #L42");
+                Key(ui, ConsoleKey.Escape);
+                Require(ui.View().RichViewport is null, "Esc closes inspector cleanly");
 
-                // Ctrl+Left-Click (button 16) on local file link -> also opens file.
+                // Ctrl+Left-Click (button 16) on local file link -> directly opens externally.
                 var ctrlClickDemo = new MouseEvent(16, chatOffsetX + demoLink.Value.Zone.Start, demoLink.Value.Row, false, MouseWheel.None, false, true);
                 var ctrlHitDemo = MouseInput.HitTest(frame.Mouse, ctrlClickDemo);
                 Eq(MouseHitKind.TranscriptLink, ctrlHitDemo.Kind, "Ctrl+left-click hits transcript file link");
                 ui.Mouse(ctrlClickDemo, 20, frame.MaxScroll, 10, ctrlHitDemo);
                 ui.Mouse(new MouseEvent(16, chatOffsetX + demoLink.Value.Zone.Start, demoLink.Value.Row, true, MouseWheel.None, false, false), 20, frame.MaxScroll, 10, MouseHit.None);
-                Eq(2, openedTargets.Count, "Ctrl+left-click also opens local file link");
+                Eq(2, openedTargets.Count, "Ctrl+left-click directly opens local file link externally");
+                Eq(expectedDemoL42, openedTargets[1], "Ctrl+left-click preserves #L42");
 
                 // Right-click (button 2) on local file link -> copies clean local path:line without opening.
                 var rightClickDemo = new MouseEvent(2, chatOffsetX + demoLink.Value.Zone.Start, demoLink.Value.Row, false, MouseWheel.None, false, false);
@@ -418,14 +427,18 @@ internal static class MarkdownFeatureTests
                 Eq(3, openedTargets.Count, "Ctrl+left-click opens web URL");
                 Eq("https://example.com/docs", openedTargets[2], "Ctrl+left-click passes exact web URL");
 
-                // Left-click on submitted user attachment card -> opens attached file.
+                // Left-click on submitted user attachment card -> opens attached file in FUI Inspector, O opens externally.
                 var clickCard = new MouseEvent(0, chatOffsetX + cardLink!.Value.Zone.Start, cardLink.Value.Row, false, MouseWheel.None, false, true);
                 var hitCard = MouseInput.HitTest(frame.Mouse, clickCard);
                 Eq(MouseHitKind.TranscriptLink, hitCard.Kind, "attachment card hit resolves as transcript link");
                 ui.Mouse(clickCard, 20, frame.MaxScroll, 10, hitCard);
                 ui.Mouse(new MouseEvent(0, chatOffsetX + cardLink.Value.Zone.Start, cardLink.Value.Row, true, MouseWheel.None, false, false), 20, frame.MaxScroll, 10, MouseHit.None);
-                Eq(4, openedTargets.Count, "clicking attachment card opens local file");
-                Eq(expectedDemoUri, openedTargets[3], "attachment card opens exact file URI");
+                Require(ui.View().RichViewport is { Block.Kind: FuiRichBlockKind.File },
+                    "clicking attachment card opens file in FUI Inspector");
+                Key(ui, ConsoleKey.O);
+                Eq(4, openedTargets.Count, "pressing O from attachment card inspector opens local file");
+                Eq(expectedDemoUri, openedTargets[3], "attachment card external open uses exact file URI");
+                Key(ui, ConsoleKey.Escape);
             }
             finally { await ui.FinishAsync(); }
         }

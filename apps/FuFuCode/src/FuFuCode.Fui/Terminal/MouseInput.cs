@@ -15,6 +15,7 @@ internal readonly record struct MouseEvent(
 {
     internal bool IsLeftDrag => !Release && Motion && Wheel == MouseWheel.None && (Button & 3) == 0;
     internal bool IsLeftRelease => Release && Wheel == MouseWheel.None && (Button & 3) == 0;
+    internal bool IsMiddleClick => !Release && Wheel == MouseWheel.None && !Motion && (Button & 3) == 1;
     internal bool IsRightClick => !Release && Wheel == MouseWheel.None && !Motion && (Button & 3) == 2;
     internal bool Shift => (Button & 4) != 0;
     internal bool Alt => (Button & 8) != 0;
@@ -85,7 +86,8 @@ internal enum MouseHitKind
     SidebarCloseRight,
     LabmemAction,
     RichBlockAction,
-    RichViewportAction
+    RichViewportAction,
+    ToolInspect
 }
 
 internal readonly record struct MouseHit(MouseHitKind Kind, int Index = -1, string? Action = null, int Extra = -1)
@@ -216,7 +218,13 @@ internal sealed record MouseRegions(
     int RichViewportTop = -1,
     int RichViewportBottom = -1,
     int TranscriptViewportFirst = 0,
-    int TranscriptTotalRows = 0);
+    int TranscriptTotalRows = 0,
+    bool RichViewportDocked = false,
+    int RichViewportStartCol = -1,
+    int RichViewportWidth = 0,
+    int RichViewportTabRow = -1,
+    MouseZone[]? RichViewportTabZones = null,
+    IReadOnlyDictionary<int, (int Start, int End, int BlockIndex)>? ToolInspectZones = null);
 
 internal readonly record struct MouseZone(int Start, int End, string Action);
 
@@ -268,7 +276,7 @@ internal static class MouseInput
 
     internal static MouseHit HitTest(MouseRegions? regions, MouseEvent mouse)
     {
-        if (regions is null || !mouse.LeftClick || mouse.Release || mouse.Motion ||
+        if (regions is null || !(mouse.LeftClick || mouse.IsMiddleClick) || mouse.Release || mouse.Motion ||
             mouse.Column < 0 || mouse.Row < 0) return MouseHit.None;
 
         // 1. Draggable dividers take priority.
@@ -335,7 +343,27 @@ internal static class MouseInput
             return new(MouseHitKind.SidebarBody, Index: mouse.Row, Action: leftBodyAction);
         }
 
-        // 3. Right sidebar + its inner timeline tick column + close button + preview/paging controls.
+        // 3. Docked right inspector or right sidebar + its inner timeline tick column + close button + preview/paging controls.
+        if (regions.RichViewportDocked && regions.RichViewportWidth > 0 && regions.RichViewportStartCol >= 0 &&
+            mouse.Column >= regions.RichViewportStartCol &&
+            mouse.Column < regions.RichViewportStartCol + regions.RichViewportWidth)
+        {
+            var relCol = mouse.Column - regions.RichViewportStartCol;
+            if (mouse.Row == regions.RichViewportBarRow && regions.RichViewportBarZones is { Length: > 0 } drvBarZones)
+            {
+                foreach (var zone in drvBarZones)
+                    if (relCol >= zone.Start && relCol < zone.End)
+                        return new(MouseHitKind.RichViewportAction, Action: zone.Action);
+            }
+            if (mouse.Row == regions.RichViewportTabRow && regions.RichViewportTabZones is { Length: > 0 } drvTabZones)
+            {
+                foreach (var zone in drvTabZones)
+                    if (relCol >= zone.Start && relCol < zone.End)
+                        return new(MouseHitKind.RichViewportAction, Action: zone.Action);
+            }
+            return new(MouseHitKind.RichViewportAction, Action: "rv:body");
+        }
+
         if (regions.RightSidebarWidth > 0 && regions.RightSidebarStart >= 0 &&
             mouse.Column >= regions.RightSidebarStart &&
             mouse.Column < regions.RightSidebarStart + regions.RightSidebarWidth)
@@ -507,11 +535,18 @@ internal static class MouseInput
             }
         }
 
-        if (regions.RichViewportBarRow >= 0)
+        if (!regions.RichViewportDocked && regions.RichViewportBarRow >= 0)
         {
             if (mouse.Row == regions.RichViewportBarRow && regions.RichViewportBarZones is { Length: > 0 } rvZones)
             {
                 foreach (var zone in rvZones)
+                    if (chatColumn >= zone.Start && chatColumn < zone.End)
+                        return new(MouseHitKind.RichViewportAction, Action: zone.Action);
+                return MouseHit.None;
+            }
+            if (mouse.Row == regions.RichViewportTabRow && regions.RichViewportTabZones is { Length: > 0 } rvTabZones)
+            {
+                foreach (var zone in rvTabZones)
                     if (chatColumn >= zone.Start && chatColumn < zone.End)
                         return new(MouseHitKind.RichViewportAction, Action: zone.Action);
                 return MouseHit.None;
@@ -606,8 +641,14 @@ internal static class MouseInput
                         if (chatColumn >= zone.Start && chatColumn < zone.End)
                             return new(MouseHitKind.RichBlockAction, Index: i, Action: zone.Action);
                 }
+                if (mouse.IsMiddleClick && mouse.Row >= rb.RowStart && mouse.Row <= rb.RowEnd)
+                    return new(MouseHitKind.RichBlockAction, Index: i, Action: $"rich:expand:{rb.Block.Key}");
             }
         }
+
+        if (regions.ToolInspectZones is not null && regions.ToolInspectZones.TryGetValue(mouse.Row, out var inspectZone) &&
+            chatColumn >= inspectZone.Start && chatColumn < inspectZone.End)
+            return new(MouseHitKind.ToolInspect, Index: inspectZone.BlockIndex);
 
         if (regions.TranscriptLinks is not null && regions.TranscriptLinks.TryGetValue(mouse.Row, out var linkZones))
         {
