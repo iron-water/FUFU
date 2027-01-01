@@ -16,7 +16,9 @@
     <_ExtensionProjectDirectory>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)'))</_ExtensionProjectDirectory>
     <_IsArchivedExtension>$(_ExtensionProjectDirectory.StartsWith('$(_ArchivedExtensionsRoot)', System.StringComparison.OrdinalIgnoreCase))</_IsArchivedExtension>
     <_IsFuFuCodeExtension>$(_ExtensionProjectDirectory.StartsWith('$(_FuFuCodeExtensionsRoot)', System.StringComparison.OrdinalIgnoreCase))</_IsFuFuCodeExtension>
-    <ExtensionManifestDirectory Condition="'$(_IsFuFuCodeExtension)' == 'true' and '$(_IsArchivedExtension)' != 'true'">$([MSBuild]::GetDirectoryNameOfFileAbove('$(MSBuildProjectDirectory)', 'manifest.json'))</ExtensionManifestDirectory>
+    <_ExtensionProjectDirectorySlash>$(_ExtensionProjectDirectory.Replace('\', '/'))</_ExtensionProjectDirectorySlash>
+    <_IsExtensionTestProject Condition="'$(IsTestProject)' == 'true' or $(_ExtensionProjectDirectorySlash.Contains('/tests/')) or $(MSBuildProjectName.EndsWith('.Tests', System.StringComparison.OrdinalIgnoreCase))">true</_IsExtensionTestProject>
+    <ExtensionManifestDirectory Condition="'$(_IsFuFuCodeExtension)' == 'true' and '$(_IsArchivedExtension)' != 'true' and '$(_IsExtensionTestProject)' != 'true'">$([MSBuild]::GetDirectoryNameOfFileAbove('$(MSBuildProjectDirectory)', 'manifest.json'))</ExtensionManifestDirectory>
     <_HostStripPatternsFile>$(MSBuildThisFileDirectory)../eng/packaging/host-strip-patterns.txt</_HostStripPatternsFile>
   </PropertyGroup>
   <PropertyGroup Condition="'$(ExtensionManifestDirectory)' != ''">
@@ -30,7 +32,7 @@
     <Error Code="FUFU001" Text="$(MSBuildProjectName) is archived under extensions/future/. Reactivate the extension before building or publishing it." />
   </Target>
 
-  <Target Name="StageExtensionPayload" AfterTargets="Build" Condition="'$(_IsArchivedExtension)' != 'true' and '$(_IsFuFuCodeExtension)' == 'true' and '$(ExtensionManifestDirectory)' != '' and '$(DesignTimeBuild)' != 'true'">
+  <Target Name="StageExtensionPayload" AfterTargets="Build" Condition="'$(_IsArchivedExtension)' != 'true' and '$(_IsFuFuCodeExtension)' == 'true' and '$(_IsExtensionTestProject)' != 'true' and '$(ExtensionManifestDirectory)' != '' and '$(DesignTimeBuild)' != 'true'">
     <Error Condition="'$(ExtensionId)' == ''" Text="Could not parse manifest.json id under $(ExtensionManifestDirectory)." />
     <Error Condition="!Exists('$(_HostStripPatternsFile)')" Text="Missing host strip pattern file: $(_HostStripPatternsFile)" />
     <ReadLinesFromFile File="$(_HostStripPatternsFile)">

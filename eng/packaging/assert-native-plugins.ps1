@@ -26,12 +26,42 @@ foreach ($entry in $bundled) {
     }
 }
 
+$stripFileName = if ($catalog.HostStripPatternsFile) { [string]$catalog.HostStripPatternsFile } else { 'host-strip-patterns.txt' }
+$stripFilePath = Join-Path $PSScriptRoot $stripFileName
+if (!(Test-Path -LiteralPath $stripFilePath -PathType Leaf)) {
+    throw "Missing host strip pattern file: $stripFilePath"
+}
+$hostStripRules = @(Get-Content -LiteralPath $stripFilePath |
+    ForEach-Object { $_.Trim() } |
+    Where-Object { $_ -and -not $_.StartsWith('#') } |
+    ForEach-Object {
+        if ($_.EndsWith('*')) {
+            [pscustomobject]@{ Token = $_.TrimEnd('*'); IsPrefix = $true }
+        } else {
+            [pscustomobject]@{ Token = $_; IsPrefix = $false }
+        }
+    })
+if ($hostStripRules.Count -eq 0) {
+    throw "Empty host strip pattern file: $stripFilePath"
+}
+
+function Test-MatchesHostStripRule([string]$FileName) {
+    foreach ($rule in $hostStripRules) {
+        if ($rule.IsPrefix) {
+            if ($FileName.StartsWith($rule.Token, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+        } elseif ($FileName.Equals($rule.Token, [StringComparison]::OrdinalIgnoreCase)) {
+            return $true
+        }
+    }
+    return $false
+}
+
 # A bundled extension must still be a standalone payload, never a static App/CLI/FUI/daemon dependency.
 foreach ($file in Get-ChildItem -LiteralPath $PackageRoot -Recurse -File -Filter '*.dll') {
     # The SDK is a shared host contract. A second copy inside ext/ would split type identity.
     $relative = [IO.Path]::GetRelativePath($PackageRoot, $file.FullName).Replace('\', '/')
     if ($relative -match '^(?:cli|(?:app|fui|host)(?:/versions/[^/]+)?)/FuFuCode\.Extensions\.Sdk\.dll$') { continue }
-    if ($relative -match '^ext/' -and $file.Name -match '^(?:Fumo(?:\..+)?|FuFuCode\.(?:Core|BrowserRelay|Updates|Imports|Rendering))\.dll$') {
+    if ($relative -match '^ext/' -and !$allowed.Contains($file.FullName) -and (Test-MatchesHostStripRule $file.Name)) {
         throw "Unexpected assembly in native package: $($file.FullName)"
     }
     if ($file.Name -match '^FuFuCode\.(AutoDev|Store)\.' -or $file.Name -like 'Microsoft.Web.WebView2.*' -or $file.Name -eq 'WebView2Loader.dll' -or

@@ -8,6 +8,7 @@ using FuFuCode.App.Features.Plugins;
 using FuFuCode.App.Infrastructure;
 using FuFuCode.App.ViewModels;
 using FuFuCode.Core;
+using FuFuCode.Core.Backend;
 using FuFuCode.Core.Hosting;
 
 namespace FuFuCode.App.Views;

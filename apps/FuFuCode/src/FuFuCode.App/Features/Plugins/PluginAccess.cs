@@ -16,9 +16,6 @@ public static class PluginAccess
     /// <summary>Browser Use 扩展 ID。</summary>
     public const string BrowserUsePluginId = "agent.browser-use";
 
-    /// <summary>用户定时任务扩展 ID。</summary>
-    public const string CronPluginId = "automation.cron";
-
     /// <summary>未启用时统一使用的提示文案（含扩展管理入口指向）。</summary>
     public const string BrowserUseNotInstalledMessage = "未启用：请在扩展管理中启用 Browser Use 扩展";
 

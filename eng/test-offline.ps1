@@ -170,6 +170,8 @@ try {
         Join-Path $root "apps/FuFuCode/src/FuFuCode.Daemon/bin/$Configuration/net11.0/$hostExeName"
     }
 
+    $testMap = Import-PowerShellDataFile -LiteralPath (Join-Path $PSScriptRoot 'test-map.psd1')
+    $testProjectMeta = if ($testMap.ContainsKey('TestProjects')) { $testMap.TestProjects } else { @{} }
     $jobs = [System.Collections.Generic.List[object]]::new()
     $results = [System.Collections.Generic.List[object]]::new()
 
@@ -177,6 +179,8 @@ try {
         $project = $se.Path
         $name = [IO.Path]::GetFileNameWithoutExtension($project)
         if ($Suite.Count -gt 0 -and $name -notin $Suite) { continue }
+        $meta = if ($testProjectMeta.ContainsKey($name)) { $testProjectMeta[$name] } else { @{} }
+        $suitePriority = if ($meta.ContainsKey('Priority')) { [int]$meta.Priority } else { 9 }
         [xml]$definition = Get-Content -LiteralPath $project -Raw
         $assembly = @($definition.Project.PropertyGroup.AssemblyName | Where-Object { $_ }) | Select-Object -First 1
         if (!$assembly) { $assembly = $name }
@@ -192,7 +196,7 @@ try {
             $xArgs = @('vstest', $binary, '--nologo')
             $jobs.Add([pscustomobject]@{
                 Suite = $name; Slug = $name; Exe = $dotnetExe; ProbeBinary = $binary; Args = $xArgs
-                WorkDir = $root; IsDotNet = $true; ForceColor = $false; NeedsHostExe = $false
+                WorkDir = $root; IsDotNet = $true; ForceColor = $false; NeedsHostExe = $false; Priority = $suitePriority
             })
         } else {
             $exe = if ($fullArtifactsPath) {
@@ -200,24 +204,25 @@ try {
             } else {
                 Join-Path (Split-Path $project -Parent) "bin/$Configuration/$tfm/$assembly$(if ($IsWindows) { '.exe' })"
             }
-            $extraArgs = if ($name -eq 'FuFuCode.Fumo.Tests') { @('--all') } else { @() }
+            $extraArgs = if ($meta.ContainsKey('AllArgs')) { @($meta.AllArgs) } elseif ($name -eq 'FuFuCode.Fumo.Tests') { @('--all') } else { @() }
+            $forceColor = if ($meta.ContainsKey('ForceColor')) { [bool]$meta.ForceColor } else { $name -eq 'FuFuCode.Fui.Tests' }
+            $hasWorkspace = if ($meta.ContainsKey('HasWorkspace')) { [bool]$meta.HasWorkspace } else { $name -eq 'FuFuCode.Host.Tests' }
             $jobs.Add([pscustomobject]@{
                 Suite = $name; Slug = $name; Exe = $exe; ProbeBinary = $exe; Args = $extraArgs; WorkDir = $root; IsDotNet = $true
-                ForceColor = ($name -eq 'FuFuCode.Fui.Tests'); NeedsHostExe = $true
+                ForceColor = $forceColor; NeedsHostExe = $true; Priority = $suitePriority
             })
             # Isolate the real Git, checkpoint and crash-recovery fixtures on every platform.
-            if ($name -eq 'FuFuCode.Host.Tests') {
+            if ($hasWorkspace) {
                 $jobs.Add([pscustomobject]@{
                     Suite = "$name (--workspace)"; Slug = "$name.Workspace"
                     Exe = $exe; ProbeBinary = $exe; Args = @('--workspace'); WorkDir = $root; IsDotNet = $true
-                    ForceColor = $false; NeedsHostExe = $false
+                    ForceColor = $false; NeedsHostExe = $false; Priority = [Math]::Max(1, $suitePriority - 3)
                 })
             }
         }
     }
 
     if ($Suite.Count -eq 0) {
-        $testMap = Import-PowerShellDataFile -LiteralPath (Join-Path $PSScriptRoot 'test-map.psd1')
         foreach ($entry in @($testMap.ScriptSuites)) {
             $probe = Join-Path $root $entry.Probe
             if (!(Test-Path -LiteralPath $probe)) { continue }
@@ -235,7 +240,7 @@ try {
             $workDir = if ($entry.WorkDir -eq '.') { $root } else { Join-Path $root $entry.WorkDir }
             $jobs.Add([pscustomobject]@{
                 Suite = $entry.Name; Slug = $entry.Name; Exe = $toolState.Source; ProbeBinary = $toolState.Source; Args = @($entry.Args); WorkDir = $workDir
-                IsDotNet = $false; ForceColor = $false; NeedsHostExe = $false
+                IsDotNet = $false; ForceColor = $false; NeedsHostExe = $false; Priority = 9
             })
         }
     }
@@ -266,21 +271,12 @@ public sealed class FuFuCodeOfflinePipeCapture
 }
 '@
     }
-    $priority = @{
-        'FuFuCode.Host.Tests' = 1
-        'FuFuCode.Fumo.Tests' = 1
-        'FuFuCode.Host.Tests (--workspace)' = 2
-        'FuFuCode.App.Tests' = 3
-        'FuFuCode.Fui.Tests' = 3
-        'Jiii.Core.Tests' = 4
-        'FuFuCode.Extensions.Tests' = 5
-    }
     # Match the short fixture paths in test.ps1. Logs and reports retain the full suite name.
     for ($i = 0; $i -lt $jobs.Count; $i++) {
         $jobs[$i] | Add-Member -NotePropertyName FixturePath -NotePropertyValue (Join-Path $fixtures "j$i")
     }
     $queue = [System.Collections.Generic.Queue[object]]::new()
-    foreach ($job in ($jobs | Sort-Object { if ($priority.ContainsKey($_.Suite)) { $priority[$_.Suite] } else { 9 } })) {
+    foreach ($job in ($jobs | Sort-Object Priority, Suite)) {
         $queue.Enqueue($job)
     }
     $active = [System.Collections.Generic.List[object]]::new()

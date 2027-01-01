@@ -374,12 +374,21 @@ public sealed class ExtensionRuntime : IAsyncDisposable
 
     private static string ComputePayloadStamp(ExtensionPackage package)
     {
-        var files = new List<string> { "manifest.json" };
+        var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "manifest.json" };
         if (!string.IsNullOrWhiteSpace(package.Manifest.Fumo)) files.Add(package.Manifest.Fumo!);
         foreach (var faceDll in package.Manifest.Faces.Values)
             if (!string.IsNullOrWhiteSpace(faceDll)) files.Add(faceDll);
+        try
+        {
+            if (Directory.Exists(package.Directory))
+            {
+                foreach (var dllPath in Directory.EnumerateFiles(package.Directory, "*.dll", SearchOption.TopDirectoryOnly))
+                    files.Add(Path.GetFileName(dllPath));
+            }
+        }
+        catch { }
         var parts = new List<string>(files.Count);
-        foreach (var name in files.Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase))
+        foreach (var name in files.Order(StringComparer.OrdinalIgnoreCase))
         {
             var path = Path.Combine(package.Directory, name);
             try

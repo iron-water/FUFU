@@ -220,20 +220,9 @@ public sealed partial class NotificationCenterViewModel : ViewModelBase, IDispos
         : Preferences.CompletionPolicy == CompletionNotificationPolicy.Always ||
           Preferences.CompletionPolicy == CompletionNotificationPolicy.Unfocused && !focused;
 
-    // 系统通知深链必须定位到团队中的真实成员，不能把 "host"、"human" 或文件路径当成会话 ID。
-    private static TeamMember? InboxTarget(TeamSnapshot team, TeamNotice notice)
-    {
-        if (notice.From != "host") return team.Members.FirstOrDefault(m => m.Id == notice.From);
-        if (team.Members.FirstOrDefault(m => m.Id == notice.To) is { } recipient) return recipient;
-        if (team.ProposalConfirmation(notice) is { } check) return team.Members.First(m => m.Id == check.MemberId);
-        if (notice.Delivery is "conflict" or "conflict_interrupted" && notice.Refs is { } refs)
-        {
-            // 冲突事实的第一个引用是路径，之后才是参与者。
-            foreach (var id in refs.Skip(1))
-                if (team.Members.FirstOrDefault(m => m.Id == id) is { } participant) return participant;
-        }
-        return team.Members.FirstOrDefault(m => m.OperatorId is null) ?? team.Members.FirstOrDefault();
-    }
+    // 系统通知深链复用 Core 单一事实源 TeamPresentation.InboxTarget。
+    private static TeamMember? InboxTarget(TeamSnapshot team, TeamNotice notice) =>
+        TeamPresentation.InboxTarget(team, notice);
 
     /// <summary>首包是历史基线，仅未决人工请求（包括有效提案审批）可主动提示。后续按投递 ID O(1) 增量去重。</summary>
     internal void SyncTeamInbox(TeamSnapshot[] teams)
@@ -277,12 +266,7 @@ public sealed partial class NotificationCenterViewModel : ViewModelBase, IDispos
             if (member is null) continue;
             var pending = TeamPresentation.NeedsAction(notice) && (!hostFact || proposal is not null);
             var proactive = previous is null && (pending || _inboxDeliveries is not null) && ShouldPrompt(pending, _windowFocused);
-            var label = notice.Delivery switch
-            {
-                "conflict" => "工作区冲突提示", "conflict_interrupted" => "冲突监测中断", "deadlock" => "循环等待已拒绝",
-                "proposal_check" => "待审批提案", "unproposed" => "有未提交改动", "basis_review" => "依据待复核", "review" => "完成评估",
-                "ask" => "提问", "approval" => "待审批", "result" => "成员报告", _ => "新消息",
-            };
+            var label = TeamPresentation.DeliveryLabel(notice.Delivery);
             var row = new NotificationItemViewModel(key, member.Id, Guid.Empty, 0,
                 pending ? AppNotificationKind.Approval : hostFact ? AppNotificationKind.TeamAlert : AppNotificationKind.Completed,
                 $"{label} · {(hostFact ? "宿主" : member.Name)} · {team.Goal}", notice.Body, null, proactive)

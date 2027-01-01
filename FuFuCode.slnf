@@ -40,6 +40,7 @@
       "extensions/fufucode/sidebar-plan/FuFuCode.Extensions.SidebarPlan.csproj",
       "extensions/fufucode/sidebar-sessions/Avalonia/FuFuCode.Extensions.SidebarSessions.Avalonia.csproj",
       "extensions/fufucode/sidebar-sessions/Core/FuFuCode.Extensions.SidebarSessions.csproj",
+      "extensions/fufucode/sound/FuFuCode.Extensions.Sound.csproj",
       "third_party/Starry/src/Starry/Starry.csproj",
       "third_party/Starry/src/Starry.Store/Starry.Store.csproj",
       "third_party/Starry/src/Starry.Client/Starry.Client.csproj",

@@ -235,8 +235,7 @@ internal sealed partial class HostConnection(HostRuntime runtime, WebSocket sock
             case HostProtocol.Ops.TeamExternal:
             {
                 var command = Args<TeamCommand>(request);
-                if (command.Policy != null || command.Action is not ("list" or "status" or "observe" or "bill" or "summon"
-                    or "wait" or "read_result" or "send" or "steer" or "stop" or "attach" or "board_list" or "read"))
+                if (command.Policy != null || !TeamExternalContract.IsAllowedAction(command.Action))
                     throw new UnauthorizedAccessException("该操作不向外部操作者开放。");
                 return await hub.Teams.ExecuteExternalAsync(command, _externalTeams, _externalOrigins, token).ConfigureAwait(false);
             }
@@ -297,6 +296,9 @@ internal sealed partial class HostConnection(HostRuntime runtime, WebSocket sock
             case HostProtocol.Ops.Restart:
                 await hub.RestartAsync(Args<HostSessionArgs>(request).SessionId, token).ConfigureAwait(false);
                 return new { restarted = true };
+            case HostProtocol.Ops.Delete:
+                await hub.DeleteSessionAsync(Args<HostDeleteSessionArgs>(request), token).ConfigureAwait(false);
+                return new { deleted = true };
             case HostProtocol.Ops.SwitchDirectory:
                 return await hub.SwitchPrimaryDirectoryAsync(Args<HostSwitchDirectoryArgs>(request), token).ConfigureAwait(false);
             case HostProtocol.Ops.Focus:

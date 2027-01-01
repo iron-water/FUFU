@@ -149,82 +149,34 @@ internal static class LabmemMemberMcpServer
         }
     ];
 
-    internal static async Task RunAsync(
+    internal static Task RunAsync(
         TextReader input,
         TextWriter output,
         Func<string, TeamCommand, CancellationToken, Task<TeamResult>> execute,
-        CancellationToken ct)
-    {
-        while (await input.ReadLineAsync(ct).ConfigureAwait(false) is { } line)
-        {
-            if (string.IsNullOrWhiteSpace(line)) continue;
-            var response = await HandleAsync(line).ConfigureAwait(false);
-            if (response is null) continue;
-            await output.WriteLineAsync(JsonSerializer.Serialize(response, CliTeamCommands.Wire).AsMemory(), ct).ConfigureAwait(false);
-            await output.FlushAsync(ct).ConfigureAwait(false);
-        }
-
-        async Task<object?> HandleAsync(string line)
-        {
-            JsonElement? id = null;
-            object Error(int code, string message) => new { jsonrpc = "2.0", id, error = new { code, message } };
-            object Result(object result) => new { jsonrpc = "2.0", id, result };
-
-            JsonElement root;
-            try { root = JsonSerializer.Deserialize<JsonElement>(line, CliTeamCommands.Wire); }
-            catch (JsonException) { return Error(-32700, "Invalid JSON"); }
-            if (root.ValueKind != JsonValueKind.Object ||
-                !root.TryGetProperty("jsonrpc", out var version) || version.ToString() != "2.0" ||
-                !root.TryGetProperty("method", out var method) || method.ValueKind != JsonValueKind.String)
-                return Error(-32600, "Invalid request");
-            if (!root.TryGetProperty("id", out var requestId)) return null;
-            if (requestId.ValueKind is not (JsonValueKind.String or JsonValueKind.Number)) return Error(-32600, "Invalid ID");
-            id = requestId;
-
-            switch (method.GetString())
+        CancellationToken ct) =>
+        LabmemMcpTransport.RunAsync(input, output, "fufucode-labmem-member", "1.0.0", Tools,
+            async (toolName, argsEl, token) =>
             {
-                case "ping": return Result(new { });
-                case "initialize":
-                    return Result(new
-                    {
-                        protocolVersion = "2025-06-18",
-                        capabilities = new { tools = new { } },
-                        serverInfo = new { name = "fufucode-labmem-member", version = "1.0.0" }
-                    });
-                case "tools/list": return Result(new { tools = Tools });
-                case "tools/call": break;
-                default: return Error(-32601, "Unknown method");
-            }
+                if (toolName is not ("team" or "msg" or "board"))
+                    return (-32602, $"Unknown Labmem member tool: {toolName}", null);
 
-            if (!root.TryGetProperty("params", out var p) || p.ValueKind != JsonValueKind.Object ||
-                !p.TryGetProperty("name", out var nameProp) || nameProp.ValueKind != JsonValueKind.String ||
-                !p.TryGetProperty("arguments", out var argsEl) || argsEl.ValueKind != JsonValueKind.Object)
-                return Error(-32602, "Expected tool name and arguments object");
+                ToolArgs? args;
+                try { args = argsEl.Deserialize<ToolArgs>(CliTeamCommands.Wire); }
+                catch (JsonException ex) { return (-32602, $"Invalid arguments: {ex.Message}", null); }
+                if (args is null || ToCommand(toolName, args) is not { } command)
+                    return (-32602, $"Invalid action or arguments for {toolName}", null);
 
-            var toolName = nameProp.GetString()!;
-            if (toolName is not ("team" or "msg" or "board"))
-                return Error(-32602, $"Unknown Labmem member tool: {toolName}");
-
-            ToolArgs? args;
-            try { args = argsEl.Deserialize<ToolArgs>(CliTeamCommands.Wire); }
-            catch (JsonException ex) { return Error(-32602, $"Invalid arguments: {ex.Message}"); }
-            if (args is null || ToCommand(toolName, args) is not { } command)
-                return Error(-32602, $"Invalid action or arguments for {toolName}");
-
-            object Content(string text, bool isError = false) =>
-                Result(new { content = new[] { new { type = "text", text } }, isError });
-            try
-            {
-                var result = await execute(toolName, command, ct).ConfigureAwait(false);
-                return Content(JsonSerializer.Serialize(result, CliTeamCommands.Wire));
-            }
-            catch (Exception error) when (error is InvalidOperationException or UnauthorizedAccessException
-                or ArgumentException or KeyNotFoundException or TimeoutException or IOException or InvalidDataException)
-            {
-                return Content(error.Message, isError: true);
-            }
-        }
-    }
+                try
+                {
+                    var result = await execute(toolName, command, token).ConfigureAwait(false);
+                    return (null, null, new LabmemMcpTransport.ToolCallResult(JsonSerializer.Serialize(result, CliTeamCommands.Wire)));
+                }
+                catch (Exception error) when (error is InvalidOperationException or UnauthorizedAccessException
+                    or ArgumentException or KeyNotFoundException or TimeoutException or IOException or InvalidDataException)
+                {
+                    return (null, null, new LabmemMcpTransport.ToolCallResult(error.Message, IsError: true));
+                }
+            }, ct);
 
     private static TeamCommand? ToCommand(string tool, ToolArgs args)
     {

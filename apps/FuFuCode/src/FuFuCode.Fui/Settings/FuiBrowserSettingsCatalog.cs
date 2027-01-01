@@ -98,22 +98,10 @@ internal static class FuiBrowserSettingsCatalog
     }
 
     internal static string FilePath(string dataRoot) =>
-        Path.Combine(Path.GetFullPath(dataRoot), "browser-settings.json");
+        BrowserSettingsStore.GetFilePath(dataRoot);
 
-    internal static JsonObject? ReadDocument(string? dataRoot)
-    {
-        if (string.IsNullOrWhiteSpace(dataRoot)) return null;
-        var path = FilePath(dataRoot);
-        if (!File.Exists(path)) return new JsonObject();
-        try
-        {
-            return JsonNode.Parse(File.ReadAllText(path)) as JsonObject ?? new JsonObject();
-        }
-        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
-        {
-            return null;
-        }
-    }
+    internal static JsonObject? ReadDocument(string? dataRoot) =>
+        BrowserSettingsStore.ReadDocument(dataRoot);
 
     internal static string ReadRawValue(JsonObject? doc, FuiBrowserSettingDefinition def)
     {
@@ -171,27 +159,12 @@ internal static class FuiBrowserSettingsCatalog
 
     internal static string WriteValue(string dataRoot, FuiBrowserSettingDefinition def, string rawValue)
     {
-        var path = FilePath(dataRoot);
-        var dir = Path.GetDirectoryName(path);
-        if (!string.IsNullOrEmpty(dir)) PlatformFs.EnsurePrivateDirectory(dir);
-
-        JsonObject doc;
-        try
-        {
-            doc = File.Exists(path)
-                ? (JsonNode.Parse(File.ReadAllText(path)) as JsonObject ?? new JsonObject())
-                : new JsonObject();
-        }
-        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
-        {
-            throw new InvalidDataException($"读取 browser-settings.json 失败：{ex.Message}", ex);
-        }
-
         string formatted;
+        JsonNode fieldValue;
         if (def.Kind == FuiSettingKind.Toggle)
         {
             var enabled = FuFuCode.Core.Security.SecurityPolicyKeys.ParseBool(rawValue, def.Key);
-            doc[def.JsonField] = enabled;
+            fieldValue = JsonValue.Create(enabled)!;
             formatted = enabled ? "开启" : "关闭";
         }
         else
@@ -199,12 +172,10 @@ internal static class FuiBrowserSettingsCatalog
             var mode = rawValue.Trim().ToLowerInvariant();
             if (mode is not ("approval" or "allow" or "block"))
                 throw new ArgumentException($"{def.Key} 必须为 approval、allow 或 block。");
-            doc[def.JsonField] = mode;
+            fieldValue = JsonValue.Create(mode)!;
             formatted = def.Options.FirstOrDefault(o => o.Value == mode)?.Label ?? mode;
         }
-        doc["version"] ??= 1;
-        var bytes = Encoding.UTF8.GetBytes(doc.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
-        PlatformFs.WritePrivateBytesAtomic(path, bytes);
+        BrowserSettingsStore.PatchFieldAtomic(dataRoot, def.JsonField, fieldValue);
         return formatted;
     }
 

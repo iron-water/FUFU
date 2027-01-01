@@ -150,6 +150,7 @@ try {
                     $name = $_.Name
                     if ($keepNames.Contains($name)) { return $false }
                     if ($name.EndsWith('.pdb', [StringComparison]::OrdinalIgnoreCase)) { return $true }
+                    if ($name.StartsWith('FuFuCode.Extensions.', [StringComparison]::OrdinalIgnoreCase)) { return $true }
                     foreach ($prefix in $hostPrefixes) {
                         if ($name.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { return $true }
                     }
@@ -157,8 +158,12 @@ try {
                 } |
                 ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force }
         }
-        $runtimes = Join-Path $subStage 'runtimes'
-        if (Test-Path -LiteralPath $runtimes) { Remove-Item -LiteralPath $runtimes -Recurse -Force }
+        foreach ($stripDir in @('runtimes', 'ref', 'refint', 'skills')) {
+            $dirPath = Join-Path $subStage $stripDir
+            if (Test-Path -LiteralPath $dirPath) { Remove-Item -LiteralPath $dirPath -Recurse -Force }
+        }
+        $starryLicense = Join-Path $subStage 'licenses/Starry-LICENSE.txt'
+        if (Test-Path -LiteralPath $starryLicense -PathType Leaf) { Remove-Item -LiteralPath $starryLicense -Force }
         Copy-Item -Path (Join-Path $subStage '*') -Destination $staging -Recurse -Force
         Remove-Item -LiteralPath $subStage -Recurse -Force
     }

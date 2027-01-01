@@ -56,8 +56,8 @@ public sealed class PluginContentView : ContentControl
         var context = new ExtensionContentContext(
             language,
             payload,
-            text => PluginContentBridge.SubmitAsync(text),
-            text => PluginContentBridge.InsertDraft(text));
+            text => PluginContentBridge.Resolve(this).SubmitAsync(text),
+            text => PluginContentBridge.Resolve(this).InsertDraft(text));
 
         var renderer = AppExtensionHost.CurrentContents.Items
             .LastOrDefault(item => string.Equals(item.FenceLanguage, language, StringComparison.OrdinalIgnoreCase));

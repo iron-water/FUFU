@@ -212,18 +212,23 @@ public static class CliSessionCommands
 
     public static async Task DeleteAsync(AppDataLayout layout, string projectPath, string id, bool json, TextWriter output)
     {
+        var deletedViaHost = false;
         if (HostEndpointFile.Read(layout) is not null)
         {
             try
             {
-                var status = await new RemoteHostClient(new RemoteSessionOptions(layout, "cli-delete") { StartHost = false })
-                    .StatusAsync().ConfigureAwait(false);
-                if (status.Sessions.Any(s => string.Equals(s.Id, id, StringComparison.Ordinal)))
-                    throw new InvalidOperationException("Session is currently open in FumoHost; close or wait for idle unload before deleting.");
+                await new RemoteHostClient(new RemoteSessionOptions(layout, "cli-delete") { StartHost = false })
+                    .DeleteSessionAsync(projectPath, id).ConfigureAwait(false);
+                deletedViaHost = true;
             }
             catch (HostUnavailableException) { }
         }
-        SessionDeletion.Delete(layout, new DesktopMetadataStore(layout), projectPath, id);
+        if (!deletedViaHost)
+        {
+            using var hostLock = HostInstanceLock.TryAcquire(layout)
+                ?? throw new InvalidOperationException("FumoHost is starting or holding the data root lock; retry session deletion once FumoHost is reachable.");
+            SessionDeletion.Delete(layout, new DesktopMetadataStore(layout), projectPath, id);
+        }
         await output.WriteLineAsync(json ? JsonSerializer.Serialize(new { deleted = true, id }) : $"Deleted {id}.");
     }
 

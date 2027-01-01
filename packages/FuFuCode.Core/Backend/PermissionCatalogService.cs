@@ -577,16 +577,7 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
         return CapabilityRegistry.UnwrapJsonDefault(def.Default);
     }
 
-    private JsonObject? ReadBrowserJson()
-    {
-        try
-        {
-            var path = Path.Combine(_settings.DataRoot, "browser-settings.json");
-            if (!File.Exists(path)) return null;
-            return JsonNode.Parse(File.ReadAllText(path)) as JsonObject;
-        }
-        catch { return null; }
-    }
+    private JsonObject? ReadBrowserJson() => BrowserSettingsStore.ReadDocument(_settings.DataRoot);
 
     private static object? ReadBrowserValue(string key, JsonObject? doc, object? fallback)
     {
@@ -1285,32 +1276,19 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
             CapabilityRegistry.BrowserFullCdp => "enableFullCdpAccess",
             _ => throw new ArgumentException($"未知浏览器权限键：{key}")
         };
-        var path = Path.Combine(_settings.DataRoot, "browser-settings.json");
-        var dir = Path.GetDirectoryName(path);
-        if (!string.IsNullOrEmpty(dir)) PlatformFs.EnsurePrivateDirectory(dir);
-        JsonObject doc;
-        try
-        {
-            doc = File.Exists(path) ? (JsonNode.Parse(File.ReadAllText(path)) as JsonObject ?? new JsonObject()) : new JsonObject();
-        }
-        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
-        {
-            throw new InvalidDataException($"读取 browser-settings.json 失败：{ex.Message}");
-        }
+        JsonNode fieldValue;
         if (key is CapabilityRegistry.BrowserDefaultBrowse or CapabilityRegistry.BrowserDefaultDownload)
         {
             var mode = FormatJsonValue(value).Trim().ToLowerInvariant();
             if (mode is not ("approval" or "allow" or "block"))
                 throw new ArgumentException($"{key} 必须为 approval、allow 或 block。");
-            doc[field] = mode;
+            fieldValue = JsonValue.Create(mode)!;
         }
         else
         {
-            doc[field] = ReadBool(value, key);
+            fieldValue = JsonValue.Create(ReadBool(value, key))!;
         }
-        doc["version"] ??= 1;
-        var bytes = System.Text.Encoding.UTF8.GetBytes(doc.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
-        PlatformFs.WritePrivateBytesAtomic(path, bytes);
+        BrowserSettingsStore.PatchFieldAtomic(_settings.DataRoot, field, fieldValue);
         return new(true, $"浏览器权限 '{key}' 已更新。", FindEntry(key));
     }
 

@@ -8,8 +8,6 @@ using System.Threading.Tasks;
 using Avalonia.Controls;
 using Avalonia.Input;
 using FuFuCode.Core;
-using FuFuCode.Core.Backend;
-using FuFuCode.Core.Extensions;
 using FuFuCode.Core.Hosting;
 
 namespace FuFuCode.App.Features.Extensions;
@@ -37,7 +35,7 @@ public static class ExtensionHostEnvironment
         public bool IsSelfTestMode => false;
         public bool NativeModuleSelfTest => false;
         public string? SelfTestDataRoot => null;
-        public string DataRoot => AppDataLayout.DefaultRoot();
+        public string DataRoot => FumoDataRoot.Default();
         public bool DisableVisualEffects => false;
         public bool ReducedMotion => false;
         public bool ReduceBackgroundBrowserMemory => true;

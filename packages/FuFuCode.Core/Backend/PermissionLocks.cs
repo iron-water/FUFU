@@ -798,7 +798,7 @@ public sealed class PermissionLockStore : IPermissionLocks
                 or "fumo.native-web-search" or "browser.enabled" or "browser.external-enabled"
                 or "browser.site-tools" or "browser.full-cdp"
                 or "ui.island.chip" or "ui.surface.native-compile"
-                or "fumo.dispatch.enabled" or "fumo.dispatch.allow-attach" or "fumo.dispatch.allow-fork"
+                or "fumo.dispatch.enabled" or "fumo.dispatch.allow-attach"
                 or "fumo.dispatch.allow-model-override" or "fumo.dispatch.allow-skills" or "fumo.dispatch.allow-mcp"
                 or "fumo.dispatch.allow-scripts" or "fumo.dispatch.allow-extensions"
                 or "project.trusted" or "mcp.trust-project-config")

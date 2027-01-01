@@ -222,7 +222,7 @@ public partial class ChatPage : UserControl
 
         DataContextChanged += (_, _) =>
         {
-            PluginContentBridge.Reset();
+            PluginContentBridge.SetHandler(this, null);
             _animatedEntries.Clear();
             if (_attachedViewModel is { } previous)
             { previous.Timeline.VisibleEntries.CollectionChanged -= VisibleEntriesChanged; previous.Input.FocusRequested -= OnInputFocusRequested; previous.Input.PropertyChanged -= ComposerChanged; previous.Timeline.Entries.CollectionChanged -= TimelineChanged; previous.Timeline.ScrollToEndSmoothRequested -= AnimateScrollToEnd; }
@@ -236,9 +236,10 @@ public partial class ChatPage : UserControl
                 vm.Timeline.VisibleEntries.CollectionChanged += VisibleEntriesChanged;
                 MarkEntriesPresent(vm.Timeline.VisibleEntries);
                 vm.Timeline.ScrollToEndSmoothRequested += AnimateScrollToEnd;
-                // 富内容插件只拿到这两个窄回调：提交一段文本、填入输入框。
-                PluginContentBridge.SubmitAsync = text => vm.Input.SubmitExternalAsync(text);
-                PluginContentBridge.InsertDraft = text => vm.Input.DraftText = text;
+                // 富内容插件只拿到本窗口实例的两个窄回调：提交一段文本、填入输入框。
+                PluginContentBridge.SetHandler(this, new PluginContentHandler(
+                    text => vm.Input.SubmitExternalAsync(text),
+                    text => vm.Input.DraftText = text));
                 RefreshComposerPluginMenu();
                 RefreshComposerTools();
             }

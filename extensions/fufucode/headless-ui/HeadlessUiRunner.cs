@@ -259,7 +259,7 @@ public static class HeadlessUiRunner
         var currentPage = ((MainViewModel)window.DataContext!).CurrentPage.ToString().ToLowerInvariant();
         if (perfTurnIndex >= 0)
         {
-            // 性能监控 e2e：先跑一个 mock 回合，再打开性能停靠页并截图。
+            // 性能验证回合：先跑一个 mock 回合等待空闲。
             var session = ((MainViewModel)window.DataContext!).Session;
             await session.SendAsync("性能验证回合");
             var until = DateTime.UtcNow + TimeSpan.FromSeconds(20);
@@ -269,7 +269,6 @@ public static class HeadlessUiRunner
                 if (session.Activity == SessionActivity.Idle) break;
             }
             await Task.Delay(2500);
-            await CapturePerfWindowsAsync(window);
         }
         if (settingsScroll > 0 && window.GetVisualDescendants().OfType<ScrollViewer>()
                 .FirstOrDefault(viewer => viewer.Name == "SettingsScroller") is { } settingsScroller)
@@ -433,74 +432,6 @@ public static class HeadlessUiRunner
             command.Execute(item.CommandParameter);
     }
 
-
-    /// <summary>
-    /// 性能页默认浮动成独立窗口，主窗口树里看不到。这里把浮动窗口的实际渲染与文本另存，
-    /// 供无头验证核对真实显示值；找不到窗口时不产出任何文件。
-    /// </summary>
-    private static async Task CapturePerfWindowsAsync(Window main)
-    {
-        if (s_resultsRoot is not { } root) return;
-        if (Application.Current?.ApplicationLifetime is not IClassicDesktopStyleApplicationLifetime lifetime) return;
-        var perf = lifetime.Windows.FirstOrDefault(candidate => !ReferenceEquals(candidate, main) &&
-            candidate.GetVisualDescendants().Any(control => control.GetType().Name == "PerfCenterView"));
-        if (perf is null) return;
-        try
-        {
-            Directory.CreateDirectory(root);
-            var center = perf.GetVisualDescendants().FirstOrDefault(control => control.GetType().Name == "PerfCenterView");
-            var switchView = center?.GetType().GetMethod("ShowViewForTesting");
-            var views = switchView is null ? new[] { -1 } : new[] { 0, 1, 2 };
-            foreach (var view in views)
-            {
-                if (view >= 0) switchView!.Invoke(center, [view]);
-                await Dispatcher.UIThread.InvokeAsync(() => perf.UpdateLayout(), DispatcherPriority.Background);
-                await Task.Delay(450);
-                var suffix = view < 0 ? string.Empty : "-" + view;
-                var texts = perf.GetVisualDescendants().OfType<Avalonia.Controls.TextBlock>()
-                    .Select(block => block.Text)
-                    .Where(text => !string.IsNullOrWhiteSpace(text))
-                    .Distinct()
-                    .ToList();
-                // 插件内部诊断只用于无头验证，缺失时忽略。
-                if (center?.GetType().GetProperty("Diagnostic")?.GetValue(center) is string diagnostic)
-                    texts.Add("[diag] " + diagnostic);
-                File.WriteAllText(Path.Combine(root, "perf-window" + suffix + ".txt"), string.Join('\n', texts));
-                using var frame = perf.CaptureRenderedFrame();
-                if (frame is null) continue;
-                using var output = new FileStream(Path.Combine(root, "perf-window" + suffix + ".png"),
-                    FileMode.Create, FileAccess.Write, FileShare.None);
-                frame.Save(output, PngBitmapEncoderOptions.Default);
-            }
-
-            // 停靠栏只有 ~560px：单独验证协同页的窄布局，而不是只看浮窗的宽布局。
-            if (switchView is not null)
-            {
-                perf.Width = 560;
-                perf.Height = 760;
-                switchView.Invoke(center, [2]);
-                await Dispatcher.UIThread.InvokeAsync(() => perf.UpdateLayout(), DispatcherPriority.Background);
-                await Task.Delay(500);
-                var narrowTexts = perf.GetVisualDescendants().OfType<Avalonia.Controls.TextBlock>()
-                    .Select(block => block.Text)
-                    .Where(text => !string.IsNullOrWhiteSpace(text))
-                    .Distinct()
-                    .ToList();
-                File.WriteAllText(Path.Combine(root, "perf-window-2-narrow.txt"), string.Join('\n', narrowTexts));
-                using var narrowFrame = perf.CaptureRenderedFrame();
-                if (narrowFrame is not null)
-                {
-                    using var narrowOutput = new FileStream(Path.Combine(root, "perf-window-2-narrow.png"),
-                        FileMode.Create, FileAccess.Write, FileShare.None);
-                    narrowFrame.Save(narrowOutput, PngBitmapEncoderOptions.Default);
-                }
-            }
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
-        {
-            Console.Error.WriteLine("Perf window capture failed: " + error.Message);
-        }
-    }
 
     private static void Write(object result) => Console.Out.WriteLine(JsonSerializer.Serialize(result,
         new JsonSerializerOptions { MaxDepth = 128 }));

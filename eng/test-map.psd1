@@ -24,6 +24,7 @@
         'eng/test-map.psd1',
         'eng/test-offline.ps1',
         'eng/release.ps1',
+        '.github/workflows/build.yml',
         '.github/workflows/release-fufucode.yml'
     )
 
@@ -67,7 +68,7 @@
         }
         @{
             Name = 'fumo-kernel-core'
-            Globs = @('packages/Fumo.Kernel/Kernel/Capabilities*', 'packages/Fumo.Kernel/Kernel/PureTypes*', 'packages/FuFuCode.App.Abstractions/**')
+            Globs = @('packages/Fumo.Kernel/Kernel/Capabilities*', 'packages/Fumo.Kernel/Backend/PureCSharpAgentContract.cs', 'packages/FuFuCode.App.Abstractions/**')
             EscalateToFull = $true
             Suites = @(
                 @{ Project = 'FuFuCode.Fumo.Tests'; FastCases = @('kernel', 'microkernel', 'contracts'); ImpactTags = @('fast') }
@@ -79,11 +80,9 @@
         @{
             Name = 'session-directories'
             Globs = @(
-                'packages/Fumo.Kernel/**/SessionDirector*',
-                'packages/Fumo/**/SessionDirector*',
-                'packages/Fumo/**/DirectoryAccess*',
-                'packages/FuFuCode.Core/**/SessionDirector*',
-                'apps/FuFuCode/src/**/SessionDirector*'
+                'packages/Fumo.Kernel/Kernel/WorkspaceTrajectory.cs',
+                'packages/FuFuCode.Core/SessionPrimaryWorkspaceSwitch.cs',
+                'apps/FuFuCode/src/FuFuCode.Fui/Workbench/TuiController.Directories.cs'
             )
             Suites = @(
                 @{ Project = 'FuFuCode.Fumo.Tests'; FastCases = @('session-directories'); ImpactCases = @('session-directories', 'permission-governance', 'permission-locks') }
@@ -134,10 +133,18 @@
         }
         @{
             Name = 'fumo-workspace'
-            Globs = @('packages/Fumo/Workspace/**', 'third_party/Starry/**')
+            Globs = @('packages/Fumo/Workspace/**', 'third_party/Starry/**', 'third_party/Starry.lock.json')
             Suites = @(
                 @{ Project = 'FuFuCode.Fumo.Tests'; FastCases = @('workspace-batch', 'logical-workspace'); ImpactCases = @('workspace-batch', 'logical-workspace', 'gitsnapshot', 'checkpoint-backend') }
                 @{ Project = 'FuFuCode.Host.Tests'; FastCases = @('daemon:labmem: workspace'); ImpactCases = @('daemon:labmem: workspace', 'daemon:labmem: interrupted export'); Workspace = $true }
+            )
+        }
+        @{
+            Name = 'shared-processes'
+            Globs = @('packages/shared/**')
+            Suites = @(
+                @{ Project = 'FuFuCode.Fumo.Tests'; FastCases = @('microkernel', 'shell'); ImpactCases = @('microkernel', 'shell', 'sandbox') }
+                @{ Project = 'FuFuCode.Host.Tests'; FastCases = @('external-agent'); ImpactCases = @('external-agent') }
             )
         }
         @{
@@ -284,11 +291,23 @@
             )
         }
         @{
+            Name = 'ext-sound'
+            Globs = @('extensions/fufucode/sound/**')
+            Suites = @(
+                @{ Project = 'FuFuCode.Extensions.Tests'; FastCases = @('sound'); ImpactCases = @('sound', 'capabilities') }
+            )
+        }
+        @{
             Name = 'ext-dotnet'
             Globs = @('extensions/fufucode/**')
             Suites = @(
-                @{ Project = 'FuFuCode.Extensions.Tests'; FastCases = @('capabilities', 'browser-use', 'antifufu', 'sidebar'); ImpactTags = @('fast', 'heavy') }
+                @{ Project = 'FuFuCode.Extensions.Tests'; FastCases = @('capabilities', 'browser-use', 'antifufu', 'sidebar', 'sound'); ImpactTags = @('fast', 'heavy') }
             )
+        }
+        @{
+            Name = 'native-launchers'
+            Globs = @('apps/FuFuCode/tools/**')
+            Scripts = @('packaging.archive')
         }
         @{
             Name = 'web'

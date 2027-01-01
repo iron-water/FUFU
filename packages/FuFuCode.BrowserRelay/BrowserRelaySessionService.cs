@@ -69,11 +69,11 @@ public sealed partial class BrowserRelaySessionService : IAsyncDisposable
         var projects = _metadata.ListProjects();
         var sessionsByProject = projects.ToDictionary(p => p.Id, p => _metadata.ListSessions(p.Id), StringComparer.Ordinal);
         var dirMap = _metadata.ListSessionDirectoriesMap(sessionsByProject.Values.SelectMany(list => list).Select(s => s.Id));
-        var projectList = new List<object>(projects.Count);
+        var projectList = new List<WorkspaceProjectDto>(projects.Count);
         foreach (var project in projects)
         {
             var sessions = sessionsByProject[project.Id];
-            var sessionList = new List<object>(sessions.Count);
+            var sessionList = new List<WorkspaceSessionDto>(sessions.Count);
             foreach (var s in sessions)
             {
                 // 列目录不装载会话，也不为每条记录挂一套事件监听。
@@ -81,41 +81,35 @@ public sealed partial class BrowserRelaySessionService : IAsyncDisposable
                 var activity = live?.Chat.Activity.ToString() ?? (s.WasActive ? "Running" : "Idle");
                 var pendingCount = live?.Chat is IExtensionUiSession ui ? SharedApprovalRegistry.For(ui).Pending.Count : 0;
                 var extraDirs = live?.Directories?.Snapshot() ?? dirMap.GetValueOrDefault(s.Id) ?? [];
-                sessionList.Add(new
-                {
-                    id = s.Id,
-                    projectId = s.ProjectId,
-                    name = SessionTitles.Display(s),
-                    backend = BackendCapabilities.StorageId(s.Backend),
-                    backendName = BackendCapabilities.For(s.Backend).Name,
-                    lastOpenedUtc = s.LastOpened,
+                sessionList.Add(new WorkspaceSessionDto(
+                    Id: s.Id,
+                    ProjectId: s.ProjectId,
+                    Name: SessionTitles.Display(s),
+                    Backend: BackendCapabilities.StorageId(s.Backend),
+                    BackendName: BackendCapabilities.For(s.Backend).Name,
+                    LastOpenedUtc: s.LastOpened,
                     // v1 扩展仍要求这三个字段；所有索引记录均可见，不再读取展示偏好。
-                    archived = false,
-                    pinned = false,
-                    established = true,
-                    activity,
-                    isActiveHostSession = string.Equals(s.Id, activeSessionId, StringComparison.Ordinal),
-                    pendingApprovals = pendingCount,
-                    parentSessionId = s.ParentSessionId,
-                    forkEntryId = s.ForkEntryId,
-                    additionalDirectories = MapDirectoriesDto(extraDirs)
-                });
+                    Archived: false,
+                    Pinned: false,
+                    Established: true,
+                    Activity: activity,
+                    IsActiveHostSession: string.Equals(s.Id, activeSessionId, StringComparison.Ordinal),
+                    PendingApprovals: pendingCount,
+                    ParentSessionId: s.ParentSessionId,
+                    ForkEntryId: s.ForkEntryId,
+                    AdditionalDirectories: MapDirectoriesDto(extraDirs)));
             }
-            projectList.Add(new
-            {
-                id = project.Id,
-                path = project.Path,
-                name = ProjectName(project),
-                sessions = sessionList
-            });
+            projectList.Add(new WorkspaceProjectDto(
+                Id: project.Id,
+                Path: project.Path,
+                Name: ProjectName(project),
+                Sessions: sessionList));
         }
-        return JsonSerializer.Serialize(new
-        {
-            activeSessionId,
-            activeProjectPath = ActiveProjectPathAccessor?.Invoke(),
-            sections = Array.Empty<object>(),
-            projects = projectList
-        });
+        return JsonSerializer.Serialize(new WorkspaceTreeDto(
+            ActiveSessionId: activeSessionId,
+            ActiveProjectPath: ActiveProjectPathAccessor?.Invoke(),
+            Sections: Array.Empty<WorkspaceSectionDto>(),
+            Projects: projectList));
     }
 
     public string PastSessionsJson(IReadOnlyList<string>? cwds)
@@ -128,17 +122,15 @@ public sealed partial class BrowserRelaySessionService : IAsyncDisposable
             : null;
         var items = projects
             .Where(project => filter is null || filter.Contains(project.Path))
-            .SelectMany(project => _metadata.ListSessions(project.Id).Select(session => new
-            {
-                id = session.Id,
-                projectId = project.Id,
-                cwd = project.Path,
-                projectName = ProjectName(project),
-                title = string.IsNullOrWhiteSpace(session.Name) ? null : session.Name,
-                backend = BackendCapabilities.StorageId(session.Backend),
-                modified = session.LastOpened.ToUnixTimeMilliseconds()
-            }))
-            .OrderByDescending(item => item.modified)
+            .SelectMany(project => _metadata.ListSessions(project.Id).Select(session => new PastSessionDto(
+                Id: session.Id,
+                ProjectId: project.Id,
+                Cwd: project.Path,
+                ProjectName: ProjectName(project),
+                Title: string.IsNullOrWhiteSpace(session.Name) ? null : session.Name,
+                Backend: BackendCapabilities.StorageId(session.Backend),
+                Modified: session.LastOpened.ToUnixTimeMilliseconds())))
+            .OrderByDescending(item => item.Modified)
             .Take(40);
         return JsonSerializer.Serialize(items);
     }
@@ -149,12 +141,10 @@ public sealed partial class BrowserRelaySessionService : IAsyncDisposable
         if (!Directory.Exists(normalized))
             throw new DirectoryNotFoundException($"项目目录不存在：{normalized}");
         var project = _metadata.GetOrCreateProject(normalized);
-        return JsonSerializer.Serialize(new
-        {
-            id = project.Id,
-            path = project.Path,
-            name = ProjectName(project)
-        });
+        return JsonSerializer.Serialize(new RegisteredProjectDto(
+            Id: project.Id,
+            Path: project.Path,
+            Name: ProjectName(project)));
     }
 
     public async Task<string> CreateSessionJsonAsync(string projectIdOrPath, string? backendId, string? name,
@@ -184,12 +174,10 @@ public sealed partial class BrowserRelaySessionService : IAsyncDisposable
         using var lease = await AcquireAsync(sessionId, cancellationToken).ConfigureAwait(false);
         var s = lease.Tracked.Session;
         var extraDirs = s.Directories?.Snapshot() ?? _metadata.ListSessionDirectories(sessionId);
-        return JsonSerializer.Serialize(new
-        {
-            sessionId,
-            primaryRoot = s.Project.Path,
-            additionalDirectories = MapDirectoriesDto(extraDirs)
-        });
+        return JsonSerializer.Serialize(new SessionDirectoriesDto(
+            SessionId: sessionId,
+            PrimaryRoot: s.Project.Path,
+            AdditionalDirectories: MapDirectoriesDto(extraDirs)));
     }
 
     public async Task<string> AddDirectoryJsonAsync(string sessionId, string pathOrSpec, string? access, string? alias,
@@ -265,7 +253,7 @@ public sealed partial class BrowserRelaySessionService : IAsyncDisposable
             var switched = await host.SwitchDirectoryAsync(
                 new HostSwitchDirectoryArgs(sessionId, pathOrAlias, keepOldAsAdditional, trust),
                 cancellationToken).ConfigureAwait(false);
-            BroadcastGlobal("workspace_tree_changed", new { sessionId, projectId = switched.Session.ProjectId, projectPath = switched.NewProjectPath });
+            BroadcastGlobal("workspace_tree_changed", new WorkspaceTreeChangedEventDto(sessionId, switched.Session.ProjectId, switched.NewProjectPath));
             return await GetSnapshotJsonAsync(sessionId, cancellationToken).ConfigureAwait(false);
         }
 
@@ -282,20 +270,18 @@ public sealed partial class BrowserRelaySessionService : IAsyncDisposable
         if (resumed.Chat is NativeCSharpChatSession native)
             native.ReloadWorkspaceContext();
         var tracked = TrackOwned(resumed);
-        BroadcastGlobal("workspace_tree_changed", new { sessionId, projectId = result.NewProject.Id, projectPath = result.NewProject.Path });
+        BroadcastGlobal("workspace_tree_changed", new WorkspaceTreeChangedEventDto(sessionId, result.NewProject.Id, result.NewProject.Path));
         return BuildSnapshotJson(tracked);
     }
 
-    private static object[] MapDirectoriesDto(IReadOnlyList<SessionDirectoryBinding>? dirs) =>
+    private static SessionDirectoryDto[] MapDirectoriesDto(IReadOnlyList<SessionDirectoryBinding>? dirs) =>
         dirs is null or { Count: 0 }
             ? []
-            : dirs.Select(d => (object)new
-            {
-                path = d.Path,
-                access = d.AccessCode,
-                alias = d.Alias,
-                displayName = d.DisplayName
-            }).ToArray();
+            : dirs.Select(d => new SessionDirectoryDto(
+                Path: d.Path,
+                Access: d.AccessCode,
+                Alias: d.Alias,
+                DisplayName: d.DisplayName)).ToArray();
 
     public async Task<string> PatchSessionJsonAsync(string sessionId, string? name, bool? archived, CancellationToken cancellationToken)
     {
@@ -443,31 +429,33 @@ public sealed partial class BrowserRelaySessionService : IAsyncDisposable
                  native.TryDequeueLast(out var text, out var wasSteering, out _))
             item = new HostDequeued(text, wasSteering, null);
         return item is null
-            ? JsonSerializer.Serialize(new { ok = false, message = "当前没有可撤回的待发消息。" })
-            : JsonSerializer.Serialize(new { ok = true, text = item.Text, wasSteering = item.WasSteering });
+            ? JsonSerializer.Serialize(new DequeueLastResultDto(Ok: false, Message: "当前没有可撤回的待发消息。"))
+            : JsonSerializer.Serialize(new DequeueLastResultDto(Ok: true, Text: item.Text, WasSteering: item.WasSteering));
     }
 
     public async Task<string> GetModelsJsonAsync(string? sessionId, CancellationToken cancellationToken)
     {
         var settings = _manager.Settings.Current;
-        var models = new List<object>();
+        var models = new List<ModelOptionDto>();
         if (settings.Endpoint is { } ep)
         {
             foreach (var m in ep.AvailableModels)
-                models.Add(new { provider = ep.ProviderName, id = m, label = m, current = string.Equals(m, ep.ModelId, StringComparison.Ordinal) });
+                models.Add(new ModelOptionDto(
+                    Provider: ep.ProviderName,
+                    Id: m,
+                    Label: m,
+                    Current: string.Equals(m, ep.ModelId, StringComparison.Ordinal)));
         }
         using var lease = string.IsNullOrWhiteSpace(sessionId) ? null : await AcquireAsync(sessionId, cancellationToken).ConfigureAwait(false);
         var tracked = lease?.Tracked;
         var thinkingLevels = tracked is not null
             ? (await tracked.Session.Coordinator.QueryThinkingLevelsAsync(cancellationToken).ConfigureAwait(false)).Levels.ToArray()
             : ThinkingLevels.KnownOrder.ToArray();
-        return JsonSerializer.Serialize(new
-        {
-            currentModel = tracked?.Session.Chat.CurrentModel ?? settings.ResolveEffectiveModelId(),
-            currentThinking = (tracked?.Session.Chat as NativeCSharpChatSession)?.ThinkingLevel ?? settings.ThinkingLevel ?? "off",
-            thinkingLevels,
-            models
-        });
+        return JsonSerializer.Serialize(new ModelsResponseDto(
+            CurrentModel: tracked?.Session.Chat.CurrentModel ?? settings.ResolveEffectiveModelId(),
+            CurrentThinking: (tracked?.Session.Chat as NativeCSharpChatSession)?.ThinkingLevel ?? settings.ThinkingLevel ?? "off",
+            ThinkingLevels: thinkingLevels,
+            Models: models));
     }
 
     public async Task<string> SetModelJsonAsync(string sessionId, string provider, string modelId, CancellationToken cancellationToken)
@@ -545,7 +533,7 @@ public sealed partial class BrowserRelaySessionService : IAsyncDisposable
                 ? await commands.CompactAsync(aggressive, cancellationToken).ConfigureAwait(false)
                 : await native.CompactContextAsync(aggressive, cancellationToken).ConfigureAwait(false);
             tracked.PublishSnapshotEvent();
-            return JsonSerializer.Serialize(new { ok = true, summary });
+            return JsonSerializer.Serialize(new CompactResultDto(Ok: true, Summary: summary));
         }
         throw new InvalidOperationException("当前会话后端不支持远程压缩。");
     }
@@ -554,7 +542,8 @@ public sealed partial class BrowserRelaySessionService : IAsyncDisposable
     public async Task<string> RespondMobileUiJsonAsync(string sessionId, string deviceId, string requestId,
         string? decision, string? value, bool cancelled, CancellationToken ct)
     {
-        static string Reject() => JsonSerializer.Serialize(new { ok = false, accepted = false, message = "交互请求已关闭、不存在或答复无效。" });
+        static string Reject() => JsonSerializer.Serialize(new UiResponseResultDto(
+            Ok: false, Accepted: false, Message: "交互请求已关闭、不存在或答复无效。"));
         ct.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(deviceId) || string.IsNullOrWhiteSpace(requestId) ||
             decision is not ("approve" or "deny" or "value" or "cancel") ||
@@ -575,10 +564,12 @@ public sealed partial class BrowserRelaySessionService : IAsyncDisposable
                 if (lease.Commands is { } host)
                 {
                     var result = await host.ApproveAsync(source, requestId, approve ? "approve" : "deny", ct).ConfigureAwait(false);
-                    return JsonSerializer.Serialize(new { ok = result.Accepted, accepted = result.Accepted, approved = result.Approved, message = result.Message });
+                    return JsonSerializer.Serialize(new UiResponseResultDto(
+                        Ok: result.Accepted, Accepted: result.Accepted, Approved: result.Approved, Message: result.Message));
                 }
                 var resolution = await tracked.Approvals.DecideAsync(requestId, approve, source, ct).ConfigureAwait(false);
-                return JsonSerializer.Serialize(new { ok = resolution.Accepted, accepted = resolution.Accepted, approved = resolution.Approved, message = resolution.Message });
+                return JsonSerializer.Serialize(new UiResponseResultDto(
+                    Ok: resolution.Accepted, Accepted: resolution.Accepted, Approved: resolution.Approved, Message: resolution.Message));
             }
 
             if (decision is not ("value" or "cancel") ||
@@ -589,7 +580,7 @@ public sealed partial class BrowserRelaySessionService : IAsyncDisposable
                 await commands.RespondDialogAsync(args, ct).ConfigureAwait(false);
             else
                 await ((IExtensionUiSession)tracked.Session.Chat).RespondToExtensionUiAsync(request, args.ToResponse(), ct).ConfigureAwait(false);
-            return JsonSerializer.Serialize(new { ok = true, accepted = true });
+            return JsonSerializer.Serialize(new UiResponseResultDto(Ok: true, Accepted: true));
         }
         catch (InvalidOperationException)
         {
@@ -618,7 +609,7 @@ public sealed partial class BrowserRelaySessionService : IAsyncDisposable
         (tracked.Commands?.ReadPendingMobileUi() ?? ((IExtensionUiSession)tracked.Session.Chat).PendingExtensionUiRequests)
             .Where(r => r.Method is "confirm" or "ask_user" or "input" or "editor" or "select");
 
-    private static object MobileUiDto(ExtensionUiRequest request)
+    private static PendingUiRequestDto MobileUiDto(ExtensionUiRequest request)
     {
         var payload = request.Payload;
         if (SharedApprovalGate.AllowsSession(request))
@@ -627,8 +618,13 @@ public sealed partial class BrowserRelaySessionService : IAsyncDisposable
             fields["allowSession"] = JsonSerializer.SerializeToElement(false);
             payload = JsonSerializer.SerializeToElement(fields);
         }
-        return new { id = UiRequestId(request), rawId = request.Id, method = request.Method,
-            allowSession = false, receivedAtUtc = request.ReceivedAt, payload };
+        return new PendingUiRequestDto(
+            Id: UiRequestId(request),
+            RawId: request.Id,
+            Method: request.Method,
+            AllowSession: false,
+            ReceivedAtUtc: request.ReceivedAt,
+            Payload: payload);
     }
 
     public async Task<string> RespondUiJsonAsync(string sessionId, string requestId, string? decision,
@@ -637,7 +633,8 @@ public sealed partial class BrowserRelaySessionService : IAsyncDisposable
         using var lease = await AcquireAsync(sessionId, cancellationToken).ConfigureAwait(false);
         var tracked = lease.Tracked;
         if (!CanDeliverUiToExtension(tracked))
-            return JsonSerializer.Serialize(new { ok = false, accepted = false, message = "该交互由其他在线客户端处理。" });
+            return JsonSerializer.Serialize(new UiResponseResultDto(
+                Ok: false, Accepted: false, Message: "该交互由其他在线客户端处理。"));
         if (tracked.Session.Chat is not IExtensionUiSession ui)
             throw new InvalidOperationException("当前会话不支持扩展交互审批。");
 
@@ -649,24 +646,22 @@ public sealed partial class BrowserRelaySessionService : IAsyncDisposable
         {
             if (cancelled || decision == "cancel") decision = "deny";
             if (decision is not ("approve" or "approve-session" or "deny"))
-                return JsonSerializer.Serialize(new { ok = false, accepted = false, message = "审批决定无效。" });
+                return JsonSerializer.Serialize(new UiResponseResultDto(Ok: false, Accepted: false, Message: "审批决定无效。"));
             var resolution = decision == "approve-session"
                 ? await tracked.Approvals.DecideForSessionAsync(gatePending.ApprovalId, "browser-extension", cancellationToken).ConfigureAwait(false)
                 : await tracked.Approvals.DecideAsync(gatePending.ApprovalId, decision == "approve", "browser-extension", cancellationToken).ConfigureAwait(false);
-            return JsonSerializer.Serialize(new
-            {
-                ok = resolution.Accepted,
-                accepted = resolution.Accepted,
-                approved = resolution.Approved,
-                message = resolution.Message
-            });
+            return JsonSerializer.Serialize(new UiResponseResultDto(
+                Ok: resolution.Accepted,
+                Accepted: resolution.Accepted,
+                Approved: resolution.Approved,
+                Message: resolution.Message));
         }
 
         var match = ui.PendingExtensionUiRequests.FirstOrDefault(r =>
             string.Equals(r.Id, requestId, StringComparison.Ordinal) ||
             string.Equals($"{r.Generation:N}:{r.Id}", requestId, StringComparison.Ordinal));
         if (match is null || match.Method == "confirm")
-            return JsonSerializer.Serialize(new { ok = false, accepted = false, message = "交互请求已关闭或不存在。" });
+            return JsonSerializer.Serialize(new UiResponseResultDto(Ok: false, Accepted: false, Message: "交互请求已关闭或不存在。"));
 
         PiExtensionUiResponse response = cancelled || decision == "deny"
             ? PiExtensionUiResponse.Cancel()
@@ -683,11 +678,11 @@ public sealed partial class BrowserRelaySessionService : IAsyncDisposable
                     response.Value, response.Confirmed), cancellationToken).ConfigureAwait(false);
             else
                 await ui.RespondToExtensionUiAsync(match, response, cancellationToken).ConfigureAwait(false);
-            return JsonSerializer.Serialize(new { ok = true, accepted = true });
+            return JsonSerializer.Serialize(new UiResponseResultDto(Ok: true, Accepted: true));
         }
         catch (InvalidOperationException)
         {
-            return JsonSerializer.Serialize(new { ok = false, accepted = false, message = "交互请求已关闭或不存在。" });
+            return JsonSerializer.Serialize(new UiResponseResultDto(Ok: false, Accepted: false, Message: "交互请求已关闭或不存在。"));
         }
     }
 
@@ -697,26 +692,22 @@ public sealed partial class BrowserRelaySessionService : IAsyncDisposable
         var report = await ChangeRangeQuery.WorkspaceAsync(project.Path, cancellationToken).ConfigureAwait(false);
         var evaluator = new SecurityPolicyEvaluator(new SecurityPolicyStore(_layout.Root), project.Path);
         var visible = report.Files.Where(f => !IsPathSensitive(evaluator, project.Path, f.Path)).ToArray();
-        return JsonSerializer.Serialize(new
-        {
-            projectId = project.Id,
-            projectPath = project.Path,
-            available = report.Available,
-            root = report.Root,
-            error = report.Error,
-            files = visible.Select(f => new
-            {
-                path = f.Path,
-                oldPath = f.OldPath,
-                kind = f.Kind,
-                indexStatus = f.IndexStatus,
-                worktreeStatus = f.WorktreeStatus,
-                exists = f.Exists,
-                isBinary = f.IsBinary,
-                addedLines = f.AddedLines,
-                removedLines = f.RemovedLines
-            }).ToArray()
-        });
+        return JsonSerializer.Serialize(new GitChangesResponseDto(
+            ProjectId: project.Id,
+            ProjectPath: project.Path,
+            Available: report.Available,
+            Root: report.Root,
+            Error: report.Error,
+            Files: visible.Select(f => new GitChangeFileDto(
+                Path: f.Path,
+                OldPath: f.OldPath,
+                Kind: f.Kind,
+                IndexStatus: f.IndexStatus,
+                WorktreeStatus: f.WorktreeStatus,
+                Exists: f.Exists,
+                IsBinary: f.IsBinary,
+                AddedLines: f.AddedLines,
+                RemovedLines: f.RemovedLines)).ToArray()));
     }
 
     public async Task<string> GetGitDiffJsonAsync(string projectIdOrPath, string relativePath, CancellationToken cancellationToken)
@@ -728,23 +719,19 @@ public sealed partial class BrowserRelaySessionService : IAsyncDisposable
         if (IsPathSensitive(evaluator, project.Path, relativePath))
             throw new UnauthorizedAccessException("安全策略禁止预览该文件差异。");
         var diff = await DiffQuery.FileAsync(project.Path, relativePath, cancellationToken: cancellationToken).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new
-        {
-            path = diff.Path,
-            oldPath = diff.OldPath,
-            isBinary = diff.IsBinary,
-            truncated = diff.Truncated,
-            error = diff.Error,
-            hunks = diff.Hunks.Select(h => new
-            {
-                header = h.Header,
-                oldStart = h.OldStart,
-                oldLines = h.OldLines,
-                newStart = h.NewStart,
-                newLines = h.NewLines,
-                lines = h.Lines.Select(l => new { kind = l.Kind.ToString(), text = l.Text }).ToArray()
-            }).ToArray()
-        });
+        return JsonSerializer.Serialize(new GitDiffResponseDto(
+            Path: diff.Path,
+            OldPath: diff.OldPath,
+            IsBinary: diff.IsBinary,
+            Truncated: diff.Truncated,
+            Error: diff.Error,
+            Hunks: diff.Hunks.Select(h => new GitDiffHunkDto(
+                Header: h.Header,
+                OldStart: h.OldStart,
+                OldLines: h.OldLines,
+                NewStart: h.NewStart,
+                NewLines: h.NewLines,
+                Lines: h.Lines.Select(l => new GitDiffLineDto(Kind: l.Kind.ToString(), Text: l.Text)).ToArray())).ToArray()));
     }
 
     public async Task<(IReadOnlyList<BrowserRelayStreamFrame> Catchup, bool NeedSnapshot, ChannelReader<BrowserRelayStreamFrame> Live, IDisposable Subscription)>
@@ -861,7 +848,7 @@ public sealed partial class BrowserRelaySessionService : IAsyncDisposable
 
     private enum SnapshotAudience { Extension, MobileReader, MobileApprover }
 
-    private string BuildSnapshotJson(TrackedSession tracked, SnapshotAudience audience = SnapshotAudience.Extension)
+    private SessionSnapshotDto BuildSnapshotDto(TrackedSession tracked, SnapshotAudience audience = SnapshotAudience.Extension)
     {
         var s = tracked.Session;
         var (messages, seq, state) = tracked.ReadView();
@@ -870,7 +857,7 @@ public sealed partial class BrowserRelaySessionService : IAsyncDisposable
         {
             SnapshotAudience.Extension => BuildPendingUiDtos(tracked),
             SnapshotAudience.MobileApprover => PendingMobileUi(tracked).Select(MobileUiDto).ToArray(),
-            _ => Array.Empty<object>()
+            _ => Array.Empty<PendingUiRequestDto>()
         };
         var queued = state?.Queue.Select(item => item.Text).ToArray() ?? (s.Chat as IQueuedChatSession)?.PendingQueue.QueuedTexts ?? [];
         var thinking = state?.ThinkingLevel ?? (s.Chat as NativeCSharpChatSession)?.ThinkingLevel ?? _manager.Settings.Current.ThinkingLevel ?? "off";
@@ -878,39 +865,41 @@ public sealed partial class BrowserRelaySessionService : IAsyncDisposable
         var canImages = state?.CanSendImages ?? (s.Chat as IChatAttachments)?.CanSendImages ?? false;
         var usage = s.Coordinator.GetUsage().Session;
 
-        return JsonSerializer.Serialize(new
-        {
-            epoch = tracked.Epoch,
-            seq,
-            session = new
-            {
-                id = s.Session.Id,
-                projectId = s.Project.Id,
-                projectPath = s.Project.Path,
-                projectName = ProjectName(s.Project),
-                additionalDirectories = MapDirectoriesDto(state?.AdditionalDirectories ?? s.Directories?.Snapshot()),
-                name = state?.Title ?? SessionTitles.Display(s.Session),
-                backend = BackendCapabilities.StorageId(s.Session.Backend),
-                backendName = BackendCapabilities.For(s.Session.Backend).Name,
-                model = state?.Model ?? s.Chat.CurrentModel,
-                thinkingLevel = thinking,
-                executionMode = execMode,
-                canSendImages = canImages,
-                connection = (state?.Connection ?? s.Chat.Connection).ToString(),
-                activity = (state?.Activity ?? s.Chat.Activity).ToString(),
-                canSend = state?.CanSend ?? s.Chat.CanSend,
-                canStop = state?.CanStop ?? s.Chat.CanStop,
-                queuedCount = state?.QueuedCount ?? s.Chat.QueuedCount,
-                queuedTexts = queued,
-                planSnippet = (s.Chat as NativeCSharpChatSession)?.CurrentPlanSnippet,
-                usage = new { input = usage.Input.Value, output = usage.Output.Value, assistantMessages = usage.AssistantMessageCount }
-            },
-            hasEarlier = messages.Count > 30,
-            totalMessages = messages.Count,
-            messages = page.Select(message => MapChatMessageDto(message, audience != SnapshotAudience.MobileReader)).ToArray(),
-            pendingUi = pending
-        });
+        return new SessionSnapshotDto(
+            Epoch: tracked.Epoch,
+            Seq: seq,
+            Session: new SessionSummaryDto(
+                Id: s.Session.Id,
+                ProjectId: s.Project.Id,
+                ProjectPath: s.Project.Path,
+                ProjectName: ProjectName(s.Project),
+                AdditionalDirectories: MapDirectoriesDto(state?.AdditionalDirectories ?? s.Directories?.Snapshot()),
+                Name: state?.Title ?? SessionTitles.Display(s.Session),
+                Backend: BackendCapabilities.StorageId(s.Session.Backend),
+                BackendName: BackendCapabilities.For(s.Session.Backend).Name,
+                Model: state?.Model ?? s.Chat.CurrentModel,
+                ThinkingLevel: thinking,
+                ExecutionMode: execMode,
+                CanSendImages: canImages,
+                Connection: (state?.Connection ?? s.Chat.Connection).ToString(),
+                Activity: (state?.Activity ?? s.Chat.Activity).ToString(),
+                CanSend: state?.CanSend ?? s.Chat.CanSend,
+                CanStop: state?.CanStop ?? s.Chat.CanStop,
+                QueuedCount: state?.QueuedCount ?? s.Chat.QueuedCount,
+                QueuedTexts: queued,
+                PlanSnippet: (s.Chat as NativeCSharpChatSession)?.CurrentPlanSnippet,
+                Usage: new SessionUsageDto(
+                    Input: usage.Input.Value,
+                    Output: usage.Output.Value,
+                    AssistantMessages: usage.AssistantMessageCount)),
+            HasEarlier: messages.Count > 30,
+            TotalMessages: messages.Count,
+            Messages: page.Select(message => ChatMessageDto.From(message, audience != SnapshotAudience.MobileReader)).ToArray(),
+            PendingUi: pending);
     }
+
+    private string BuildSnapshotJson(TrackedSession tracked, SnapshotAudience audience = SnapshotAudience.Extension) =>
+        JsonSerializer.Serialize(BuildSnapshotDto(tracked, audience));
 
     private static string BuildEntriesPageJson(TrackedSession tracked, string? beforeId, int limit)
     {
@@ -928,65 +917,37 @@ public sealed partial class BrowserRelaySessionService : IAsyncDisposable
             }
         }
         var start = Math.Max(0, end - limit);
-        var slice = messages.Skip(start).Take(end - start).Select(MapChatMessageDto).ToArray();
-        return JsonSerializer.Serialize(new
-        {
-            epoch = tracked.Epoch,
-            hasEarlier = start > 0,
-            total = messages.Count,
-            messages = slice
-        });
+        var slice = messages.Skip(start).Take(end - start).Select(message => ChatMessageDto.From(message)).ToArray();
+        return JsonSerializer.Serialize(new SessionEntriesPageDto(
+            Epoch: tracked.Epoch,
+            HasEarlier: start > 0,
+            Total: messages.Count,
+            Messages: slice));
     }
 
-    private static object MapChatMessageDto(ChatMessage msg) => MapChatMessageDto(msg, includeToolDetails: true);
-
-    private static object MapChatMessageDto(ChatMessage msg, bool includeToolDetails) => new
-    {
-        id = msg.Id,
-        role = msg.Role == MessageRole.User ? "user" : "assistant",
-        model = msg.Model,
-        isComplete = msg.IsComplete,
-        blocks = msg.Blocks.Select<MessageBlock, object>(b => b switch
-        {
-            TextBlock t => new { kind = "text", text = t.Text },
-            ThinkingBlock th => new { kind = "thinking", text = th.Text },
-            ToolCallBlock tc => new
-            {
-                kind = "toolCall",
-                toolCallId = tc.ToolCallId,
-                toolName = tc.ToolName,
-                // 工具原参（尤其 ask_user）和输出可能重复交互正文与答复。
-                inputJson = includeToolDetails ? tc.InputJson : null,
-                status = tc.Status.ToString(),
-                statusText = includeToolDetails ? tc.StatusText : null,
-                output = includeToolDetails ? tc.Output : null,
-                isError = tc.IsErrorOutput,
-                durationMs = tc.DurationMs
-            },
-            _ => new { kind = "unknown" }
-        }).ToArray()
-    };
-
-    private object[] BuildPendingUiDtos(TrackedSession tracked)
+    private PendingUiRequestDto[] BuildPendingUiDtos(TrackedSession tracked)
     {
         if (!CanDeliverUiToExtension(tracked)) return [];
         var ui = tracked.Session.Chat as IExtensionUiSession;
         if (ui is null) return [];
-        var list = new List<object>();
+        var list = new List<PendingUiRequestDto>();
         foreach (var req in ui.PendingExtensionUiRequests)
         {
-            var id = $"{req.Generation:N}:{req.Id}";
-            list.Add(new
-            {
-                id,
-                rawId = req.Id,
-                method = req.Method,
-                allowSession = SharedApprovalGate.AllowsSession(req),
-                receivedAtUtc = req.ReceivedAt,
-                payload = req.Payload
-            });
+            list.Add(new PendingUiRequestDto(
+                Id: UiRequestId(req),
+                RawId: req.Id,
+                Method: req.Method,
+                AllowSession: SharedApprovalGate.AllowsSession(req),
+                ReceivedAtUtc: req.ReceivedAt,
+                Payload: req.Payload));
         }
         return list.ToArray();
+    }
+
+    private static JsonElement ParseJsonElementOrEmpty(string? json)
+    {
+        using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(json) ? "{}" : json);
+        return doc.RootElement.Clone();
     }
 
     private static bool IsPathSensitive(SecurityPolicyEvaluator evaluator, string projectRoot, string relativePath)
@@ -999,7 +960,7 @@ public sealed partial class BrowserRelaySessionService : IAsyncDisposable
         var full = Path.GetFullPath(Path.Combine(projectRoot, relativePath));
         if (!AppDataLayout.IsUnderDirectory(full, projectRoot)) return true;
         var decision = evaluator.Evaluate(new PureToolCall("read_" + Guid.NewGuid().ToString("N")[..6],
-            "read_file", JsonSerializer.Serialize(new { path = relativePath })));
+            "read_file", JsonSerializer.Serialize(new PathSecurityProbeDto(relativePath))));
         return decision.Action == SecurityAction.Deny;
     }
 
@@ -1133,87 +1094,87 @@ public sealed partial class BrowserRelaySessionService : IAsyncDisposable
         }
 
         // 宿主在锁内推送与桌面一致的状态，包括其他客户端改名、切换模型和结束维护。
-        private void OnBrowserStateChanged(HostSessionState state) => Emit("status", new
-        {
-            sessionId = _session.Session.Id,
-            name = state.Title,
-            activity = state.Activity.ToString(),
-            connection = state.Connection.ToString(),
-            model = state.Model,
-            thinkingLevel = state.ThinkingLevel,
-            executionMode = state.ExecutionMode,
-            canSend = state.CanSend,
-            canStop = state.CanStop,
-            queuedCount = state.QueuedCount,
-            queuedTexts = state.Queue.Select(item => item.Text).ToArray(),
-            additionalDirectories = MapDirectoriesDto(state.AdditionalDirectories)
-        });
+        private void OnBrowserStateChanged(HostSessionState state) => Emit("status", new SessionStatusEventDto(
+            SessionId: _session.Session.Id,
+            Name: state.Title,
+            Activity: state.Activity.ToString(),
+            Connection: state.Connection.ToString(),
+            Model: state.Model,
+            ThinkingLevel: state.ThinkingLevel,
+            ExecutionMode: state.ExecutionMode,
+            CanSend: state.CanSend,
+            CanStop: state.CanStop,
+            QueuedCount: state.QueuedCount,
+            QueuedTexts: state.Queue.Select(item => item.Text).ToArray(),
+            AdditionalDirectories: MapDirectoriesDto(state.AdditionalDirectories)));
 
         public void PublishStatus()
         {
             if (Commands is not null) return; // 仅独立网关需要从聊天对象合成状态。
-            Emit("status", new
-            {
-                sessionId = _session.Session.Id,
-                activity = _session.Chat.Activity.ToString(),
-                connection = _session.Chat.Connection.ToString(),
-                model = _session.Chat.CurrentModel,
-                thinkingLevel = (_session.Chat as NativeCSharpChatSession)?.ThinkingLevel ?? "off",
-                executionMode = (_session.Chat as IExecutionModeSession)?.ExecutionMode ?? "manual",
-                canSend = _session.Chat.CanSend,
-                canStop = _session.Chat.CanStop,
-                queuedCount = _session.Chat.QueuedCount,
-                queuedTexts = (_session.Chat as IQueuedChatSession)?.PendingQueue.QueuedTexts ?? [],
-                additionalDirectories = MapDirectoriesDto(_session.Directories?.Snapshot())
-            });
+            Emit("status", new SessionStatusEventDto(
+                SessionId: _session.Session.Id,
+                Name: null,
+                Activity: _session.Chat.Activity.ToString(),
+                Connection: _session.Chat.Connection.ToString(),
+                Model: _session.Chat.CurrentModel,
+                ThinkingLevel: (_session.Chat as NativeCSharpChatSession)?.ThinkingLevel ?? "off",
+                ExecutionMode: (_session.Chat as IExecutionModeSession)?.ExecutionMode ?? "manual",
+                CanSend: _session.Chat.CanSend,
+                CanStop: _session.Chat.CanStop,
+                QueuedCount: _session.Chat.QueuedCount,
+                QueuedTexts: (_session.Chat as IQueuedChatSession)?.PendingQueue.QueuedTexts ?? [],
+                AdditionalDirectories: MapDirectoriesDto(_session.Directories?.Snapshot())));
         }
 
         public void PublishSnapshotEvent()
         {
-            using var snap = JsonDocument.Parse(_owner.BuildSnapshotJson(this));
+            var snapshot = _owner.BuildSnapshotDto(this);
             // 序列化期间若已发出更新，通知客户端重读，不能给旧内容盖上新序号。
             lock (_gate)
             {
-                if (snap.RootElement.GetProperty("seq").GetInt64() == _seq) Emit("snapshot", snap.RootElement);
-                else Emit("history_sync", new { });
+                if (snapshot.Seq == _seq) Emit("snapshot", snapshot);
+                else Emit("history_sync", EmptyEventPayloadDto.Instance);
             }
         }
 
         private void OnExecutionModeChanged(string _) => PublishStatus();
 
-        private void OnMobileUiChanged() => Emit("uiChanged", new { });
+        private void OnMobileUiChanged() => Emit("uiChanged", EmptyEventPayloadDto.Instance);
 
         private void OnApprovalRequested(SharedApprovalRequest req)
         {
             if (Commands is null) OnMobileUiChanged();
             if (!_owner.CanDeliverUiToExtension(this)) return;
-            Emit("uiRequest", new
-            {
-                id = req.ApprovalId,
-                rawId = req.ToolCallId,
-                method = "confirm",
-                toolName = req.ToolName,
-                summary = req.Summary,
-                allowSession = req.AllowSession,
-                payload = JsonDocument.Parse(string.IsNullOrWhiteSpace(req.ArgsJson) ? "{}" : req.ArgsJson).RootElement
-            });
-            _owner.BroadcastGlobal("uiRequest", new
-            {
-                sessionId = _session.Session.Id,
-                projectId = _session.Project.Id,
-                projectName = ProjectName(_session.Project),
-                approvalId = req.ApprovalId,
-                summary = req.Summary ?? req.ToolName,
-                allowSession = req.AllowSession
-            });
+            Emit("uiRequest", new UiRequestEventDto(
+                Id: req.ApprovalId,
+                RawId: req.ToolCallId,
+                Method: "confirm",
+                AllowSession: req.AllowSession,
+                Payload: ParseJsonElementOrEmpty(req.ArgsJson),
+                ToolName: req.ToolName,
+                Summary: req.Summary));
+            _owner.BroadcastGlobal("uiRequest", new GlobalUiRequestEventDto(
+                SessionId: _session.Session.Id,
+                ProjectId: _session.Project.Id,
+                ProjectName: ProjectName(_session.Project),
+                ApprovalId: req.ApprovalId,
+                Summary: req.Summary ?? req.ToolName,
+                AllowSession: req.AllowSession));
         }
 
         private void OnApprovalDecided(SharedApprovalResolution res)
         {
             if (Commands?.IsMobileTurn == true) return;
             var source = res.Source.StartsWith(IBrowserSessionCommands.MobileClientPrefix, StringComparison.Ordinal) ? "mobile" : res.Source;
-            Emit("uiRequestClosed", new { id = res.ApprovalId, accepted = res.Accepted, approved = res.Approved, source, message = res.Message });
-            _owner.BroadcastGlobal("uiRequestClosed", new { sessionId = _session.Session.Id, approvalId = res.ApprovalId });
+            Emit("uiRequestClosed", new UiRequestClosedEventDto(
+                Id: res.ApprovalId,
+                Accepted: res.Accepted,
+                Approved: res.Approved,
+                Source: source,
+                Message: res.Message));
+            _owner.BroadcastGlobal("uiRequestClosed", new GlobalUiRequestClosedEventDto(
+                SessionId: _session.Session.Id,
+                ApprovalId: res.ApprovalId));
         }
 
         private void OnUiRequestReceived(ExtensionUiRequest req)
@@ -1221,21 +1182,19 @@ public sealed partial class BrowserRelaySessionService : IAsyncDisposable
             if (req.Method == "confirm") return; // Handled by SharedApprovalGate
             if (Commands is null) OnMobileUiChanged();
             if (!_owner.CanDeliverUiToExtension(this)) return;
-            Emit("uiRequest", new
-            {
-                id = $"{req.Generation:N}:{req.Id}",
-                rawId = req.Id,
-                method = req.Method,
-                allowSession = SharedApprovalGate.AllowsSession(req),
-                payload = req.Payload
-            });
+            Emit("uiRequest", new UiRequestEventDto(
+                Id: UiRequestId(req),
+                RawId: req.Id,
+                Method: req.Method,
+                AllowSession: SharedApprovalGate.AllowsSession(req),
+                Payload: req.Payload));
         }
 
         private void OnUiRequestClosed(ExtensionUiRequest req)
         {
             if (Commands is null) OnMobileUiChanged();
             if (req.Method == "confirm" || Commands?.IsMobileTurn == true) return;
-            Emit("uiRequestClosed", new { id = UiRequestId(req) });
+            Emit("uiRequestClosed", new UiRequestClosedEventDto(Id: UiRequestId(req)));
         }
 
         // 此回调和 ReadView 中的游标读取都在宿主时间线锁内，只映射事件本身。
@@ -1244,39 +1203,57 @@ public sealed partial class BrowserRelaySessionService : IAsyncDisposable
             switch (e)
             {
                 case SessionEvent.MessageStarted ms:
-                    Emit("messageStarted", new { messageId = ms.MessageId, role = ms.Role == MessageRole.User ? "user" : "assistant", model = ms.Model });
+                    Emit("messageStarted", new MessageStartedEventDto(
+                        MessageId: ms.MessageId,
+                        Role: ms.Role == MessageRole.User ? "user" : "assistant",
+                        Model: ms.Model));
                     break;
                 case SessionEvent.BlockStarted bs:
-                    Emit("blockStarted", new { messageId = bs.MessageId, contentIndex = bs.ContentIndex, kind = bs.Kind.ToString(), toolCallId = bs.ToolCallId, toolName = bs.ToolName });
+                    Emit("blockStarted", new BlockStartedEventDto(
+                        MessageId: bs.MessageId,
+                        ContentIndex: bs.ContentIndex,
+                        Kind: bs.Kind.ToString(),
+                        ToolCallId: bs.ToolCallId,
+                        ToolName: bs.ToolName));
                     break;
                 case SessionEvent.TextAppended ta:
-                    Emit("textDelta", new { messageId = ta.MessageId, contentIndex = ta.ContentIndex, delta = ta.Delta });
+                    Emit("textDelta", new TextDeltaEventDto(
+                        MessageId: ta.MessageId,
+                        ContentIndex: ta.ContentIndex,
+                        Delta: ta.Delta));
                     break;
                 case SessionEvent.ThinkingAppended th:
-                    Emit("thinkingDelta", new { messageId = th.MessageId, contentIndex = th.ContentIndex, delta = th.Delta });
+                    Emit("thinkingDelta", new ThinkingDeltaEventDto(
+                        MessageId: th.MessageId,
+                        ContentIndex: th.ContentIndex,
+                        Delta: th.Delta));
                     break;
                 case SessionEvent.ToolCallAppended tc:
-                    Emit("toolDelta", new { messageId = tc.MessageId, contentIndex = tc.ContentIndex, toolCallId = tc.ToolCallId, jsonFragment = tc.JsonFragment });
+                    Emit("toolDelta", new ToolDeltaEventDto(
+                        MessageId: tc.MessageId,
+                        ContentIndex: tc.ContentIndex,
+                        ToolCallId: tc.ToolCallId,
+                        JsonFragment: tc.JsonFragment));
                     break;
                 case SessionEvent.ToolCallStatusChanged st:
-                    Emit("toolStatus", new { messageId = st.MessageId, contentIndex = st.ContentIndex, toolCallId = st.ToolCallId, status = st.Status.ToString(), statusText = st.StatusText, durationMs = st.DurationMs });
+                    Emit("toolStatus", new ToolStatusEventDto(
+                        MessageId: st.MessageId,
+                        ContentIndex: st.ContentIndex,
+                        ToolCallId: st.ToolCallId,
+                        Status: st.Status.ToString(),
+                        StatusText: st.StatusText,
+                        DurationMs: st.DurationMs));
                     break;
                 case SessionEvent.BlockFinished bf:
-                    Emit("blockFinished", new
-                    {
-                        messageId = bf.MessageId,
-                        contentIndex = bf.ContentIndex,
-                        block = bf.FinalBlock switch
-                        {
-                            TextBlock t => (object)new { kind = "text", text = t.Text },
-                            ThinkingBlock th => new { kind = "thinking", text = th.Text },
-                            ToolCallBlock tcb => new { kind = "toolCall", toolCallId = tcb.ToolCallId, toolName = tcb.ToolName, inputJson = tcb.InputJson, status = tcb.Status.ToString(), statusText = tcb.StatusText, output = tcb.Output, isError = tcb.IsErrorOutput, durationMs = tcb.DurationMs },
-                            _ => new { kind = "unknown" }
-                        }
-                    });
+                    Emit("blockFinished", new BlockFinishedEventDto(
+                        MessageId: bf.MessageId,
+                        ContentIndex: bf.ContentIndex,
+                        Block: ChatBlockDto.From(bf.FinalBlock)));
                     break;
                 case SessionEvent.MessageFinished mf:
-                    Emit("messageFinished", new { message = MapChatMessageDto(mf.FinalMessage), usage = mf.CumulativeUsage });
+                    Emit("messageFinished", new MessageFinishedEventDto(
+                        Message: ChatMessageDto.From(mf.FinalMessage),
+                        Usage: mf.CumulativeUsage));
                     break;
             }
         }
@@ -1288,23 +1265,37 @@ public sealed partial class BrowserRelaySessionService : IAsyncDisposable
             {
                 case SessionEvent.ActivityChanged ac:
                     PublishStatus();
-                    _owner.BroadcastGlobal("sessionActivity", new { sessionId = _session.Session.Id, projectId = _session.Project.Id, activity = ac.Activity.ToString() });
+                    _owner.BroadcastGlobal("sessionActivity", new GlobalSessionActivityEventDto(
+                        SessionId: _session.Session.Id,
+                        ProjectId: _session.Project.Id,
+                        Activity: ac.Activity.ToString()));
                     break;
                 case SessionEvent.ConnectionChanged:
                     PublishStatus();
                     break;
                 case SessionEvent.QueueChanged qc:
-                    Emit("queueChanged", new { queuedCount = qc.QueuedCount, queuedTexts = qc.QueuedTexts, steering = qc.Steering });
+                    Emit("queueChanged", new QueueChangedEventDto(
+                        QueuedCount: qc.QueuedCount,
+                        QueuedTexts: qc.QueuedTexts,
+                        Steering: qc.Steering));
                     break;
                 case SessionEvent.QueueCleared qcl:
-                    Emit("queueCleared", new { clearedTexts = qcl.ClearedTexts });
+                    Emit("queueCleared", new QueueClearedEventDto(ClearedTexts: qcl.ClearedTexts));
                     break;
                 case SessionEvent.TurnSettled ts:
-                    Emit("turnSettled", new { outcome = ts.Outcome.ToString(), summary = ts.Summary });
-                    _owner.BroadcastGlobal("turnSettled", new { sessionId = _session.Session.Id, projectId = _session.Project.Id, outcome = ts.Outcome.ToString(), summary = ts.Summary });
+                    Emit("turnSettled", new TurnSettledEventDto(
+                        Outcome: ts.Outcome.ToString(),
+                        Summary: ts.Summary));
+                    _owner.BroadcastGlobal("turnSettled", new GlobalTurnSettledEventDto(
+                        SessionId: _session.Session.Id,
+                        ProjectId: _session.Project.Id,
+                        Outcome: ts.Outcome.ToString(),
+                        Summary: ts.Summary));
                     break;
                 case SessionEvent.SessionError se:
-                    Emit("sessionError", new { kind = se.Kind.ToString(), message = se.Message });
+                    Emit("sessionError", new SessionErrorEventDto(
+                        Kind: se.Kind.ToString(),
+                        Message: se.Message));
                     break;
             }
         }
@@ -1360,7 +1351,7 @@ public sealed partial class BrowserRelaySessionService : IAsyncDisposable
         private sealed class Sub(TrackedSession owner, Guid id, Channel<BrowserRelayStreamFrame> channel,
             IDisposable? lifetime, bool mobile) : IDisposable
         {
-            private static readonly JsonElement Empty = JsonSerializer.SerializeToElement(new { });
+            private static readonly JsonElement Empty = JsonSerializer.SerializeToElement(EmptyEventPayloadDto.Instance);
             private bool _lagged;
             public bool Mobile { get; } = mobile;
 

@@ -81,18 +81,8 @@ internal sealed partial record LabmemView(
         team.Inbox.Count(n => IsPendingNotice(team, n) &&
             (n.From == memberId || team.ProposalConfirmation(n)?.MemberId == memberId));
 
-    internal static TeamMember? InboxTarget(TeamSnapshot team, TeamNotice notice)
-    {
-        if (notice.From != "host") return team.Members.FirstOrDefault(m => m.Id == notice.From);
-        if (team.Members.FirstOrDefault(m => m.Id == notice.To) is { } recipient) return recipient;
-        if (team.ProposalConfirmation(notice) is { } check) return team.Members.FirstOrDefault(m => m.Id == check.MemberId);
-        if (notice.Delivery is "conflict" or "conflict_interrupted" && notice.Refs is { } refs)
-        {
-            foreach (var id in refs.Skip(1))
-                if (team.Members.FirstOrDefault(m => m.Id == id) is { } participant) return participant;
-        }
-        return team.Members.FirstOrDefault(m => m.OperatorId is null) ?? team.Members.FirstOrDefault();
-    }
+    internal static TeamMember? InboxTarget(TeamSnapshot team, TeamNotice notice) =>
+        TeamPresentation.InboxTarget(team, notice);
 
     // Seed the history silently. Pending decisions still need attention on a fresh connection.
     internal static bool UpdateNotices(TeamSnapshot[] teams, ref HashSet<(string Team, string Id)>? previous)

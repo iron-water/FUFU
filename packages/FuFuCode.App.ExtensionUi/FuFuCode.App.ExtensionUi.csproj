@@ -5,13 +5,13 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>FuFuCode.App.ExtensionUi</AssemblyName>
-    <RootNamespace>FuFuCode.App</RootNamespace>
+    <RootNamespace>FuFuCode.App.ExtensionUi</RootNamespace>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 
   <!--
     App 端扩展界面契约：宿主（FuFuCode.App）实现挂载点，App 端扩展部件只引用本程序集。
-    扩展不得引用 FuFuCode.App 可执行程序集；需要的宿主能力先在这里声明契约，再由组合根提供。
+    扩展不得引用 FuFuCode.App 可执行程序集或 FuFuCode.Core；需要的宿主能力先在这里或 FuFuCode.Extensions.Sdk 声明契约，再由组合根提供。
   -->
 
   <ItemGroup>
@@ -20,7 +20,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="../FuFuCode.Core/FuFuCode.Core.csproj" />
+    <ProjectReference Include="../FuFuCode.Extensions.Sdk/FuFuCode.Extensions.Sdk.csproj" />
   </ItemGroup>
 
   <ItemGroup>

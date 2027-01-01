@@ -224,3 +224,18 @@ public sealed record TeamDeltaPayload(TeamSnapshot[] Upserted, string[] Removed,
 public sealed record TeamActivityTick(string TeamId, string MemberId, string? Activity, long? MemberTokens = null, long? TeamTokens = null);
 
 public sealed record TeamActivityPayload(TeamActivityTick[] Updates);
+
+/// <summary>外部操作者（MCP / team.external）允许动作的单一事实源。</summary>
+public static class TeamExternalContract
+{
+    public static readonly string[] AllowedActions =
+    [
+        "list", "status", "observe", "bill", "board_list", "read",
+        "wait", "read_result", "summon", "attach", "send", "steer", "stop"
+    ];
+
+    private static readonly HashSet<string> AllowedSet = new(AllowedActions, StringComparer.Ordinal);
+
+    public static bool IsAllowedAction(string? action) =>
+        !string.IsNullOrEmpty(action) && AllowedSet.Contains(action);
+}

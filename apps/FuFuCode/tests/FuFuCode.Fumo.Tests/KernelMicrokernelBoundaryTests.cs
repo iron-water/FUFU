@@ -29,13 +29,19 @@ internal static class KernelMicrokernelBoundaryTests
         var protocolsAsm = typeof(OpenAiCompatibleModelClient).Assembly;
         var scriptingAsm = typeof(ScriptCatalog).Assembly;
         var codingAsm = typeof(global::Fumo.Coding.CodingToolDispatcher).Assembly;
+        var extensionsAsm = typeof(global::Fumo.Extensions.IExtension).Assembly;
+        var acpAsm = typeof(global::Fumo.Acp.IExternalAgentAdapter).Assembly;
         var workspaceAsm = typeof(ProductionToolDispatcher).Assembly;
         var desktopAsm = typeof(global::FuFuCode.Core.Backend.CapabilityRegistry).Assembly;
+        var starryAsm = typeof(global::Starry.CloneOptions).Assembly;
+        var starryStoreAsm = typeof(global::Starry.Store.SnapshotStore).Assembly;
 
         checks.Equal("Fumo.Kernel", kernelAsm.GetName().Name, "引擎与核心机制归属 Fumo.Kernel");
         checks.Equal("Fumo.Protocols", protocolsAsm.GetName().Name, "线协议客户端归属 Fumo.Protocols");
         checks.Equal("Fumo.Scripting", scriptingAsm.GetName().Name, "动态脚本与 Roslyn 方言归属 Fumo.Scripting");
         checks.Equal("Fumo.Coding", codingAsm.GetName().Name, "编码工具归属 Fumo.Coding");
+        checks.Equal("Fumo.Extensions", extensionsAsm.GetName().Name, "通用扩展契约归属 Fumo.Extensions");
+        checks.Equal("Fumo.Acp", acpAsm.GetName().Name, "外部代理 ACP 客户端归属 Fumo.Acp");
         checks.Equal("Fumo", workspaceAsm.GetName().Name, "工作区原语与标准编码底座归属 Fumo");
 
         // 1. 独立性公理：Fumo.Kernel 零外部依赖
@@ -69,17 +75,28 @@ internal static class KernelMicrokernelBoundaryTests
         checks.Check(desktopRefs.Contains("Fumo") && desktopRefs.Contains("Fumo.Protocols") &&
                      !desktopRefs.Any(n => n is "FuFuCode.BrowserRelay" or "FuFuCode.Imports" or "FuFuCode.Updates" or "FuFuCode.Rendering"),
             $"桌面 {desktopAsm.GetName().Name} 组合工作区和协议，独立功能不回流（实际：{string.Join(", ", desktopRefs)}）");
-        var extensionRefs = Refs(typeof(global::Fumo.Extensions.IExtension).Assembly);
+        var extensionRefs = Refs(extensionsAsm);
+        var acpRefs = Refs(acpAsm);
         var sdkRefs = Refs(typeof(global::FuFuCode.Extensions.Sdk.ExtensionPanel).Assembly);
         checks.Check(extensionRefs.All(n => IsBclAssembly(n) || n == "Fumo.Kernel") &&
+                     acpRefs.All(n => IsBclAssembly(n) || n == "Fumo.Kernel") &&
                      sdkRefs.All(n => IsBclAssembly(n) || n is "Fumo.Kernel" or "Fumo.Extensions"),
-            "扩展契约与产品 SDK 只使用内核及标准库");
+            $"扩展契约、Fumo.Acp 与产品 SDK 只使用内核及标准库（acp={string.Join(", ", acpRefs)}）");
+
+        // 5b. Starry 底层零反引 Fumo / FuFuCode
+        foreach (var sAsm in new[] { starryAsm, starryStoreAsm })
+        {
+            var sRefs = Refs(sAsm);
+            checks.Check(!sRefs.Any(n => n == "Fumo" || n.StartsWith("Fumo.", StringComparison.Ordinal) || n.StartsWith("FuFuCode", StringComparison.Ordinal)),
+                $"{sAsm.GetName().Name} 零反向引用 Fumo / FuFuCode（实际：{string.Join(", ", sRefs)}）");
+        }
 
         // 6. 类型归属：每层公开类型只归自己的程序集与命名空间根
         foreach (var (asm, nsRoot) in new[]
                  {
                      (kernelAsm, "Fumo.Kernel"), (protocolsAsm, "Fumo.Protocols"), (codingAsm, "Fumo.Coding"),
-                     (scriptingAsm, "Fumo.Scripting"), (workspaceAsm, "Fumo")
+                     (scriptingAsm, "Fumo.Scripting"), (extensionsAsm, "Fumo.Extensions"), (acpAsm, "Fumo.Acp"),
+                     (workspaceAsm, "Fumo")
                  })
         {
             var stray = asm.GetExportedTypes()
@@ -93,9 +110,9 @@ internal static class KernelMicrokernelBoundaryTests
                     : $"{asm.GetName().Name} 存在越界命名空间的公开类型：{string.Join(", ", stray)}");
         }
 
-        // 7. 类型归属：工作区聚合程序集不得再定义下层的同名类型（旧 TypeForwardedTo 门面已撤除，再定义一份即双份类型身份）
+        // 7. 类型归属：无跨程序集重复定义同名类型（含 internal 源码链接双编检测，如 WindowsJobTransport）
         var shadowed = new List<string>();
-        foreach (var layer in new[] { kernelAsm, protocolsAsm, codingAsm, scriptingAsm })
+        foreach (var layer in new[] { kernelAsm, protocolsAsm, codingAsm, scriptingAsm, extensionsAsm, acpAsm })
         {
             foreach (var exported in layer.GetExportedTypes())
             {
@@ -105,10 +122,48 @@ internal static class KernelMicrokernelBoundaryTests
                     shadowed.Add($"{workspaceAsm.GetName().Name}:{exported.FullName}");
             }
         }
-        checks.Check(shadowed.Count == 0,
-            shadowed.Count == 0
-                ? "工作区聚合程序集不重复定义下层的任何公开类型（类型身份唯一归属定义程序集）"
-                : $"工作区聚合程序集与下层重复定义同名类型：{string.Join(", ", shadowed)}");
+        var nonCompilerTypesByName = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        foreach (var asm in new[] { kernelAsm, protocolsAsm, codingAsm, scriptingAsm, extensionsAsm, acpAsm, workspaceAsm })
+        {
+            var asmName = asm.GetName().Name!;
+            foreach (var t in asm.GetTypes())
+            {
+                if (t.IsNested || string.IsNullOrEmpty(t.FullName)) continue;
+                if (t.FullName.StartsWith("<", StringComparison.Ordinal) ||
+                    t.FullName.StartsWith("Microsoft.CodeAnalysis.", StringComparison.Ordinal) ||
+                    t.FullName.StartsWith("System.Runtime.CompilerServices.", StringComparison.Ordinal))
+                    continue;
+                if (!nonCompilerTypesByName.TryGetValue(t.FullName, out var owners))
+                    nonCompilerTypesByName[t.FullName] = owners = [];
+                owners.Add(asmName);
+            }
+        }
+        var dualCompiled = nonCompilerTypesByName
+            .Where(kv => kv.Value.Count > 1)
+            .Select(kv => $"{kv.Key} in [{string.Join(", ", kv.Value)}]")
+            .ToArray();
+        checks.Check(shadowed.Count == 0 && dualCompiled.Length == 0,
+            shadowed.Count == 0 && dualCompiled.Length == 0
+                ? "Fumo 7 包之间无重复定义或源码链接双编同名类型（含 internal 类型）"
+                : $"存在跨程序集重复/双编类型：{string.Join("; ", shadowed.Concat(dualCompiled))}");
+
+        // 7b. ExtensionLoadContext 单一真源校验（含 FumoHost / FuFuCode.Daemon 与基础宿主程序集）
+        checks.Check(
+            global::FuFuCode.Core.Extensions.ExtensionLoadContext.IsHostOwnedAssembly("FuFuCode.Daemon") &&
+            global::FuFuCode.Core.Extensions.ExtensionLoadContext.IsHostOwnedAssembly("FumoHost") &&
+            global::FuFuCode.Core.Extensions.ExtensionLoadContext.IsHostOwnedAssembly("Avalonia.Controls") &&
+            global::FuFuCode.Core.Extensions.ExtensionLoadContext.IsHostOwnedAssembly("FuFuCode.Extensions.Sdk") &&
+            !global::FuFuCode.Core.Extensions.ExtensionLoadContext.IsHostOwnedAssembly("FuFuCode.Extensions.Sound"),
+            "ExtensionLoadContext 与 host-strip-patterns.txt 共享单一宿主程序集真源");
+
+        // 7c. Fumo.Scripting 不夹带 FuFuCode UI 专属技能（rich-rendering 已迁归 FuFuCode.Core）
+        var scriptingCsproj = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "..", "packages", "Fumo.Scripting", "Fumo.Scripting.csproj"));
+        if (File.Exists(scriptingCsproj))
+        {
+            var scriptingDir = Path.GetDirectoryName(scriptingCsproj)!;
+            checks.Check(!Directory.Exists(Path.Combine(scriptingDir, "skills", "rich-rendering")),
+                "Fumo.Scripting 不再携带 FUI 专属 rich-rendering 技能目录");
+        }
 
         // 8. 桌面保留 FuFuCode.Core.Backend：桌面专属后端类型仍归桌面程序集定义
         var capabilityRegistry = typeof(global::FuFuCode.Core.Backend.CapabilityRegistry);

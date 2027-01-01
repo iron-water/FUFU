@@ -167,7 +167,7 @@ function Invoke-UnifiedBuild {
     $ridProjItems = ($normProjects | Where-Object { $_ -notmatch 'Plugins\.Build\.csproj$' } | ForEach-Object { "    <RidProj Include=`"$_`" />" }) -join "`r`n"
     $pluginsProj = $normProjects | Where-Object { $_ -match 'Plugins\.Build\.csproj$' } | Select-Object -First 1
     $pluginsStepXml = if ($pluginsProj) {
-        "    <MSBuild Projects=`"$pluginsProj`" Targets=`"Build`" RemoveProperties=`"RuntimeIdentifier;SelfContained;PublishSingleFile;PublishReadyToRun;PublishTrimmed`" />`r`n"
+        "    <MSBuild Projects=`"$pluginsProj`" Targets=`"Build`" RemoveProperties=`"RuntimeIdentifier;SelfContained;PublishSingleFile;PublishReadyToRun;PublishTrimmed;Version;FuFuCodeAppVersion`" />`r`n"
     } else { '' }
     $buildAllXml = @"
 <Project>
@@ -196,7 +196,7 @@ $pluginsStepXml  </Target>
     if ($IncrementalLibraries) {
         $buildArgs += '-p:FuFuCodeIncrementalLibraries=true'
     } elseif (![string]::IsNullOrWhiteSpace($AppVersion)) {
-        $buildArgs += "-p:Version=$AppVersion"
+        $buildArgs += "-p:FuFuCodeAppVersion=$AppVersion"
     }
     if ($DisableSourceLink) {
         $buildArgs += @('-p:EnableSourceLink=false', '-p:EmbedUntrackedSources=false')

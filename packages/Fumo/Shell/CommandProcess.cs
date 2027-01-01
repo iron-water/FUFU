@@ -1,6 +1,5 @@
-using Fumo.Kernel;
+using Fumo.Kernel.Processes;
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 
 namespace Fumo;
 
@@ -24,8 +23,6 @@ public interface ISandboxExecutionService
 
 internal sealed class LocalCommandProcess(Process child, int processGroupId) : ICommandProcess
 {
-    private const int SigTerm = 15;
-    private const int SigKill = 9;
     private int _killed;
 
     internal static ValueTask<ICommandProcess> Start(ProcessStartInfo start, CancellationToken ct)
@@ -82,38 +79,9 @@ internal sealed class LocalCommandProcess(Process child, int processGroupId) : I
         return clone;
     }
 
-    internal static string? FindSetsid()
-    {
-        foreach (var candidate in new[] { "/usr/bin/setsid", "/bin/setsid" })
-        {
-            if (PlatformFs.IsExecutableFile(candidate)) return candidate;
-        }
-        var path = Environment.GetEnvironmentVariable("PATH");
-        if (!string.IsNullOrWhiteSpace(path))
-        {
-            foreach (var dir in path.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
-            {
-                try
-                {
-                    var full = Path.Combine(dir.Trim(), "setsid");
-                    if (PlatformFs.IsExecutableFile(full)) return full;
-                }
-                catch (ArgumentException) { }
-            }
-        }
-        return null;
-    }
+    internal static string? FindSetsid() => PosixProcessGroup.FindSetsid();
 
-    internal static void KillProcessGroup(int pgid)
-    {
-        if (OperatingSystem.IsWindows() || pgid <= 1) return;
-        try
-        {
-            _ = UnixKill(-pgid, SigTerm);
-            _ = UnixKill(-pgid, SigKill);
-        }
-        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException) { }
-    }
+    internal static void KillProcessGroup(int pgid) => PosixProcessGroup.TerminateProcessGroup(pgid);
 
     public int Id => child.Id;
     public int ExitCode => child.ExitCode;
@@ -143,7 +111,4 @@ internal sealed class LocalCommandProcess(Process child, int processGroupId) : I
         try { child.StandardInput.Dispose(); } catch { }
         child.Dispose();
     }
-
-    [DllImport("libc", EntryPoint = "kill", SetLastError = true)]
-    private static extern int UnixKill(int pid, int sig);
 }

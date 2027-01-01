@@ -3,6 +3,8 @@
 #   - extensions/Directory.Build.targets (StageExtensionPayload)
 #   - eng/packaging/stage-plugins.ps1
 #   - eng/packaging/publish-plugin.ps1
+#   - eng/packaging/assert-native-plugins.ps1
+#   - packages/FuFuCode.Core/Extensions/ExtensionLoadContext.cs (embedded resource)
 # Lines starting with '#' and blank lines are ignored.
 # Trailing '*' denotes a prefix match in PowerShell and a wildcard match in MSBuild.
 FuFuCode.Core.*
@@ -10,6 +12,8 @@ FuFuCode.Core.*
 FuFuCode.AutoDev.*
 FuFuCode.Store.*
 Fumo.*
+FumoHost.*
+FuFuCode.Daemon.*
 FuFuCode.Extensions.Sdk.*
 FuFuCode.BrowserRelay.*
 FuFuCode.Updates.*

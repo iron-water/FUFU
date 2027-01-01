@@ -223,25 +223,6 @@ public sealed record HostSidebarPanelDescriptor(
 
 public sealed record HostExtensionPanelActionArgs(string Id, string PanelId, string ActionId);
 
-public sealed record HostDiagramRendererInfo(string ExtensionId, IReadOnlyList<string> Fences, IReadOnlyList<string> FileSuffixes);
-
-public sealed record HostDiagramRenderArgs(
-    string Format,
-    string? SourceText = null,
-    string? SourceBase64 = null,
-    string? FilePath = null,
-    bool IsDark = false,
-    int MaxWidthPx = 1280,
-    int MaxHeightPx = 960);
-
-public sealed record HostDiagramRenderResult(
-    bool Supported,
-    bool Ok,
-    string? ExtensionId,
-    string MediaType,
-    string? DataBase64,
-    string? Error);
-
 // ── H6：宿主全局资源池契约 ──────────────────────────────────────────────
 
 public sealed record HostResourceSnapshot(

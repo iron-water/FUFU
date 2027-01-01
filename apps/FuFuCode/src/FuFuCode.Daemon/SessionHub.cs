@@ -396,6 +396,43 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
         ProjectRelocation.ListProjects(services.Manager.Layout, services.Manager.Metadata);
 
     /// <summary>
+    /// 在宿主独占闸门下原子删除会话（消除 CLI 先 status 再本地删盘的 TOCTOU 竞态）：
+    /// 拒绝删除运行中、已订阅、有浏览器连接或仍属活跃 Labmem 团队的会话；自动卸载零订阅空闲实例后执行删除。
+    /// </summary>
+    public async Task DeleteSessionAsync(HostDeleteSessionArgs args, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(args);
+        ArgumentException.ThrowIfNullOrWhiteSpace(args.ProjectPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(args.SessionId);
+        using (await _barrier.EnterExclusiveAsync(cancellationToken).ConfigureAwait(false))
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            HubSession? idleToUnload = null;
+            lock (_live)
+            {
+                if (_live.TryGetValue(args.SessionId, out var live))
+                {
+                    if (live.Busy || live.SubscriberCount > 0 || live.HasBrowserSubscribers)
+                        throw new InvalidOperationException("Session is currently open in FumoHost; close or wait for idle unload before deleting.");
+                    idleToUnload = live;
+                }
+            }
+            if (Teams.FindTeamForMember(args.SessionId) is { } team &&
+                team.Members.Any(m => string.Equals(m.Id, args.SessionId, StringComparison.Ordinal) && m.State is "running" or "waiting"))
+            {
+                throw new InvalidOperationException("Session is currently active in a Labmem team; stop or retire it before deleting.");
+            }
+            if (idleToUnload is not null)
+            {
+                lock (_live) _live.Remove(idleToUnload.Info.Id);
+                services.Launches.Unload(idleToUnload.Info.Id);
+                await idleToUnload.DisposeAsync().ConfigureAwait(false);
+            }
+            SessionDeletion.Delete(services.Manager.Layout, services.Manager.Metadata, args.ProjectPath, args.SessionId);
+        }
+    }
+
+    /// <summary>
     /// 在宿主唯一闸门下执行或预演项目重定位：拒绝存在活跃/已订阅会话或运行中 Labmem 团队的迁移，
     /// 自动卸载零订阅空闲会话后再原子更新元数据、标记文件、检查点库与安全策略。
     /// </summary>

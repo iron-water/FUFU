@@ -5,16 +5,6 @@ using System.Text.Json;
 
 namespace FuFuCode.Core;
 
-public sealed record ChangedFile(string Path, string? OldPath, string Kind, string? IndexStatus,
-    string? WorktreeStatus, bool Exists, bool? IsBinary, IReadOnlyList<string> ToolCallIds,
-    int? AddedLines = null, int? RemovedLines = null)
-{
-    public bool? IsNew => Kind is "added" or "untracked" ? true : Kind is "written" or "missing" ? null : false;
-    public bool? IsDeleted => Kind == "deleted" ? true : Exists ? false : null;
-}
-public sealed record ChangeRangeReport(string Scope, string Root, bool Available,
-    IReadOnlyList<ChangedFile> Files, string? Error, int ExcludedToolPaths = 0);
-
 /// <summary>Read-only ranges, never patches/revert/stage. Tool evidence is explicitly bounded to write/edit.</summary>
 public static class ChangeRangeQuery
 {

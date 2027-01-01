@@ -22,21 +22,50 @@ internal sealed class ExtensionLoadContext(string id, string directory) : Assemb
         typeof(ExtensionRuntime).Assembly,
     }.ToDictionary(assembly => assembly.GetName().Name!, StringComparer.OrdinalIgnoreCase);
 
-    private static bool IsHostOwnedAssembly(string name)
+    private static readonly (string Token, bool IsPrefix)[] HostOwnedPatterns = LoadHostOwnedPatterns();
+
+    private static (string Token, bool IsPrefix)[] LoadHostOwnedPatterns()
     {
+        using var stream = typeof(ExtensionLoadContext).Assembly
+            .GetManifestResourceStream("FuFuCode.Core.Extensions.host-strip-patterns.txt")
+            ?? throw new InvalidOperationException("Missing embedded host-strip-patterns.txt resource.");
+        using var reader = new StreamReader(stream);
+        var list = new List<(string Token, bool IsPrefix)>();
+        while (reader.ReadLine() is { } rawLine)
+        {
+            var line = rawLine.Trim();
+            if (line.Length == 0 || line.StartsWith('#')) continue;
+            if (line.EndsWith('*'))
+            {
+                var prefix = line.TrimEnd('*');
+                if (prefix.Length > 0) list.Add((prefix, true));
+            }
+            else
+            {
+                var exact = line.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ? line[..^4] : line;
+                if (exact.Length > 0) list.Add((exact, false));
+            }
+        }
+        return list.ToArray();
+    }
+
+    internal static bool IsHostOwnedAssembly(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return false;
         if (name.StartsWith("FuFuCode.Extensions.", StringComparison.OrdinalIgnoreCase))
             return string.Equals(name, "FuFuCode.Extensions.Sdk", StringComparison.OrdinalIgnoreCase);
-        return string.Equals(name, "Fumo", StringComparison.OrdinalIgnoreCase) ||
-               name.StartsWith("Fumo.", StringComparison.OrdinalIgnoreCase) ||
-               name.StartsWith("FuFuCode.Core", StringComparison.OrdinalIgnoreCase) ||
-               name.StartsWith("FuFuCode.App", StringComparison.OrdinalIgnoreCase) ||
-               name.StartsWith("FuFuCode.BrowserRelay", StringComparison.OrdinalIgnoreCase) ||
-               name.StartsWith("FuFuCode.Updates", StringComparison.OrdinalIgnoreCase) ||
-               name.StartsWith("FuFuCode.Imports", StringComparison.OrdinalIgnoreCase) ||
-               name.StartsWith("FuFuCode.Rendering", StringComparison.OrdinalIgnoreCase) ||
-               name.StartsWith("FuFuCode.Imaging", StringComparison.OrdinalIgnoreCase) ||
-               string.Equals(name, "Starry", StringComparison.OrdinalIgnoreCase) ||
-               name.StartsWith("Starry.", StringComparison.OrdinalIgnoreCase);
+        var withDot = name + ".";
+        foreach (var (token, isPrefix) in HostOwnedPatterns)
+        {
+            if (!isPrefix)
+            {
+                if (string.Equals(name, token, StringComparison.OrdinalIgnoreCase)) return true;
+                continue;
+            }
+            if (withDot.StartsWith(token, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
     }
 
     public Assembly LoadFile(string fileName)

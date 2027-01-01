@@ -14,7 +14,6 @@
     <ProjectReference Include="../../../../packages/FuFuCode.Updates/FuFuCode.Updates.csproj" />
     <ProjectReference Include="../../../../packages/FuFuCode.BrowserRelay/FuFuCode.BrowserRelay.csproj" />
     <ProjectReference Include="../../../../packages/FuFuCode.Imports/FuFuCode.Imports.csproj" />
-    <ProjectReference Include="../../../../packages/Fumo.Acp/Fumo.Acp.csproj" />
     <ProjectReference Include="../../../../packages/FuFuCode.Core/FuFuCode.Core.csproj" />
   </ItemGroup>
   <ItemGroup>

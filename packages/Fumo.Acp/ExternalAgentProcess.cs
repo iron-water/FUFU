@@ -1,7 +1,5 @@
-using System.ComponentModel;
 using System.Diagnostics;
-using System.Runtime.InteropServices;
-using Fumo.Processes;
+using Fumo.Kernel.Processes;
 
 namespace Fumo.Acp;
 
@@ -30,8 +28,8 @@ public sealed class ExternalAgentProcess : IDisposable
         var grouped = ownProcessTree && OperatingSystem.IsLinux();
         if (grouped)
         {
-            var setsid = File.Exists("/usr/bin/setsid") ? "/usr/bin/setsid" : "/bin/setsid";
-            if (!File.Exists(setsid)) throw new IOException("外部 CLI 租约需要 setsid 管理进程组。");
+            var setsid = PosixProcessGroup.FindSetsid();
+            if (setsid is null) throw new IOException("外部 CLI 租约需要 setsid 管理进程组。");
             start.ArgumentList.Insert(0, start.FileName);
             start.FileName = setsid;
         }
@@ -61,8 +59,7 @@ public sealed class ExternalAgentProcess : IDisposable
             if (job != null) job.Kill();
             else
             {
-                if (group > 1 && UnixKill(-group, 9) != 0 && Marshal.GetLastPInvokeError() != 3)
-                    throw new Win32Exception(Marshal.GetLastPInvokeError());
+                if (group > 1) PosixProcessGroup.KillProcessGroupStrict(group);
                 if (!child!.HasExited) child.Kill(entireProcessTree: true);
             }
             terminated = true;
@@ -74,7 +71,4 @@ public sealed class ExternalAgentProcess : IDisposable
         try { if (owned || !HasExited) KillTree(); }
         finally { job?.Dispose(); child?.Dispose(); }
     }
-
-    [DllImport("libc", EntryPoint = "kill", SetLastError = true)]
-    private static extern int UnixKill(int pid, int sig);
 }

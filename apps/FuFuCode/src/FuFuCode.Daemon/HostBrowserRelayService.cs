@@ -51,11 +51,11 @@ internal sealed class HostBrowserRelayService : IAsyncDisposable
         _bindAddress = bindAddress;
         _autoApprove = autoApprove;
         _devices = new BrowserRelayDeviceStore(layout);
-        var legacy = ReadLegacySettings(layout);
-        _hostToken = !string.IsNullOrWhiteSpace(legacy.Token)
-            ? legacy.Token!
+        var relaySettings = FuFuCode.Core.Backend.BrowserSettingsStore.ReadRelaySettings(layout.Root);
+        _hostToken = !string.IsNullOrWhiteSpace(relaySettings.Settings.ExternalBrowserToken)
+            ? relaySettings.Settings.ExternalBrowserToken
             : Convert.ToHexString(RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();
-        if (IPAddress.IsLoopback(bindAddress)) _devices.ConfigureLegacyCredentials(legacy.Pin, _hostToken);
+        if (IPAddress.IsLoopback(bindAddress)) _devices.ConfigureLegacyCredentials(relaySettings.Settings.ExternalBrowserPin, _hostToken);
         _mobileHooks = new MobileRelayHooks(hub.Teams.Hooks, TimeProvider.System);
 
         _sessions = new BrowserRelaySessionService(
@@ -82,12 +82,12 @@ internal sealed class HostBrowserRelayService : IAsyncDisposable
             MobileSubscriptionChanged = async (deviceId, connectionId, sessionId, disconnected) =>
                 await _mobileHooks.ChangeAsync(deviceId, connectionId, sessionId, disconnected).ConfigureAwait(false),
             MobileDeviceRevoked = async deviceId => await _mobileHooks.RevokeAsync(deviceId).ConfigureAwait(false),
-            IsExternalBrowserEnabled = () => ReadLegacySettings(layout).Enabled ?? true,
-            IsExternalBrowserEnabledForAgent = agentId => ResolveSessionBrowserBool(agentId, FuFuCode.Core.Backend.CapabilityRegistry.BrowserExternalEnabled, ReadLegacySettings(layout).Enabled ?? true),
-            AllowEvaluate = () => ReadLegacySettings(layout).AllowEvaluate ?? true,
-            AllowEvaluateForAgent = agentId => ResolveSessionBrowserBool(agentId, FuFuCode.Core.Backend.CapabilityRegistry.BrowserFullCdp, ReadLegacySettings(layout).AllowEvaluate ?? true),
-            ScreenshotPolicy = () => ReadLegacySettings(layout).ScreenshotMode ?? "allow",
-            SitePermissionEvaluator = _ => "allow",
+            IsExternalBrowserEnabled = () => FuFuCode.Core.Backend.BrowserSettingsStore.ReadRelaySettings(layout.Root).ExternalBrowserEnabled,
+            IsExternalBrowserEnabledForAgent = agentId => ResolveSessionBrowserBool(agentId, FuFuCode.Core.Backend.CapabilityRegistry.BrowserExternalEnabled, FuFuCode.Core.Backend.BrowserSettingsStore.ReadRelaySettings(layout.Root).ExternalBrowserEnabled),
+            AllowEvaluate = () => FuFuCode.Core.Backend.BrowserSettingsStore.ReadRelaySettings(layout.Root).Settings.EnableFullCdpAccess,
+            AllowEvaluateForAgent = agentId => ResolveSessionBrowserBool(agentId, FuFuCode.Core.Backend.CapabilityRegistry.BrowserFullCdp, FuFuCode.Core.Backend.BrowserSettingsStore.ReadRelaySettings(layout.Root).Settings.EnableFullCdpAccess),
+            ScreenshotPolicy = () => FuFuCode.Core.Backend.BrowserSettingsStore.ReadRelaySettings(layout.Root).ScreenshotPolicy,
+            SitePermissionEvaluator = target => FuFuCode.Core.Backend.BrowserSettingsStore.EvaluateSitePermission(layout.Root, target),
             ApprovalOwnerResolver = () => ResolveApprovalOwner(null),
             ApprovalOwnerForAgentResolver = ResolveApprovalOwner,
             ExecutionModeResolver = () => ResolveLiveSession(null)?.State.ExecutionMode,
@@ -131,10 +131,10 @@ internal sealed class HostBrowserRelayService : IAsyncDisposable
         HostRuntimeOptions options,
         CancellationToken cancellationToken)
     {
-        var legacy = ReadLegacySettings(layout);
-        var bind = ResolveBind(options.BrowserRelayBind, legacy.Bind);
+        var relaySettings = FuFuCode.Core.Backend.BrowserSettingsStore.ReadRelaySettings(layout.Root);
+        var bind = ResolveBind(options.BrowserRelayBind, relaySettings.Settings.BrowserRelayBind);
         var service = new HostBrowserRelayService(layout, hub, extensions, log, bind, options.BrowserRelayAutoApprove);
-        var port = options.BrowserRelayPort ?? legacy.Port ?? DefaultPort;
+        var port = options.BrowserRelayPort ?? relaySettings.Settings.ExternalBrowserPort;
         var fallbackRandom = options.BrowserRelayPort is null || port == DefaultPort;
 
         service._bridgeRegistration = await extensions.ProvideAsync<ExternalBrowserBridge>(service._server, cancellationToken)
@@ -188,7 +188,7 @@ internal sealed class HostBrowserRelayService : IAsyncDisposable
     {
         if (!_server.Running)
             throw new InvalidOperationException(_lastStartError ?? "浏览器网关未启动。");
-        var configured = ReadLegacySettings(_layout).MobileScopes;
+        var configured = FuFuCode.Core.Backend.BrowserSettingsStore.ReadRelaySettings(_layout.Root).MobileScopes;
         var (code, expires) = configured is null ? _devices.GeneratePairingCode() : _devices.GenerateHostPairingCode(configured);
         return new HostBrowserRelayPairResult(code, expires, _server.Port);
     }
@@ -295,16 +295,6 @@ internal sealed class HostBrowserRelayService : IAsyncDisposable
         }
     }
 
-    private readonly record struct LegacyBrowserSettings(
-        bool? Enabled,
-        int? Port,
-        string? Pin,
-        string? Token,
-        bool? AllowEvaluate,
-        string? ScreenshotMode,
-        string? Bind,
-        string[]? MobileScopes);
-
     internal static IPAddress ResolveBind(string? commandLine, string? persisted)
     {
         // Only an explicit CLI flag may select a wildcard listener. Never widen on parse errors.
@@ -312,53 +302,6 @@ internal sealed class HostBrowserRelayService : IAsyncDisposable
         if (!IPAddress.TryParse((fromCli ? commandLine : persisted)?.Trim(), out var address)) return IPAddress.Loopback;
         if (!fromCli && (address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any))) return IPAddress.Loopback;
         return address;
-    }
-
-    private static LegacyBrowserSettings ReadLegacySettings(AppDataLayout layout)
-    {
-        var path = Path.Combine(layout.Root, "browser-settings.json");
-        if (!File.Exists(path)) return default;
-        try
-        {
-            using var doc = JsonDocument.Parse(File.ReadAllText(path));
-            var root = doc.RootElement;
-            if (root.ValueKind != JsonValueKind.Object) return default;
-            static bool? ReadBool(JsonElement o, string name) =>
-                TryGetProp(o, name, out var e) && e.ValueKind is JsonValueKind.True or JsonValueKind.False
-                    ? e.GetBoolean()
-                    : null;
-            static int? ReadInt(JsonElement o, string name) =>
-                TryGetProp(o, name, out var e) && e.TryGetInt32(out var v) && v is >= 1024 and <= 65535
-                    ? v
-                    : null;
-            static string? ReadStr(JsonElement o, string name) =>
-                TryGetProp(o, name, out var e) && e.ValueKind == JsonValueKind.String
-                    ? e.GetString()
-                    : null;
-            return new LegacyBrowserSettings(
-                ReadBool(root, "externalBrowserEnabled"),
-                ReadInt(root, "externalBrowserPort"),
-                ReadStr(root, "externalBrowserPin"),
-                ReadStr(root, "externalBrowserToken"),
-                ReadBool(root, "enableFullCdpAccess"),
-                ReadStr(root, "screenshotMode"),
-                ReadStr(root, "browserRelayBind"),
-                TryGetProp(root, "mobileScopes", out var scopes)
-                    ? scopes.ValueKind == JsonValueKind.Array && scopes.EnumerateArray().All(s => s.ValueKind == JsonValueKind.String)
-                        ? scopes.EnumerateArray().Select(s => s.GetString()!).ToArray() : ["read"]
-                    : null);
-        }
-        catch
-        {
-            return default;
-        }
-    }
-
-    private static bool TryGetProp(JsonElement obj, string camelName, out JsonElement value)
-    {
-        if (obj.TryGetProperty(camelName, out value)) return true;
-        var pascal = char.ToUpperInvariant(camelName[0]) + camelName[1..];
-        return obj.TryGetProperty(pascal, out value);
     }
 
     public async ValueTask DisposeAsync()

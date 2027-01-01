@@ -360,6 +360,19 @@ public static class ToolContractRuntime
         }
     }
 
+    private static readonly ConcurrentBag<string> HostSkipErrorMarkers = new();
+
+    /// <summary>允许宿主注册业务领域错误标记，避免在零依赖微内核内硬编码上层产品报错文案。</summary>
+    public static void RegisterSkipErrorMarkers(params string[] markers)
+    {
+        if (markers is null) return;
+        foreach (var marker in markers)
+        {
+            if (!string.IsNullOrWhiteSpace(marker))
+                HostSkipErrorMarkers.Add(marker);
+        }
+    }
+
     private static bool ShouldSkipErrorEnrichment(string content)
     {
         if (content.Contains("<tool_use_error>", StringComparison.Ordinal)) return true;
@@ -369,6 +382,11 @@ public static class ToolContractRuntime
             "目标不在团队内", "成员已结束", "没有有效的通讯连接", "消息过于频繁", "预算"])
         {
             if (content.Contains(marker, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        foreach (var hostMarker in HostSkipErrorMarkers)
+        {
+            if (content.Contains(hostMarker, StringComparison.OrdinalIgnoreCase))
                 return true;
         }
         return false;

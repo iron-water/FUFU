@@ -374,6 +374,7 @@ public static class CliSettingsCommands
                 SettingKeys.ProxyUrl, SettingKeys.Endpoint,
                 SettingKeys.FumoCheckpoints, FumoShellKey, FumoShellProfileKey,
                 FumoCommandTimeoutKey, FumoAllowCommandTimeoutOverrideKey, FumoNativeWebSearchKey,
+                FumoProjectDocMaxCharsKey, FumoRulesMaxCharsKey,
                 FumoAdditionalDirInstructionsKey, FumoDefaultApprovalKey,
                 SettingKeys.TeamCompletionDelivery, SettingKeys.TeamBusyOperatorSend, SettingKeys.TeamIdleRootSend,
                 CredentialStatusKey
@@ -459,42 +460,23 @@ public static class CliSettingsCommands
 
     private static object ReadBrowserSetting(string dataRoot, string key, (string JsonField, bool IsToggle, object DefaultValue) spec)
     {
-        var path = Path.Combine(Path.GetFullPath(dataRoot), "browser-settings.json");
-        if (!File.Exists(path)) return spec.DefaultValue;
-        try
+        var obj = BrowserSettingsStore.ReadDocument(dataRoot);
+        if (obj is not null && obj.TryGetPropertyValue(spec.JsonField, out var node) && node is JsonValue val)
         {
-            if (JsonNode.Parse(File.ReadAllText(path)) is JsonObject obj &&
-                obj.TryGetPropertyValue(spec.JsonField, out var node) && node is JsonValue val)
-            {
-                if (spec.IsToggle && val.TryGetValue<bool>(out var b)) return b;
-                if (!spec.IsToggle && val.TryGetValue<string>(out var s) && !string.IsNullOrWhiteSpace(s)) return s.Trim().ToLowerInvariant();
-            }
+            if (spec.IsToggle && val.TryGetValue<bool>(out var b)) return b;
+            if (!spec.IsToggle && val.TryGetValue<string>(out var s) && !string.IsNullOrWhiteSpace(s)) return s.Trim().ToLowerInvariant();
         }
-        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException) { }
         return spec.DefaultValue;
     }
 
     private static object WriteBrowserSetting(string dataRoot, string key, (string JsonField, bool IsToggle, object DefaultValue) spec, string rawValue)
     {
-        var path = Path.Combine(Path.GetFullPath(dataRoot), "browser-settings.json");
-        var dir = Path.GetDirectoryName(path);
-        if (!string.IsNullOrEmpty(dir)) PlatformFs.EnsurePrivateDirectory(dir);
-        JsonObject doc;
-        try
-        {
-            doc = File.Exists(path)
-                ? (JsonNode.Parse(File.ReadAllText(path)) as JsonObject ?? new JsonObject())
-                : new JsonObject();
-        }
-        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
-        {
-            throw new InvalidDataException($"读取 browser-settings.json 失败：{ex.Message}", ex);
-        }
         object stored;
+        JsonNode fieldValue;
         if (spec.IsToggle)
         {
             var b = SecurityPolicyKeys.ParseBool(rawValue, key);
-            doc[spec.JsonField] = b;
+            fieldValue = JsonValue.Create(b)!;
             stored = b;
         }
         else
@@ -502,11 +484,10 @@ public static class CliSettingsCommands
             var mode = rawValue.Trim().ToLowerInvariant();
             if (mode is not ("approval" or "allow" or "block"))
                 throw new ArgumentException($"{key} must be approval, allow, or block.");
-            doc[spec.JsonField] = mode;
+            fieldValue = JsonValue.Create(mode)!;
             stored = mode;
         }
-        doc["version"] ??= 1;
-        PlatformFs.WritePrivateBytesAtomic(path, Encoding.UTF8.GetBytes(doc.ToJsonString(new JsonSerializerOptions { WriteIndented = true })));
+        BrowserSettingsStore.PatchFieldAtomic(dataRoot, spec.JsonField, fieldValue);
         return stored;
     }
 

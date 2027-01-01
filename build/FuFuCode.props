@@ -15,9 +15,12 @@
     全部零重编、只重编 4 个宿主入口。需强制全库打精确版本时传 `-p:FuFuCodeIncrementalLibraries=false` 或 `-p:OfficialBuild=true`。
   -->
   <PropertyGroup>
-    <FuFuCodeIncrementalLibraries Condition="'$(FuFuCodeIncrementalLibraries)' == '' And '$(FUFUCODE_BUILD_CHANNEL)' != 'github' And '$(OfficialBuild)' != 'true'">true</FuFuCodeIncrementalLibraries>
+    <FuFuCodeIsReleaseBuild Condition="'$(FuFuCodeIsReleaseBuild)' == '' And ('$(OfficialBuild)' == 'true' Or ('$(FUFUCODE_BUILD_CHANNEL)' != '' And '$(FUFUCODE_BUILD_CHANNEL)' != 'local'))">true</FuFuCodeIsReleaseBuild>
+    <FuFuCodeIsReleaseBuild Condition="'$(FuFuCodeIsReleaseBuild)' == ''">false</FuFuCodeIsReleaseBuild>
+    <FuFuCodeIncrementalLibraries Condition="'$(FuFuCodeIncrementalLibraries)' == '' And '$(FuFuCodeIsReleaseBuild)' != 'true'">true</FuFuCodeIncrementalLibraries>
     <_FufuIsHostProject Condition="'$(MSBuildProjectName)' == 'FuFuCode.App' Or '$(MSBuildProjectName)' == 'FuFuCode.Cli' Or '$(MSBuildProjectName)' == 'FuFuCode.Fui' Or '$(MSBuildProjectName)' == 'FuFuCode.Daemon'">true</_FufuIsHostProject>
-    <_FufuIncrementalNonHost Condition="'$(FuFuCodeIncrementalLibraries)' == 'true' And '$(FUFUCODE_BUILD_CHANNEL)' != 'github' And '$(OfficialBuild)' != 'true' And '$(_FufuIsHostProject)' != 'true' And !$(_FufuProjectPathSlash.StartsWith('$(_FuFuCodeReferencePrefix)'))">true</_FufuIncrementalNonHost>
+    <_FufuIncrementalNonHost Condition="'$(FuFuCodeIncrementalLibraries)' == 'true' And '$(FuFuCodeIsReleaseBuild)' != 'true' And '$(Version)' == '' And '$(FuFuCodeAppVersion)' == '' And '$(_FufuIsHostProject)' != 'true' And !$(_FufuProjectPathSlash.StartsWith('$(_FuFuCodeReferencePrefix)'))">true</_FufuIncrementalNonHost>
+    <Version Condition="'$(Version)' == '' And '$(FuFuCodeAppVersion)' != '' And '$(_FufuIncrementalNonHost)' != 'true' And !$(_FufuProjectPathSlash.StartsWith('$(_FuFuCodeReferencePrefix)'))">$(FuFuCodeAppVersion)</Version>
   </PropertyGroup>
 
   <Import Project="$(FufuRoot)build/Version.props"
@@ -26,7 +29,7 @@
   <PropertyGroup Condition="'$(_FufuIncrementalNonHost)' == 'true'">
     <_FuFuCodeRawVersion Condition="'$(Version)' != ''">$(Version)</_FuFuCodeRawVersion>
     <_FuFuCodeRawVersion Condition="'$(_FuFuCodeRawVersion)' == ''">$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(FufuRoot)build/Version.props')), '&lt;Version[^&gt;]*&gt;\s*([^&lt;\s]+)\s*&lt;/Version&gt;').Groups[1].Value)</_FuFuCodeRawVersion>
-    <_FuFuCodeStableMinorVersion>$([System.Text.RegularExpressions.Regex]::Replace('$(_FuFuCodeRawVersion)', '^(\d+\.\d+)\.\d+.*$', '$1.0'))</_FuFuCodeStableMinorVersion>
+    <_FuFuCodeStableMinorVersion>$([System.Text.RegularExpressions.Regex]::Replace('$(_FuFuCodeRawVersion)', '^(\d+\.\d+)\.\d+(.*)$', '$1.0$2'))</_FuFuCodeStableMinorVersion>
     <Version Condition="'$(_FuFuCodeStableMinorVersion)' != ''">$(_FuFuCodeStableMinorVersion)</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
@@ -42,7 +45,7 @@
     <FuFuCodeLocalProps Condition="'$(FuFuCodeLocalProps)' == '' and '$(FUFUCODE_LOCAL_PROPS)' != ''">$(FUFUCODE_LOCAL_PROPS)</FuFuCodeLocalProps>
   </PropertyGroup>
   <Import Project="$(FuFuCodeLocalProps)"
-          Condition="'$(FUFUCODE_BUILD_CHANNEL)' != 'github' and '$(FuFuCodeLocalProps)' != ''" />
+          Condition="'$(FuFuCodeIsReleaseBuild)' != 'true' and '$(FuFuCodeLocalProps)' != ''" />
 
   <!--
     开发期热重载开关：本机用户级配置的 LocalPreviewFeatures 显式开启，默认关闭，只影响 Debug。

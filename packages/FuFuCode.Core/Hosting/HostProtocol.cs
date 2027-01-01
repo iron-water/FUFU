@@ -73,6 +73,7 @@ public static class HostProtocol
         public const string Reconnect = "session.reconnect";
         public const string Restart = "session.restart";
         public const string Rename = "session.rename";
+        public const string Delete = "session.delete";
         public const string Compact = "session.compact";
         public const string Kernel = "session.kernel";
         public const string Inspect = "session.inspect";
@@ -963,6 +964,8 @@ public sealed record HostNotice(string Kind, string Text);
 
 /// <summary><see cref="UserSet"/> 为 true 表示用户亲自命名，自动标题不再覆盖；<see cref="ClearUserSet"/> 为 true 表示用户显式交回 AI 命名并解除手动锁定。</summary>
 public sealed record HostRenameArgs(string SessionId, string Name, bool UserSet, bool ClearUserSet = false);
+
+public sealed record HostDeleteSessionArgs(string ProjectPath, string SessionId);
 
 /// <summary><see cref="Command"/>：reload / rollback。</summary>
 public sealed record HostKernelArgs(string SessionId, string Command);

@@ -27,7 +27,7 @@ internal static class LabmemMcpServer
             type = "object", additionalProperties = false, required = new[] { "action" },
             properties = new
             {
-                action = new { type = "string", @enum = new[] { "list", "status", "observe", "bill", "board_list", "read", "wait", "read_result", "summon", "attach", "send", "steer", "stop" } },
+                action = new { type = "string", @enum = TeamExternalContract.AllowedActions },
                 goal = new { type = "string" },
                 prompts = new { type = "array", minItems = 1, items = new { type = "string" } },
                 tasks = new
@@ -56,75 +56,39 @@ internal static class LabmemMcpServer
         }
     };
 
-    internal static async Task RunAsync(TextReader input, TextWriter output,
-        Func<TeamCommand, CancellationToken, Task<TeamResult>> execute, CancellationToken ct)
-    {
-        while (await input.ReadLineAsync(ct) is { } line)
-        {
-            if (string.IsNullOrWhiteSpace(line)) continue;
-            var response = await HandleAsync(line);
-            if (response is null) continue;
-            await output.WriteLineAsync(JsonSerializer.Serialize(response, CliTeamCommands.Wire).AsMemory(), ct);
-            await output.FlushAsync(ct);
-        }
-
-        async Task<object?> HandleAsync(string line)
-        {
-            JsonElement? id = null;
-            object Error(int code, string message) => new { jsonrpc = "2.0", id, error = new { code, message } };
-            object Result(object result) => new { jsonrpc = "2.0", id, result };
-            JsonElement root;
-            try { root = JsonSerializer.Deserialize<JsonElement>(line, CliTeamCommands.Wire); }
-            catch (JsonException) { return Error(-32700, "Invalid JSON"); }
-            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("jsonrpc", out var version) ||
-                version.ToString() != "2.0" || !root.TryGetProperty("method", out var method) || method.ValueKind != JsonValueKind.String)
-                return Error(-32600, "Invalid request");
-            if (!root.TryGetProperty("id", out var requestId)) return null;
-            if (requestId.ValueKind is not (JsonValueKind.String or JsonValueKind.Number)) return Error(-32600, "Invalid ID");
-            id = requestId;
-            switch (method.GetString())
+    internal static Task RunAsync(TextReader input, TextWriter output,
+        Func<TeamCommand, CancellationToken, Task<TeamResult>> execute, CancellationToken ct) =>
+        LabmemMcpTransport.RunAsync(input, output, "fufucode-labmem", "1.0.0", [Tool],
+            async (toolName, arguments, token) =>
             {
-                case "ping": return Result(new { });
-                case "initialize": return Result(new
+                if (toolName != "team")
+                    return (-32602, "Expected team arguments", null);
+                Arguments? args;
+                try { args = arguments.Deserialize<Arguments>(CliTeamCommands.Wire); }
+                catch (JsonException) { return (-32602, "Invalid team arguments", null); }
+                if (args == null || ToCommand(args) is not { } command)
+                    return (-32602, "Invalid external operator action or arguments", null);
+                try
                 {
-                    protocolVersion = "2025-06-18", capabilities = new { tools = new { } },
-                    serverInfo = new { name = "fufucode-labmem", version = "1.0.0" }
-                });
-                case "tools/list": return Result(new { tools = new[] { Tool } });
-                case "tools/call": break;
-                default: return Error(-32601, "Unknown method");
-            }
-            if (!root.TryGetProperty("params", out var p) || p.ValueKind != JsonValueKind.Object ||
-                !p.TryGetProperty("name", out var name) || name.ToString() != "team" ||
-                !p.TryGetProperty("arguments", out var arguments) || arguments.ValueKind != JsonValueKind.Object)
-                return Error(-32602, "Expected team arguments");
-            Arguments? args;
-            try { args = arguments.Deserialize<Arguments>(CliTeamCommands.Wire); }
-            catch (JsonException) { return Error(-32602, "Invalid team arguments"); }
-            if (args == null || ToCommand(args) is not { } command)
-                return Error(-32602, "Invalid external operator action or arguments");
-            object Content(string text, bool isError = false) => Result(new { content = new[] { new { type = "text", text } }, isError });
-            try
-            {
-                var result = await execute(command, ct);
-                if (command.Action == "list")
-                {
-                    // Keep teamIds for existing MCP callers, but use the daemon's current external view.
-                    return Content(JsonSerializer.Serialize(new
+                    var result = await execute(command, token).ConfigureAwait(false);
+                    if (command.Action == "list")
                     {
-                        teamIds = result.Teams.Select(t => t.Id), result.Teams
-                    }, CliTeamCommands.Wire));
+                        // Keep teamIds for existing MCP callers, but use the daemon's current external view.
+                        return (null, null, new LabmemMcpTransport.ToolCallResult(JsonSerializer.Serialize(new
+                        {
+                            teamIds = result.Teams.Select(t => t.Id),
+                            result.Teams
+                        }, CliTeamCommands.Wire)));
+                    }
+                    if (command.Action == "summon" ? result.Teams.Length != 1 : result.Teams.Any(t => t.Id != command.TeamId))
+                        return (null, null, new LabmemMcpTransport.ToolCallResult("Unexpected team response", IsError: true));
+                    return (null, null, new LabmemMcpTransport.ToolCallResult(JsonSerializer.Serialize(result, CliTeamCommands.Wire)));
                 }
-                if (command.Action == "summon" ? result.Teams.Length != 1 : result.Teams.Any(t => t.Id != command.TeamId))
-                    return Content("Unexpected team response", true);
-                return Content(JsonSerializer.Serialize(result, CliTeamCommands.Wire));
-            }
-            catch (Exception error) when (error is HostRequestException or HostUnavailableException or IOException or InvalidOperationException)
-            {
-                return Content(error.Message, true);
-            }
-        }
-    }
+                catch (Exception error) when (error is HostRequestException or HostUnavailableException or IOException or InvalidOperationException)
+                {
+                    return (null, null, new LabmemMcpTransport.ToolCallResult(error.Message, IsError: true));
+                }
+            }, ct);
 
     // Never deserialize arbitrary TeamCommand fields from MCP. In particular, attach takes only a team ID;
     // it cannot add a session, choose an operator, supply a policy or answer an outstanding human request.

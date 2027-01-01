@@ -1,6 +1,7 @@
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using FuFuCode.App.Integration;
+using FuFuCode.App.ViewModels;
 using FuFuCode.App.Views;
 using FuFuCode.Core;
 using Microsoft.Data.Sqlite;
@@ -12,6 +13,8 @@ internal static class StartupMetadataTests
 {
     public static void Run(Checks checks)
     {
+        VerifyAxiomaticBoundaries(checks);
+
         var root = Directory.CreateTempSubdirectory("startup-metadata-").FullName;
         var oldRoot = AppProgram.SelfTestDataRoot;
         var oldMode = AppProgram.SelfTestMode;
@@ -60,6 +63,34 @@ internal static class StartupMetadataTests
             AppProgram.SelfTestMode = oldMode;
             Directory.Delete(root, recursive: true);
         }
+    }
+
+    private static void VerifyAxiomaticBoundaries(Checks checks)
+    {
+        var extUiRefs = typeof(ViewModelBase).Assembly
+            .GetReferencedAssemblies()
+            .Select(r => r.Name ?? string.Empty)
+            .ToArray();
+        checks.Check(!extUiRefs.Any(n =>
+                n is "FuFuCode.Core" or "Fumo" or "Fumo.Scripting" or "Fumo.Protocols" or "Fumo.Coding" or "Starry" or "Starry.Store"),
+            $"FuFuCode.App.ExtensionUi 不得反向引用 FuFuCode.Core / Fumo / Starry（实际：{string.Join(", ", extUiRefs)}）");
+
+        var sentA = new List<string>();
+        var sentB = new List<string>();
+        var hostA = new Border { Child = new TextBlock() };
+        var hostB = new Border { Child = new TextBlock() };
+        PluginContentBridge.SetHandler(hostA, new PluginContentHandler(
+            t => { sentA.Add(t); return Task.FromResult(true); },
+            _ => { }));
+        PluginContentBridge.SetHandler(hostB, new PluginContentHandler(
+            t => { sentB.Add(t); return Task.FromResult(true); },
+            _ => { }));
+        _ = PluginContentBridge.Resolve(hostA.Child).SubmitAsync("from-A");
+        _ = PluginContentBridge.Resolve(hostB.Child).SubmitAsync("from-B");
+        PluginContentBridge.SetHandler(hostA, null);
+        _ = PluginContentBridge.Resolve(hostB.Child).SubmitAsync("from-B-after-A-closed");
+        checks.Check(sentA.SequenceEqual(["from-A"]) && sentB.SequenceEqual(["from-B", "from-B-after-A-closed"]),
+            "PluginContentBridge 附加属性按窗口视觉树隔离，多窗不串台且关闭 A 不清空 B");
     }
 
     private static void SetVersion(string path, int version)

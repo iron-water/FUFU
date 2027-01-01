@@ -241,7 +241,6 @@ if ($standardEntries.Count -gt 0) {
                 "-p:PluginOutputMapFile=$mapFile")
             if ($NoRestore) { $buildArgs += '--no-restore' }
             if (![string]::IsNullOrWhiteSpace($ArtifactsPath)) { $buildArgs += @('--artifacts-path', $ArtifactsPath) }
-            if (![string]::IsNullOrWhiteSpace($AppVersion) -and !$IncrementalLibraries) { $buildArgs += "-p:Version=$AppVersion" }
             if ($IncrementalLibraries) { $buildArgs += '-p:FuFuCodeIncrementalLibraries=true' }
             if ($DisableSourceLink) {
                 $buildArgs += @('-p:EnableSourceLink=false', '-p:EmbedUntrackedSources=false')

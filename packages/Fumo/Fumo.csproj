@@ -20,8 +20,6 @@
     <_StarryIsExternal Condition="!$([System.String]::Equals('$(_StarryCheckoutFull)', '$(_StarryLockedCheckout)', System.StringComparison.OrdinalIgnoreCase))">true</_StarryIsExternal>
   </PropertyGroup>
   <ItemGroup>
-    <!-- Shell 与独立的 ACP 客户端共用同一份作业对象和双向管道实现。 -->
-    <Compile Include="../shared/Processes/WindowsJobTransport.cs" Link="Shell/WindowsJobTransport.cs" />
     <ProjectReference Include="../Fumo.Coding/Fumo.Coding.csproj" />
     <ProjectReference Include="../Fumo.Kernel/Fumo.Kernel.csproj" />
     <ProjectReference Include="../Fumo.Scripting/Fumo.Scripting.csproj" />
@@ -49,9 +47,9 @@
     <Error Condition="!Exists('%(_StarryRequiredFile.Identity)')"
            Text="Starry 检出缺少 %(_StarryRequiredFile.Kind)：%(_StarryRequiredFile.Identity)。请检查 StarryCheckout（默认锁定仓内 third_party/Starry），或用 eng/sync-starry.ps1 同步锁定版本。" />
   </Target>
-  <!-- 非开发渠道（github/test 等发布形态）拒绝外源联调检出。 -->
+  <!-- 非开发发布（OfficialBuild=true 或非 local 渠道）拒绝外源联调检出。 -->
   <Target Name="RejectExternalStarryCheckout" BeforeTargets="Restore;PrepareForBuild;Pack;Publish"
-          Condition="'$(_StarryIsExternal)' == 'true' and '$(FUFUCODE_BUILD_CHANNEL)' != '' and '$(FUFUCODE_BUILD_CHANNEL)' != 'local'">
-    <Error Text="非开发发布只能使用仓内锁定的 Starry；当前渠道 '$(FUFUCODE_BUILD_CHANNEL)' 拒绝了外部联调检出 '$(_StarryCheckoutFull)'。" />
+          Condition="'$(_StarryIsExternal)' == 'true' and '$(FuFuCodeIsReleaseBuild)' == 'true'">
+    <Error Text="非开发发布只能使用仓内锁定的 Starry；当前发布构建（OfficialBuild='$(OfficialBuild)'，channel='$(FUFUCODE_BUILD_CHANNEL)'）拒绝了外部联调检出 '$(_StarryCheckoutFull)'。" />
   </Target>
 </Project>

@@ -4,10 +4,10 @@ using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
 
-namespace Fumo.Processes;
+namespace Fumo.Kernel.Processes;
 
 /// <summary>CREATE_SUSPENDED → 加入关闭即杀的 Job → ResumeThread。子进程没有先启动后逃出 Job 的窗口。</summary>
-internal sealed class WindowsJobTransport : IDisposable
+public sealed class WindowsJobTransport : IDisposable
 {
     private readonly Process _process;
     private readonly SafeFileHandle _job;

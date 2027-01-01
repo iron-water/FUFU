@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const srcRoot = path.dirname(fileURLToPath(import.meta.url));
-const repoRoot = path.resolve(srcRoot, "..", "..");
+const repoRoot = path.resolve(srcRoot, "..", "..", "..");
 const outDir = path.resolve(srcRoot, "..", "browser-extension-mv3");
 const publicDir = path.join(srcRoot, "public");
 const iconsSrcDir = path.join(repoRoot, "apps", "FuFuCode", "assets", "icon");
@@ -22,7 +22,10 @@ const iconsDest = path.join(outDir, "icons");
 mkdirSync(iconsDest, { recursive: true });
 for (const size of [16, 32, 48, 128]) {
   const src = path.join(iconsSrcDir, `icon-${size}.png`);
-  if (existsSync(src)) cpSync(src, path.join(iconsDest, `icon-${size}.png`));
+  if (!existsSync(src)) {
+    throw new Error(`[fufucode-ext] Missing required icon asset: ${src}`);
+  }
+  cpSync(src, path.join(iconsDest, `icon-${size}.png`));
 }
 
 const pkg = JSON.parse(readFileSync(path.join(srcRoot, "package.json"), "utf8"));
@@ -66,6 +69,8 @@ await Promise.all([
   buildWeb({
     entry: path.join(srcRoot, "src/panel/main.tsx"),
     outfile: path.join(outDir, "panel.js"),
+    esbuild,
+    nodePaths: [path.join(srcRoot, "node_modules")],
     options: common
   })
 ]);

@@ -60,6 +60,8 @@ internal static class CliExtensionCommands
                 throw new ArgumentException($"Usage: fufucode extensions {verb} <id>");
             var id = arguments[1];
             var package = catalog.Find(id) ?? throw new ArgumentException($"Unknown extension '{id}'.");
+            if (package.Manifest.IsCommandTool)
+                throw new ArgumentException($"Extension '{package.Id}' is a companion command-tool and does not support '{verb}'.");
 
             bool enabledNow;
             bool lockedNow;

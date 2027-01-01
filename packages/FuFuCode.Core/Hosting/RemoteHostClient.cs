@@ -155,6 +155,10 @@ public sealed class RemoteHostClient(RemoteSessionOptions options)
         RemoteSession.QueryAsync<HostSessionInfo>(Options, HostProtocol.Ops.Rename,
             new HostRenameArgs(sessionId, name, userSet), ct);
 
+    public Task DeleteSessionAsync(string projectPath, string sessionId, CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<object>(Options, HostProtocol.Ops.Delete,
+            new HostDeleteSessionArgs(projectPath, sessionId), ct);
+
     public Task<IReadOnlyList<SessionForkPoint>> ForkPointsAsync(string sessionId, CancellationToken ct = default) =>
         RemoteSession.QueryAsync<IReadOnlyList<SessionForkPoint>>(Options, HostProtocol.Ops.ForkPoints,
             new HostSessionArgs(sessionId), ct);

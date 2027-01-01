@@ -5,6 +5,6 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../shared/Processes/WindowsJobTransport.cs" Link="Process/WindowsJobTransport.cs" />
+    <ProjectReference Include="../Fumo.Kernel/Fumo.Kernel.csproj" />
   </ItemGroup>
 </Project>

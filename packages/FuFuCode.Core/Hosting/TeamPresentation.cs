@@ -47,4 +47,34 @@ public static class TeamPresentation
         "cancel" => "取消",
         _ => "未知"
     };
+
+    /// <summary>将团队收件箱通知解析为团队内的真实目标成员（避免把 host/human/文件路径当会话 ID）。</summary>
+    public static TeamMember? InboxTarget(TeamSnapshot team, TeamNotice notice)
+    {
+        if (notice.From != "host") return team.Members.FirstOrDefault(m => m.Id == notice.From);
+        if (team.Members.FirstOrDefault(m => m.Id == notice.To) is { } recipient) return recipient;
+        if (team.ProposalConfirmation(notice) is { } check)
+            return team.Members.FirstOrDefault(m => m.Id == check.MemberId);
+        if (notice.Delivery is "conflict" or "conflict_interrupted" && notice.Refs is { } refs)
+        {
+            foreach (var id in refs.Skip(1))
+                if (team.Members.FirstOrDefault(m => m.Id == id) is { } participant) return participant;
+        }
+        return team.Members.FirstOrDefault(m => m.OperatorId is null) ?? team.Members.FirstOrDefault();
+    }
+
+    public static string DeliveryLabel(string delivery) => delivery switch
+    {
+        "conflict" => "工作区冲突提示",
+        "conflict_interrupted" => "冲突监测中断",
+        "deadlock" => "循环等待已拒绝",
+        "proposal_check" => "待审批提案",
+        "unproposed" => "有未提交改动",
+        "basis_review" => "依据待复核",
+        "review" => "完成评估",
+        "ask" => "提问",
+        "approval" => "待审批",
+        "result" => "成员报告",
+        _ => "新消息",
+    };
 }

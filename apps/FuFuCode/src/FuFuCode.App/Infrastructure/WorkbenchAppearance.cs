@@ -66,18 +66,6 @@ public sealed record WorkbenchAppearance
     public bool UseNamesInPrompt { get; init; } = true;
     /// <summary>会话自动取名方式：model（模型取名）/ mechanical（截取首条 prompt）。</summary>
     public string SessionNaming { get; init; } = "model";
-    // ---- 浏览器 (Browser Use / CDP) 偏好设置 ----
-    public bool BrowserUseEnabled { get; init; } = true;
-    public string WebUrlOpenTarget { get; init; } = "builtin";
-    public string LocalUrlOpenTarget { get; init; } = "builtin";
-    public bool ShowFullUrl { get; init; } = true;
-    public string ScreenshotMode { get; init; } = "on_demand";
-    public bool PromptDownloadLocation { get; init; } = false;
-    public string BrowserPermissionHistory { get; init; } = "ask";
-    public bool EnableSiteTools { get; init; } = true;
-    public string DefaultBrowsePermission { get; init; } = "allow";
-    public string DefaultDownloadPermission { get; init; } = "allow";
-    public bool EnableFullCdpAccess { get; init; } = true;
     public Dictionary<string, UiActionPlacement> Actions { get; init; } = new(StringComparer.Ordinal);
     public WorkbenchLayoutState? Layout { get; init; }
 
@@ -146,12 +134,6 @@ public sealed record WorkbenchAppearance
             Composer = Choose(Composer, "wide", "wide", "reading", "hidden"),
             UserName = Name(UserName, "你"), AssistantName = Name(AssistantName, "FuFuCode"),
             SessionNaming = Choose(SessionNaming, "model", "model", "mechanical"),
-            WebUrlOpenTarget = Choose(WebUrlOpenTarget, "builtin", "builtin", "system"),
-            LocalUrlOpenTarget = Choose(LocalUrlOpenTarget, "builtin", "builtin", "system"),
-            ScreenshotMode = Choose(ScreenshotMode, "on_demand", "always", "on_demand", "never"),
-            BrowserPermissionHistory = Choose(BrowserPermissionHistory, "ask", "ask", "always", "deny"),
-            DefaultBrowsePermission = Choose(DefaultBrowsePermission, "allow", "approval", "allow", "block"),
-            DefaultDownloadPermission = Choose(DefaultDownloadPermission, "allow", "approval", "allow", "block"),
             // 这里只做结构规范化：插件页 ID 必须保留，真正的“页面是否还存在”
             // 由组合根在拥有注册表时（WorkbenchLayoutState.Restore(..., KnownPageIds)）裁剪。
             Layout = Layout is null ? null : WorkbenchLayoutState.Restore(

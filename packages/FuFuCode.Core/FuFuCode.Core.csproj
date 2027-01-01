@@ -13,6 +13,12 @@
     <InternalsVisibleTo Include="FuFuCode.BrowserRelay" />
   </ItemGroup>
   <ItemGroup>
+    <EmbeddedResource Include="../../eng/packaging/host-strip-patterns.txt"
+                      Link="Extensions/host-strip-patterns.txt"
+                      LogicalName="FuFuCode.Core.Extensions.host-strip-patterns.txt" />
+    <None Update="skills/rich-rendering/SKILL.txt" Link="skills/rich-rendering/SKILL.md" TargetPath="skills/rich-rendering/SKILL.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" />
   </ItemGroup>
   <ItemGroup>

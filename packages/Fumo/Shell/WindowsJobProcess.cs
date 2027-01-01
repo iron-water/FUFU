@@ -1,5 +1,5 @@
 using System.Diagnostics;
-using Fumo.Processes;
+using Fumo.Kernel.Processes;
 using Microsoft.Win32.SafeHandles;
 
 namespace Fumo;
