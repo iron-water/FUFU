@@ -36,17 +36,20 @@ internal static class CommandShellTests
             var dispatcherChecks = MakeSubChecks();
             var spillChecks = MakeSubChecks();
             var diagChecks = MakeSubChecks();
+            var customChecks = MakeSubChecks();
 
             await Task.WhenAll(
                 PerShellBehaviour(perShellChecks, workspace),
                 DispatcherSettings(dispatcherChecks, workspace),
                 OutputSpillBehaviorAsync(spillChecks, workspace),
-                ShellFailureDiagnosticsAsync(diagChecks, workspace));
+                ShellFailureDiagnosticsAsync(diagChecks, workspace),
+                CustomShellBackendsAsync(customChecks, workspace));
 
             checks.Merge(perShellChecks);
             checks.Merge(dispatcherChecks);
             checks.Merge(spillChecks);
             checks.Merge(diagChecks);
+            checks.Merge(customChecks);
         }
         finally
         {
@@ -626,5 +629,199 @@ internal static class CommandShellTests
                          badCmdEnv.Content.Contains("set \"NAME=VALUE\""),
                 "端到端 cmd 跑 NAME=VALUE 失败时自动附带 [Shell 提示]：" + badCmdEnv.Content);
         }
+    }
+
+    private static async Task CustomShellBackendsAsync(Checks checks, string workspace)
+    {
+        var customDir = Directory.CreateDirectory(Path.Combine(workspace, "custom-shell")).FullName;
+
+        // 1. 规格校验：阻止与内建/auto 冲突、非法别名、缺少占位符、非法扩展名等脏配置
+        checks.Throws<ArgumentException>(() => CustomShellSpec.ValidateAndNormalize(
+            [new CustomShellSpec("pwsh", "srbk")], CommandShells.ReservedIds),
+            "自定义 shell ID 不可与内建 pwsh 冲突");
+        checks.Throws<ArgumentException>(() => CustomShellSpec.ValidateAndNormalize(
+            [new CustomShellSpec("auto", "srbk")], CommandShells.ReservedIds),
+            "自定义 shell ID 不可使用保留词 auto");
+        checks.Throws<ArgumentException>(() => CustomShellSpec.ValidateAndNormalize(
+            [new CustomShellSpec("shirobako", "srbk", Aliases: ["cmd"])], CommandShells.ReservedIds),
+            "自定义 shell 别名不可与内建 shell 冲突");
+        checks.Throws<ArgumentException>(() => CustomShellSpec.ValidateAndNormalize(
+            [new CustomShellSpec("shirobako", "srbk", Aliases: ["srbk"]), new CustomShellSpec("other", "other", Aliases: ["srbk"])], CommandShells.ReservedIds),
+            "不同自定义 shell 之间不可别名冲突");
+        checks.Throws<ArgumentException>(() => CustomShellSpec.ValidateAndNormalize(
+            [new CustomShellSpec("shirobako", "srbk", CommandArgs: ["-c", "no-placeholder"])], CommandShells.ReservedIds),
+            "commandArgs 缺少 {command} 占位符时拒绝");
+        checks.Throws<ArgumentException>(() => CustomShellSpec.ValidateAndNormalize(
+            [new CustomShellSpec("shirobako", "srbk", AlwaysUseTempFile: true)], CommandShells.ReservedIds),
+            "alwaysUseTempFile=true 但未配 fileArgs 时拒绝");
+        checks.Throws<ArgumentException>(() => CustomShellSpec.ValidateAndNormalize(
+            [new CustomShellSpec("shirobako", "srbk", ScriptExtension: "../evil")], CommandShells.ReservedIds),
+            "非法脚本扩展名被拒绝");
+
+        // 2. 构造可真实运行的伪 Shirobako 后端（Windows 用 pwsh/cmd，Unix 用 sh）
+        string wrapperExe;
+        string[] inlineArgs;
+        string[] fileArgs;
+        string[] profileArgs;
+        string[] noProfileArgs;
+        if (OperatingSystem.IsWindows())
+        {
+            // 用 .cmd 批处理包装器同时验证 Windows .cmd shim 的自动转发与退出码/UTF-8/环境变量透传
+            wrapperExe = Path.Combine(customDir, "srbk.cmd");
+            File.WriteAllText(wrapperExe, """
+                @echo off
+                setlocal enabledelayedexpansion
+                set MODE=none
+                set PROFILE_TAG=unset
+                :loop
+                if "%~1"=="" goto done
+                if "%~1"=="--login" (set PROFILE_TAG=profile& shift & goto loop)
+                if "%~1"=="--no-profile" (set PROFILE_TAG=noprofile& shift & goto loop)
+                if "%~1"=="-c" (set MODE=inline& set PAYLOAD=%~2& shift & shift & goto loop)
+                if "%~1"=="-f" (set MODE=file& set SCRIPT_PATH=%~2& shift & shift & goto loop)
+                shift
+                goto loop
+                :done
+                if "%MODE%"=="file" (
+                    for %%F in ("%SCRIPT_PATH%") do echo SRBK_FILE:%PROFILE_TAG%:%%~xF:!SRBK_TAG!
+                    type "%SCRIPT_PATH%"
+                    exit /b 0
+                )
+                if "%PAYLOAD%"=="fail-9" (
+                    echo SRBK_ERR:%PROFILE_TAG% 1>&2
+                    exit /b 9
+                )
+                echo SRBK_INLINE:%PROFILE_TAG%:!SRBK_TAG!:%PAYLOAD%
+                exit /b 0
+                """, new UTF8Encoding(false));
+            inlineArgs = ["-c", "{command}"];
+            fileArgs = ["-f", "{script}"];
+            profileArgs = ["--login"];
+            noProfileArgs = ["--no-profile"];
+        }
+        else
+        {
+            wrapperExe = Path.Combine(customDir, "srbk.sh");
+            File.WriteAllText(wrapperExe, """
+                #!/bin/sh
+                PROFILE_TAG=unset
+                MODE=none
+                while [ $# -gt 0 ]; do
+                  case "$1" in
+                    --login) PROFILE_TAG=profile; shift ;;
+                    --no-profile) PROFILE_TAG=noprofile; shift ;;
+                    -c) MODE=inline; PAYLOAD="$2"; shift 2 ;;
+                    -f) MODE=file; SCRIPT_PATH="$2"; shift 2 ;;
+                    *) shift ;;
+                  esac
+                done
+                if [ "$MODE" = "file" ]; then
+                  EXT=".${SCRIPT_PATH##*.}"
+                  echo "SRBK_FILE:${PROFILE_TAG}:${EXT}:${SRBK_TAG}"
+                  cat "$SCRIPT_PATH"
+                  exit 0
+                fi
+                if [ "$PAYLOAD" = "fail-9" ]; then
+                  echo "SRBK_ERR:${PROFILE_TAG}" >&2
+                  exit 9
+                fi
+                echo "SRBK_INLINE:${PROFILE_TAG}:${SRBK_TAG}:${PAYLOAD}"
+                exit 0
+                """, new UTF8Encoding(false));
+            File.SetUnixFileMode(wrapperExe,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            inlineArgs = ["-c", "{command}"];
+            fileArgs = ["-f", "{script}"];
+            profileArgs = ["--login"];
+            noProfileArgs = ["--no-profile"];
+        }
+
+        var shirobako = new CustomShellSpec(
+            Id: "shirobako",
+            Executable: wrapperExe,
+            DisplayName: "Shirobako",
+            Aliases: ["srbk", "sb"],
+            Family: CustomShellSpec.FamilyPowerShell,
+            CommandArgs: inlineArgs,
+            FileArgs: fileArgs,
+            ProfileArgs: profileArgs,
+            NoProfileArgs: noProfileArgs,
+            ScriptExtension: ".sb",
+            MaxInlineChars: 64,
+            PromptHint: "Shirobako 为 pwsh 风味语言：管道传结构化对象，变量以 $name 表示。",
+            Environment: new Dictionary<string, string> { ["SRBK_TAG"] = "srbk-v1" });
+
+        // 3. AppSettingsStore 写盘与结构等价性往返
+        var dataLayout = new AppDataLayout(Path.Combine(customDir, "data"));
+        var settingsStore = new AppSettingsStore(dataLayout);
+        var expectedFumo = new FumoSettings(Shell: "shirobako", CustomShells: [shirobako]);
+        settingsStore.Update(s => s with { Fumo = expectedFumo });
+        var reloadedFumo = new AppSettingsStore(dataLayout).Current.Fumo;
+        checks.Equal(expectedFumo, reloadedFumo, "含 CustomShells 的 FumoSettings 落盘往返与结构相等成立");
+
+        // 4. 别名查找、动态 Schema 枚举与按需手册提示
+        IReadOnlyList<CustomShellSpec> customList = [shirobako];
+        checks.Equal("shirobako", CommandShells.Find("sb", customList)?.Id, "别名 sb 解析到规范 ID shirobako");
+        checks.Equal("shirobako", CommandShells.Find("SRBK", customList)?.Id, "别名大小写不敏感解析到 shirobako");
+        var resolvedAlias = CommandShells.Resolve("sb", out var resolveErr, customList);
+        checks.Check(resolvedAlias is not null && resolveErr is null && resolvedAlias.CustomSpec?.Id == "shirobako",
+            "Resolve(sb) 返回带 CustomSpec 的 ResolvedCommandShell");
+
+        var dispatcher = new ProductionToolDispatcher(customDir)
+        {
+            FumoSettingsProvider = () => new FumoSettings(Shell: "shirobako", LoadShellProfile: false, CustomShells: customList)
+        };
+        var rcDesc = dispatcher.DescribeTool("run_command")!;
+        var rcContract = ToolContractRuntime.ParseContract(rcDesc.Definition.ParametersJsonSchema);
+        checks.Check(rcContract.Properties["shell"].EnumValues is { } enums &&
+                     enums.Contains("shirobako") && enums.Contains("srbk") && enums.Contains("sb"),
+            "run_command Schema 的 shell 枚举动态包含自定义 shell 规范 ID 与全部别名");
+
+        var guide = rcDesc.Prompt?.BuildGuide?.Invoke(new PromptGuideContext("run_command", customDir, false, new HashSet<string>(), ModelGrant.Defaults, ApprovalLevel.Full, false)) ?? "";
+        checks.Check(guide.Contains("Shirobako") && guide.Contains("管道传结构化对象"),
+            "run_command 按需手册自动渲染自定义 shell 的 PromptHint");
+
+        // 5. 端到端通过别名 sb 执行内联命令、退出码透传、profile 切换、超长自动落盘 .sb 临时脚本与清理
+        var inlineRes = await dispatcher.DispatchAsync(new PureToolCall("sb-inline", "run_command",
+            JsonSerializer.Serialize(new { command = "hello_shirobako", shell = "sb" })));
+        checks.Check(inlineRes.Success && inlineRes.ExitCode == 0 &&
+                     inlineRes.Content.Contains("SRBK_INLINE:noprofile:srbk-v1:hello_shirobako", StringComparison.Ordinal),
+            "经由别名 sb 成功执行内联命令并透传 NoProfileArgs 与自定义环境变量：" + inlineRes.Content);
+
+        var failRes = await dispatcher.DispatchAsync(new PureToolCall("sb-fail", "run_command",
+            JsonSerializer.Serialize(new { command = "fail-9", shell = "srbk" })));
+        checks.Check(failRes.Success && failRes.ExitCode == 9 &&
+                     failRes.Content.Contains("SRBK_ERR:noprofile", StringComparison.Ordinal) &&
+                     !failRes.Content.Contains("[Shell 提示]", StringComparison.Ordinal),
+            "自定义 shell 非零退出码精准透传且不产生微软 PowerShell 误报诊断：" + failRes.Content);
+
+        var profileDispatcher = new ProductionToolDispatcher(customDir)
+        {
+            FumoSettingsProvider = () => new FumoSettings(Shell: "shirobako", LoadShellProfile: true, CustomShells: customList)
+        };
+        var profRes = await profileDispatcher.DispatchAsync(new PureToolCall("sb-prof", "run_command",
+            JsonSerializer.Serialize(new { command = "with_prof" })));
+        checks.Check(profRes.Success && profRes.ExitCode == 0 &&
+                     profRes.Content.Contains("SRBK_INLINE:profile:srbk-v1:with_prof", StringComparison.Ordinal),
+            "LoadShellProfile=true 时改传 ProfileArgs：" + profRes.Content);
+
+        // 超过 MaxInlineChars(64) 自动切换为临时 .sb 脚本执行并在结束后清理临时文件
+        var longScript = "LINE_ONE_" + new string('X', 80) + "_END";
+        var tempRes = await dispatcher.DispatchAsync(new PureToolCall("sb-long", "run_command",
+            JsonSerializer.Serialize(new { command = longScript, shell = "shirobako" })));
+        checks.Check(tempRes.Success && tempRes.ExitCode == 0 &&
+                     tempRes.Content.Contains("SRBK_FILE:noprofile:.sb:srbk-v1", StringComparison.Ordinal) &&
+                     tempRes.Content.Contains(longScript, StringComparison.Ordinal),
+            "超过 MaxInlineChars 自动落盘 .sb 临时脚本并通过 FileArgs 执行：" + tempRes.Content);
+
+        // 6. 并行调度器隔离：未配置自定义 shell 的调度器绝不可见其他调度器的私有自定义后端
+        var isolatedDispatcher = new ProductionToolDispatcher(customDir)
+        {
+            FumoSettingsProvider = () => new FumoSettings()
+        };
+        var isolatedRes = await isolatedDispatcher.DispatchAsync(new PureToolCall("sb-isolated", "run_command",
+            JsonSerializer.Serialize(new { command = "hi", shell = "shirobako" })));
+        checks.Check(!isolatedRes.Success && isolatedRes.Content.Contains("不支持的 shell", StringComparison.Ordinal),
+            "不同 FumoSettingsProvider 的调度器之间自定义 shell 完全隔离");
     }
 }

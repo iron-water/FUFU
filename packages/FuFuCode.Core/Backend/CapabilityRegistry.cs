@@ -193,7 +193,28 @@ public static partial class CapabilityRegistry
     private static readonly IReadOnlyList<RegistryEntry> StaticEntriesValue = BuildStatic();
     private static readonly Dictionary<string, RegistryEntry> StaticLookup = BuildLookup(StaticEntriesValue);
 
-    public static IReadOnlyList<RegistryEntry> StaticEntries => StaticEntriesValue;
+    public static IReadOnlyList<RegistryEntry> StaticEntries =>
+        StaticEntriesValue.Select(HydrateDynamicEntry).ToArray();
+
+    private static RegistryEntry HydrateDynamicEntry(RegistryEntry entry)
+    {
+        if (!string.Equals(entry.Key, "fumo.shell", StringComparison.OrdinalIgnoreCase))
+            return entry;
+        var allShells = CommandShells.All;
+        var shellChoices = new[] { "auto" }.Concat(allShells.Select(k => k.Id)).ToArray();
+        var defaultShellName = CommandShells.Find(CommandShells.DefaultId)?.DisplayName ?? CommandShells.DefaultId;
+        var shellChoiceItems = new[] { new ChoiceItemSpec("auto", $"默认 ({defaultShellName})") }
+            .Concat(allShells.Select(k => new ChoiceItemSpec(
+                k.Id,
+                k.Aliases is { Count: > 0 } ? $"{k.DisplayName} ({string.Join('/', k.Aliases)})" : k.DisplayName)))
+            .ToArray();
+        return entry with
+        {
+            Schema = EntrySchema.Enum(shellChoices),
+            Ui = entry.Ui is { } ui ? ui with { ChoiceItems = shellChoiceItems } : null,
+            AllowedText = "auto, " + string.Join(", ", allShells.Select(k => k.Id)),
+        };
+    }
 
     public static bool TryResolve(string? rawKey, [NotNullWhen(true)] out RegistryEntry? entry,
         Func<string, bool>? isKnownExtension = null, IReadOnlyList<IEntrySource>? dynamicSources = null)
@@ -203,7 +224,7 @@ public static partial class CapabilityRegistry
         var trimmed = rawKey.Trim();
         if (StaticLookup.TryGetValue(trimmed, out var found))
         {
-            entry = found;
+            entry = HydrateDynamicEntry(found);
             return true;
         }
         if (dynamicSources is { Count: > 0 })
@@ -1451,6 +1472,7 @@ public static partial class CapabilityRegistry
         StaticEntriesValue
             .Where(e => e.Kind != EntryKind.Page && string.Equals(e.Ui?.Page, pageId, StringComparison.OrdinalIgnoreCase))
             .OrderBy(e => e.Ui?.Order ?? int.MaxValue)
+            .Select(HydrateDynamicEntry)
             .ToArray();
 
     private static Dictionary<string, RegistryEntry> BuildLookup(IReadOnlyList<RegistryEntry> entries)

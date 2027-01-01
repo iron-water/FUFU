@@ -10,12 +10,17 @@ internal sealed record FuiFumoSettingDefinition(
     string Key,
     string Label,
     FuiSettingKind Kind,
-    IReadOnlyList<FuiSettingOption> Options,
+    IReadOnlyList<FuiSettingOption> StaticOptions,
     string Detail,
     Func<FumoSettings, string> Read,
     Func<FumoSettings, string, FumoSettings> Apply,
     Func<FumoSettings, string> FormatValue,
-    string? InputHint = null);
+    string? InputHint = null,
+    Func<FumoSettings?, IReadOnlyList<FuiSettingOption>>? OptionsProvider = null)
+{
+    public IReadOnlyList<FuiSettingOption> Options => OptionsProvider?.Invoke(null) ?? StaticOptions;
+    public IReadOnlyList<FuiSettingOption> OptionsFor(FumoSettings? current) => OptionsProvider?.Invoke(current) ?? StaticOptions;
+}
 
 /// <summary>
 /// FUI /settings 对全局 settings.json 中 FumoSettings 的直连代理目录。
@@ -74,7 +79,7 @@ internal static class FuiFumoSettingsCatalog
     internal static string CategoryPreview(FumoSettings current)
     {
         var checkpoints = CheckpointsLabel(current.EffectiveCheckpoints);
-        var shell = ShellLabel(current.Shell);
+        var shell = ShellLabel(current);
         return $"检查点 {checkpoints} · {shell} · 超时 {current.CommandTimeoutSeconds}s · 联网 {(current.NativeWebSearch ? "开" : "关")} · 约定 {current.ProjectDocMaxChars / 1000}k · 规则 {current.RulesMaxChars / 1000}k";
     }
 
@@ -133,18 +138,18 @@ internal static class FuiFumoSettingsCatalog
             case FuiSettingKind.Toggle:
                 var now = string.Equals(def.Read(current), "true", StringComparison.Ordinal);
                 return def.Apply(current, now ? "false" : "true");
-            case FuiSettingKind.Choice when def.Options.Count > 0:
+            case FuiSettingKind.Choice when def.OptionsFor(current) is { Count: > 0 } options:
                 var cur = def.Read(current);
                 var idx = 0;
-                for (var i = 0; i < def.Options.Count; i++)
+                for (var i = 0; i < options.Count; i++)
                 {
-                    if (string.Equals(def.Options[i].Value, cur, StringComparison.OrdinalIgnoreCase))
+                    if (string.Equals(options[i].Value, cur, StringComparison.OrdinalIgnoreCase))
                     {
                         idx = i;
                         break;
                     }
                 }
-                return def.Apply(current, def.Options[(idx + 1) % def.Options.Count].Value);
+                return def.Apply(current, options[(idx + 1) % options.Count].Value);
             default:
                 return current;
         }
@@ -182,8 +187,8 @@ internal static class FuiFumoSettingsCatalog
                 "fumo.shell",
                 RegLabel("fumo.shell", "命令解释器"),
                 FuiSettingKind.Choice,
-                RegOptions("fumo.shell", fallbackShellOptions),
-                Reg("fumo.shell")?.Description ?? "FUMO run_command 使用的命令解释器（写入全局 settings.json，下一次命令调用生效）。",
+                fallbackShellOptions,
+                Reg("fumo.shell")?.Description ?? "FUMO run_command 使用的命令解释器（写入全局 settings.json，下一次命令调用生效；支持 fufucode shells add 注册自定义后端）。",
                 s => s.Shell ?? "auto",
                 (s, v) =>
                 {
@@ -192,11 +197,25 @@ internal static class FuiFumoSettingsCatalog
                         string.Equals(trimmed, "auto", StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(trimmed, "null", StringComparison.OrdinalIgnoreCase))
                         return s with { Shell = null };
-                    var found = CommandShells.Find(trimmed)
-                        ?? throw new ArgumentException($"未知命令解释器：{v}。可选：auto、{string.Join("、", CommandShells.All.Select(k => k.Id))}。");
+                    var found = CommandShells.Find(trimmed, s.CustomShells)
+                        ?? throw new ArgumentException($"未知命令解释器：{v}。可选：auto、{string.Join("、", CommandShells.GetAll(s.CustomShells).Select(k => k.Id))}。");
                     return s with { Shell = found.Id };
                 },
-                s => ShellLabel(s.Shell)),
+                ShellLabel,
+                OptionsProvider: current =>
+                {
+                    var shells = CommandShells.GetAll(current?.CustomShells);
+                    var defName = CommandShells.Find(CommandShells.DefaultId, current?.CustomShells)?.DisplayName ?? CommandShells.DefaultId;
+                    var opts = new List<FuiSettingOption>(shells.Count + 1) { new("auto", $"默认 ({defName})") };
+                    foreach (var kind in shells)
+                    {
+                        var label = kind.Aliases is { Count: > 0 }
+                            ? $"{kind.DisplayName} ({string.Join('/', kind.Aliases)})"
+                            : kind.DisplayName;
+                        opts.Add(new(kind.Id, label));
+                    }
+                    return opts;
+                }),
             new(
                 "fumo.shell-profile",
                 RegLabel("fumo.shell-profile", "加载 shell 配置文件"),
@@ -305,10 +324,10 @@ internal static class FuiFumoSettingsCatalog
         ];
     }
 
-    private static string ShellLabel(string? shell) =>
-        string.IsNullOrWhiteSpace(shell)
+    private static string ShellLabel(FumoSettings current) =>
+        string.IsNullOrWhiteSpace(current.Shell)
             ? "默认"
-            : CommandShells.Find(shell)?.DisplayName ?? shell;
+            : CommandShells.Find(current.Shell, current.CustomShells)?.DisplayName ?? current.Shell;
 
     private static bool ParseBool(string raw, string key) => raw.Trim().ToLowerInvariant() switch
     {

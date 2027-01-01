@@ -11,17 +11,27 @@ public abstract partial class CodingToolSet
     internal static readonly FumoSettings DefaultCommandSettings = new();
     private const int RunCommandMaxResultChars = 48 * 1024;
 
+    private static readonly string[] DefaultShellEnum = ["pwsh", "powershell", "cmd", "git-bash", "sh", "bash"];
     internal static readonly PureToolDefinition RunCommandDefinitionWithTimeout = BuildRunCommandDefinition(allowTimeoutOverride: true);
     internal static readonly PureToolDefinition RunCommandDefinitionWithoutTimeout = BuildRunCommandDefinition(allowTimeoutOverride: false);
 
-    internal static PureToolDefinition BuildRunCommandDefinition(bool allowTimeoutOverride, int? defaultTimeoutSeconds = null)
+    internal static PureToolDefinition BuildRunCommandDefinition(
+        bool allowTimeoutOverride,
+        int? defaultTimeoutSeconds = null,
+        IReadOnlyList<string>? shellIds = null)
     {
         var effectiveDefault = Math.Clamp(defaultTimeoutSeconds ?? DefaultCommandSettings.CommandTimeoutSeconds, 1, FumoSettings.MaxCommandTimeoutSeconds);
-        if (!allowTimeoutOverride && defaultTimeoutSeconds is not null)
-            return RunCommandDefinitionWithoutTimeout;
-        if (allowTimeoutOverride && defaultTimeoutSeconds is not null && effectiveDefault == DefaultCommandSettings.CommandTimeoutSeconds)
-            return RunCommandDefinitionWithTimeout;
+        var hasCustomShellEnum = shellIds is { Count: > 0 } && !shellIds.SequenceEqual(DefaultShellEnum, StringComparer.OrdinalIgnoreCase);
+        if (!hasCustomShellEnum)
+        {
+            if (!allowTimeoutOverride && defaultTimeoutSeconds is not null)
+                return RunCommandDefinitionWithoutTimeout;
+            if (allowTimeoutOverride && defaultTimeoutSeconds is not null && effectiveDefault == DefaultCommandSettings.CommandTimeoutSeconds)
+                return RunCommandDefinitionWithTimeout;
+        }
 
+        var effectiveShells = hasCustomShellEnum ? shellIds! : DefaultShellEnum;
+        var shellEnumJson = JsonSerializer.Serialize(effectiveShells);
         var timeoutProperty = allowTimeoutOverride
             ? $",\n                    \"timeout_seconds\": {{ \"type\": \"integer\", \"minimum\": 1, \"maximum\": {FumoSettings.MaxCommandTimeoutSeconds}, \"default\": {effectiveDefault}, \"description\": \"单次超时秒数（1–{FumoSettings.MaxCommandTimeoutSeconds}，默认已为 {effectiveDefault} 秒）；普通命令请直接省略，勿为构建/测试设置 10–30 秒短超时\" }}"
             : "";
@@ -34,7 +44,7 @@ public abstract partial class CodingToolSet
                     "command": { "type": "string", "description": "要执行的命令" },
                     "description": { "type": "string", "description": "简短意图说明" },
                     "cwd": { "type": "string", "description": "起始目录（工作区外须授权）" },
-                    "shell": { "type": "string", "enum": ["pwsh", "powershell", "cmd", "git-bash", "sh", "bash"], "description": "解释器；省略用默认" },
+                    "shell": { "type": "string", "enum": {{shellEnumJson}}, "description": "解释器；省略用默认" },
                     "escalate": { "type": "boolean", "description": "写入隔离阻断时请求放开" },
                     "justification": { "type": "string", "description": "[escalate] 原因" },
                     "prefix_rule": {

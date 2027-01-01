@@ -155,6 +155,7 @@ public static class Program
             case "team": return await CliTeamCommands.RunAsync(options, active?.Session.Id, Console.Out, cancellationToken);
             case "trust": return await CliTrustCommands.RunAsync(options, Console.Out, cancellationToken);
             case "projects" or "project": return await CliProjectCommands.RunAsync(options, Console.Out, cancellationToken);
+            case "shells" or "shell": return await CliShellCommands.RunAsync(options, Console.Out, cancellationToken);
             case "browser-relay": return await CliBrowserRelayCommands.RunAsync(options, Console.Out, cancellationToken);
             case "host": return await CliHostCommands.RunAsync(options, Console.Out, cancellationToken);
             case "update": return await CliUpdateCommands.RunAsync(options, Console.Out, cancellationToken);
@@ -1261,7 +1262,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
 {
     private static readonly HashSet<string> KnownCommands = new(StringComparer.OrdinalIgnoreCase)
     {
-        "chat", "sessions", "projects", "project", "dirs", "models", "settings", "extensions", "ext", "diag", "approve",
+        "chat", "sessions", "projects", "project", "shells", "shell", "dirs", "models", "settings", "extensions", "ext", "diag", "approve",
         "changes", "usage", "ui", "open", "runtime",
         "status", "top", "commands", "team", "trust", "browser-relay", "host", "update", "help"
     };
@@ -1322,6 +1323,17 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
             var inTeamModel = positional.Count >= 2 &&
                 !positional[0].AfterDash && string.Equals(positional[0].Token, "team", StringComparison.OrdinalIgnoreCase) &&
                 !positional[1].AfterDash && string.Equals(positional[1].Token, "model", StringComparison.OrdinalIgnoreCase);
+            var inShellsCommand = positional.Count >= 1 &&
+                !positional[0].AfterDash &&
+                (string.Equals(positional[0].Token, "shells", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(positional[0].Token, "shell", StringComparison.OrdinalIgnoreCase));
+            if (inShellsCommand && arg is "--arg" or "--command-arg" or "--file-arg" or "--profile-arg" or "--no-profile-arg")
+            {
+                positional.Add((arg, false));
+                if (index + 1 < args.Length)
+                    positional.Add((args[++index], true));
+                continue;
+            }
             if (TryReadInlineOption(arg, out var optName, out var optValue))
             {
                 switch (optName)

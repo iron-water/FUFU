@@ -24,6 +24,7 @@ internal static class SelfUpdateTests
         await TestAppFlatToVersionedMigrationAndLegacyFallbackAsync(checks);
         await TestApplyTarGzAndTamperRejectionAsync(checks);
         TestPruneStaleVersionsKeepsCurrentAndPrevious(checks);
+        TestPruneStaleVersionsNeverPartiallyDeletesLockedDirectoryAndPrefersIntactRollback(checks);
     }
 
     private static void TestPruneStaleVersionsKeepsCurrentAndPrevious(Checks checks)
@@ -67,6 +68,83 @@ internal static class SelfUpdateTests
         }
         finally
         {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    private static void TestPruneStaleVersionsNeverPartiallyDeletesLockedDirectoryAndPrefersIntactRollback(Checks checks)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "fufu-prune-lock-" + Guid.NewGuid().ToString("N")[..8]);
+        FileStream? heldLock = null;
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, "cli"));
+            var versionsDir = Path.Combine(root, "fui", "versions");
+            Directory.CreateDirectory(versionsDir);
+
+            // 模拟线上事故现场：
+            // 1) 3.1.0-cur: 当前版本（07:55 构建，完整）
+            // 2) 3.1.0-prev: 上一完整版本（06:43 构建，完整）
+            // 3) 3.1.0-zombie: 已被旧版半删的僵尸目录（缺 build-info.json，但目录 mtime 被删文件顶成 07:53！）
+            // 4) 3.1.0-running: 更老的目录，但有运行中进程锁住 fui.dll，同目录存在未锁定的延迟加载 SkiaSharp.dll
+            // 5) .staging-live: 刚刚创建的活跃部署暂存目录（< 10 分钟），绝不能误删
+            // 6) .staging-stale: 超过 10 分钟且无占用的孤儿暂存目录，应当清理
+            var curDir = Directory.CreateDirectory(Path.Combine(versionsDir, "3.1.0-cur"));
+            File.WriteAllText(Path.Combine(curDir.FullName, "fui.dll"), "cur");
+            File.WriteAllText(Path.Combine(curDir.FullName, "build-info.json"), """{"version":"3.1.0","builtAtUtc":"2027-01-01T07:55:00Z","commit":"cur"}""");
+
+            var prevDir = Directory.CreateDirectory(Path.Combine(versionsDir, "3.1.0-prev"));
+            File.WriteAllText(Path.Combine(prevDir.FullName, "fui.dll"), "prev");
+            File.WriteAllText(Path.Combine(prevDir.FullName, "build-info.json"), """{"version":"3.1.0","builtAtUtc":"2027-01-01T06:43:00Z","commit":"prev"}""");
+
+            var zombieDir = Directory.CreateDirectory(Path.Combine(versionsDir, "3.1.0-zombie"));
+            File.WriteAllText(Path.Combine(zombieDir.FullName, "fui.dll"), "zombie");
+            zombieDir.LastWriteTimeUtc = new DateTime(2027, 1, 1, 7, 53, 0, DateTimeKind.Utc);
+
+            var runningDir = Directory.CreateDirectory(Path.Combine(versionsDir, "3.1.0-running"));
+            var lockedDll = Path.Combine(runningDir.FullName, "fui.dll");
+            var lazySkiaDll = Path.Combine(runningDir.FullName, "SkiaSharp.dll");
+            File.WriteAllText(lockedDll, "locked-entry");
+            File.WriteAllText(lazySkiaDll, "lazy-loaded-skia");
+            File.WriteAllText(Path.Combine(runningDir.FullName, "build-info.json"), """{"version":"3.1.0","builtAtUtc":"2027-01-01T05:00:00Z","commit":"running"}""");
+
+            var liveStaging = Directory.CreateDirectory(Path.Combine(versionsDir, ".staging-live"));
+            File.WriteAllText(Path.Combine(liveStaging.FullName, "copying.dll"), "in-progress");
+
+            var staleStaging = Directory.CreateDirectory(Path.Combine(versionsDir, ".staging-stale"));
+            File.WriteAllText(Path.Combine(staleStaging.FullName, "orphan.dll"), "orphan");
+            staleStaging.LastWriteTimeUtc = DateTime.UtcNow.AddMinutes(-30);
+
+            File.WriteAllText(Path.Combine(root, "fui", "current.txt"), "versions\\3.1.0-cur\\fui.dll");
+
+            // 模拟运行中进程映射 fui.dll（只读共享打开；在 Windows 上禁止 ReadWrite/None 打开与删除）
+            heldLock = new FileStream(lockedDll, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+
+            var report = SelfUpdateInstaller.PruneStaleVersions(root, keepVersions: 2);
+
+            checks.Check(Directory.Exists(curDir.FullName), "当前版本 3.1.0-cur 保留");
+            checks.Check(Directory.Exists(prevDir.FullName), "完整上一版 3.1.0-prev 优先于缺 build-info.json 的僵尸目录保留");
+            checks.Check(!Directory.Exists(zombieDir.FullName), "无人占用的残缺僵尸目录 3.1.0-zombie 被优先清理");
+            checks.Check(Directory.Exists(liveStaging.FullName), "活跃暂存目录 .staging-live 在保护期内不被误删");
+            checks.Check(!Directory.Exists(staleStaging.FullName), "超时孤儿暂存目录 .staging-stale 被正常清理");
+
+            if (OperatingSystem.IsWindows())
+            {
+                checks.Check(Directory.Exists(runningDir.FullName), "存在锁定 DLL 的运行中版本目录 3.1.0-running 整目录保留");
+                checks.Check(File.Exists(lazySkiaDll), "运行中版本目录下未锁定的延迟加载 SkiaSharp.dll 绝不被半删");
+                checks.Check(report.Retained.Contains("fui/3.1.0-running"), "运行中版本目录记入 Retained");
+
+                // 进程退出释放句柄后，下次启动即可整目录干净删除。
+                heldLock.Dispose();
+                heldLock = null;
+                var afterExit = SelfUpdateInstaller.PruneStaleVersions(root, keepVersions: 2);
+                checks.Check(!Directory.Exists(runningDir.FullName), "旧进程退出后，3.1.0-running 被彻底清理");
+                checks.Check(afterExit.Removed.Contains("fui/3.1.0-running"), "清理报告记录 fui/3.1.0-running");
+            }
+        }
+        finally
+        {
+            heldLock?.Dispose();
             try { Directory.Delete(root, recursive: true); } catch { }
         }
     }

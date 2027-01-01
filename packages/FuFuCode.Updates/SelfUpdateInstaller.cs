@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Formats.Tar;
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -136,8 +137,9 @@ public static class SelfUpdateInstaller
 
     /// <summary>
     /// 启动期清理：收掉 <c>app/</c>、<c>fui/</c>、<c>host/</c> 的历史版本目录与安装根 <c>.update-old/</c> 残留。
-    /// 保留规则：<c>current.txt</c> 指向的版本 + 其余最新目录（默认共 2 个，即当前 + 上一版）。
-    /// 仍被旧进程占用的目录静默保留（记录在 Retained），等下次任一宿主启动时再清。
+    /// 保留规则：<c>current.txt</c> 指向的版本 + 其余最新完整版本目录（默认共 2 个，即当前 + 上一版）。
+    /// 删除前必须先探测整个目录无任何进程占用/映射，严禁在 Windows 上非原子半删导致运行中进程丢失延迟加载 DLL（如 SkiaSharp.dll）。
+    /// 仍被旧进程占用的目录静默完整保留（记录在 Retained），等下次任一宿主启动时再清。
     /// 永不抛异常，供各宿主在启动后台调用。
     /// </summary>
     public static VersionPruneReport PruneStaleVersions(string? installRoot = null, int keepVersions = 2)
@@ -149,86 +151,110 @@ public static class SelfUpdateInstaller
             if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root)) return report;
             var keep = Math.Max(1, keepVersions);
 
-            foreach (var component in new[] { "app", "fui", "host" })
+            using var pruneMutex = TryAcquirePruneMutex(root, out var mutexAcquired);
+            if (!mutexAcquired) return report;
+            try
             {
-                var componentDir = Path.Combine(root, component);
-                var versionsDir = Path.Combine(componentDir, "versions");
-                if (!Directory.Exists(versionsDir)) continue;
-
-                var activeFolder = string.Empty;
-                var pointer = ReadRelativePointer(Path.Combine(componentDir, "current.txt"));
-                if (!string.IsNullOrWhiteSpace(pointer))
+                foreach (var component in new[] { "app", "fui", "host" })
                 {
-                    var parts = pointer.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries);
-                    if (parts.Length >= 2 && string.Equals(parts[0], "versions", StringComparison.OrdinalIgnoreCase))
-                        activeFolder = parts[1];
-                }
+                    var componentDir = Path.Combine(root, component);
+                    var versionsDir = Path.Combine(componentDir, "versions");
+                    if (!Directory.Exists(versionsDir)) continue;
 
-                List<DirectoryInfo> dirs;
-                try
-                {
-                    dirs = Directory.EnumerateDirectories(versionsDir)
-                        .Select(d => new DirectoryInfo(d))
-                        .ToList();
-                }
-                catch (Exception) { continue; }
-
-                // 保留排序：能解析出 X.Y.Z 版本前缀的目录优先（版本号大者优先），
-                // 认不出版本的目录（例如外部残留）排在所有版本目录之后，最后才按写入时间比较。
-                var ranked = dirs
-                    .OrderByDescending(d => TryParseDirectoryVersion(d.Name) is not null)
-                    .ThenByDescending(d => TryParseDirectoryVersion(d.Name))
-                    .ThenByDescending(d => d.LastWriteTimeUtc)
-                    .ToList();
-
-                var kept = new List<string>();
-                if (!string.IsNullOrEmpty(activeFolder) && dirs.Any(d => string.Equals(d.Name, activeFolder, PathComparison)))
-                    kept.Add(activeFolder);
-                foreach (var dir in ranked)
-                {
-                    if (kept.Count >= keep) break;
-                    if (string.Equals(dir.Name, activeFolder, PathComparison)) continue;
-                    if (dir.Name.StartsWith(".staging-", StringComparison.OrdinalIgnoreCase))
+                    var activeFolder = string.Empty;
+                    var pointer = ReadRelativePointer(Path.Combine(componentDir, "current.txt"));
+                    if (!string.IsNullOrWhiteSpace(pointer))
                     {
-                        try { dir.Delete(recursive: true); report.Removed.Add($"{component}/{dir.Name}"); } catch { report.Retained.Add($"{component}/{dir.Name}"); }
-                        continue;
+                        var parts = pointer.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+                        if (parts.Length >= 2 && string.Equals(parts[0], "versions", StringComparison.OrdinalIgnoreCase))
+                            activeFolder = parts[1];
                     }
-                    kept.Add(dir.Name);
-                }
-                foreach (var dir in dirs)
-                {
-                    if (kept.Contains(dir.Name, PathComparer)) continue;
+
+                    List<DirectoryInfo> dirs;
                     try
                     {
-                        dir.Delete(recursive: true);
-                        report.Removed.Add($"{component}/{dir.Name}");
+                        dirs = Directory.EnumerateDirectories(versionsDir)
+                            .Select(d => new DirectoryInfo(d))
+                            .ToList();
                     }
-                    catch (Exception)
+                    catch (Exception) { continue; }
+
+                    var nowUtc = DateTime.UtcNow;
+                    var regularDirs = new List<DirectoryInfo>(dirs.Count);
+                    foreach (var dir in dirs)
                     {
-                        // 仍被运行中的旧进程映射，留到下次启动再清。
-                        report.Retained.Add($"{component}/{dir.Name}");
+                        if (dir.Name.StartsWith(".staging-", StringComparison.OrdinalIgnoreCase))
+                        {
+                            // 保护并发部署正在写入的 .staging-*：仅清理超过 10 分钟且无占用的孤儿暂存目录。
+                            if (nowUtc - dir.LastWriteTimeUtc >= TimeSpan.FromMinutes(10) &&
+                                TryDeleteUnusedDirectory(dir))
+                            {
+                                report.Removed.Add($"{component}/{dir.Name}");
+                            }
+                            else
+                            {
+                                report.Retained.Add($"{component}/{dir.Name}");
+                            }
+                            continue;
+                        }
+                        regularDirs.Add(dir);
                     }
+
+                    var ranked = RankVersionDirectories(regularDirs);
+                    var kept = new List<string>(keep);
+                    if (!string.IsNullOrEmpty(activeFolder) && regularDirs.Any(d => string.Equals(d.Name, activeFolder, PathComparison)))
+                        kept.Add(activeFolder);
+                    foreach (var dir in ranked)
+                    {
+                        if (kept.Count >= keep) break;
+                        if (string.Equals(dir.Name, activeFolder, PathComparison)) continue;
+                        kept.Add(dir.Name);
+                    }
+                    foreach (var dir in regularDirs)
+                    {
+                        if (kept.Contains(dir.Name, PathComparer)) continue;
+                        if (TryDeleteUnusedDirectory(dir))
+                            report.Removed.Add($"{component}/{dir.Name}");
+                        else
+                            report.Retained.Add($"{component}/{dir.Name}");
+                    }
+                }
+
+                var trashRoot = Path.Combine(root, OldTrashDirectoryName);
+                if (Directory.Exists(trashRoot))
+                {
+                    foreach (var entry in Directory.EnumerateFileSystemEntries(trashRoot).ToArray())
+                    {
+                        try
+                        {
+                            if (Directory.Exists(entry))
+                            {
+                                if (TryDeleteUnusedDirectory(new DirectoryInfo(entry)))
+                                    report.TrashRemoved.Add(Path.GetFileName(entry));
+                                else
+                                    report.Retained.Add($"{OldTrashDirectoryName}/{Path.GetFileName(entry)}");
+                            }
+                            else
+                            {
+                                File.Delete(entry);
+                                report.TrashRemoved.Add(Path.GetFileName(entry));
+                            }
+                        }
+                        catch (Exception) { report.Retained.Add($"{OldTrashDirectoryName}/{Path.GetFileName(entry)}"); }
+                    }
+                    try
+                    {
+                        if (!Directory.EnumerateFileSystemEntries(trashRoot).Any()) Directory.Delete(trashRoot);
+                    }
+                    catch (Exception) { }
                 }
             }
-
-            var trashRoot = Path.Combine(root, OldTrashDirectoryName);
-            if (Directory.Exists(trashRoot))
+            finally
             {
-                foreach (var entry in Directory.EnumerateFileSystemEntries(trashRoot).ToArray())
+                if (pruneMutex is not null)
                 {
-                    try
-                    {
-                        if (Directory.Exists(entry)) Directory.Delete(entry, recursive: true);
-                        else File.Delete(entry);
-                        report.TrashRemoved.Add(Path.GetFileName(entry));
-                    }
-                    catch (Exception) { report.Retained.Add($"{OldTrashDirectoryName}/{Path.GetFileName(entry)}"); }
+                    try { pruneMutex.ReleaseMutex(); } catch { }
                 }
-                try
-                {
-                    if (!Directory.EnumerateFileSystemEntries(trashRoot).Any()) Directory.Delete(trashRoot);
-                }
-                catch (Exception) { }
             }
         }
         catch (Exception)
@@ -236,6 +262,187 @@ public static class SelfUpdateInstaller
             // 清理属维护性动作，任何异常都不应影响宿主启动。
         }
         return report;
+    }
+
+    /// <summary>
+    /// 检测版本目录是否仍被当前进程或其它运行中进程占用/映射。
+    /// Windows 上必须先遍历探测所有文件可独占读写打开（不改文件内容与时间），
+    /// 严禁在探测未通过前直接递归删除导致仅删掉未延迟加载的 DLL（如 SkiaSharp.dll）。
+    /// </summary>
+    internal static bool IsDirectoryInUse(string directory)
+    {
+        if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
+            return false;
+        try
+        {
+            var fullDir = NormalizePath(directory);
+            var prefix = fullDir + Path.DirectorySeparatorChar;
+
+            // 任何进程都绝不能删除自己当前正在运行的基目录。
+            var runningBase = NormalizePath(AppContext.BaseDirectory);
+            if (string.Equals(runningBase, fullDir, PathComparison) ||
+                runningBase.StartsWith(prefix, PathComparison))
+            {
+                return true;
+            }
+            if (!string.IsNullOrWhiteSpace(Environment.ProcessPath))
+            {
+                var procFull = NormalizePath(Environment.ProcessPath);
+                if (procFull.StartsWith(prefix, PathComparison))
+                    return true;
+            }
+
+            if (OperatingSystem.IsWindows())
+            {
+                foreach (var file in Directory.EnumerateFiles(fullDir, "*", SearchOption.AllDirectories))
+                {
+                    try
+                    {
+                        using var stream = new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                    }
+                    catch (FileNotFoundException) { }
+                    catch (DirectoryNotFoundException) { }
+                    catch (IOException)
+                    {
+                        return true;
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            if (OperatingSystem.IsLinux())
+            {
+                return IsDirectoryMappedByLinuxProcess(prefix);
+            }
+
+            return false;
+        }
+        catch (Exception)
+        {
+            // 探测异常按保守策略视作占用，宁可延后清理也绝不破坏运行中实例。
+            return true;
+        }
+    }
+
+    private static bool IsDirectoryMappedByLinuxProcess(string normalizedDirPrefix)
+    {
+        try
+        {
+            if (!Directory.Exists("/proc")) return false;
+            foreach (var procDir in Directory.EnumerateDirectories("/proc"))
+            {
+                var name = Path.GetFileName(procDir);
+                if (string.IsNullOrEmpty(name) || !char.IsAsciiDigit(name[0])) continue;
+                var mapsPath = Path.Combine(procDir, "maps");
+                try
+                {
+                    foreach (var line in File.ReadLines(mapsPath))
+                    {
+                        if (line.Contains(normalizedDirPrefix, StringComparison.Ordinal))
+                            return true;
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        return false;
+    }
+
+    private static bool TryDeleteUnusedDirectory(DirectoryInfo dir)
+    {
+        if (!dir.Exists) return true;
+        if (IsDirectoryInUse(dir.FullName)) return false;
+        try
+        {
+            dir.Delete(recursive: true);
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 保留排序：合法版本目录优先 → 具备完整 <c>build-info.json</c> 的目录优先（防止残缺僵尸目录挤掉回滚版）→
+    /// 版本号大者优先 → 不可变构建时间（<c>builtAtUtc</c>，缺省时回退目录写入时间）新者优先。
+    /// </summary>
+    private static List<DirectoryInfo> RankVersionDirectories(IReadOnlyList<DirectoryInfo> dirs)
+    {
+        var entries = new List<(DirectoryInfo Dir, Version? ParsedVersion, bool HasBuildInfo, DateTime TimestampUtc)>(dirs.Count);
+        foreach (var dir in dirs)
+        {
+            var parsed = TryParseDirectoryVersion(dir.Name);
+            var hasBuildInfo = TryReadBuildInfoTimestampUtc(dir.FullName, out var builtAtUtc);
+            entries.Add((dir, parsed, hasBuildInfo, hasBuildInfo ? builtAtUtc : dir.LastWriteTimeUtc));
+        }
+        return entries
+            .OrderByDescending(e => e.ParsedVersion is not null)
+            .ThenByDescending(e => e.HasBuildInfo)
+            .ThenByDescending(e => e.ParsedVersion)
+            .ThenByDescending(e => e.TimestampUtc)
+            .Select(e => e.Dir)
+            .ToList();
+    }
+
+    private static bool TryReadBuildInfoTimestampUtc(string versionDir, out DateTime timestampUtc)
+    {
+        timestampUtc = default;
+        var path = Path.Combine(versionDir, BuildInfo.FileName);
+        if (!File.Exists(path)) return false;
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var doc = JsonDocument.Parse(stream);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return false;
+            if (doc.RootElement.TryGetProperty("builtAtUtc", out var builtProp) &&
+                builtProp.ValueKind == JsonValueKind.String &&
+                DateTimeOffset.TryParse(builtProp.GetString(), CultureInfo.InvariantCulture,
+                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsed))
+            {
+                timestampUtc = parsed.UtcDateTime;
+                return true;
+            }
+            timestampUtc = File.GetLastWriteTimeUtc(path);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static Mutex? TryAcquirePruneMutex(string normalizedRoot, out bool acquired)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            acquired = true;
+            return null;
+        }
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(normalizedRoot.ToLowerInvariant())))[..16];
+        var mutex = new Mutex(false, $"Local\\FuFuCode.VersionPrune.{hash}");
+        try
+        {
+            try { acquired = mutex.WaitOne(0); }
+            catch (AbandonedMutexException) { acquired = true; }
+            if (!acquired)
+            {
+                mutex.Dispose();
+                return null;
+            }
+            return mutex;
+        }
+        catch (Exception)
+        {
+            mutex.Dispose();
+            acquired = false;
+            return null;
+        }
     }
 
     /// <summary>解析桌面端 App 启动入口（Windows 为 app/FuFuCode.App.exe；非 Windows 仅当 app/FuFuCode.App 存在时返回，绝不误返 CLI 包装 bin/fufucode）。</summary>
@@ -1003,24 +1210,28 @@ public static class SelfUpdateInstaller
     {
         try
         {
-            var dirs = Directory.EnumerateDirectories(versionsDir)
+            var regularDirs = Directory.EnumerateDirectories(versionsDir)
                 .Select(d => new DirectoryInfo(d))
-                .OrderByDescending(d => d.LastWriteTimeUtc)
+                .Where(d => !d.Name.StartsWith(".staging-", StringComparison.OrdinalIgnoreCase))
                 .ToList();
-            var kept = 0;
-            foreach (var dir in dirs)
+            var ranked = RankVersionDirectories(regularDirs);
+            var keep = Math.Max(1, keepVersions);
+            var kept = new List<string>(keep);
+            if (!string.IsNullOrEmpty(activeFolderName) &&
+                regularDirs.Any(d => string.Equals(d.Name, activeFolderName, PathComparison)))
             {
-                if (string.Equals(dir.Name, activeFolderName, PathComparison))
-                {
-                    kept++;
-                    continue;
-                }
-                if (kept < keepVersions)
-                {
-                    kept++;
-                    continue;
-                }
-                try { dir.Delete(recursive: true); } catch { /* 仍被旧进程占用的版本目录留到下次清理 */ }
+                kept.Add(activeFolderName);
+            }
+            foreach (var dir in ranked)
+            {
+                if (kept.Count >= keep) break;
+                if (string.Equals(dir.Name, activeFolderName, PathComparison)) continue;
+                kept.Add(dir.Name);
+            }
+            foreach (var dir in regularDirs)
+            {
+                if (kept.Contains(dir.Name, PathComparer)) continue;
+                _ = TryDeleteUnusedDirectory(dir);
             }
         }
         catch (Exception)
@@ -1039,7 +1250,7 @@ public static class SelfUpdateInstaller
             {
                 try
                 {
-                    if (Directory.Exists(entry)) Directory.Delete(entry, recursive: true);
+                    if (Directory.Exists(entry)) _ = TryDeleteUnusedDirectory(new DirectoryInfo(entry));
                     else File.Delete(entry);
                 }
                 catch { }

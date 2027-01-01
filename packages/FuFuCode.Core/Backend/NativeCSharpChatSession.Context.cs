@@ -348,9 +348,10 @@ public sealed partial class NativeCSharpChatSession
 
     private PromptGuideContext BuildPromptGuideContext(string toolName, IReadOnlySet<string> availableTools)
     {
-        var shell = Fumo.Shell.FumoRuntimeSettings.ResolveDefaultShell(out var shellError);
+        var fumoCurrent = Fumo.Shell.FumoRuntimeSettings.Current;
+        var shell = Fumo.Shell.CommandShells.Resolve(fumoCurrent.Shell, out var shellError, fumoCurrent.CustomShells);
         var shellName = Fumo.Shell.CommandShellPrompt.DescribeShell(shell, shellError);
-        var otherShells = Fumo.Shell.CommandShells.Available().Select(s => s.Kind.Id).ToArray();
+        var otherShells = Fumo.Shell.CommandShells.Available(fumoCurrent.CustomShells).Select(s => s.Kind.Id).ToArray();
         string? teamId = null;
         if (Host is { } h)
         {

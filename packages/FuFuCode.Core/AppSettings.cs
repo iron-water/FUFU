@@ -507,13 +507,14 @@ public sealed class AppSettingsStore
         if (settings.Fumo is { } fumo)
         {
             // 只挡脏值；跨平台或未来新增的 shell id 由运行时如实报告不可用，不让整份设置读不出来。
-            if (fumo.Shell is { } shell &&
-                (shell.Length is 0 or > 32 || !shell.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_')))
+            if (fumo.Shell is { } shell && !CustomShellSpec.IsValidShellToken(shell))
                 throw new ArgumentException("Invalid FUMO shell.");
             if (fumo.CommandTimeoutSeconds is < 1 or > FumoSettings.MaxCommandTimeoutSeconds)
                 throw new ArgumentException("Invalid FUMO command timeout.");
             if (fumo.Checkpoints is not null && !FumoSettings.IsValidCheckpointsMode(fumo.Checkpoints))
                 throw new ArgumentException("Invalid FUMO checkpoints mode.");
+            if (fumo.CustomShells is not null)
+                _ = CustomShellSpec.ValidateAndNormalize(fumo.CustomShells, Fumo.Shell.CommandShells.ReservedIds);
         }
         if (settings.UpdateFeedUrl is { Length: > 0 } feed &&
             (!Uri.TryCreate(feed, UriKind.Absolute, out var feedUri) ||

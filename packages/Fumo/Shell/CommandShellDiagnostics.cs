@@ -127,7 +127,7 @@ public static class CommandShellDiagnostics
         int exitCode,
         IReadOnlyList<string>? availableShells = null)
     {
-        if (exitCode == 0 || shell is null || string.IsNullOrWhiteSpace(command)) return null;
+        if (exitCode == 0 || shell is null || shell.IsCustom || string.IsNullOrWhiteSpace(command)) return null;
         var err = string.IsNullOrWhiteSpace(stderr) ? stdout : stderr;
         if (string.IsNullOrWhiteSpace(err)) return null;
 

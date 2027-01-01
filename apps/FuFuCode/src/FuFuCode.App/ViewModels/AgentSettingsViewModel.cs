@@ -66,11 +66,15 @@ public sealed partial class AgentSettingsViewModel : ObservableObject
 
     public void Refresh()
     {
+        var customShells = Current.CustomShells;
         var list = new List<ShellOption> { new("auto", "自动选择", true) };
-        foreach (var kind in CommandShells.All)
+        foreach (var kind in CommandShells.GetAll(customShells))
         {
-            var installed = CommandShells.FindExecutable(kind.Id) is not null;
-            list.Add(new ShellOption(kind.Id, installed ? kind.DisplayName : kind.DisplayName + "（未安装）", installed));
+            var installed = CommandShells.FindExecutable(kind.Id, customShells) is not null;
+            var baseName = kind.Aliases is { Count: > 0 }
+                ? $"{kind.DisplayName} ({string.Join('/', kind.Aliases)})"
+                : kind.DisplayName;
+            list.Add(new ShellOption(kind.Id, installed ? baseName : baseName + "（未安装）", installed));
         }
         ShellOptions = list;
         _security?.Refresh();
@@ -93,7 +97,7 @@ public sealed partial class AgentSettingsViewModel : ObservableObject
     {
         get
         {
-            var resolved = CommandShells.Resolve(Current.Shell, out var error);
+            var resolved = CommandShells.Resolve(Current.Shell, out var error, Current.CustomShells);
             if (resolved is null) return error ?? "不可用";
             return resolved.IsFallback
                 ? $"{resolved.Kind.DisplayName} · {resolved.Executable}"
@@ -105,7 +109,7 @@ public sealed partial class AgentSettingsViewModel : ObservableObject
     {
         var normalized = string.IsNullOrWhiteSpace(id) || string.Equals(id, "auto", StringComparison.OrdinalIgnoreCase)
             ? null
-            : CommandShells.Find(id)?.Id ?? id;
+            : CommandShells.Find(id, Current.CustomShells)?.Id ?? id;
         if (string.Equals(normalized ?? "auto", SelectedShellId, StringComparison.OrdinalIgnoreCase)) return;
         Save(current => current with { Shell = normalized });
     }

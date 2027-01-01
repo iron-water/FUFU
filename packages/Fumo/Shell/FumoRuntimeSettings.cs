@@ -28,6 +28,9 @@ public static class FumoRuntimeSettings
     }
 
     /// <summary>当前设置下 run_command 默认使用的解释器；不可用时返回 null 与原因。</summary>
-    public static ResolvedCommandShell? ResolveDefaultShell(out string? error) =>
-        CommandShells.Resolve(Current.Shell, out error);
+    public static ResolvedCommandShell? ResolveDefaultShell(out string? error)
+    {
+        var current = Current;
+        return CommandShells.Resolve(current.Shell, out error, current.CustomShells);
+    }
 }

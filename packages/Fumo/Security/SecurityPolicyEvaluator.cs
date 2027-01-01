@@ -177,7 +177,8 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
     {
         var requested = args.TryGetProperty("shell", out var shell) && shell.ValueKind == JsonValueKind.String &&
             shell.GetString()?.Trim() is { Length: > 0 } id ? id : null;
-        return CommandShells.Resolve(requested ?? FumoRuntimeSettings.Current.Shell, out _)?.Kind.DisplayName ?? requested ?? "默认 shell";
+        var current = FumoRuntimeSettings.Current;
+        return CommandShells.Resolve(requested ?? current.Shell, out _, current.CustomShells)?.Kind.DisplayName ?? requested ?? "默认 shell";
     }
     public Func<string, CapabilityDescriptor> Describe { get; set; } = ProductionToolDispatcher.Describe;
 

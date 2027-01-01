@@ -85,7 +85,7 @@ public sealed partial class ProductionToolDispatcher
         try { route?.VerifyLocal(); }
         catch (SessionExecutionException error) { return ProviderFailure(call, error.Reason, error.Message); }
 
-        var shell = CommandShells.Resolve(requestedShell ?? fumo.Shell, out var shellError);
+        var shell = CommandShells.Resolve(requestedShell ?? fumo.Shell, out var shellError, fumo.CustomShells);
         if (shell is null) return new PureToolResult(call.Id, false, $"无法启动命令解释器：{shellError}");
 
         string? tempScript;

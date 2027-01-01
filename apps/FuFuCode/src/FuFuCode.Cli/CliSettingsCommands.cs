@@ -441,7 +441,7 @@ public static class CliSettingsCommands
             SettingKeys.ProxyUrl => current with { ProxyUrl = optional },
             SettingKeys.Endpoint => current with { Endpoint = ParseEndpoint(optional) },
             SettingKeys.FumoCheckpoints => UpdateFumo(current, f => f with { Checkpoints = optional is null ? FumoSettings.CheckpointsAuto : FumoSettings.NormalizeCheckpointsMode(optional) }),
-            FumoShellKey => UpdateFumo(current, f => f with { Shell = ParseShell(optional) }),
+            FumoShellKey => UpdateFumo(current, f => f with { Shell = ParseShell(optional, f.CustomShells) }),
             FumoShellProfileKey => UpdateFumo(current, f => f with { LoadShellProfile = SecurityPolicyKeys.ParseBool(value, key) }),
             FumoCommandTimeoutKey => UpdateFumo(current, f => f with { CommandTimeoutSeconds = SecurityPolicyKeys.ParseOptionalPositiveInt(value, key) ?? new FumoSettings().CommandTimeoutSeconds }),
             FumoAllowCommandTimeoutOverrideKey => UpdateFumo(current, f => f with { AllowCommandTimeoutOverride = SecurityPolicyKeys.ParseBool(value, key) }),
@@ -548,11 +548,11 @@ public static class CliSettingsCommands
         return current with { Fumo = next == new FumoSettings() ? null : next };
     }
 
-    private static string? ParseShell(string? raw)
+    private static string? ParseShell(string? raw, IReadOnlyList<CustomShellSpec>? customShells = null)
     {
         if (string.IsNullOrWhiteSpace(raw) || raw.Equals("auto", StringComparison.OrdinalIgnoreCase))
             return null;
-        return CommandShells.Find(raw.Trim())?.Id
+        return CommandShells.Find(raw.Trim(), customShells)?.Id
             ?? throw new ArgumentException($"未知命令解释器：{raw}。");
     }
 

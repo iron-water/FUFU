@@ -1742,7 +1742,7 @@ public sealed partial class PermissionCatalogService : IPermissionGovernance
             {
                 Shell = string.IsNullOrWhiteSpace(raw) || raw.Equals("auto", StringComparison.OrdinalIgnoreCase) || raw.Equals("null", StringComparison.OrdinalIgnoreCase)
                     ? null
-                    : CommandShells.Find(raw.Trim())?.Id ?? throw new ArgumentException($"未知命令解释器：{raw}")
+                    : CommandShells.Find(raw.Trim(), fumo.CustomShells)?.Id ?? throw new ArgumentException($"未知命令解释器：{raw}")
             },
             "fumo.shell-profile" => fumo with { LoadShellProfile = SecurityPolicyKeys.ParseBool(raw, canonical) },
             "fumo.command-timeout" => fumo with

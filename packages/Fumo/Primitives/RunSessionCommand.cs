@@ -48,8 +48,9 @@ public sealed partial class ProductionToolDispatcher
             var formatted = BuildCapturedCommandOutput(result.ExitCode, stdout, stderr, timedOut: false,
                 CommandOutputSpillDirectory, maxSpillBytes, out var spillPaths);
             RegisterAllowedSpills(spillPaths);
-            var resolvedKind = CommandShells.Find(shell ?? CommandSettings.Shell)
-                ?? CommandShells.Resolve(null, out _)?.Kind;
+            var currentFumo = CommandSettings;
+            var resolvedKind = CommandShells.Find(shell ?? currentFumo.Shell, currentFumo.CustomShells)
+                ?? CommandShells.Resolve(null, out _, currentFumo.CustomShells)?.Kind;
             formatted = AppendShellDiagnosticIfNeeded(formatted, resolvedKind, command, stdout, stderr, result.ExitCode);
             return new PureToolResult(call.Id, true, formatted) { ExitCode = result.ExitCode };
         }

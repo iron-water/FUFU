@@ -137,9 +137,13 @@ public sealed partial class ProductionToolDispatcher : CodingToolSet, IPureToolD
         if (descriptor.Name != "run_command") return descriptor;
         var provider = FumoSettingsProvider;
         var current = provider is not null ? provider() : Shell.FumoRuntimeSettings.Current;
-        var definition = current?.AllowCommandTimeoutOverride == false
-            ? RunCommandDefinitionWithoutTimeout
-            : BuildRunCommandDefinition(allowTimeoutOverride: true, defaultTimeoutSeconds: current?.CommandTimeoutSeconds);
+        var selectableShells = current?.CustomShells is { Count: > 0 }
+            ? CommandShells.AllSelectableTokens(current.CustomShells)
+            : null;
+        var definition = BuildRunCommandDefinition(
+            allowTimeoutOverride: current?.AllowCommandTimeoutOverride != false,
+            defaultTimeoutSeconds: current?.CommandTimeoutSeconds,
+            shellIds: selectableShells);
         return descriptor with
         {
             Definition = definition,
@@ -149,8 +153,8 @@ public sealed partial class ProductionToolDispatcher : CodingToolSet, IPureToolD
                 BuildGuide = ctx =>
                 {
                     var liveSettings = provider is not null ? provider() : Shell.FumoRuntimeSettings.Current;
-                    var shell = CommandShells.Resolve(liveSettings?.Shell, out _);
-                    return CommandShellPrompt.BuildGuidance(shell).TrimEnd() +
+                    var shell = CommandShells.Resolve(liveSettings?.Shell, out _, liveSettings?.CustomShells);
+                    return CommandShellPrompt.BuildGuidance(shell, liveSettings?.CustomShells).TrimEnd() +
                            "\n- 写入隔离阻断时可传 escalate=true 与 justification 请求放开；超长输出折叠时会给出完整暂存日志路径，可直接用 grep_search / read_file 检索，无需重跑命令；文件读写检索优先用内置文件工具。";
                 }
             }

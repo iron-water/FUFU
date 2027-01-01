@@ -620,6 +620,56 @@ internal static class CliHelp
             EnNotes: ["To change a Labmem team member's model, use `fufucode team model`."]),
 
         new(
+            Name: "shells",
+            CategoryId: "config",
+            Aliases: ["shell"],
+            ZhShort: "查看、注册、测试与切换 run_command 命令解释器后端（支持自定义 Shell）",
+            EnShort: "List, register, test, and select run_command shell backends (including custom shells)",
+            ZhSummary: "管理 FUMO run_command 可用的命令解释器后端（内建预设 + 用户声明的自定义 Shell，如 shirobako/srbk、nushell、fish、zsh 等）。注册后自动接入 run_command 工具 Schema、按需语法手册、fumo.shell 与三端设置页。",
+            EnSummary: "Manage FUMO run_command shell backends (built-ins + declarative custom shells such as shirobako/srbk, nushell, fish, zsh). Registered shells automatically flow into run_command schema, on-demand syntax guides, fumo.shell, and UI settings.",
+            Subcommands:
+            [
+                new("shells [list]", "列出全部内建与自定义解释器、别名、安装状态与当前默认项", "List all built-in and custom shell backends with resolved paths"),
+                new("shells show <ID或别名>", "查看单个解释器的完整规格与可执行文件路径", "Show full configuration and resolved path of a shell backend"),
+                new("shells add <id> <executable> [选项]", "注册或更新一个自定义 Shell 后端（持久化至 settings.json → fumo.customShells）", "Register or update a custom shell backend in settings.json"),
+                new("shells use <ID|别名|auto>", "切换默认命令解释器（fumo.shell）", "Set default run_command shell (or auto)"),
+                new("shells remove|rm <ID或别名>", "移除自定义 Shell 后端（若为当前默认则自动回退 auto）", "Remove a custom shell backend"),
+                new("shells test <ID或别名> <命令>", "经由 FUMO run_command 管线实跑一条验证命令", "Smoke-test a shell backend through FUMO's run_command pipeline"),
+            ],
+            Options:
+            [
+                new("--name <显示名>", "add 时指定可读展示名", "Human-readable display name"),
+                new("--alias <别名>", "add 时追加短别名（可重复或逗号分隔，如 --alias srbk --alias sb）", "Short alias (repeatable or comma-separated)"),
+                new("--family <家族>", "语法家族提示：custom（默认）| powershell | posix | cmd", "Syntax family hint: custom | powershell | posix | cmd"),
+                new("--arg <参数>", "内联命令参数模板（可重复，须含 {command}，默认 -c \"{command}\"）", "Inline command arg template (repeatable, must include {command})"),
+                new("--file-arg <参数>", "脚本文件参数模板（可重复，须含 {script}；超长自动落盘或配 --temp-file 始终落盘）", "Temp-script arg template (repeatable, must include {script})"),
+                new("--profile-arg / --no-profile-arg <参数>", "按 fumo.shell-profile 开关前置附加的参数", "Prefix args when LoadShellProfile is true / false"),
+                new("--ext <.扩展名>", "临时脚本扩展名（如 .sb / .nu / .ps1）", "Temp script file extension (e.g. .sb)"),
+                new("--temp-file / --max-inline <N> / --bom", "始终走临时脚本 / 自动落盘阈值 / UTF-8 BOM", "Always use temp file / inline char threshold / UTF-8 BOM"),
+                new("--hint <文本> / --hint-file <路径>", "给模型的精简语法提示（按需注入 run_command 手册，零前置 Token 税）", "Concise syntax hint injected on-demand into run_command guide"),
+                new("--env <KEY=VALUE>", "仅对该 Shell 进程生效的附加环境变量（可重复）", "Extra environment variable for this shell (repeatable)"),
+                new("--default", "add 成功后同时设为默认 fumo.shell", "Also set as default fumo.shell"),
+                new("--json", "输出结构化 JSON", "Output structured JSON"),
+            ],
+            Examples:
+            [
+                new("fufucode shells list", "查看本机全部内建与自定义解释器", "List all shell backends", ["shells", "list"]),
+                new("fufucode shells add shirobako srbk --name Shirobako --alias srbk,sb --family powershell --arg -c --arg \"{command}\" --file-arg -f --file-arg \"{script}\" --ext .sb", "注册 pwsh 风味的 Shirobako 后端", "Register a custom Shirobako shell backend"),
+                new("fufucode shells test sb \"echo ok\"", "用别名 sb 实测执行一条命令", "Smoke-test via alias sb"),
+                new("fufucode shells use shirobako", "将默认命令解释器切到 shirobako", "Switch default shell to shirobako"),
+            ],
+            ZhNotes:
+            [
+                "自定义后端也可直接编辑 settings.json 中的 fumo.customShells 数组，保存后自动热生效。",
+                "若在开发中尚未编出独立 .exe，可直接配 --arg 转发给 dotnet/python/bun（如 executable 填 python，--arg srbk.py --arg -c --arg \"{command}\"）。",
+            ],
+            EnNotes:
+            [
+                "Custom shells can also be edited directly under fumo.customShells in settings.json and reload automatically.",
+                "During interpreter development, executable can point to a runner (e.g., python/dotnet) with wrapper args before {command}.",
+            ]),
+
+        new(
             Name: "settings",
             CategoryId: "config",
             Aliases: [],
