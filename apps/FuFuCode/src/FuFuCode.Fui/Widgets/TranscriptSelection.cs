@@ -14,7 +14,9 @@ internal static class TranscriptSelectionHelper
     }
 
     internal static bool IsEmpty(FuiTranscriptSelection sel) =>
-        sel.AnchorRow == sel.HeadRow && sel.AnchorCol == sel.HeadCol;
+        sel.AnchorLogicalRow is { } aLog && sel.HeadLogicalRow is { } hLog
+            ? aLog == hLog && sel.AnchorCol == sel.HeadCol
+            : sel.AnchorRow == sel.HeadRow && sel.AnchorCol == sel.HeadCol;
 
     internal static void ApplyHighlight(ScreenRow[] chatRows, FuiTranscriptSelection? selection,
         int topRow, int bottomRow, int chatColumns)
@@ -143,7 +145,49 @@ internal static class TranscriptSelectionHelper
         var chatOffsetX = frame.Mouse?.ChatOffsetX ?? 0;
         var chatWidth = frame.Mouse?.ChatWidth ?? frame.Width;
         if (chatWidth <= 0) chatWidth = Math.Max(0, frame.Width - chatOffsetX);
-        var (startRow, startCol, endRow, endCol) = Normalize(sel);
+        if (sel.AnchorLogicalRow is { } aLog && sel.HeadLogicalRow is { } hLog &&
+            frame.Mouse is { TranscriptTopRow: >= 0, TranscriptTotalRows: > 0 } regions)
+        {
+            var (startLog, startCol, endLog, endCol) =
+                aLog < hLog || (aLog == hLog && sel.AnchorCol <= sel.HeadCol)
+                    ? (aLog, sel.AnchorCol, hLog, sel.HeadCol)
+                    : (hLog, sel.HeadCol, aLog, sel.AnchorCol);
+            var maxLog = regions.TranscriptTotalRows - 1;
+            var fromLog = Math.Clamp(startLog, 0, maxLog);
+            var toLog = Math.Clamp(endLog, 0, maxLog);
+            var multiLineLogical = toLog > fromLog;
+            var logicalLines = new List<string>(toLog - fromLog + 1);
+            for (var logRow = fromLog; logRow <= toLog; logRow++)
+            {
+                var localStart = logRow == startLog ? Math.Max(0, startCol) : 0;
+                var localEnd = logRow == endLog ? Math.Min(chatWidth, endCol) : chatWidth;
+                if (localEnd <= localStart)
+                {
+                    logicalLines.Add("");
+                    continue;
+                }
+                var screenRow = regions.TranscriptTopRow + (logRow - regions.TranscriptViewportFirst);
+                string slice;
+                if (screenRow >= regions.TranscriptTopRow && screenRow <= regions.TranscriptBottomRow &&
+                    screenRow >= 0 && screenRow < frame.Rows.Length)
+                {
+                    slice = SliceByDisplayColumns(frame.Rows[screenRow].Text,
+                        chatOffsetX + localStart, chatOffsetX + localEnd);
+                }
+                else if (frame.ReadLogicalTranscriptRow?.Invoke(logRow) is { } offscreenText)
+                {
+                    slice = SliceByDisplayColumns(offscreenText, localStart, localEnd);
+                }
+                else
+                {
+                    continue;
+                }
+                if (multiLineLogical) slice = StripDecorativeRail(slice);
+                logicalLines.Add(slice.TrimEnd());
+            }
+            return string.Join('\n', logicalLines).Trim('\n');
+        }
+        var (startRow, startColScreen, endRow, endColScreen) = Normalize(sel);
         var fromRow = Math.Clamp(startRow, 0, Math.Max(0, frame.Rows.Length - 1));
         var toRow = Math.Clamp(endRow, 0, Math.Max(0, frame.Rows.Length - 1));
         var multiLine = toRow > fromRow;
@@ -151,8 +195,8 @@ internal static class TranscriptSelectionHelper
         for (var r = fromRow; r <= toRow; r++)
         {
             var rawRow = frame.Rows[r].Text;
-            var rowStart = chatOffsetX + (r == startRow ? Math.Max(0, startCol) : 0);
-            var rowEnd = chatOffsetX + (r == endRow ? Math.Min(chatWidth, endCol) : chatWidth);
+            var rowStart = chatOffsetX + (r == startRow ? Math.Max(0, startColScreen) : 0);
+            var rowEnd = chatOffsetX + (r == endRow ? Math.Min(chatWidth, endColScreen) : chatWidth);
             if (rowEnd <= rowStart)
             {
                 lines.Add("");

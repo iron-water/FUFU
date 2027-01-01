@@ -76,6 +76,7 @@ internal sealed partial class TuiController
         {
             _transcriptSelection = null;
             _selectingTranscript = false;
+            _dragAutoScroll.Reset();
             _pendingTranscriptPress = null;
             _selectingComposer = false;
             if (_settings.MouseWheel)
@@ -204,6 +205,7 @@ internal sealed partial class TuiController
         if (mouse.LeftClick)
         {
             ResetWheelGestures();
+            _dragAutoScroll.Reset();
             _draggingDialogSlider = null;
             _draggingDialogScrollbar = false;
             _draggingPickerSlider = null;
@@ -271,22 +273,17 @@ internal sealed partial class TuiController
                 var bottomRow = _lastFrame?.Mouse?.TranscriptBottomRow ?? Math.Max(0, (_lastFrame?.Rows.Length ?? 24) - 1);
                 var headRow = Math.Clamp(mouse.Row, topRow, Math.Max(topRow, bottomRow));
                 var headCol = Math.Clamp(chatCol, 0, chatWidth);
-                if (headRow != pending.Row || headCol != pending.ChatCol)
+                if (mouse.Row != pending.Row || headRow != pending.Row || headCol != pending.ChatCol)
                 {
                     _pendingTranscriptPress = null;
                     BeginTranscriptSelection(pending.Row, pending.ChatCol, chatOffsetX, chatWidth, pending.Streak);
-                    UpdateTranscriptSelectionDrag(headRow, headCol, chatOffsetX, chatWidth);
+                    HandleTranscriptSelectionDrag(mouse.Row, chatCol, maxScroll, mouse.TimestampMs ?? _clock());
                 }
                 return;
             }
             if (_selectingTranscript && _transcriptSelection is not null)
             {
-                var chatWidth = _lastFrame?.Mouse?.ChatWidth ?? Math.Max(1, (_lastFrame?.Width ?? 80) - chatOffsetX);
-                var topRow = _lastFrame?.Mouse?.TranscriptTopRow ?? 0;
-                var bottomRow = _lastFrame?.Mouse?.TranscriptBottomRow ?? Math.Max(0, (_lastFrame?.Rows.Length ?? 24) - 1);
-                var headRow = Math.Clamp(mouse.Row, topRow, Math.Max(topRow, bottomRow));
-                var headCol = Math.Clamp(chatCol, 0, chatWidth);
-                UpdateTranscriptSelectionDrag(headRow, headCol, chatOffsetX, chatWidth);
+                HandleTranscriptSelectionDrag(mouse.Row, chatCol, maxScroll, mouse.TimestampMs ?? _clock());
                 return;
             }
             if (_selectingComposer)
@@ -354,6 +351,7 @@ internal sealed partial class TuiController
             if (_selectingTranscript)
             {
                 _selectingTranscript = false;
+                _dragAutoScroll.Reset();
                 if (_transcriptSelection is { } sel && !TranscriptSelectionHelper.IsEmpty(sel))
                 {
                     if (_settings.CopyOnSelect)

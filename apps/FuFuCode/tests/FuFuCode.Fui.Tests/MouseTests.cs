@@ -19,6 +19,7 @@ internal static class MouseTests
         ApprovalSafety();
         SessionGrantApproval();
         DoubleClickAndDragSelection();
+        DragSelectEdgeAutoScrollAndMultiPageCopy();
         LifecycleAndBounds();
     }
 
@@ -796,6 +797,177 @@ internal static class MouseTests
             "copyOnSelect=false keeps double-click word highlighted");
         Require(noCopyUi.View().Status.Contains("Ctrl+C", StringComparison.Ordinal),
             "copyOnSelect=false guides user to Ctrl+C / right-click");
+    }
+
+    private static void DragSelectEdgeAutoScrollAndMultiPageCopy()
+    {
+        // 1. Exponential overshoot curve: gentle slow start, strictly increasing speed AND strictly increasing acceleration.
+        const int margin = 6;
+        var speeds = Enumerable.Range(1, margin)
+            .Select(d => TranscriptDragAutoScroll.ComputeLinesPerSecond(d, margin))
+            .ToArray();
+        Require(speeds[0] <= 3.0, $"depth 1 starts gently slow (got {speeds[0]:F2} lines/s)");
+        Require(speeds[^1] >= 60.0, $"max overshoot edge accelerates briskly (got {speeds[^1]:F2} lines/s)");
+        for (var i = 1; i < speeds.Length; i++)
+            Require(speeds[i] > speeds[i - 1], $"speed strictly increases with overshoot depth ({i}: {speeds[i - 1]:F2} -> {speeds[i]:F2})");
+        for (var i = 2; i < speeds.Length; i++)
+        {
+            var prevDelta = speeds[i - 1] - speeds[i - 2];
+            var nextDelta = speeds[i] - speeds[i - 1];
+            Require(nextDelta > prevDelta * 1.5,
+                $"overshoot curve is convex/exponential: delta({i}->{i + 1})={nextDelta:F2} must greatly exceed delta({i - 1}->{i})={prevDelta:F2}");
+        }
+        // Single-row top header margin still starts slow and ramps up exponentially over hold duration.
+        var hold0 = TranscriptDragAutoScroll.ComputeLinesPerSecond(1, availableMargin: 1, holdSeconds: 0.0);
+        var holdMid = TranscriptDragAutoScroll.ComputeLinesPerSecond(1, availableMargin: 1, holdSeconds: 1.0);
+        var holdFull = TranscriptDragAutoScroll.ComputeLinesPerSecond(1, availableMargin: 1, holdSeconds: 2.0);
+        Require(hold0 <= 3.5 && holdMid > hold0 && (holdFull - holdMid) > (holdMid - hold0),
+            $"single-row margin ramps slowly then exponentially ({hold0:F2} -> {holdMid:F2} -> {holdFull:F2})");
+
+        // 2. End-to-end downward drag past bottom edge scrolls smoothly with overshoot-dependent speed and copies off-screen text!
+        double nowMs = 10_000.0;
+        var session = new TestSession();
+        var store = FuiSettingsStore.CreateEphemeral();
+        store.Update(s => s with { CopyOnSelect = true });
+        var copied = "";
+        var ui = new TuiController(session, CancellationToken.None, settings: store,
+            clipboard: new CaptureClipboard(text => copied = text),
+            clock: () => nowMs);
+        var layout = new TerminalLayout();
+
+        var bodyLines = Enumerable.Range(1, 90).Select(i => $"LINE-{i:D3} payload text here").ToArray();
+        session.Channel.Writer.TryWrite(new TuiEvent.Message("long-msg", "assistant", string.Join("\n", bodyLines)));
+        ui.Update();
+
+        TerminalFrame Paint()
+        {
+            var preserve = ui.TakeScrollAnchorRequest(out var anchorRow);
+            var f = layout.ArrangeAnchored(ui.View(), 90, 26,
+                preserve ? anchorRow : null,
+                preserve ? ui.ScrollTo : null);
+            ui.UpdateLayoutMetrics(90, 0, 0, 0, 0, f);
+            ui.Painted(f.MaxScroll, f.CanApprove);
+            return f;
+        }
+
+        var frame = Paint();
+        Require(frame.MaxScroll >= 60, $"long transcript overflows viewport (maxScroll={frame.MaxScroll})");
+
+        // Scroll up via PageUp to ~55 lines above bottom (mirrors user's ↑ 39 screenshot via real user scroll).
+        while (ui.View().Scroll < 55 && ui.View().Scroll < frame.MaxScroll)
+        {
+            ui.Key(new('\0', ConsoleKey.PageUp, false, false, false), frame.ViewportRows, frame.MaxScroll);
+            frame = Paint();
+        }
+        Require(ui.View().Scroll >= 50, $"scrolled well above bottom before drag test (scroll={ui.View().Scroll})");
+        var topRow = frame.Mouse!.TranscriptTopRow;
+        var bottomRow = frame.Mouse.TranscriptBottomRow;
+        var frameHeight = frame.Rows.Length;
+        Require(frameHeight - 1 - bottomRow >= 4,
+            $"footer/composer provides multi-row overshoot margin below transcript (bottom={bottomRow}, height={frameHeight})");
+
+        // Start drag-selection near the top of the current viewport on a known anchor line.
+        var anchorRow = topRow + 1;
+        var anchorText = frame.Rows[anchorRow].Text.Trim();
+        var anchorIdx = anchorText.IndexOf("LINE-", StringComparison.Ordinal);
+        Require(anchorIdx >= 0, $"expected LINE-xxx at anchor row [{anchorText}]");
+        var anchorTag = anchorText.Substring(anchorIdx, 8); // e.g. "LINE-018"
+        var anchorCol = frame.Mouse.ChatOffsetX + TerminalText.Width(frame.Rows[anchorRow].Text.AsSpan(0,
+            frame.Rows[anchorRow].Text.IndexOf(anchorTag, StringComparison.Ordinal)));
+
+        var press = new MouseEvent(0, anchorCol, anchorRow, false, MouseWheel.None, false, true, nowMs);
+        ui.Mouse(press, frame.ViewportRows, frame.MaxScroll, frame.PickerRows, MouseInput.HitTest(frame.Mouse, press));
+
+        // First measure shallow overshoot (depth = 1, right below bottomRow) over 500ms.
+        var scrollBeforeShallow = ui.View().Scroll;
+        ui.Mouse(new MouseEvent(32, anchorCol, bottomRow + 1, false, MouseWheel.None, true, false, nowMs),
+            frame.ViewportRows, frame.MaxScroll, frame.PickerRows, MouseHit.None);
+        Require(ui.IsTranscriptAutoScrolling, "dragging past bottom edge activates auto-scroll");
+        for (var tick = 0; tick < 25; tick++)
+        {
+            nowMs += 20;
+            ui.Update();
+            if (ui.Dirty) frame = Paint();
+        }
+        var shallowScrolled = scrollBeforeShallow - ui.View().Scroll;
+        Require(shallowScrolled is >= 1 and <= 3,
+            $"shallow overshoot (depth=1) scrolls slowly over 500ms (moved {shallowScrolled} lines)");
+
+        // Next measure mid overshoot (depth = 3) over 500ms -> faster than shallow, still gentler than deep.
+        var scrollBeforeMid = ui.View().Scroll;
+        var midRow = Math.Min(frameHeight - 2, bottomRow + 3);
+        ui.Mouse(new MouseEvent(32, anchorCol, midRow, false, MouseWheel.None, true, false, nowMs),
+            frame.ViewportRows, frame.MaxScroll, frame.PickerRows, MouseHit.None);
+        for (var tick = 0; tick < 25; tick++)
+        {
+            nowMs += 20;
+            ui.Update();
+            if (ui.Dirty) frame = Paint();
+        }
+        var midScrolled = scrollBeforeMid - ui.View().Scroll;
+        Require(midScrolled > shallowScrolled,
+            $"mid overshoot scrolls faster than shallow ({midScrolled} vs {shallowScrolled} lines in 500ms)");
+
+        // Now drag deeper to the bottom-most row of the terminal (max overshoot depth) over another 500ms.
+        var scrollBeforeDeep = ui.View().Scroll;
+        ui.Mouse(new MouseEvent(32, anchorCol, frameHeight - 1, false, MouseWheel.None, true, false, nowMs),
+            frame.ViewportRows, frame.MaxScroll, frame.PickerRows, MouseHit.None);
+        for (var tick = 0; tick < 25; tick++)
+        {
+            nowMs += 20;
+            ui.Update();
+            if (ui.Dirty) frame = Paint();
+        }
+        var deepScrolled = scrollBeforeDeep - ui.View().Scroll;
+        Require(deepScrolled >= 20 && deepScrolled >= midScrolled * 2 && deepScrolled >= shallowScrolled * 8,
+            $"deep overshoot accelerates exponentially ({shallowScrolled} -> {midScrolled} -> {deepScrolled} lines per 500ms)");
+
+        // Ensure anchor has scrolled completely off-screen above the viewport, then release to copy!
+        Require(ui.TranscriptSelection is { AnchorRow: var offAnchor } && offAnchor < topRow,
+            $"anchor scrolled off-screen above viewport (anchorRow={ui.TranscriptSelection?.AnchorRow}, topRow={topRow})");
+        var lastVisibleLine = frame.Rows[frame.Mouse!.TranscriptBottomRow].Text;
+        var endIdx = lastVisibleLine.IndexOf("LINE-", StringComparison.Ordinal);
+        Require(endIdx >= 0, $"bottom visible row after auto-scroll contains LINE-xxx [{lastVisibleLine}]");
+        var endTag = lastVisibleLine.Substring(endIdx, 8);
+
+        ui.Mouse(new MouseEvent(0, anchorCol, frameHeight - 1, true, MouseWheel.None, false, false, nowMs),
+            frame.ViewportRows, frame.MaxScroll, frame.PickerRows, MouseHit.None);
+        Require(!ui.IsTranscriptAutoScrolling, "mouse release stops auto-scroll immediately");
+        Require(copied.Contains(anchorTag, StringComparison.Ordinal) &&
+                copied.Contains(endTag, StringComparison.Ordinal),
+            $"multi-page copy preserves BOTH off-screen anchor ({anchorTag}) and scrolled end ({endTag}); got length {copied.Length}");
+
+        // 3. Re-entering the transcript area halts auto-scroll immediately; dragging above top edge scrolls UP!
+        ui.Key(new('\x1b', ConsoleKey.Escape, false, false, false), frame.ViewportRows, frame.MaxScroll);
+        ui.Key(new('\0', ConsoleKey.End, false, false, false), frame.ViewportRows, frame.MaxScroll);
+        frame = Paint();
+        Eq(0, ui.View().Scroll, "End returns to live bottom before upward drag test");
+        var upAnchorRow = frame.Mouse!.TranscriptBottomRow - 1;
+        var upPress = new MouseEvent(0, frame.Mouse.ChatOffsetX + 4, upAnchorRow, false, MouseWheel.None, false, true, nowMs);
+        ui.Mouse(upPress, frame.ViewportRows, frame.MaxScroll, frame.PickerRows, MouseInput.HitTest(frame.Mouse, upPress));
+        ui.Mouse(new MouseEvent(32, frame.Mouse.ChatOffsetX + 4, 0, false, MouseWheel.None, true, false, nowMs),
+            frame.ViewportRows, frame.MaxScroll, frame.PickerRows, MouseHit.None);
+        Require(ui.IsTranscriptAutoScrolling, "dragging above top edge activates upward auto-scroll");
+        for (var tick = 0; tick < 25; tick++)
+        {
+            nowMs += 20;
+            ui.Update();
+            if (ui.Dirty) frame = Paint();
+        }
+        var scrolledUp = ui.View().Scroll;
+        Require(scrolledUp > 0, $"upward overshoot scrolls toward older history (scroll={scrolledUp})");
+
+        // Move cursor back inside viewport -> auto-scroll must stop immediately and not drift on subsequent ticks.
+        var upMouse = frame.Mouse!;
+        ui.Mouse(new MouseEvent(32, upMouse.ChatOffsetX + 4, upMouse.TranscriptTopRow + 1, false, MouseWheel.None, true, false, nowMs),
+            frame.ViewportRows, frame.MaxScroll, frame.PickerRows, MouseHit.None);
+        Require(!ui.IsTranscriptAutoScrolling, "moving cursor back inside transcript stops auto-scroll");
+        var frozenScroll = ui.View().Scroll;
+        nowMs += 400;
+        ui.Update();
+        Eq(frozenScroll, ui.View().Scroll, "scroll stays frozen after cursor returns inside transcript");
+        ui.Mouse(new MouseEvent(0, upMouse.ChatOffsetX + 4, upMouse.TranscriptTopRow + 1, true, MouseWheel.None, false, false, nowMs),
+            frame.ViewportRows, frame.MaxScroll, frame.PickerRows, MouseHit.None);
     }
 
     private sealed class CaptureClipboard(Action<string> onCopy) : IFuiClipboard

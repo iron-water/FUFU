@@ -9,9 +9,59 @@ namespace FuFuCode.Fui;
 
 internal sealed partial class TuiController
 {
+    private int CurrentTranscriptMaxScroll() =>
+        Math.Max(_lastFrame?.MaxScroll ?? 0, _lastFrame?.Mouse?.TranscriptMaxScroll ?? 0);
+
+    private bool CanTranscriptAutoScrollInDirection(int direction) => direction switch
+    {
+        < 0 => _scroll > 0,
+        > 0 => _scroll < CurrentTranscriptMaxScroll(),
+        _ => false
+    };
+
+    private bool TryGetTranscriptScrollGeometry(
+        out int topRow,
+        out int bottomRow,
+        out int viewportFirst,
+        out int totalRows,
+        out int maxScroll)
+    {
+        if (_lastFrame?.Mouse is { TranscriptTopRow: >= 0, TranscriptBottomRow: >= 0 } regions &&
+            regions.TranscriptTotalRows > 0)
+        {
+            topRow = regions.TranscriptTopRow;
+            bottomRow = Math.Max(topRow, regions.TranscriptBottomRow);
+            totalRows = regions.TranscriptTotalRows;
+            maxScroll = Math.Max(_lastFrame.MaxScroll, regions.TranscriptMaxScroll);
+            var clampedScroll = Math.Clamp(_scroll, 0, Math.Max(0, maxScroll));
+            viewportFirst = Math.Max(0, maxScroll - clampedScroll);
+            return true;
+        }
+        topRow = _lastFrame?.Mouse?.TranscriptTopRow ?? 0;
+        bottomRow = Math.Max(topRow, _lastFrame?.Mouse?.TranscriptBottomRow ?? Math.Max(0, (_lastFrame?.Rows.Length ?? 24) - 1));
+        viewportFirst = 0;
+        totalRows = 0;
+        maxScroll = CurrentTranscriptMaxScroll();
+        return false;
+    }
+
     private void BeginTranscriptSelection(int row, int chatCol, int chatOffsetX, int chatWidth, int streak)
     {
+        _dragAutoScroll.Reset();
         _transcriptAnchorRow = row;
+        var hasGeo = TryGetTranscriptScrollGeometry(out var topRow, out _, out var viewportFirst, out _, out _);
+        _transcriptAnchorLogicalRow = hasGeo ? viewportFirst + (row - topRow) : null;
+        if (_lastFrame?.Mouse is { } regions)
+        {
+            _transcriptSelectionLockTopChrome = regions.PinnedPromptRow < 0;
+            _transcriptSelectionLockBottomChrome = regions.JumpLatestRow < 0;
+        }
+        else
+        {
+            _transcriptSelectionLockTopChrome = null;
+            _transcriptSelectionLockBottomChrome = null;
+        }
+
         if (streak >= 3)
         {
             _transcriptSelectionMode = SelectionGranularity.Line;
@@ -33,45 +83,182 @@ internal sealed partial class TuiController
             _transcriptAnchorStartCol = chatCol;
             _transcriptAnchorEndCol = chatCol;
         }
-        _transcriptSelection = new(row, _transcriptAnchorStartCol, row, _transcriptAnchorEndCol);
+        _transcriptSelection = new(row, _transcriptAnchorStartCol, row, _transcriptAnchorEndCol,
+            _transcriptAnchorLogicalRow, _transcriptAnchorLogicalRow,
+            _transcriptSelectionLockTopChrome, _transcriptSelectionLockBottomChrome);
         _selectingTranscript = true;
     }
 
-    private void UpdateTranscriptSelectionDrag(int headRow, int headCol, int chatOffsetX, int chatWidth)
+    private void HandleTranscriptSelectionDrag(int rawMouseRow, int chatCol, int maxScrollHint, double nowMs)
     {
+        var chatOffsetX = _lastFrame?.Mouse?.ChatOffsetX ?? 0;
+        var chatWidth = _lastFrame?.Mouse?.ChatWidth ?? Math.Max(1, (_lastFrame?.Width ?? 80) - chatOffsetX);
+        var topRow = _lastFrame?.Mouse?.TranscriptTopRow ?? 0;
+        var bottomRow = Math.Max(topRow, _lastFrame?.Mouse?.TranscriptBottomRow ?? Math.Max(0, (_lastFrame?.Rows.Length ?? 24) - 1));
+        var frameHeight = Math.Max(bottomRow + 1, _lastFrame?.Rows.Length ?? (bottomRow + 1));
+
+        var overshootDir = 0;
+        var depth = 0;
+        var margin = 1;
+        if (rawMouseRow > bottomRow)
+        {
+            overshootDir = -1;
+            depth = rawMouseRow - bottomRow;
+            margin = Math.Max(1, (frameHeight - 1) - bottomRow);
+        }
+        else if (rawMouseRow < topRow)
+        {
+            overshootDir = 1;
+            depth = topRow - rawMouseRow;
+            margin = Math.Max(1, topRow);
+        }
+
+        if (overshootDir != 0)
+        {
+            _dragAutoScroll.UpdateOvershoot(overshootDir, depth, margin, nowMs);
+            StepTranscriptDragAutoScroll(nowMs, maxScrollHint);
+        }
+        else
+        {
+            _dragAutoScroll.Reset();
+        }
+
+        var headRow = Math.Clamp(rawMouseRow, topRow, bottomRow);
+        var headCol = overshootDir < 0 ? chatWidth : overshootDir > 0 ? 0 : Math.Clamp(chatCol, 0, chatWidth);
+        UpdateTranscriptSelectionDrag(headRow, headCol, chatOffsetX, chatWidth, overshootDir);
+    }
+
+    private void TickTranscriptDragAutoScroll()
+    {
+        if (!_selectingTranscript || _transcriptSelection is null ||
+            VisibleLabmem is not null || VisibleRichViewport is not null)
+        {
+            _dragAutoScroll.Reset();
+            return;
+        }
+        if (!_dragAutoScroll.IsActive) return;
+        if (!StepTranscriptDragAutoScroll(_clock(), CurrentTranscriptMaxScroll())) return;
+
+        var chatOffsetX = _lastFrame?.Mouse?.ChatOffsetX ?? 0;
+        var chatWidth = _lastFrame?.Mouse?.ChatWidth ?? Math.Max(1, (_lastFrame?.Width ?? 80) - chatOffsetX);
+        var topRow = _lastFrame?.Mouse?.TranscriptTopRow ?? 0;
+        var bottomRow = Math.Max(topRow, _lastFrame?.Mouse?.TranscriptBottomRow ?? Math.Max(0, (_lastFrame?.Rows.Length ?? 24) - 1));
+        var dir = _dragAutoScroll.Direction;
+        var headRow = dir < 0 ? bottomRow : topRow;
+        var headCol = dir < 0 ? chatWidth : 0;
+        UpdateTranscriptSelectionDrag(headRow, headCol, chatOffsetX, chatWidth, dir);
+    }
+
+    private bool StepTranscriptDragAutoScroll(double nowMs, int maxScrollHint)
+    {
+        if (!_dragAutoScroll.IsActive) return false;
+        var maxScroll = Math.Max(maxScrollHint, CurrentTranscriptMaxScroll());
+        var dir = _dragAutoScroll.Direction;
+        if ((dir < 0 && _scroll <= 0) || (dir > 0 && _scroll >= maxScroll))
+        {
+            _dragAutoScroll.SyncBoundary(nowMs);
+            return false;
+        }
+        var lines = _dragAutoScroll.Step(nowMs);
+        if (lines <= 0) return false;
+        var nextScroll = Math.Clamp(_scroll + dir * lines, 0, Math.Max(0, maxScroll));
+        if (nextScroll == _scroll)
+        {
+            _dragAutoScroll.SyncBoundary(nowMs);
+            return false;
+        }
+        _scroll = nextScroll;
+        if (_scroll == 0)
+        {
+            _unseenLines = 0;
+            if (_selectingTranscript) _transcriptSelectionLockBottomChrome = true;
+        }
+        MarkUserScrollChanged();
+        Dirty = true;
+        return true;
+    }
+
+    private void SyncTranscriptSelectionScreenRows(TerminalFrame frame)
+    {
+        if (_transcriptSelection is { AnchorLogicalRow: { } aLog, HeadLogicalRow: { } hLog } logSel &&
+            frame.Mouse is { TranscriptTopRow: >= 0, TranscriptTotalRows: > 0 } selRegions)
+        {
+            var nextAnchorRow = selRegions.TranscriptTopRow + (aLog - selRegions.TranscriptViewportFirst);
+            var nextHeadRow = selRegions.TranscriptTopRow + (hLog - selRegions.TranscriptViewportFirst);
+            if (nextAnchorRow != logSel.AnchorRow || nextHeadRow != logSel.HeadRow)
+            {
+                _transcriptSelection = logSel with { AnchorRow = nextAnchorRow, HeadRow = nextHeadRow };
+                _transcriptAnchorRow = nextAnchorRow;
+            }
+        }
+    }
+
+    private void UpdateTranscriptSelectionDrag(int headRow, int headCol, int chatOffsetX, int chatWidth, int overshootDir = 0)
+    {
+        var hasGeo = TryGetTranscriptScrollGeometry(out var topRow, out _, out var viewportFirst, out _, out _);
+        int? headLogical = hasGeo ? viewportFirst + (headRow - topRow) : null;
+        var anchorScreenRow = hasGeo && _transcriptAnchorLogicalRow is { } aLog
+            ? topRow + (aLog - viewportFirst)
+            : _transcriptAnchorRow;
+        var anchorCompare = _transcriptAnchorLogicalRow ?? _transcriptAnchorRow;
+        var headCompare = headLogical ?? headRow;
+
         if (_transcriptSelectionMode == SelectionGranularity.Line)
         {
-            _transcriptSelection = headRow >= _transcriptAnchorRow
-                ? new(_transcriptAnchorRow, 0, headRow, chatWidth)
-                : new(_transcriptAnchorRow, chatWidth, headRow, 0);
+            _transcriptSelection = headCompare >= anchorCompare
+                ? new(anchorScreenRow, 0, headRow, chatWidth,
+                    _transcriptAnchorLogicalRow, headLogical,
+                    _transcriptSelectionLockTopChrome, _transcriptSelectionLockBottomChrome)
+                : new(anchorScreenRow, chatWidth, headRow, 0,
+                    _transcriptAnchorLogicalRow, headLogical,
+                    _transcriptSelectionLockTopChrome, _transcriptSelectionLockBottomChrome);
             return;
         }
         if (_transcriptSelectionMode == SelectionGranularity.Word &&
-            _lastFrame is not null && headRow >= 0 && headRow < _lastFrame.Rows.Length)
+            (overshootDir != 0 || (_lastFrame is not null && headRow >= 0 && headRow < _lastFrame.Rows.Length)))
         {
-            var chatSlice = TranscriptSelectionHelper.SliceByDisplayColumns(
-                _lastFrame.Rows[headRow].Text, chatOffsetX, chatOffsetX + chatWidth);
-            var (hwStartRaw, hwEndRaw) = TranscriptSelectionHelper.WordBoundsAt(chatSlice, headCol);
-            var hwStart = Math.Clamp(hwStartRaw, 0, chatWidth);
-            var hwEnd = Math.Clamp(hwEndRaw, 0, chatWidth);
-            if (headRow > _transcriptAnchorRow ||
-                (headRow == _transcriptAnchorRow && hwEnd > _transcriptAnchorEndCol))
+            int hwStart;
+            int hwEnd;
+            if (overshootDir != 0)
             {
-                _transcriptSelection = new(_transcriptAnchorRow, _transcriptAnchorStartCol, headRow, hwEnd);
-            }
-            else if (headRow < _transcriptAnchorRow ||
-                (headRow == _transcriptAnchorRow && hwStart < _transcriptAnchorStartCol))
-            {
-                _transcriptSelection = new(_transcriptAnchorRow, _transcriptAnchorEndCol, headRow, hwStart);
+                hwStart = 0;
+                hwEnd = chatWidth;
             }
             else
             {
-                _transcriptSelection = new(_transcriptAnchorRow, _transcriptAnchorStartCol,
-                    _transcriptAnchorRow, _transcriptAnchorEndCol);
+                var chatSlice = TranscriptSelectionHelper.SliceByDisplayColumns(
+                    _lastFrame!.Rows[headRow].Text, chatOffsetX, chatOffsetX + chatWidth);
+                var (hwStartRaw, hwEndRaw) = TranscriptSelectionHelper.WordBoundsAt(chatSlice, headCol);
+                hwStart = Math.Clamp(hwStartRaw, 0, chatWidth);
+                hwEnd = Math.Clamp(hwEndRaw, 0, chatWidth);
+            }
+            if (headCompare > anchorCompare ||
+                (headCompare == anchorCompare && hwEnd > _transcriptAnchorEndCol))
+            {
+                _transcriptSelection = new(anchorScreenRow, _transcriptAnchorStartCol, headRow, hwEnd,
+                    _transcriptAnchorLogicalRow, headLogical,
+                    _transcriptSelectionLockTopChrome, _transcriptSelectionLockBottomChrome);
+            }
+            else if (headCompare < anchorCompare ||
+                (headCompare == anchorCompare && hwStart < _transcriptAnchorStartCol))
+            {
+                _transcriptSelection = new(anchorScreenRow, _transcriptAnchorEndCol, headRow, hwStart,
+                    _transcriptAnchorLogicalRow, headLogical,
+                    _transcriptSelectionLockTopChrome, _transcriptSelectionLockBottomChrome);
+            }
+            else
+            {
+                _transcriptSelection = new(anchorScreenRow, _transcriptAnchorStartCol,
+                    anchorScreenRow, _transcriptAnchorEndCol,
+                    _transcriptAnchorLogicalRow, _transcriptAnchorLogicalRow,
+                    _transcriptSelectionLockTopChrome, _transcriptSelectionLockBottomChrome);
             }
             return;
         }
-        _transcriptSelection = new(_transcriptAnchorRow, _transcriptAnchorStartCol, headRow, headCol);
+        var effectiveHeadCol = overshootDir < 0 ? chatWidth : overshootDir > 0 ? 0 : headCol;
+        _transcriptSelection = new(anchorScreenRow, _transcriptAnchorStartCol, headRow, effectiveHeadCol,
+            _transcriptAnchorLogicalRow, headLogical,
+            _transcriptSelectionLockTopChrome, _transcriptSelectionLockBottomChrome);
     }
 
     private void ActivateTranscriptPress(PendingTranscriptPress pending)

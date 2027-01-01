@@ -31,6 +31,18 @@ internal sealed partial class TerminalLayout
         return lo;
     }
 
+    internal string? ReadLogicalRowText(int logicalRow)
+    {
+        if (logicalRow < 0 || logicalRow >= _total || _blocks.Count == 0 || _columns <= 0)
+            return null;
+        var idx = FindBlockForRow(logicalRow);
+        if (idx < 0 || idx >= _blocks.Count) return null;
+        var block = _blocks[idx];
+        var local = logicalRow - block.First;
+        if (local < 0 || local >= block.RowCount) return null;
+        return block.Visible(local, _columns).Text;
+    }
+
     internal TranscriptScrollAnchor? CaptureScrollAnchor(int? preferredScreenRow = null)
     {
         if (_blocks.Count == 0 || _bodyRows <= 0) return null;

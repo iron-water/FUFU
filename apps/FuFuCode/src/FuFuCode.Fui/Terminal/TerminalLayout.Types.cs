@@ -46,4 +46,4 @@ internal sealed record TranscriptScrollbarSnapshot(
     int Column, int TopRow, int BottomRow, int ThumbStart, int ThumbEnd, bool Dragging);
 internal sealed record TerminalFrame(int Width, ScreenRow[] Rows, int CursorRow, int CursorColumn, int ViewportRows, int MaxScroll,
     int PickerRows = 0, bool CanApprove = false, MouseRegions? Mouse = null, PaneColumnsSnapshot? Panes = null,
-    TranscriptScrollbarSnapshot? Scrollbar = null);
+    TranscriptScrollbarSnapshot? Scrollbar = null, Func<int, string?>? ReadLogicalTranscriptRow = null);

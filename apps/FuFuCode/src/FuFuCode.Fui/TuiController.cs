@@ -62,6 +62,7 @@ internal sealed partial class TuiController
     private readonly TranscriptWheel _transcriptWheel = new();
     private readonly TranscriptWheel _leftSidebarWheel = new();
     private readonly TranscriptWheel _rightSidebarWheel = new();
+    private readonly TranscriptDragAutoScroll _dragAutoScroll = new();
     private bool _scrollAnchorRequested;
     private int? _scrollAnchorRow;
     private bool _userScrollChanged;
@@ -75,6 +76,9 @@ internal sealed partial class TuiController
     private bool _selectingTranscript;
     private SelectionGranularity _transcriptSelectionMode;
     private int _transcriptAnchorRow = -1;
+    private int? _transcriptAnchorLogicalRow;
+    private bool? _transcriptSelectionLockTopChrome;
+    private bool? _transcriptSelectionLockBottomChrome;
     private int _transcriptAnchorStartCol;
     private int _transcriptAnchorEndCol;
     private PendingTranscriptPress? _pendingTranscriptPress;
@@ -187,6 +191,11 @@ internal sealed partial class TuiController
     public bool NeedsAnimation =>
         _busy || _shellDockCommand is not null || _backgroundCommands.Count > 0 ||
         _approvals.Count > 0 || _dialog is { IsExtensionDialog: true };
+    internal bool IsTranscriptAutoScrolling =>
+        _selectingTranscript && _transcriptSelection is not null &&
+        VisibleLabmem is null && VisibleRichViewport is null &&
+        _dragAutoScroll.IsActive &&
+        CanTranscriptAutoScrollInDirection(_dragAutoScroll.Direction);
     internal ChannelReader<TuiEvent> ActiveEvents => _active.Events;
     internal bool HasPendingBackgroundWork =>
         _job is not null || _send is not null || _stop is not null || _reply is not null ||
@@ -450,6 +459,7 @@ internal sealed partial class TuiController
         ObserveSurfaces();
         ObserveSidebarTasks();
         ObserveAutoTitle();
+        TickTranscriptDragAutoScroll();
         RefreshOpenTranscriptPanels();
         RefreshPendingCompletion();
     }

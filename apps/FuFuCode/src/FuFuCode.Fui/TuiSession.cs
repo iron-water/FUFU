@@ -17,7 +17,15 @@ internal sealed record FuiBackgroundCommand(string Id, string Command, DateTimeO
 internal sealed record FuiShellDock(string Command, DateTimeOffset StartedAt, IReadOnlyList<string> OutputLines,
     bool IncludeInContext);
 
-internal readonly record struct FuiTranscriptSelection(int AnchorRow, int AnchorCol, int HeadRow, int HeadCol);
+internal readonly record struct FuiTranscriptSelection(
+    int AnchorRow,
+    int AnchorCol,
+    int HeadRow,
+    int HeadCol,
+    int? AnchorLogicalRow = null,
+    int? HeadLogicalRow = null,
+    bool? LockTopChrome = null,
+    bool? LockBottomChrome = null);
 
 internal sealed record FuiTabInfo(
     int Number,

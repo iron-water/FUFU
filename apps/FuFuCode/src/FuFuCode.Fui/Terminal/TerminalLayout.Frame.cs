@@ -165,9 +165,9 @@ internal sealed partial class TerminalLayout
 
         var allowScrollChrome = overlay is null && view.Approval is null && bodyRows >= 6;
         var selectionCoversTop = view.TranscriptSelection is { } selTop &&
-            Math.Min(selTop.AnchorRow, selTop.HeadRow) <= headerRows;
+            (selTop.LockTopChrome ?? Math.Min(selTop.AnchorRow, selTop.HeadRow) <= headerRows);
         var selectionCoversBottom = view.TranscriptSelection is { } selBot &&
-            Math.Max(selBot.AnchorRow, selBot.HeadRow) >= headerRows + bodyRows - 1;
+            (selBot.LockBottomChrome ?? Math.Max(selBot.AnchorRow, selBot.HeadRow) >= headerRows + bodyRows - 1);
         var tentativeMaxScroll = Math.Max(0, total - bodyRows);
         var tentativeScroll = Math.Clamp(view.Scroll, 0, tentativeMaxScroll);
         var showJumpLatest = allowScrollChrome && tentativeScroll > 0 && !selectionCoversBottom;
@@ -353,7 +353,14 @@ internal sealed partial class TerminalLayout
         }
 
         // Apply mouse drag / double-click selection highlight cleanly in chat-local coordinates.
-        TranscriptSelectionHelper.ApplyHighlight(rows, view.TranscriptSelection,
+        var effectiveSelection = view.TranscriptSelection is { AnchorLogicalRow: { } aLog, HeadLogicalRow: { } hLog } logSel
+            ? logSel with
+            {
+                AnchorRow = transcriptTopRow + (aLog - first),
+                HeadRow = transcriptTopRow + (hLog - first),
+            }
+            : view.TranscriptSelection;
+        TranscriptSelectionHelper.ApplyHighlight(rows, effectiveSelection,
             transcriptTopRow, transcriptBottomRow, columns);
 
         // Compute sleek 1-column draggable overlay scrollbar (painted by TerminalSurface without
@@ -731,7 +738,9 @@ internal sealed partial class TerminalLayout
                 ComposerDraftWidth: draftWidth,
                 ComposerScroll: start,
                 DialogScroll: dialogScroll,
-                RichBlockHits: richBlockHits is null ? null : richBlockHits.ToArray()),
-            panes, scrollbarSnapshot);
+                RichBlockHits: richBlockHits is null ? null : richBlockHits.ToArray(),
+                TranscriptViewportFirst: first,
+                TranscriptTotalRows: total),
+            panes, scrollbarSnapshot, ReadLogicalRowText);
     }
 }

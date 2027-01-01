@@ -214,7 +214,9 @@ internal sealed record MouseRegions(
     MouseZone[]? RichViewportBarZones = null,
     int RichViewportBarRow = -1,
     int RichViewportTop = -1,
-    int RichViewportBottom = -1);
+    int RichViewportBottom = -1,
+    int TranscriptViewportFirst = 0,
+    int TranscriptTotalRows = 0);
 
 internal readonly record struct MouseZone(int Start, int End, string Action);
 

@@ -172,6 +172,7 @@ internal sealed partial class TuiController
         if (lastFrame is not null)
         {
             _lastFrame = lastFrame;
+            SyncTranscriptSelectionScreenRows(lastFrame);
             if (lastFrame.Mouse is { } mouseRegions)
             {
                 _composerScroll = mouseRegions.ComposerScroll;

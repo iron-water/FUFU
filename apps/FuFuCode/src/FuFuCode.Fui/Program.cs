@@ -148,6 +148,8 @@ internal static class Program
                             var untilAnim = 80 - (int)(Environment.TickCount64 % 80);
                             waitMs = Math.Min(waitMs, Math.Clamp(untilAnim, 1, 80));
                         }
+                        if (controller.IsTranscriptAutoScrolling)
+                            waitMs = Math.Min(waitMs, TranscriptDragAutoScroll.TickIntervalMs);
                         var flushDelay = surface.NextInputFlushDelayMs;
                         if (flushDelay < waitMs)
                             waitMs = Math.Max(1, flushDelay);
