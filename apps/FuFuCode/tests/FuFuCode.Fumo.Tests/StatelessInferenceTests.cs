@@ -1,5 +1,8 @@
+using FuFuCode.Core;
+using FuFuCode.Core.Backend;
 using Fumo.Kernel;
 using Fumo.Kernel.Inference;
+using Fumo.Protocols;
 using Fumo.Scripting;
 using System.Collections.Concurrent;
 using System.Text.Json;
@@ -42,6 +45,10 @@ internal static class StatelessInferenceTests
         await TestOrderedBoundedMapAsync(checks);
         await TestSessionRoutedInferenceAsync(checks);
         await TestScriptingCodeWrapsLlmAsync(checks);
+        await TestAnthropicCacheBreakpointAndNetworkGateAsync(checks);
+        await TestEnhancedSchemaValidationAsync(checks);
+        await TestLuaThreadSwitchBudgetAndScriptCatalogContractAsync(checks);
+        await TestNativeSessionFactoryModelOverrideAndLockGuardAsync(checks);
     }
 
     private static async Task TestTwoMessageCachePrefixAndZeroHistoryPollutionAsync(Checks checks)
@@ -274,6 +281,265 @@ internal static class StatelessInferenceTests
         using (var doc = JsonDocument.Parse(luaOut))
         {
             checks.Equal("critical", doc.RootElement.GetProperty("severity").GetString(), "Lua 沙箱直接反调 infer 返回结构化 JSON");
+        }
+    }
+
+    private sealed class CaptureAnthropicHandler : System.Net.Http.HttpMessageHandler
+    {
+        public string? CapturedBody { get; private set; }
+        protected override async Task<System.Net.Http.HttpResponseMessage> SendAsync(
+            System.Net.Http.HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            CapturedBody = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new System.Net.Http.StringContent(
+                    """{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":2}}""",
+                    System.Text.Encoding.UTF8,
+                    "application/json"),
+            };
+        }
+    }
+
+    private static async Task TestAnthropicCacheBreakpointAndNetworkGateAsync(Checks checks)
+    {
+        var captured = new List<PureModelRequest>();
+        var client = new RecordingClient((req, _) =>
+        {
+            captured.Add(req);
+            return PureModelResponse.FromText("ok");
+        });
+        var runner = new StatelessInferenceRunner(() => client, () => "claude-sonnet-4-6");
+        var res = await runner.InferAsync(new StatelessInferenceRequest(
+            "summarize",
+            [new InferenceView("doc", "large stable prefix content")]));
+        checks.Check(res.Success, "带视图的无状态推理成功");
+        checks.Check(captured.Count == 1 && captured[0].Messages[1].CacheBreakpoint, "Message[1]（Views+Schema）标记 CacheBreakpoint=true");
+        checks.Check(!captured[0].Messages[2].CacheBreakpoint, "Message[2]（Task）不标记 CacheBreakpoint");
+
+        using var handler = new CaptureAnthropicHandler();
+        using var http = new System.Net.Http.HttpClient(handler);
+        var anthropic = new AnthropicMessagesModelClient("https://api.anthropic.com", "sk-test", "claude-sonnet-4-6", http);
+        _ = await anthropic.GenerateAsync(captured[0]);
+        checks.Check(!string.IsNullOrWhiteSpace(handler.CapturedBody), "Anthropic 客户端成功序列化请求体");
+        using var bodyDoc = JsonDocument.Parse(handler.CapturedBody!);
+        var firstTurnContent = bodyDoc.RootElement.GetProperty("messages")[0].GetProperty("content");
+        checks.Equal(2, firstTurnContent.GetArrayLength(), "Anthropic 合并同角色用户消息为 2 个内容块");
+        checks.Check(firstTurnContent[0].TryGetProperty("cache_control", out var cc) &&
+                     cc.GetProperty("type").GetString() == "ephemeral",
+            "Anthropic 为 Views+Schema 块写入显式 block-level cache_control=ephemeral 断点");
+        checks.Check(!firstTurnContent[1].TryGetProperty("cache_control", out _),
+            "Anthropic 不在易变的 Task 块重复写入块级 cache_control");
+
+        // 禁网策略（缺少 ToolEffect.Network）必须拦截无状态子推理
+        var offlineClient = new RecordingClient((_, _) => PureModelResponse.FromText("should-not-run"));
+        var offlineHost = new KernelHost("offline-test", Path.GetTempPath(), Allowed: ToolEffect.Read);
+        var offlineEngine = new PureCSharpAgentEngine(modelClient: offlineClient) { Host = offlineHost };
+        var denied = await offlineEngine.StatelessInference.InferAsync(new StatelessInferenceRequest("ping"));
+        checks.Check(!denied.Success && denied.Error is not null && denied.Error.Contains("Network", StringComparison.Ordinal),
+            "缺少 ToolEffect.Network 权限时拒绝无状态子推理");
+        checks.Equal(0, offlineClient.CallCount, "被 ToolEffect.Network 门控拒绝时绝不触达模型客户端");
+    }
+
+    private static async Task TestEnhancedSchemaValidationAsync(Checks checks)
+    {
+        var schemaJson = """
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tag", "score", "note", "kind"],
+          "properties": {
+            "tag": { "type": "string", "minLength": 2, "maxLength": 8 },
+            "score": { "type": "number", "minimum": 0, "maximum": 100 },
+            "note": { "type": ["string", "null"] },
+            "kind": { "enum": [1, {"a": 1, "b": 2}] },
+            "items": { "type": "array", "minItems": 1, "items": { "oneOf": [{"type":"integer"}, {"type":"string"}] } }
+          }
+        }
+        """;
+        async Task<bool> CheckOutputAsync(string raw)
+        {
+            var c = new RecordingClient((_, _) => PureModelResponse.FromText(raw));
+            var r = new StatelessInferenceRunner(() => c, () => "m-schema");
+            var res = await r.InferAsync(new StatelessInferenceRequest(
+                "validate", OutputJsonSchema: schemaJson, MaxSchemaRepairAttempts: 0));
+            return res.Success;
+        }
+
+        checks.Check(await CheckOutputAsync("""{"tag":"ok","score":99.5,"note":null,"kind":1.0,"items":[1,"x"]}"""),
+            "增强 Schema 支持联合类型、enum 数值等价（1.0==1）、范围与 oneOf");
+        checks.Check(await CheckOutputAsync("""{"tag":"ok","score":0,"note":"hi","kind":{"b":2,"a":1}}"""),
+            "增强 Schema 支持对象 enum 键序无关语义等价");
+        checks.Check(!await CheckOutputAsync("""{"tag":"ok","score":10,"note":null,"kind":1,"extra":true}"""),
+            "additionalProperties=false 拒绝未声明字段");
+        checks.Check(!await CheckOutputAsync("""{"tag":"a","score":10,"note":null,"kind":1}"""),
+            "minLength 拒绝过短字符串");
+        checks.Check(!await CheckOutputAsync("""{"tag":"ok","score":101,"note":null,"kind":1}"""),
+            "maximum 拒绝越界数值");
+        checks.Check(!await CheckOutputAsync("""{"tag":"ok","score":10,"note":123,"kind":1}"""),
+            "联合类型 [string, null] 拒绝数值");
+    }
+
+    private sealed class YieldingThreadSwitchScriptHost : IAsyncScriptServices
+    {
+        public string? Read(string name) => null;
+        public void Emit(string topic, string json) { }
+        public async Task<string> InferAsync(string task, string? contextJson, string? schemaJson, CancellationToken ct)
+        {
+            await Task.Delay(5, ct).ConfigureAwait(false);
+            return """{"ok":true}""";
+        }
+    }
+
+    private static async Task TestLuaThreadSwitchBudgetAndScriptCatalogContractAsync(Checks checks)
+    {
+        // 1) Lua 跨 await 切线程后不误触发 8 MiB 内存预算错误
+        var runtime = new ScriptRuntime(new ScriptLimits(Statements: 10_000, Depth: 32, AllocatedBytes: 8_388_608));
+        var luaMultiHop = new ScriptTool(
+            "lua_hops", "多次跨线程 infer", JsonDocument.Parse("{}").RootElement, "lua",
+            """
+            local n = 0
+            for i = 1, 5 do
+              local r = infer("hop-" .. i, "ctx")
+              if r ~= nil then n = n + 1 end
+            end
+            return n
+            """);
+        var hopsOut = await runtime.RunAsync(luaMultiHop, "{}", new YieldingThreadSwitchScriptHost(), CancellationToken.None);
+        checks.Equal("5", hopsOut, "Lua 跨 await 切线程 5 次 infer 不因线程漂移误爆内存预算");
+
+        // 2) ScriptCatalog 显式 requires: ["inference"] 契约门控
+        var tempRoot = Path.Combine(Path.GetTempPath(), "fumo-script-inf-" + Guid.NewGuid().ToString("N")[..8]);
+        var projDir = Directory.CreateDirectory(Path.Combine(tempRoot, "proj")).FullName;
+        var dataDir = Directory.CreateDirectory(Path.Combine(tempRoot, "data")).FullName;
+        try
+        {
+            var log = new KernelEventLog();
+            var perms = new KernelPermissions(ApprovalLevel.Full);
+            var authority = new ModelAuthority(() => ModelGrant.SessionScripts, ModelGrant.All);
+            var client = new RecordingClient((req, _) => PureModelResponse.FromText("""{"verdict":"pass"}"""));
+            var runner = new StatelessInferenceRunner(() => client, () => "m-script");
+
+            await using var catalog = new ScriptCatalog(projDir, dataDir, authority, log, () => perms)
+            {
+                StatelessInferenceProvider = () => runner,
+            };
+            var toolCap = catalog.Tool();
+
+            // 未声明 requires/optional: ["inference"] 的脚本禁止调用 infer
+            var undeclaredRes = await toolCap.Execute(new PureToolCall("s1", "script", JsonSerializer.Serialize(new
+            {
+                action = "test",
+                tool = new
+                {
+                    name = "no_inf_decl",
+                    description = "未声明 inference 的脚本",
+                    language = "js",
+                    source = "return infer('hi');"
+                }
+            })), CancellationToken.None);
+            checks.Check(!undeclaredRes.Success, "未在 requires/optional 中声明 inference 时脚本无法调用 infer(...)");
+
+            // 显式声明 requires: ["inference"] 的脚本在 test + mount + call 链路中畅通无阻
+            var declaredTool = new
+            {
+                name = "with_inf_decl",
+                description = "显式声明 inference 的脚本",
+                language = "js",
+                requires = new[] { "inference" },
+                source = "return infer('classify', args.text, '{\"type\":\"object\",\"required\":[\"verdict\"]}');"
+            };
+            var mountRes = await toolCap.Execute(new PureToolCall("s2", "script", JsonSerializer.Serialize(new
+            {
+                action = "mount",
+                tool = declaredTool,
+                sample = new { text = "sample-line" }
+            })), CancellationToken.None);
+            checks.Check(mountRes.Success, "显式声明 requires:['inference'] 的脚本成功通过试跑并挂载：" + mountRes.Content);
+
+            var callRes = await toolCap.Execute(new PureToolCall("s3", "script", JsonSerializer.Serialize(new
+            {
+                action = "call",
+                name = "with_inf_decl",
+                arguments = new { text = "real-input" }
+            })), CancellationToken.None);
+            checks.Check(callRes.Success && callRes.Content.Contains("pass", StringComparison.Ordinal),
+                "挂载后的 inference 脚本成功经 script(call) 反调无状态推理：" + callRes.Content);
+            checks.Check(client.CallCount >= 2, "test 与 call 各触发一次真实无状态子推理");
+
+            // 未配置 StatelessInferenceProvider 时 requires:["inference"] 显式拒绝
+            await using var noProviderCatalog = new ScriptCatalog(projDir, dataDir, authority, new KernelEventLog(), () => perms);
+            var missingRes = await noProviderCatalog.Tool().Execute(new PureToolCall("s4", "script", JsonSerializer.Serialize(new
+            {
+                action = "test",
+                tool = declaredTool,
+                sample = new { text = "x" }
+            })), CancellationToken.None);
+            checks.Check(!missingRes.Success && missingRes.Content.Contains("inference", StringComparison.OrdinalIgnoreCase),
+                "会话未提供无状态推理通道时，requires:['inference'] 明确拒绝");
+        }
+        finally
+        {
+            try { Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+    }
+
+    private static async Task TestNativeSessionFactoryModelOverrideAndLockGuardAsync(Checks checks)
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "fumo-nsf-inf-" + Guid.NewGuid().ToString("N")[..8]);
+        var projDir = Directory.CreateDirectory(Path.Combine(tempRoot, "proj")).FullName;
+        var dataDir = Directory.CreateDirectory(Path.Combine(tempRoot, "data")).FullName;
+        try
+        {
+            var settings = new AppSettingsStore(new AppDataLayout(dataDir));
+            settings.Update(s => s with
+            {
+                Endpoint = new CompatibleEndpoint("test", "http://127.0.0.1:9999/v1", "root-model", "TEST_KEY", Api: "openai-completions")
+            });
+            var client = new RecordingClient((req, _) => PureModelResponse.FromText("ok:" + req.ModelId));
+
+            // 1) AllowModelOverride = false 禁止子推理切换模型
+            var hostNoOverride = new KernelHost("s-no-override", projDir)
+            {
+                Dispatch = DispatchPolicy.Default with { AllowModelOverride = false },
+            };
+            await using (var chat1 = (NativeCSharpChatSession)NativeSessionFactory.CreateBound(
+                settings, "s-no-override", projDir, null,
+                host: hostNoOverride, modelClientOverride: client))
+            {
+                var inf1 = chat1.StatelessInference!;
+                var sameRes = await inf1.InferAsync(new StatelessInferenceRequest("same", ModelId: "root-model"));
+                checks.Check(sameRes.Success, "AllowModelOverride=false 时允许同模型无状态子推理");
+
+                var otherRes = await inf1.InferAsync(new StatelessInferenceRequest("other", ModelId: "other-model"));
+                checks.Check(!otherRes.Success && otherRes.Error?.Contains("不在当前会话允许", StringComparison.Ordinal) == true,
+                    "AllowModelOverride=false 时拒绝跨模型无状态子推理：" + otherRes.Error);
+            }
+
+            // 2) AgentPolicyField.DefaultModel 锁定时禁止子推理切换模型
+            var lockedAgent = new AgentIdentity("s-locked-model")
+            {
+                Permissions = new AgentPermissions
+                {
+                    Locks = new AgentPolicyLocks { Fields = AgentPolicyField.DefaultModel },
+                }
+            };
+            var hostLocked = new KernelHost("s-locked-model", projDir) { Agent = lockedAgent };
+            await using (var chat2 = (NativeCSharpChatSession)NativeSessionFactory.CreateBound(
+                settings, "s-locked-model", projDir, null,
+                host: hostLocked, modelClientOverride: client))
+            {
+                var inf2 = chat2.StatelessInference!;
+                var sameRes = await inf2.InferAsync(new StatelessInferenceRequest("same", ModelId: "root-model"));
+                checks.Check(sameRes.Success, "DefaultModel 锁定时允许同模型无状态子推理");
+
+                var otherRes = await inf2.InferAsync(new StatelessInferenceRequest("other", ModelId: "other-model"));
+                checks.Check(!otherRes.Success, "DefaultModel 锁定时拒绝跨模型无状态子推理：" + otherRes.Error);
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(tempRoot, recursive: true); } catch { }
         }
     }
 }

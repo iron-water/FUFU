@@ -121,7 +121,7 @@ public sealed partial class ScriptCatalog
             {
                 return new PureToolResult(call.Id, false, $"未找到脚本或作用域项：'{ex.Message}'。");
             }
-            catch (Exception ex) when (ex is JsonException or ArgumentException or InvalidOperationException or FormatException or NotSupportedException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is JsonException or ArgumentException or InvalidOperationException or FormatException or NotSupportedException or UnauthorizedAccessException or InvalidDataException or TimeoutException or Jint.Runtime.JavaScriptException or Lua.LuaRuntimeException)
             {
                 return new PureToolResult(call.Id, false, ex.Message);
             }
@@ -306,7 +306,15 @@ public sealed partial class ScriptCatalog
         DemandScopeTrust(scope);
         ValidateTeamTool(scope, tool);
         authority.Demand(Grant(tool));
-        var result = await _runtime.RunAsync(tool, Sample(args), new Bindings(tool, new Snapshot(log, permissions()), new Notifications(new())), ct, log.CurrentGeneration);
+        var declared = (tool.Requires ?? []).Concat(tool.Optional ?? []);
+        if (declared.Any(s => s is not ("kernel" or "events" or "inference")))
+            throw new InvalidDataException("未知的 JSON 服务契约。");
+        var bindings = CreateInvocationBindings(
+            tool,
+            new Snapshot(log, permissions()),
+            new Notifications(new()),
+            StatelessInferenceProvider?.Invoke());
+        var result = await _runtime.RunAsync(tool, Sample(args), bindings, ct, log.CurrentGeneration);
         DemandTeam(scope);
         return result;
     }
@@ -516,7 +524,7 @@ public sealed partial class ScriptCatalog
         var sb = new StringBuilder();
         sb.AppendLine($"实时授权：DynamicTools={(DynamicToolsAllowed ? "开启" : "禁用")}；可用语言=[{string.Join("/", langs)}]；可挂载作用域=[{string.Join("/", scopes)}]。");
         sb.AppendLine("标准流程：`script(action=\"scaffold\", language=...)` 取精确模板与宿主类型定义 → `test` 传真实样例 `sample` 试跑 → `mount` 挂载（默认 `session`）→ 本代经 `script(action=\"call\", name=..., arguments=...)` 调用，换代后晋升顶层工具表；`unmount` 撤回。");
-        sb.AppendLine("契约：JS/Lua 注入 `args` 与 `input`（JSON 字符串），须返回 JSON 字符串；`service(...)`/`emit(...)` 仅声明 `requires`/`optional` 后可用；返回值不会自动当 shell 执行。");
+        sb.AppendLine("契约：JS/Lua 注入 `args` 与 `input`（JSON 字符串），须返回 JSON 字符串；`service(...)`/`emit(...)`/`infer(task, context?, schema?)` 仅在清单 `requires`/`optional` 显式声明对应服务（`kernel`/`events`/`inference`）后可用；返回值不会自动当 shell 执行。");
         if (grants.HasFlag(ModelGrant.SessionCSharp))
             sb.Append("C# 沙箱：`source` 仅写返回 JSON 字符串的方法体，读 `input` 并经 `services.Read/Emit` 交互，禁新类型/反射/外部库/裸线程，循环与局部函数用块语法。");
         return sb.ToString().TrimEnd();
@@ -541,6 +549,20 @@ internal static class ScriptTypes
                 text.AppendLine($"function {name}({string.Join(", ", parameters.Select(p => p.Name))}) end");
             }
             else text.AppendLine($"declare function {name}({string.Join(", ", parameters.Select(p => p.Name + ": string"))}): {(method.ReturnType == typeof(void) ? "void" : "string | null")};");
+        }
+        if (lua)
+        {
+            text.AppendLine("--- 需在清单 requires/optional 中声明 \"inference\" 方可调用");
+            text.AppendLine("---@param task string");
+            text.AppendLine("---@param contextJson? string");
+            text.AppendLine("---@param schemaJson? string");
+            text.AppendLine("---@return string");
+            text.AppendLine("function infer(task, contextJson, schemaJson) end");
+        }
+        else
+        {
+            text.AppendLine("// Requires declaring \"inference\" in tool.requires or tool.optional");
+            text.AppendLine("declare function infer(task: string, contextJson?: string | null, schemaJson?: string | null): string;");
         }
         return text.ToString();
     }

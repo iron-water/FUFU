@@ -104,6 +104,10 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
     /// <summary>当前引擎绑定的默认无状态子推理通道（不读主历史、不写对话消息流，用量以 inference-usage 记账）。</summary>
     public IStatelessInference StatelessInference => _statelessInference ??= CreateStatelessInference();
 
+    /// <summary>绑定宿主配置的策略受控无状态子推理执行器，保证引擎与扩展/脚本共用同一条策略门控。</summary>
+    public void BindStatelessInference(IStatelessInference inference) =>
+        _statelessInference = inference ?? throw new ArgumentNullException(nameof(inference));
+
     /// <summary>创建与本引擎模型端点、路由降档与计费账本绑定的无状态推理执行器。</summary>
     public IStatelessInference CreateStatelessInference(
         Func<string?>? rootEffortProvider = null,
@@ -119,7 +123,10 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
                 if (usage is { IsEmpty: false })
                     Events.Append(new("inference-usage", Detail: string.IsNullOrWhiteSpace(model) ? traceId : $"{traceId}:{model}") { Usage = usage });
             },
-            isModelAllowed: isModelAllowed);
+            isModelAllowed: isModelAllowed,
+            policyStopReason: () => Host is { } h && !h.EffectiveAllowed.HasFlag(ToolEffect.Network)
+                ? "当前会话权限不允许网络访问（ToolEffect.Network），已拒绝无状态子推理。"
+                : null);
     }
     /// <summary>批次收敛安全点回调：在整批工具结果按序回填后、下一次模型请求前，按需产出单条尾部 OriginKernelNote（OnDemand 手册与 Live 差量）。</summary>
     public Func<IReadOnlyList<PureToolCall>, IReadOnlyList<PureToolResult>, PureAgentMessage?>? OnAfterToolBatch { get; set; }
@@ -204,6 +211,7 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
         lock (_gate)
         {
             if (_isRunning) throw new InvalidOperationException("回合运行中不能剥离主体思维，请在安全点停机后再迁出。");
+            if (Recovery.ActiveCount > 0) throw new InvalidOperationException("存在挂起恢复中的工具现场，请先恢复或中止后再迁出主体。");
             CompleteInterruptedBatch();
             var lastComplete = NativeHistoryGroups.Enumerate(_history).TakeWhile(g => g.Complete).LastOrDefault();
             var carried = new List<PureAgentMessage>(Math.Max(0, lastComplete.End));
@@ -310,6 +318,8 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
         sb.Append("。权限锁与目录授权已按当前项目重新计算；当前房间迁入前的旧历史未硬灌入上下文，如需了解请按需使用 recall 读取。");
         if (!string.IsNullOrWhiteSpace(snapshot.Goal))
             sb.Append("\n携带目标：").Append(snapshot.Goal);
+        if (!string.IsNullOrWhiteSpace(snapshot.PlanSnippet))
+            sb.Append("\n携带计划摘要：\n").Append(snapshot.PlanSnippet.Trim());
         return sb.ToString();
     }
     private readonly object _gate = new();

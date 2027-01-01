@@ -266,12 +266,17 @@ public sealed class KernelScheduler
                 {
                     var pendingYield = await yieldTask.ConfigureAwait(false);
                     var claims = descriptor.Claims(call, workspace);
-                    options.Recovery!.Park(pendingYield.Point, call, task, recoveryBridge, pendingYield.DecisionTcs, claims, options.BatchId);
-                    var recoverySuspension = new ToolSuspension(pendingYield.Point.RecoveryId, Blocking: false)
+                    var effectivePoint = options.Recovery!.Park(
+                        pendingYield.Point, call, task, recoveryBridge, pendingYield.DecisionTcs, claims, options.BatchId,
+                        cancelInvocation: Cancel,
+                        originPlanSafe: descriptor.PlanSafeFor(call),
+                        externalEffects: descriptor.ExternalEffects);
+                    var recoverySuspension = new ToolSuspension(effectivePoint.RecoveryId, Blocking: false)
                     {
-                        Recovery = pendingYield.Point,
+                        Recovery = effectivePoint,
                     };
-                    options.RecordEvent?.Invoke(new("recovery-yielded", Call: call, Detail: pendingYield.Point.RecoveryId)
+                    options.RecordEvent?.Invoke(new("recovery-yielded", Call: call, Detail: effectivePoint.RecoveryId,
+                        ExternalEffects: descriptor.ExternalEffects)
                     { BatchId = options.BatchId });
                     return (new PureToolResult(call.Id, true, recoverySuspension.Placeholder) { Suspension = recoverySuspension }, false);
                 }

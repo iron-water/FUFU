@@ -49,6 +49,12 @@ public sealed record GenerationFrame(string? Model, string? Reasoning, IReadOnly
     IReadOnlyList<PureToolDefinition>? Tools, bool NativeWebSearch = false);
 public sealed record SessionSelection(string? Model, string Thinking, string Mode, ApprovalLevel Approval);
 
+/// <summary>会话内无状态子推理（<c>inference-usage</c>）的累计用量，供会话账单与宿主资源池实时汇总。</summary>
+public readonly record struct StatelessUsageTotals(int Count, long UncachedInput, long Output, long CacheRead, long CacheWrite)
+{
+    public bool IsEmpty => Count <= 0;
+}
+
 public interface IKernelEventLog
 {
     KernelEvent Append(KernelEvent entry);
@@ -74,6 +80,17 @@ public sealed partial class KernelEventLog : IKernelEventLog
     private readonly List<KernelEvent> _events = [];
     private readonly HashSet<ChannelWriter<KernelEvent>> _listeners = [];
     public Services.KernelEventBus Notifications { get; } = new();
+    /// <summary>事件落盘并写入内存后在锁外触发的轻量同步通知（零后台线程开销，供宿主资源池实时记账）。</summary>
+    public event Action<KernelEvent>? Appended;
+    /// <summary>当前会话累计的无状态子推理（<c>inference-usage</c>）用量，跨换代窗口与冷重启保持准确。</summary>
+    public StatelessUsageTotals StatelessInferenceTotals
+    {
+        get
+        {
+            lock (_gate)
+                return new(_statelessCount, _statelessUncachedInput, _statelessOutput, _statelessCacheRead, _statelessCacheWrite);
+        }
+    }
     public IDisposable Observe(Services.KernelServices services)
     {
         void Save(Type type, object value) => Append(new("notification", Detail: System.Text.Json.JsonSerializer.Serialize(new
@@ -103,8 +120,9 @@ public sealed partial class KernelEventLog : IKernelEventLog
             if (_base == entry.Sequence - 1 && entry.Carry is not null) _windowOffset = offset;
             foreach (var listener in _listeners) listener.TryWrite(entry);
             Notifications.Publish(entry);
-            return entry;
         }
+        Appended?.Invoke(entry);
+        return entry;
     }
     public IReadOnlyList<KernelEvent> Read(long after = 0)
     {

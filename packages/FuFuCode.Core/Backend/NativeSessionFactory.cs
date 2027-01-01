@@ -623,19 +623,39 @@ public static class NativeSessionFactory
         if (ownsLocalSurfaces)
             chat.RegisterDisposeAction(() => effectiveSurfaceStore.ClearSession(chat.SessionId));
 
+        var statelessInference = engine.CreateStatelessInference(
+            rootEffortProvider: () => chat.ThinkingLevel,
+            isModelAllowed: model =>
+            {
+                var currentModel = chat.CurrentModel ?? modelId;
+                var dispatchPolicy = host.EffectiveDispatch;
+                if (!string.IsNullOrWhiteSpace(currentModel) &&
+                    !string.Equals(model, currentModel, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (dispatchPolicy?.AllowModelOverride == false)
+                        return false;
+                    if (CurrentIdentity().Permissions.EffectiveLocks.Has(AgentPolicyField.DefaultModel))
+                        return false;
+                }
+                var allowed = dispatchPolicy?.AllowedModels;
+                return allowed is null || allowed.Count == 0 ||
+                       allowed.Contains(model, StringComparer.OrdinalIgnoreCase);
+            });
+        engine.BindStatelessInference(statelessInference);
+        scripts.StatelessInferenceProvider = () => statelessInference;
+
         if (extensions is not null)
         {
-            var inferenceReg = extensions.StatelessInference.Register(
-                effectiveSessionId,
-                engine.CreateStatelessInference(
-                    rootEffortProvider: () => chat.ThinkingLevel,
-                    isModelAllowed: model =>
-                    {
-                        var allowed = host.EffectiveDispatch?.AllowedModels;
-                        return allowed is null || allowed.Count == 0 ||
-                               allowed.Contains(model, StringComparer.OrdinalIgnoreCase);
-                    }));
-            chat.RegisterDisposeAction(inferenceReg.Dispose);
+            var primaryReg = extensions.StatelessInference.Register(effectiveSessionId, statelessInference);
+            IDisposable? memberReg = !string.IsNullOrWhiteSpace(agent.MemberId) &&
+                                     !string.Equals(agent.MemberId, effectiveSessionId, StringComparison.Ordinal)
+                ? extensions.StatelessInference.Register(agent.MemberId, statelessInference)
+                : null;
+            chat.RegisterDisposeAction(() =>
+            {
+                memberReg?.Dispose();
+                primaryReg.Dispose();
+            });
         }
 
         return chat;

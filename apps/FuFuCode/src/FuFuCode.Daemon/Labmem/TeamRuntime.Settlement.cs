@@ -20,7 +20,8 @@ internal sealed partial class TeamRuntime
         {
             if (entry.Inherited || entry.Sequence <= lower || entry.Sequence > through) continue;
             if (!(entry.Kind == "message" && entry.Message?.Role == PureAgentRole.Assistant) &&
-                !(entry.Kind == "request-failed" && entry.Usage != null)) continue;
+                !(entry.Kind == "request-failed" && entry.Usage != null) &&
+                !(entry.Kind == "inference-usage" && entry.Usage != null)) continue;
             if ((entry.Usage ?? entry.Message?.Usage)?.TotalTokens is >= 0 and long total) tokens += total;
             else ++unknown;
         }

@@ -115,6 +115,8 @@ internal sealed partial class HubSession : IAsyncDisposable, IBrowserSessionComm
         {
             observed.BackgroundCommandsChanged += OnBackgroundCommandsChanged;
             observed.DirectoriesChanged += OnDirectoriesChanged;
+            if (observed.KernelEvents is KernelEventLog observedLog)
+                observedLog.Appended += OnKernelEventAppended;
         }
         AttachInteraction();
         if (_services.Teams?.ReconcileOrphanSuspensions(this) == true) RefreshState();
@@ -429,6 +431,14 @@ internal sealed partial class HubSession : IAsyncDisposable, IBrowserSessionComm
     internal void EmitNotice(string kind, string text) =>
         Publish(HostProtocol.Frames.Notice, HostProtocol.ToElement(new HostNotice(kind, text)));
 
+    private void OnKernelEventAppended(KernelEvent entry)
+    {
+        if (entry.Kind != "inference-usage" || entry.Usage is not { IsEmpty: false }) return;
+        var usage = CountUsage();
+        _usage = usage;
+        _services.Resources.RecordSessionUsage(Info.Id, usage);
+    }
+
     private IDisposable? _turnSlot;
 
     private void ReplaceTurnSlot(IDisposable? slot) =>
@@ -645,6 +655,8 @@ internal sealed partial class HubSession : IAsyncDisposable, IBrowserSessionComm
         {
             native.BackgroundCommandsChanged -= OnBackgroundCommandsChanged;
             native.DirectoriesChanged -= OnDirectoriesChanged;
+            if (native.KernelEvents is KernelEventLog nativeLog)
+                nativeLog.Appended -= OnKernelEventAppended;
         }
         DetachInteraction();
         ReleaseTurnSlot();

@@ -347,7 +347,9 @@ public sealed class NativeAgentLoop
                     var descriptor = Describe(call);
                     call = ToolContractRuntime.NormalizeCall(call, descriptor);
                     if (Denied(call) is { } denied) return denied;
-                    var needsApproval = !descriptor.PlanSafeFor(call);
+                    // resume_recovery 唤醒的是本回合派发前已通过审批的挂起现场，不向用户重复弹窗（Plan 模式已由上方 Denied 守住）。
+                    var needsApproval = !descriptor.PlanSafeFor(call) &&
+                                        !(call.Name == CapabilityNames.Kernel && options.Recovery?.IsAuthorizedResumeCall(call) == true);
                     using var toolSpan = PerfTracer.Step("tool", "tool", call.Name);
                     if (_toolDispatcher is IGuardedToolDispatcher guarded)
                     {

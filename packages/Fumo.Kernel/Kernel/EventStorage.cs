@@ -183,6 +183,24 @@ public sealed partial class KernelEventLog
             _hasWorkspaceSwitch = true;
             _activeWorkspace = sw.To;
         }
+        if (!entry.Inherited && entry.Kind == "inference-usage" && entry.Usage is { IsEmpty: false } infUsage)
+        {
+            _statelessCount++;
+            var cacheRead = Math.Max(0L, infUsage.CacheReadTokens ?? 0L);
+            var cacheWrite = Math.Max(0L, infUsage.CacheWriteTokens ?? 0L);
+            var output = Math.Max(0L, infUsage.OutputTokens ?? 0L);
+            long uncachedInput;
+            if (infUsage.InputTokens is { } input)
+                uncachedInput = Math.Max(0L, input - cacheRead - cacheWrite);
+            else if (infUsage.TotalTokens is { } total)
+                uncachedInput = Math.Max(0L, total - output - cacheRead - cacheWrite);
+            else
+                uncachedInput = 0L;
+            _statelessUncachedInput += uncachedInput;
+            _statelessOutput += output;
+            _statelessCacheRead += cacheRead;
+            _statelessCacheWrite += cacheWrite;
+        }
         if (_file is null)
         {
             if (entry.Kind == "generation") _latestGenerationIndex = _events.Count;

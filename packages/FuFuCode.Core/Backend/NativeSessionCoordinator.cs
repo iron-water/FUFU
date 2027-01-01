@@ -98,13 +98,19 @@ public sealed class NativeSessionCoordinator : ISessionCoordinator
 
     public SessionUsageReport GetUsage()
     {
+        var stateless = (_session.KernelEvents as KernelEventLog)?.StatelessInferenceTotals ?? default;
         lock (_gate)
         {
-            UsageCounter Counter(long total) => new(total, total, _usageMessages, 0);
+            var count = _usageMessages + stateless.Count;
+            var input = _usageInput + stateless.UncachedInput;
+            var output = _usageOutput + stateless.Output;
+            var cacheRead = _usageCacheRead + stateless.CacheRead;
+            var cacheWrite = _usageCacheWrite + stateless.CacheWrite;
+            UsageCounter Counter(long total) => new(total, total, count, 0);
             // input 只记未命中缓存的部分；合计必须把缓存读/写加回来，否则会话总量少算缓存。
-            var totals = new UsageTotals(_usageMessages, Counter(_usageInput), Counter(_usageOutput),
-                Counter(_usageCacheRead), Counter(_usageCacheWrite),
-                Counter(_usageInput + _usageCacheRead + _usageCacheWrite + _usageOutput));
+            var totals = new UsageTotals(count, Counter(input), Counter(output),
+                Counter(cacheRead), Counter(cacheWrite),
+                Counter(input + cacheRead + cacheWrite + output));
             return new SessionUsageReport(totals, [], 0);
         }
     }

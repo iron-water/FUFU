@@ -145,6 +145,7 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
     private readonly KernelPermissions _localPermissions = new();
     private KernelPermissions Permissions => Host?.Permissions ?? _localPermissions;
     public IPermissionGovernance? Governance { get; internal set; }
+    internal Fumo.Kernel.Inference.IStatelessInference? StatelessInference => (_engine as PureCSharpAgentEngine)?.StatelessInference;
     internal SecurityAuditStore? AuditStore { get; init; }
     internal Func<PureToolCall, bool>? IsRuleApproved { get; init; }
     internal Func<bool>? IsProjectTrusted { get; init; }

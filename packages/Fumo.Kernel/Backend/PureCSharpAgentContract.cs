@@ -158,6 +158,10 @@ public sealed record PureAgentMessage(
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public bool? ToolCancelled { get; init; }
 
+    /// <summary>提示线协议客户端（如 Anthropic Messages）在该消息末尾放置显式 Prompt Cache 断点（默认 false）。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CacheBreakpoint { get; init; }
+
     /// <summary>命令类工具执行进程的真实退出码（仅 <see cref="PureAgentRole.Tool"/> 使用）。</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public int? ToolExitCode { get; init; }

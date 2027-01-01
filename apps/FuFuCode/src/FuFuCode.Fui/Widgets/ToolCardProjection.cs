@@ -140,7 +140,6 @@ internal static class ToolCardRegistry
             ["background_command_completed"] = ToolCardKind.BackgroundCommand,
 
             ["sound"] = ToolCardKind.Sound,
-            ["tool.sound"] = ToolCardKind.Sound,
 
             ["kernel"] = ToolCardKind.Kernel,
             ["kernel_rollback"] = ToolCardKind.Kernel,

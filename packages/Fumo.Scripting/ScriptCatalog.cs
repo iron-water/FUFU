@@ -1,4 +1,5 @@
 using Fumo.Kernel;
+using Fumo.Kernel.Inference;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -27,6 +28,8 @@ public sealed partial class ScriptCatalog(string project, string data, ModelAuth
 
     /// <summary>模型的成员权限独立于语言/持久化授权。注册时的快照不得用于后续调用。</summary>
     public Func<AgentGrants>? AgentGrantsProvider { get; set; }
+    /// <summary>可选无状态子推理提供者；仅当脚本清单显式声明 requires/optional=["inference"] 时才会向沙箱注入 infer(...)。</summary>
+    public Func<IStatelessInference?>? StatelessInferenceProvider { get; set; }
     private bool DynamicToolsAllowed => AgentGrantsProvider?.Invoke().HasFlag(AgentGrants.DynamicTools) ?? true;
     private const string DynamicToolsDenied = "当前成员未获 DynamicTools 授权，不能修改或执行动态脚本。可调用 ask_user 并携带 elevations（[{\"key\":\"agent.grants\",\"action\":\"grant\",\"value\":\"DynamicTools\",\"scope\":\"session\",\"reason\":\"...\"}]）向人类申请。";
     private void DemandDynamicTools()
@@ -194,15 +197,23 @@ public sealed partial class ScriptCatalog(string project, string data, ModelAuth
         ValidateTeamTool(scope, tool);
         authority.Demand(Grant(tool));
         var required = tool.Requires ?? []; var optional = tool.Optional ?? [];
-        if (required.Concat(optional).Any(s => s is not ("kernel" or "events"))) throw new InvalidDataException("未知的 JSON 服务契约。");
-        static Type Contract(string name) => name == "kernel" ? typeof(IScriptSnapshot) : typeof(IScriptNotifications);
+        if (required.Concat(optional).Any(s => s is not ("kernel" or "events" or "inference"))) throw new InvalidDataException("未知的 JSON 服务契约。");
+        static Type Contract(string name) => name switch
+        {
+            "kernel" => typeof(IScriptSnapshot),
+            "events" => typeof(IScriptNotifications),
+            "inference" => typeof(IScriptInference),
+            _ => throw new InvalidDataException("未知的 JSON 服务契约：" + name),
+        };
         // 团队来源优先级最低，不覆盖使用方已有的脚本。
         var priority = scope.Name switch { "session" => 3, "project" => 2, "global" => 1, _ => 0 };
         var moduleId = $"{scope.Name}:{tool.Name}:{Guid.NewGuid():N}";
         var lease = await _services.RegisterAsync(new(moduleId, [new(typeof(ScriptRoute), ServiceCardinality.Collection)],
             required.Select(Contract).ToArray(), optional.Select(Contract).ToArray(), (life, activationToken) =>
         {
-            var bindings = new Bindings(tool, life.Get<IScriptSnapshot>(), life.Get<IScriptNotifications>());
+            var snapshot = life.Get<IScriptSnapshot>();
+            var notifications = life.Get<IScriptNotifications>();
+            var inferenceService = life.Get<IScriptInference>();
             var faulty = new System.Collections.Concurrent.ConcurrentDictionary<long, int>();
             async Task<string> Run(string json, CancellationToken token)
             {
@@ -216,6 +227,7 @@ public sealed partial class ScriptCatalog(string project, string data, ModelAuth
                     await VerifyTeamManifestAsync(scope, tool.Name, hash, linked.Token).ConfigureAwait(false);
                 var generation = log.CurrentGeneration;
                 if (faulty.GetValueOrDefault(generation) >= 3) throw new InvalidOperationException("本代工具已连续故障三次，需重新挂载或换代。");
+                var bindings = CreateInvocationBindings(tool, snapshot, notifications, inferenceService?.Resolve());
                 string result;
                 try { result = await _runtime.RunAsync(tool, json, bindings, linked.Token, generation).ConfigureAwait(false); }
                 catch (Exception e) when (!linked.IsCancellationRequested) { faulty.AddOrUpdate(generation, 1, (_, n) => n + 1); log.Append(new("plugin-fault", Detail: tool.Name + ": " + e.Message)); throw; }
@@ -246,25 +258,80 @@ public sealed partial class ScriptCatalog(string project, string data, ModelAuth
     }
     private interface IScriptSnapshot { string Inspect(); }
     private interface IScriptNotifications { void Publish(ScriptNotice notice); }
+    private interface IScriptInference { IStatelessInference? Resolve(); }
     private sealed record Snapshot(KernelEventLog Log, KernelPermissions Permissions) : IScriptSnapshot
     { public string Inspect() => JsonSerializer.Serialize(new { generation = Log.CurrentGeneration, approval = Permissions.Level.ToString() }); }
     private sealed record Notifications(KernelEventBus Events) : IScriptNotifications
     { public void Publish(ScriptNotice notice) => Events.Publish(notice); }
+    private sealed record InferenceHandle(Func<IStatelessInference?> Resolver) : IScriptInference
+    { public IStatelessInference? Resolve() => Resolver(); }
     private async ValueTask BindServicesAsync(CancellationToken ct)
     {
         if (_bindings is not null) return;
         _bindings = [await _services.ProvideAsync<IScriptSnapshot>(new Snapshot(log, permissions()), ct).ConfigureAwait(false),
-            await _services.ProvideAsync<IScriptNotifications>(new Notifications(_services.Events), ct).ConfigureAwait(false)];
+            await _services.ProvideAsync<IScriptNotifications>(new Notifications(_services.Events), ct).ConfigureAwait(false),
+            await _services.ProvideAsync<IScriptInference>(new InferenceHandle(() => StatelessInferenceProvider?.Invoke()), ct).ConfigureAwait(false)];
     }
-    private sealed class Bindings(ScriptTool tool, IScriptSnapshot? snapshot, IScriptNotifications? bus) : IScriptServices
+
+    private IScriptServices CreateInvocationBindings(
+        ScriptTool tool,
+        IScriptSnapshot? snapshot,
+        IScriptNotifications? bus,
+        IStatelessInference? inference)
     {
-        private bool Declared(string name) => (tool.Requires ?? []).Contains(name) || (tool.Optional ?? []).Contains(name);
+        var requiresInference = (tool.Requires ?? []).Contains("inference", StringComparer.Ordinal);
+        var optionalInference = (tool.Optional ?? []).Contains("inference", StringComparer.Ordinal);
+        if (requiresInference && inference is null)
+            throw new UnauthorizedAccessException("脚本声明需要 inference 服务，但当前会话未提供无状态推理通道。");
+        if ((requiresInference || optionalInference) && inference is not null)
+        {
+            // 每次脚本调用独享一枚有界推理预算池，防止脚本循环失控耗尽配额。
+            var budget = new InferenceBudget(new InferenceBudgetSpec(
+                MaxCalls: 8,
+                MaxBillableTokens: 40_000,
+                MaxDepth: 1,
+                MaxOutputTranche: 8_000));
+            return new AsyncBindings(tool, snapshot, bus, inference, budget);
+        }
+        return new Bindings(tool, snapshot, bus);
+    }
+
+    private class Bindings(ScriptTool tool, IScriptSnapshot? snapshot, IScriptNotifications? bus) : IScriptServices
+    {
+        protected ScriptTool Script => tool;
+        protected bool Declared(string name) => (tool.Requires ?? []).Contains(name) || (tool.Optional ?? []).Contains(name);
         public string? Read(string name) => Declared(name) && name == "kernel" ? snapshot?.Inspect() : null;
         public void Emit(string topic, string json)
         {
             if (!Declared("events") || bus is null) throw new UnauthorizedAccessException("未声明或无法取得 events 服务。");
             if (topic.Length > 128 || json.Length > 32_768) throw new ArgumentException("通知过大。");
             using var doc = JsonDocument.Parse(json); bus.Publish(new ScriptNotice(tool.Name, topic, doc.RootElement.GetRawText()));
+        }
+    }
+
+    private sealed class AsyncBindings(
+        ScriptTool tool,
+        IScriptSnapshot? snapshot,
+        IScriptNotifications? bus,
+        IStatelessInference inference,
+        InferenceBudget budget) : Bindings(tool, snapshot, bus), IAsyncScriptServices
+    {
+        public async Task<string> InferAsync(string task, string? contextJson, string? schemaJson, CancellationToken ct)
+        {
+            if (!Declared("inference"))
+                throw new UnauthorizedAccessException("未在 requires/optional 中声明 inference 服务。");
+            var views = string.IsNullOrEmpty(contextJson)
+                ? null
+                : new[] { new InferenceView($"script:{Script.Name}", contextJson) };
+            var res = await inference.InferAsync(new StatelessInferenceRequest(
+                Task: task,
+                Views: views,
+                OutputJsonSchema: schemaJson,
+                Depth: 0,
+                Budget: budget), ct).ConfigureAwait(false);
+            if (!res.Success)
+                throw new InvalidOperationException(res.Error ?? "无状态子推理失败。");
+            return res.Text ?? string.Empty;
         }
     }
     public async ValueTask DisposeAsync() { await _change.WaitAsync(); try { _disposed = true; await _services.DisposeAsync(); } finally { _change.Release(); } }

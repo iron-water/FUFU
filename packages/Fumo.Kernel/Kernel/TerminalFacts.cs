@@ -49,6 +49,25 @@ public sealed record TerminalFacts(bool Dispatched, IReadOnlyList<string> Comple
                 done.Add(call.Id);
                 if (e.ExternalEffects && e.Result?.Success != true) failed.Add(call.Id);
             }
+            if (e.Kind == "recovery-yielded")
+            {
+                started.Add(call.Id);
+                done.Remove(call.Id);
+                if (e.ExternalEffects) { external.Add(call.Id); inFlight.Add(call.Id); }
+            }
+            if (e.Kind == "recovery-resumed")
+            {
+                inFlight.Remove(call.Id);
+                if (e.Result is { } res)
+                {
+                    done.Add(call.Id);
+                    if (e.ExternalEffects && !res.Success) failed.Add(call.Id);
+                }
+                else if (e.ExternalEffects)
+                {
+                    hardUnknown.Add(call.Id);
+                }
+            }
             if (e.Kind is "effects-unknown" or "interrupted" && e.ExternalEffects) hardUnknown.Add(call.Id);
             if (e.ProcessId is { } pid && e.Kind == "process-started") processes.Add(pid);
             if (e.ProcessId is { } ended && e.Kind == "process-exited") processes.Remove(ended);

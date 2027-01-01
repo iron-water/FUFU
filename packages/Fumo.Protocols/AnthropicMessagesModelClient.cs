@@ -229,7 +229,7 @@ public sealed class AnthropicMessagesModelClient : SseModelClientBase
                     Append("assistant", AssistantContent(message, caps, ref replayedWebSearch));
                     break;
                 default:
-                    Append("user", UserContent(message));
+                    Append("user", UserContent(message, caps));
                     break;
             }
         }
@@ -284,7 +284,7 @@ public sealed class AnthropicMessagesModelClient : SseModelClientBase
         };
     }
 
-    private static JsonArray UserContent(PureAgentMessage message)
+    private static JsonArray UserContent(PureAgentMessage message, CapabilityState caps)
     {
         var content = new JsonArray();
         var missing = 0;
@@ -301,6 +301,8 @@ public sealed class AnthropicMessagesModelClient : SseModelClientBase
         var text = message.Content ?? "";
         if (missing > 0) text += (text.Length > 0 ? "\n" : "") + $"[有 {missing} 张历史附件的本地文件已不可读，未随本次请求发送]";
         if (!string.IsNullOrWhiteSpace(text)) content.Add(new JsonObject { ["type"] = "text", ["text"] = text });
+        if (!caps.NoCacheControl && message.CacheBreakpoint && content.Count > 0 && content[^1] is JsonObject lastBlock)
+            lastBlock["cache_control"] = new JsonObject { ["type"] = "ephemeral" };
         return content;
     }
 

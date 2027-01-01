@@ -37,7 +37,9 @@ public static class KernelCapability
         "查询或调整会话内核状态、模型、上下文、权限三闸门、策略配置、工具手册与协程恢复（默认 inspect，动作见 action 枚举）。",
         """{"type":"object","properties":{"action":{"type":"string","enum":["inspect","models","context","permissions","get","search","set_permission","set","lock","configure","tighten_approval","guide","resume_recovery"],"description":"操作（默认 inspect）；guide 查精简手册；resume_recovery 原地唤醒挂起恢复中的工具现场"},"target":{"type":"string","description":"[guide] 目标工具名或手册键（省略则列出全部可用手册）"},"key":{"type":"string","description":"[permissions / search / get / set_permission / set / lock] 目标权限键或过滤字；[guide] 兼容 target"},"category":{"type":"string","description":"[permissions / search] 按分类过滤（session/fumo/security/team/browser/ext/agent/ui）"},"setting":{"type":"string","enum":["timeout","skip_writes_after_failure","compaction_threshold","renderer"],"description":"[configure] 目标项"},"id":{"type":"string","description":"[configure:timeout / resume_recovery] 在途工具调用 ID 或挂起恢复点 recovery_id"},"option":{"type":"string","description":"[resume_recovery] 选定的恢复重启路径名称"},"abort":{"type":"boolean","description":"[resume_recovery] 为 true 时中止并释放该挂起工具现场"},"value":{"description":"[configure / set_permission / set / resume_recovery] 目标新值或恢复重启路径的结构化参数"},"scope":{"type":"string","enum":["session","global"],"description":"[set_permission / set] 生效作用域：session=仅本次会话覆写（不改全局磁盘）；global=全局落盘（默认按锁与键类型决定）"},"bound":{"type":"object","description":"[lock] 可选范围锁边界（仅支持 minimum / maximum / enum）；省略表示硬锁"},"level":{"type":"string","enum":["Automatic","Rules","Human"],"description":"[tighten_approval] 更严格的审批档位"}}}""");
 
-    public static bool IsReadOnlyCall(PureToolCall call)
+    public static bool IsReadOnlyCall(PureToolCall call) => IsReadOnlyCall(call, recovery: null);
+
+    internal static bool IsReadOnlyCall(PureToolCall call, ToolRecoveryManager? recovery)
     {
         try
         {
@@ -48,7 +50,16 @@ public static class KernelCapability
             if (action.ValueKind != JsonValueKind.String) return false;
             var raw = action.GetString();
             if (string.IsNullOrWhiteSpace(raw)) return true;
-            return raw.Trim().ToLowerInvariant() is "inspect" or "models" or "context" or "permissions" or "get" or "search" or "guide" or "help";
+            var normalized = raw.Trim().ToLowerInvariant();
+            if (normalized is "inspect" or "models" or "context" or "permissions" or "get" or "search" or "guide" or "help")
+                return true;
+            if (normalized == "resume_recovery")
+            {
+                if (doc.RootElement.TryGetProperty("abort", out var abortElem) && abortElem.ValueKind == JsonValueKind.True)
+                    return true;
+                return recovery?.IsPlanSafeResumeCall(call) == true;
+            }
+            return false;
         }
         catch (JsonException)
         {
@@ -72,7 +83,7 @@ public static class KernelCapability
             CapabilityDescriptor.Meta(Definition, ToolEffect.Session) with
             {
                 MaxResultChars = MaxResultChars,
-                IsReadOnlyCall = IsReadOnlyCall,
+                IsReadOnlyCall = call => IsReadOnlyCall(call, TryEngine(engine)?.Recovery),
                 CustomClaim = static (call, _) => IsReadOnlyCall(call)
                     ? new("session", ResourceAccess.Read)
                     : new("session", ResourceAccess.Exclusive),
@@ -91,7 +102,7 @@ public static class KernelCapability
                         var rendererStatus = TryEngine(engine)?.Rendering.DescribeStatus() ?? "default";
                         sb.AppendLine($"实时状态：当前代 Gen {log.CurrentGeneration}；审批={approval}（{(locked ? "已锁" : "未锁")}）；ModelGrant={grants}；渲染槽={rendererStatus}。");
                         sb.AppendLine("权限三闸门：`permissions`/`search`/`get` 查开放权限与 bound/locked；未锁且界内用 `set_permission`（可选 `scope=\"session\"|\"global\"`）修改或 `lock` 本会话单向收紧；遇已锁/越界/缺授权/只读派发/Plan/安全拒绝时，你可自主决定绕道、放弃或调 `ask_user(elevations=[{key, action, value?, bound?, scope:\"session\"|\"global\", reason}])` 请人类批准。");
-                        sb.AppendLine("策略调整：`configure` 支持 `timeout`(需 id)、`skip_writes_after_failure`、`compaction_threshold`、`renderer`(default/provided，暂存至下次换代生效，观察 3 回合超阈值自动退回)；`guide` 主动查阅任意工具精简手册。");
+                        sb.AppendLine("策略调整：`configure` 支持 `timeout`(需 id)、`skip_writes_after_failure`、`compaction_threshold`、`renderer`(default/provided，暂存至下次换代生效，观察 3 回合超阈值自动退回)；`guide` 主动查阅任意工具精简手册；`resume_recovery` 用挂起返回的 `id` 与 `option`（可选 `value`）原地唤醒恢复中的工具现场，或设 `abort=true` 中止释放。");
                         return sb.ToString().TrimEnd();
                     }),
             },

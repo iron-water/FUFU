@@ -103,7 +103,7 @@
             Name = 'fumo-kernel'
             Globs = @('packages/Fumo.Kernel/**')
             Suites = @(
-                @{ Project = 'FuFuCode.Fumo.Tests'; FastCases = @('kernel', 'microkernel', 'kernel-events', 'event-window', 'kernel-inbound', 'inbound-wake', 'scheduler', 'services'); ImpactTags = @('fast') }
+                @{ Project = 'FuFuCode.Fumo.Tests'; FastCases = @('kernel', 'microkernel', 'kernel-events', 'event-window', 'kernel-inbound', 'inbound-wake', 'scheduler', 'services', 'stateless-inference', 'tool-recovery', 'participant-mind'); ImpactTags = @('fast') }
                 @{ Project = 'Amadeus.Mind.Tests'; Tier = 'impact' }
                 @{ Project = 'Jiii.Core.Tests'; Tier = 'impact' }
             )
@@ -128,7 +128,7 @@
             Name = 'fumo-scripting'
             Globs = @('packages/Fumo.Scripting/**')
             Suites = @(
-                @{ Project = 'FuFuCode.Fumo.Tests'; FastCases = @('scripts', 'csharp', 'sources'); ImpactCases = @('scripts', 'csharp', 'sources', 'team-grants') }
+                @{ Project = 'FuFuCode.Fumo.Tests'; FastCases = @('scripts', 'csharp', 'sources', 'stateless-inference'); ImpactCases = @('scripts', 'csharp', 'sources', 'team-grants', 'stateless-inference') }
             )
         }
         @{

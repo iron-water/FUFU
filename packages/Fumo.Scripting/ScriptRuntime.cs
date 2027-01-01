@@ -34,14 +34,26 @@ public sealed class ScriptRuntime(ScriptLimits? limits = null)
         string result;
         try
         {
-            result = await Task.Run(async () => tool.Language switch
+            if (tool.Language == "js" && services is IAsyncScriptServices)
             {
-                "js" => JavaScript(tool, normalizedJson, services, ct),
-                "lua" => await LuaScript(tool, normalizedJson, services, ct).ConfigureAwait(false),
-                "json" => Declarative(tool, normalizedJson),
-                "csharp" => _csharp.Run(tool, generation, normalizedJson, services, _limits, ct),
-                _ => throw new NotSupportedException("不支持的脚本语言：" + tool.Language)
-            }, ct).ConfigureAwait(false);
+                // JS (Jint) 调 infer(...) 为 sync-over-async；独占 LongRunning 线程避免长时间网络等待造成 ThreadPool 饥饿。
+                result = await Task.Factory.StartNew(
+                    () => JavaScript(tool, normalizedJson, services, ct),
+                    ct,
+                    TaskCreationOptions.LongRunning,
+                    TaskScheduler.Default).ConfigureAwait(false);
+            }
+            else
+            {
+                result = await Task.Run(async () => tool.Language switch
+                {
+                    "js" => JavaScript(tool, normalizedJson, services, ct),
+                    "lua" => await LuaScript(tool, normalizedJson, services, ct).ConfigureAwait(false),
+                    "json" => Declarative(tool, normalizedJson),
+                    "csharp" => _csharp.Run(tool, generation, normalizedJson, services, _limits, ct),
+                    _ => throw new NotSupportedException("不支持的脚本语言：" + tool.Language)
+                }, ct).ConfigureAwait(false);
+            }
         }
         catch (Exception ex) when (ct.IsCancellationRequested && ex is not OperationCanceledException)
         {
@@ -90,10 +102,32 @@ public sealed class ScriptRuntime(ScriptLimits? limits = null)
             state.Environment["args"] = ToLuaValue(argDoc.RootElement);
         state.Environment["service"] = new LuaFunction((context, _) => new(context.Return(services.Read(context.GetArgument<string>(0)) ?? "null")));
         state.Environment["emit"] = new LuaFunction((context, _) => { services.Emit(context.GetArgument<string>(0), context.GetArgument<string>(1)); return new(context.Return()); });
+        // 跨 await 线程切换后 GC.GetAllocatedBytesForCurrentThread() 属于另一条 ThreadPool 线程；
+        // 按（当前线程 ID + 增量累计）记账，既杜绝切线程误报，又防止切线程后预算被重置逃逸。
+        int instructions = 0;
+        int lastThreadId = Environment.CurrentManagedThreadId;
+        long lastThreadAlloc = GC.GetAllocatedBytesForCurrentThread();
+        long accumulatedBytes = 0;
+        void SampleThreadAlloc(bool captureDelta)
+        {
+            var tid = Environment.CurrentManagedThreadId;
+            var now = GC.GetAllocatedBytesForCurrentThread();
+            if (captureDelta && tid == lastThreadId)
+            {
+                var delta = now - lastThreadAlloc;
+                if (delta > 0) accumulatedBytes += delta;
+            }
+            else
+            {
+                lastThreadId = tid;
+            }
+            lastThreadAlloc = now;
+        }
         if (services is IAsyncScriptServices asyncServices)
         {
             state.Environment["infer"] = new LuaFunction(async (context, innerCt) =>
             {
+                SampleThreadAlloc(captureDelta: true);
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, innerCt);
                 var taskText = context.GetArgument<string>(0);
                 var ctxJson = context.ArgumentCount > 1 && context.GetArgument(1).Type != LuaValueType.Nil
@@ -101,17 +135,18 @@ public sealed class ScriptRuntime(ScriptLimits? limits = null)
                 var schemaJson = context.ArgumentCount > 2 && context.GetArgument(2).Type != LuaValueType.Nil
                     ? context.GetArgument<string>(2) : null;
                 var reply = await asyncServices.InferAsync(taskText, ctxJson, schemaJson, linked.Token).ConfigureAwait(false);
+                SampleThreadAlloc(captureDelta: false);
                 return context.Return(reply);
             });
         }
-        int instructions = 0; long start = GC.GetAllocatedBytesForCurrentThread();
         var clock = _limits.Milliseconds > 0 ? Stopwatch.StartNew() : null;
         state.SetHook(new LuaFunction((context, _) =>
         {
             ct.ThrowIfCancellationRequested();
             if (++instructions > _limits.Statements || clock?.ElapsedMilliseconds >= _limits.Milliseconds) throw new TimeoutException("Lua 执行预算耗尽。");
             if (state.CallStackFrameCount > _limits.Depth) throw new InvalidOperationException("Lua 递归深度超限。");
-            if (GC.GetAllocatedBytesForCurrentThread() - start > _limits.AllocatedBytes) throw new InvalidOperationException("Lua 内存预算耗尽。");
+            SampleThreadAlloc(captureDelta: true);
+            if (accumulatedBytes > _limits.AllocatedBytes) throw new InvalidOperationException("Lua 内存预算耗尽。");
             return new(context.Return());
         }), "", 1);
         var result = await state.DoStringAsync(tool.Source, tool.Name, ct).ConfigureAwait(false);

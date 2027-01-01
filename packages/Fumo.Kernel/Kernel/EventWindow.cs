@@ -17,6 +17,8 @@ public sealed record GenerationCarry(long PriorOffset, long PriorSequence)
     public bool HasWorkspaceSwitch { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? ActiveWorkspace { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public StatelessUsageTotals? StatelessUsage { get; init; }
 }
 
 public sealed partial class KernelEventLog
@@ -34,6 +36,11 @@ public sealed partial class KernelEventLog
     private SessionSelection? _carriedSelection;
     private bool _hasWorkspaceSwitch;
     private string? _activeWorkspace;
+    private int _statelessCount;
+    private long _statelessUncachedInput;
+    private long _statelessOutput;
+    private long _statelessCacheRead;
+    private long _statelessCacheWrite;
 
     /// <summary>内存窗口之前的最后一个序号；未开窗口时为 0。</summary>
     public long WindowStart { get { lock (_gate) return _base; } }
@@ -85,6 +92,9 @@ public sealed partial class KernelEventLog
             Selection = LastSelection,
             HasWorkspaceSwitch = _hasWorkspaceSwitch,
             ActiveWorkspace = _activeWorkspace,
+            StatelessUsage = _statelessCount > 0
+                ? new StatelessUsageTotals(_statelessCount, _statelessUncachedInput, _statelessOutput, _statelessCacheRead, _statelessCacheWrite)
+                : null,
         };
     }
 
@@ -109,6 +119,22 @@ public sealed partial class KernelEventLog
         _carriedSelection = carry.Selection;
         _hasWorkspaceSwitch = carry.HasWorkspaceSwitch;
         _activeWorkspace = carry.ActiveWorkspace;
+        if (carry.StatelessUsage is { Count: > 0 } carriedStateless)
+        {
+            _statelessCount = carriedStateless.Count;
+            _statelessUncachedInput = carriedStateless.UncachedInput;
+            _statelessOutput = carriedStateless.Output;
+            _statelessCacheRead = carriedStateless.CacheRead;
+            _statelessCacheWrite = carriedStateless.CacheWrite;
+        }
+        else
+        {
+            _statelessCount = 0;
+            _statelessUncachedInput = 0;
+            _statelessOutput = 0;
+            _statelessCacheRead = 0;
+            _statelessCacheWrite = 0;
+        }
     }
 
     // 首次打开时从文件尾往回找最近一次换代。那一行没有未了事项（旧日志或未开窗口时写的）就整份读，下次换代后自然变短。

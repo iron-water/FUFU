@@ -39,6 +39,10 @@ internal static class ToolRecoveryTests
         await TestChainedYieldAndMaxYieldLimitAsync(checks);
         await TestDeadlinePausedDuringRecoveryAsync(checks);
         await TestTurnEndAbortsAndReleasesCapacityPoolAsync(checks);
+        await TestParkedReadBlocksWriteAndDuplicateIdDisambiguatesAsync(checks);
+        await TestPlanModeAndApprovalPolicyForResumeRecoveryAsync(checks);
+        await TestUncooperativeAbortAndCancelMidResumeReleaseCapacityAsync(checks);
+        TestTerminalFactsRecoveryEvents(checks);
     }
 
     private static void TestKernelSchemaLint(Checks checks)
@@ -347,5 +351,299 @@ internal static class ToolRecoveryTests
         var snap = ProcessCapacity.Snapshot().FirstOrDefault(p => p.Name == poolName);
         checks.Check(snap is not null && snap.InUse == 0 && snap.Available == 1,
             "残留挂起协程清算后 ProcessCapacity 租约 100% 释放无泄漏");
+    }
+
+    private static async Task TestParkedReadBlocksWriteAndDuplicateIdDisambiguatesAsync(Checks checks)
+    {
+        var log = new KernelEventLog();
+        var workspace = Path.GetFullPath(Path.GetTempPath());
+        var targetFile = Path.Combine(workspace, "m2-read-guard.txt");
+        PureCSharpAgentEngine? engineRef = null;
+        string? secondRecoveryId = null;
+
+        var readRecoverableDef = new PureToolDefinition(
+            "read_stream", "可恢复只读工具",
+            """{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}""");
+        var writeDef = new PureToolDefinition(
+            "mutate_file", "写入工具",
+            """{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}""");
+
+        var readCap = new Capability(
+            new CapabilityDescriptor(readRecoverableDef, ToolEffect.Read, TrustTier.Kernel, PathArgument: "path")
+            {
+                Recoverable = true,
+            },
+            async (call, ct) =>
+            {
+                // 故意使用固定 RecoveryId 测试并发重复 ID 自动消歧
+                var dec = await ToolRecovery.YieldAsync(
+                    new ToolRecoveryPoint("dup-rec", "等待选择读取片段", [new RecoveryOption("ok", "继续")]), ct);
+                return new PureToolResult(call.Id, !dec.Abort, $"read-done:{call.Id}");
+            });
+
+        var writeCap = new Capability(
+            new CapabilityDescriptor(writeDef, ToolEffect.Write, TrustTier.Kernel, PathArgument: "path"),
+            (call, _) => Task.FromResult(new PureToolResult(call.Id, true, "mutated")));
+
+        var kernelCap = KernelCapability.For(log, engine: () => engineRef!);
+        var host = new KernelHost("m2-read-conflict", workspace);
+        var bus = new CapabilityBus(() => [readCap, writeCap, kernelCap], host);
+
+        var model = new ScriptedModel(
+            // 同批发起两个并发只读恢复调用，均报相同硬编码 recovery_id="dup-rec"
+            _ => PureModelResponse.FromToolCalls([
+                new PureToolCall("r1", "read_stream", JsonSerializer.Serialize(new { path = targetFile })),
+                new PureToolCall("r2", "read_stream", JsonSerializer.Serialize(new { path = targetFile })),
+            ]),
+            req =>
+            {
+                var activeIds = engineRef!.Recovery.ActivePoints().Select(p => p.RecoveryId).ToArray();
+                checks.Equal(2, activeIds.Length, "同批重复 RecoveryId 自动消歧后均成功挂起不崩批");
+                secondRecoveryId = activeIds.First(id => id != "dup-rec");
+                // 尝试写入被挂起只读工具持有的文件：必须被双向拦截！
+                return PureModelResponse.FromToolCalls([
+                    new PureToolCall("w1", "mutate_file", JsonSerializer.Serialize(new { path = targetFile })),
+                    new PureToolCall("k1", "kernel", """{"action":"resume_recovery","id":"dup-rec","option":"ok"}"""),
+                ]);
+            },
+            req =>
+            {
+                var w1Msg = req.Messages.Last(m => m.Role == PureAgentRole.Tool && m.ToolCallId == "w1");
+                checks.Check(w1Msg.ToolIsError == true && w1Msg.Content.Contains("挂起恢复中的工具现场持有", StringComparison.Ordinal),
+                    "挂起只读工具持有文件期间，调度器拦截对该文件的并发写操作");
+                return PureModelResponse.FromToolCalls([
+                    new PureToolCall("k2", "kernel", JsonSerializer.Serialize(new { action = "resume_recovery", id = secondRecoveryId, option = "ok" })),
+                ]);
+            },
+            req =>
+            {
+                var k2Msg = req.Messages.Last(m => m.Role == PureAgentRole.Tool && m.ToolCallId == "k2");
+                checks.Check(k2Msg.Content.Contains("read-done:r2", StringComparison.Ordinal),
+                    "自动消歧后的第二个挂起现场也正常原地恢复完成");
+                return PureModelResponse.FromText("ok");
+            });
+
+        var engine = engineRef = new PureCSharpAgentEngine(bus, model) { Host = host, Bus = bus, Events = log };
+        var turn = await engine.RunTurnAsync(new PureModelRequest(
+            [new PureAgentMessage(PureAgentRole.User, "test read conflict & dup id")],
+            ["read_stream", "mutate_file", "kernel"], "m-test",
+            [readRecoverableDef, writeDef, KernelCapability.Definition]));
+        checks.Equal(PureAgentTurnStatus.Completed, turn.Status, "双向只读冲突保护与重复 ID 消歧回合正常结束");
+    }
+
+    private static async Task TestPlanModeAndApprovalPolicyForResumeRecoveryAsync(Checks checks)
+    {
+        var log = new KernelEventLog();
+        var workspace = Path.GetFullPath(Path.GetTempPath());
+        PureCSharpAgentEngine? engineRef = null;
+        var approvalCalls = new List<string>();
+
+        var writeDef = new PureToolDefinition("rec_write", "可恢复写入工具", """{"type":"object","properties":{}}""");
+        var readDef = new PureToolDefinition("rec_read", "可恢复只读工具", """{"type":"object","properties":{}}""");
+
+        var writeCap = new Capability(
+            new CapabilityDescriptor(writeDef, ToolEffect.Write) { Recoverable = true },
+            async (call, ct) =>
+            {
+                var dec = await ToolRecovery.YieldAsync(new ToolRecoveryPoint("rec-w", "写中途挂起", [new RecoveryOption("go", "继续")]), ct);
+                return new PureToolResult(call.Id, !dec.Abort, dec.Abort ? "aborted-w" : "resumed-w");
+            });
+        var readCap = new Capability(
+            new CapabilityDescriptor(readDef, ToolEffect.Read) { Recoverable = true },
+            async (call, ct) =>
+            {
+                var dec = await ToolRecovery.YieldAsync(new ToolRecoveryPoint("rec-r", "读中途挂起", [new RecoveryOption("go", "继续")]), ct);
+                return new PureToolResult(call.Id, !dec.Abort, dec.Abort ? "aborted-r" : "resumed-r");
+            });
+
+        var kernelCap = KernelCapability.For(log, engine: () => engineRef!);
+        var host = new KernelHost("m2-policy", workspace);
+        var bus = new CapabilityBus(() => [writeCap, readCap, kernelCap], host);
+
+        // 1) 非 Plan 模式下：原写工具触发审批 1 次，resume_recovery 唤醒已审批现场免二次弹窗
+        var model1 = new ScriptedModel(
+            _ => PureModelResponse.FromToolCalls([new PureToolCall("c1", "rec_write", "{}")]),
+            _ => PureModelResponse.FromToolCalls([new PureToolCall("c2", "kernel", """{"action":"resume_recovery","id":"rec-w","option":"go"}""")]),
+            _ => PureModelResponse.FromText("approved-once-ok"));
+
+        var engine1 = engineRef = new PureCSharpAgentEngine(bus, model1)
+        {
+            Host = host,
+            Bus = bus,
+            Events = log,
+            ApprovalGate = (call, _) =>
+            {
+                approvalCalls.Add(call.Name);
+                return Task.FromResult(true);
+            },
+        };
+        var turn1 = await engine1.RunTurnAsync(new PureModelRequest(
+            [new PureAgentMessage(PureAgentRole.User, "approval check")],
+            ["rec_write", "kernel"], "m-test", [writeDef, KernelCapability.Definition]));
+        checks.Equal(PureAgentTurnStatus.Completed, turn1.Status, "非 Plan 模式审批测试正常完成");
+        checks.Equal(1, approvalCalls.Count, "原写工具触发审批 1 次，resume_recovery 唤醒原现场绝不重复弹窗：" + string.Join(",", approvalCalls));
+        checks.Equal("rec_write", approvalCalls[0], "唯一触发审批的是原写工具");
+
+        // 2) Plan 模式下：允许恢复只读挂起现场；禁止 option 唤醒写现场但放行 abort=true 释放写现场
+        var log2 = new KernelEventLog();
+        var kernelCap2 = KernelCapability.For(log2, engine: () => engineRef!);
+        var bus2 = new CapabilityBus(() => [writeCap, readCap, kernelCap2], host);
+        var model2 = new ScriptedModel(
+            _ => PureModelResponse.FromToolCalls([
+                new PureToolCall("p1", "rec_write", "{}"),
+                new PureToolCall("p2", "rec_read", "{}"),
+            ]),
+            _ =>
+            {
+                // 中途切入 Plan 模式
+                engineRef!.Mode = PermissionMode.Plan;
+                return PureModelResponse.FromToolCalls([
+                    new PureToolCall("p3", "kernel", """{"action":"resume_recovery","id":"rec-r","option":"go"}"""),
+                    new PureToolCall("p4", "kernel", """{"action":"resume_recovery","id":"rec-w","option":"go"}"""),
+                ]);
+            },
+            req =>
+            {
+                var p3Msg = req.Messages.Last(m => m.Role == PureAgentRole.Tool && m.ToolCallId == "p3");
+                var p4Msg = req.Messages.Last(m => m.Role == PureAgentRole.Tool && m.ToolCallId == "p4");
+                checks.Equal("resumed-r", p3Msg.Content, "Plan 模式允许 resume_recovery 唤醒只读挂起现场");
+                checks.Check(p4Msg.ToolIsError == true && p4Msg.Content.Contains("Plan 模式禁止", StringComparison.Ordinal),
+                    "Plan 模式拦截对写挂起现场的恢复唤醒");
+                // Plan 模式下传 abort=true 必须放行释放写现场
+                return PureModelResponse.FromToolCalls([
+                    new PureToolCall("p5", "kernel", """{"action":"resume_recovery","id":"rec-w","abort":true}"""),
+                ]);
+            },
+            req =>
+            {
+                var p5Msg = req.Messages.Last(m => m.Role == PureAgentRole.Tool && m.ToolCallId == "p5");
+                checks.Equal("aborted-w", p5Msg.Content, "Plan 模式放行 abort=true 中止并释放挂起写现场");
+                return PureModelResponse.FromText("plan-policy-ok");
+            });
+
+        var engine2 = engineRef = new PureCSharpAgentEngine(bus2, model2) { Host = host, Bus = bus2, Events = log2 };
+        var turn2 = await engine2.RunTurnAsync(new PureModelRequest(
+            [new PureAgentMessage(PureAgentRole.User, "plan check")],
+            ["rec_write", "rec_read", "kernel"], "m-test", [writeDef, readDef, KernelCapability.Definition]));
+        checks.Equal(PureAgentTurnStatus.Completed, turn2.Status, "Plan 模式恢复策略测试正常完成");
+    }
+
+    private static async Task TestUncooperativeAbortAndCancelMidResumeReleaseCapacityAsync(Checks checks)
+    {
+        // A) 工具无视 Abort=true 死等：AbortAllAsync 宽限后触发 CTS 强制取消并释放 ProcessCapacity
+        var poolA = "m2-force-" + Guid.NewGuid().ToString("N")[..8];
+        var ctsObservedA = false;
+        var stubbornDef = new PureToolDefinition("stubborn_tool", "忽略 Abort 的工具", """{"type":"object","properties":{}}""");
+        var stubbornCap = new Capability(
+            new CapabilityDescriptor(stubbornDef, ToolEffect.Read)
+            {
+                Recoverable = true,
+                Pools = [new CapacityClaim(poolA, 1)],
+            },
+            async (call, ct) =>
+            {
+                _ = await ToolRecovery.YieldAsync(new ToolRecoveryPoint("rec-stubborn", "挂起", [new RecoveryOption("ok", "继续")]), ct);
+                try
+                {
+                    // 故意忽略 decision.Abort，直到被 CTS 强杀
+                    await Task.Delay(Timeout.Infinite, ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    ctsObservedA = true;
+                    throw;
+                }
+                return new PureToolResult(call.Id, true, "never");
+            });
+        var hostA = new KernelHost("m2-force-host", Path.GetTempPath());
+        var busA = new CapabilityBus(() => [stubbornCap], hostA);
+        var modelA = new ScriptedModel(
+            _ => PureModelResponse.FromToolCalls([new PureToolCall("s1", "stubborn_tool", "{}")]),
+            _ => PureModelResponse.FromText("abandon"));
+        var engineA = new PureCSharpAgentEngine(busA, modelA) { Host = hostA, Bus = busA };
+        var turnA = await engineA.RunTurnAsync(new PureModelRequest(
+            [new PureAgentMessage(PureAgentRole.User, "force abort")],
+            ["stubborn_tool"], "m-test", [stubbornDef]));
+        checks.Equal(PureAgentTurnStatus.Completed, turnA.Status, "忽略 Abort 的工具回合正常退出");
+        checks.Check(ctsObservedA, "AbortAllAsync 宽限超时后升级触发 CTS 强杀不配合协程");
+        var snapA = ProcessCapacity.Snapshot().FirstOrDefault(p => p.Name == poolA);
+        checks.Check(snapA is not null && snapA.InUse == 0 && snapA.Available == 1,
+            "强制取消后 ProcessCapacity 租约 100% 释放无泄漏");
+
+        // B) 恢复执行中途回合被取消：_resuming 跟踪确保 CTS 触发并排空释放 ProcessCapacity
+        var poolB = "m2-cancel-" + Guid.NewGuid().ToString("N")[..8];
+        var ctsObservedB = false;
+        var resumedEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        PureCSharpAgentEngine? engineBRef = null;
+        var logB = new KernelEventLog();
+        var slowResumeDef = new PureToolDefinition("slow_resume", "恢复后慢执行工具", """{"type":"object","properties":{}}""");
+        var slowResumeCap = new Capability(
+            new CapabilityDescriptor(slowResumeDef, ToolEffect.Read)
+            {
+                Recoverable = true,
+                Pools = [new CapacityClaim(poolB, 1)],
+            },
+            async (call, ct) =>
+            {
+                _ = await ToolRecovery.YieldAsync(new ToolRecoveryPoint("rec-slow", "挂起", [new RecoveryOption("ok", "继续")]), ct);
+                resumedEntered.TrySetResult();
+                try { await Task.Delay(Timeout.Infinite, ct); }
+                catch (OperationCanceledException)
+                {
+                    ctsObservedB = true;
+                    throw;
+                }
+                return new PureToolResult(call.Id, true, "never");
+            });
+        var kernelCapB = KernelCapability.For(logB, engine: () => engineBRef!);
+        var hostB = new KernelHost("m2-cancel-host", Path.GetTempPath());
+        var busB = new CapabilityBus(() => [slowResumeCap, kernelCapB], hostB);
+        var modelB = new ScriptedModel(
+            _ => PureModelResponse.FromToolCalls([new PureToolCall("b1", "slow_resume", "{}")]),
+            _ => PureModelResponse.FromToolCalls([new PureToolCall("b2", "kernel", """{"action":"resume_recovery","id":"rec-slow","option":"ok"}""")]));
+        var engineB = engineBRef = new PureCSharpAgentEngine(busB, modelB) { Host = hostB, Bus = busB, Events = logB };
+        using var turnCts = new CancellationTokenSource();
+        var runTask = engineB.RunTurnAsync(new PureModelRequest(
+            [new PureAgentMessage(PureAgentRole.User, "cancel mid resume")],
+            ["slow_resume", "kernel"], "m-test", [slowResumeDef, KernelCapability.Definition]),
+            cancellationToken: turnCts.Token);
+        await resumedEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await turnCts.CancelAsync();
+        var canceledOk = false;
+        try
+        {
+            var r = await runTask;
+            canceledOk = r.Status == PureAgentTurnStatus.Failed || r.ToolResults.Any(x => x.Cancelled);
+        }
+        catch (OperationCanceledException)
+        {
+            canceledOk = true;
+        }
+        checks.Check(canceledOk, "恢复执行中途取消回合正常终止");
+        checks.Check(ctsObservedB, "取消中恢复立即联动原工具 CTS 终止挂起任务，绝不遗漏孤儿");
+        var snapB = ProcessCapacity.Snapshot().FirstOrDefault(p => p.Name == poolB);
+        checks.Check(snapB is not null && snapB.InUse == 0 && snapB.Available == 1,
+            "恢复中途取消后 ProcessCapacity 租约 100% 释放无泄漏");
+    }
+
+    private static void TestTerminalFactsRecoveryEvents(Checks checks)
+    {
+        var call = new PureToolCall("ext-1", "deploy_step", "{}");
+        var unresumed = TerminalFacts.From([
+            new KernelEvent("turn-started"),
+            new KernelEvent("dispatched", Call: call, ExternalEffects: true),
+            new KernelEvent("recovery-yielded", Call: call, Detail: "rec-ext", ExternalEffects: true),
+        ]);
+        checks.Check(unresumed.UnownedUnknown.Contains("ext-1"),
+            "TerminalFacts 将未恢复的外部副作用 recovery-yielded 识别为未决未知效应");
+
+        var resumedOk = TerminalFacts.From([
+            new KernelEvent("turn-started"),
+            new KernelEvent("dispatched", Call: call, ExternalEffects: true),
+            new KernelEvent("recovery-yielded", Call: call, Detail: "rec-ext", ExternalEffects: true),
+            new KernelEvent("recovery-resumed", Call: call, Result: new PureToolResult("ext-1", true, "ok"), Detail: "go:rec-ext", ExternalEffects: true),
+        ]);
+        checks.Check(resumedOk.Completed.Contains("ext-1") && resumedOk.UnownedUnknown.Count == 0,
+            "TerminalFacts 在 recovery-resumed 成功后清除未知效应并记为完成");
     }
 }

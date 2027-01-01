@@ -151,9 +151,7 @@ internal sealed partial class TuiController
     private static bool IsSoundToolName(string? name)
     {
         if (string.IsNullOrWhiteSpace(name)) return false;
-        var trimmed = name.Trim();
-        return string.Equals(trimmed, "sound", StringComparison.OrdinalIgnoreCase) ||
-               string.Equals(trimmed, "tool.sound", StringComparison.OrdinalIgnoreCase);
+        return string.Equals(name.Trim(), "sound", StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool DidSoundToolActuallyPlay(ToolCallSnapshot tool)

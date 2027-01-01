@@ -26,6 +26,7 @@ public sealed class StatelessInferenceRunner : IStatelessInference
     private readonly Func<string?>? _budgetStopReason;
     private readonly Action<string, PureUsage?, string?>? _onUsageRecorded;
     private readonly Func<string, bool>? _isModelAllowed;
+    private readonly Func<string?>? _policyStopReason;
 
     public StatelessInferenceRunner(
         Func<IPureModelClient> clientProvider,
@@ -33,7 +34,8 @@ public sealed class StatelessInferenceRunner : IStatelessInference
         Func<string?>? rootEffortProvider = null,
         Func<string?>? budgetStopReason = null,
         Action<string, PureUsage?, string?>? onUsageRecorded = null,
-        Func<string, bool>? isModelAllowed = null)
+        Func<string, bool>? isModelAllowed = null,
+        Func<string?>? policyStopReason = null)
     {
         _clientProvider = clientProvider ?? throw new ArgumentNullException(nameof(clientProvider));
         _rootModelProvider = rootModelProvider ?? throw new ArgumentNullException(nameof(rootModelProvider));
@@ -41,6 +43,7 @@ public sealed class StatelessInferenceRunner : IStatelessInference
         _budgetStopReason = budgetStopReason;
         _onUsageRecorded = onUsageRecorded;
         _isModelAllowed = isModelAllowed;
+        _policyStopReason = policyStopReason;
     }
 
     public async Task<StatelessInferenceResult> InferAsync(
@@ -54,7 +57,14 @@ public sealed class StatelessInferenceRunner : IStatelessInference
         var traceId = "inf-" + Guid.NewGuid().ToString("N")[..12];
         var budget = request.Budget ?? new InferenceBudget(new InferenceBudgetSpec(MaxCalls: Math.Max(2, request.MaxSchemaRepairAttempts + 1)));
 
-        // 1. 校验宿主全局停机预算与子路由安全边界
+        // 1. 校验宿主策略门控、全局停机预算与子路由安全边界
+        if (_policyStopReason?.Invoke() is { Length: > 0 } policyStop)
+        {
+            return new StatelessInferenceResult(
+                Success: false, Text: null, Usage: null,
+                Error: policyStop, TraceId: traceId, Attempts: 0);
+        }
+
         if (_budgetStopReason?.Invoke() is { Length: > 0 } hostStop)
         {
             return new StatelessInferenceResult(
@@ -130,6 +140,13 @@ public sealed class StatelessInferenceRunner : IStatelessInference
         while (attempts < maxAttempts)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (_policyStopReason?.Invoke() is { Length: > 0 } loopPolicyStop)
+            {
+                return new StatelessInferenceResult(
+                    Success: false, Text: null, Usage: totalUsage, FinishReason: lastFinishReason,
+                    Error: loopPolicyStop, TraceId: traceId, Attempts: attempts,
+                    PartialOutputs: partialOutputs.Count > 0 ? partialOutputs : null);
+            }
             if (_budgetStopReason?.Invoke() is { Length: > 0 } stopReason)
             {
                 return new StatelessInferenceResult(
@@ -331,7 +348,10 @@ public sealed class StatelessInferenceRunner : IStatelessInference
                 sb.AppendLine("Return ONLY one valid JSON value conforming to this schema, with no extra text:");
                 sb.AppendLine(request.OutputJsonSchema!.Trim());
             }
-            messages.Add(new PureAgentMessage(PureAgentRole.User, sb.ToString().TrimEnd()));
+            messages.Add(new PureAgentMessage(PureAgentRole.User, sb.ToString().TrimEnd())
+            {
+                CacheBreakpoint = true,
+            });
         }
 
         messages.Add(new PureAgentMessage(PureAgentRole.User, request.Task.Trim()));
@@ -407,34 +427,43 @@ public sealed class StatelessInferenceRunner : IStatelessInference
     private static bool ValidateElement(JsonElement value, JsonElement schema, string path, out string? error)
     {
         error = null;
-        if (schema.TryGetProperty("type", out var typeProp) && typeProp.ValueKind == JsonValueKind.String)
+        if (schema.TryGetProperty("type", out var typeProp))
         {
-            var expected = typeProp.GetString();
-            var matched = expected switch
+            if (typeProp.ValueKind == JsonValueKind.String)
             {
-                "object" => value.ValueKind == JsonValueKind.Object,
-                "array" => value.ValueKind == JsonValueKind.Array,
-                "string" => value.ValueKind == JsonValueKind.String,
-                "boolean" => value.ValueKind is JsonValueKind.True or JsonValueKind.False,
-                "null" => value.ValueKind == JsonValueKind.Null,
-                "number" => value.ValueKind == JsonValueKind.Number,
-                "integer" => value.ValueKind == JsonValueKind.Number && IsIntegerNumber(value),
-                _ => true,
-            };
-            if (!matched)
+                var expected = typeProp.GetString();
+                if (!MatchesJsonType(value, expected))
+                {
+                    error = $"{path} 期望类型为 {expected}，实际为 {value.ValueKind}。";
+                    return false;
+                }
+            }
+            else if (typeProp.ValueKind == JsonValueKind.Array)
             {
-                error = $"{path} 期望类型为 {expected}，实际为 {value.ValueKind}。";
-                return false;
+                var matchedAny = false;
+                var allowedTypes = new List<string>();
+                foreach (var item in typeProp.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.String) continue;
+                    var t = item.GetString();
+                    if (string.IsNullOrEmpty(t)) continue;
+                    allowedTypes.Add(t);
+                    if (MatchesJsonType(value, t)) { matchedAny = true; break; }
+                }
+                if (allowedTypes.Count > 0 && !matchedAny)
+                {
+                    error = $"{path} 期望类型为 [{string.Join(", ", allowedTypes)}]，实际为 {value.ValueKind}。";
+                    return false;
+                }
             }
         }
 
         if (schema.TryGetProperty("enum", out var enumProp) && enumProp.ValueKind == JsonValueKind.Array)
         {
             var found = false;
-            var raw = value.GetRawText();
             foreach (var item in enumProp.EnumerateArray())
             {
-                if (string.Equals(item.GetRawText(), raw, StringComparison.Ordinal))
+                if (JsonElementsStructurallyEqual(item, value))
                 {
                     found = true;
                     break;
@@ -443,6 +472,84 @@ public sealed class StatelessInferenceRunner : IStatelessInference
             if (!found)
             {
                 error = $"{path} 不在允许枚举集合内。";
+                return false;
+            }
+        }
+
+        if (schema.TryGetProperty("anyOf", out var anyOfProp) && anyOfProp.ValueKind == JsonValueKind.Array)
+        {
+            var matched = false;
+            string? lastErr = null;
+            foreach (var branch in anyOfProp.EnumerateArray())
+            {
+                if (branch.ValueKind == JsonValueKind.Object && ValidateElement(value, branch, path, out lastErr))
+                {
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched)
+            {
+                error = $"{path} 未满足 anyOf 中的任一分支（{lastErr ?? "无匹配分支"}）。";
+                return false;
+            }
+        }
+
+        if (schema.TryGetProperty("oneOf", out var oneOfProp) && oneOfProp.ValueKind == JsonValueKind.Array)
+        {
+            var matchCount = 0;
+            foreach (var branch in oneOfProp.EnumerateArray())
+            {
+                if (branch.ValueKind == JsonValueKind.Object && ValidateElement(value, branch, path, out _))
+                    matchCount++;
+            }
+            if (matchCount != 1)
+            {
+                error = $"{path} 须恰好满足 oneOf 中的 1 个分支（实际命中 {matchCount} 个）。";
+                return false;
+            }
+        }
+
+        if (value.ValueKind == JsonValueKind.Number && value.TryGetDecimal(out var numVal))
+        {
+            if (schema.TryGetProperty("minimum", out var minProp) && minProp.ValueKind == JsonValueKind.Number &&
+                minProp.TryGetDecimal(out var minVal) && numVal < minVal)
+            {
+                error = $"{path} 数值 {numVal} 小于最小值 {minVal}。";
+                return false;
+            }
+            if (schema.TryGetProperty("maximum", out var maxProp) && maxProp.ValueKind == JsonValueKind.Number &&
+                maxProp.TryGetDecimal(out var maxVal) && numVal > maxVal)
+            {
+                error = $"{path} 数值 {numVal} 大于最大值 {maxVal}。";
+                return false;
+            }
+            if (schema.TryGetProperty("exclusiveMinimum", out var exMinProp) && exMinProp.ValueKind == JsonValueKind.Number &&
+                exMinProp.TryGetDecimal(out var exMinVal) && numVal <= exMinVal)
+            {
+                error = $"{path} 数值 {numVal} 必须严格大于 {exMinVal}。";
+                return false;
+            }
+            if (schema.TryGetProperty("exclusiveMaximum", out var exMaxProp) && exMaxProp.ValueKind == JsonValueKind.Number &&
+                exMaxProp.TryGetDecimal(out var exMaxVal) && numVal >= exMaxVal)
+            {
+                error = $"{path} 数值 {numVal} 必须严格小于 {exMaxVal}。";
+                return false;
+            }
+        }
+        else if (value.ValueKind == JsonValueKind.String)
+        {
+            var strLen = value.GetString()?.Length ?? 0;
+            if (schema.TryGetProperty("minLength", out var minLenProp) && minLenProp.ValueKind == JsonValueKind.Number &&
+                minLenProp.TryGetInt32(out var minLen) && strLen < minLen)
+            {
+                error = $"{path} 字符串长度 {strLen} 小于 minLength {minLen}。";
+                return false;
+            }
+            if (schema.TryGetProperty("maxLength", out var maxLenProp) && maxLenProp.ValueKind == JsonValueKind.Number &&
+                maxLenProp.TryGetInt32(out var maxLen) && strLen > maxLen)
+            {
+                error = $"{path} 字符串长度 {strLen} 大于 maxLength {maxLen}。";
                 return false;
             }
         }
@@ -461,31 +568,110 @@ public sealed class StatelessInferenceRunner : IStatelessInference
                     }
                 }
             }
-            if (schema.TryGetProperty("properties", out var propsProp) && propsProp.ValueKind == JsonValueKind.Object)
+            var hasProps = schema.TryGetProperty("properties", out var propsProp) && propsProp.ValueKind == JsonValueKind.Object;
+            var hasAdditional = schema.TryGetProperty("additionalProperties", out var addProp);
+            foreach (var prop in value.EnumerateObject())
             {
-                foreach (var prop in value.EnumerateObject())
+                if (hasProps && propsProp.TryGetProperty(prop.Name, out var subSchema) && subSchema.ValueKind == JsonValueKind.Object)
                 {
-                    if (propsProp.TryGetProperty(prop.Name, out var subSchema) && subSchema.ValueKind == JsonValueKind.Object)
+                    if (!ValidateElement(prop.Value, subSchema, $"{path}.{prop.Name}", out error))
+                        return false;
+                }
+                else if (hasAdditional)
+                {
+                    if (addProp.ValueKind == JsonValueKind.False)
                     {
-                        if (!ValidateElement(prop.Value, subSchema, $"{path}.{prop.Name}", out error))
-                            return false;
+                        error = $"{path} 不允许未声明的附加字段 '{prop.Name}'。";
+                        return false;
+                    }
+                    if (addProp.ValueKind == JsonValueKind.Object &&
+                        !ValidateElement(prop.Value, addProp, $"{path}.{prop.Name}", out error))
+                    {
+                        return false;
                     }
                 }
             }
         }
-        else if (value.ValueKind == JsonValueKind.Array &&
-                 schema.TryGetProperty("items", out var itemSchema) && itemSchema.ValueKind == JsonValueKind.Object)
+        else if (value.ValueKind == JsonValueKind.Array)
         {
-            var index = 0;
-            foreach (var item in value.EnumerateArray())
+            var count = value.GetArrayLength();
+            if (schema.TryGetProperty("minItems", out var minItemsProp) && minItemsProp.ValueKind == JsonValueKind.Number &&
+                minItemsProp.TryGetInt32(out var minItems) && count < minItems)
             {
-                if (!ValidateElement(item, itemSchema, $"{path}[{index}]", out error))
-                    return false;
-                index++;
+                error = $"{path} 数组元素数 {count} 小于 minItems {minItems}。";
+                return false;
+            }
+            if (schema.TryGetProperty("maxItems", out var maxItemsProp) && maxItemsProp.ValueKind == JsonValueKind.Number &&
+                maxItemsProp.TryGetInt32(out var maxItems) && count > maxItems)
+            {
+                error = $"{path} 数组元素数 {count} 大于 maxItems {maxItems}。";
+                return false;
+            }
+            if (schema.TryGetProperty("items", out var itemSchema) && itemSchema.ValueKind == JsonValueKind.Object)
+            {
+                var index = 0;
+                foreach (var item in value.EnumerateArray())
+                {
+                    if (!ValidateElement(item, itemSchema, $"{path}[{index}]", out error))
+                        return false;
+                    index++;
+                }
             }
         }
 
         return true;
+    }
+
+    private static bool MatchesJsonType(JsonElement value, string? expected) => expected switch
+    {
+        "object" => value.ValueKind == JsonValueKind.Object,
+        "array" => value.ValueKind == JsonValueKind.Array,
+        "string" => value.ValueKind == JsonValueKind.String,
+        "boolean" => value.ValueKind is JsonValueKind.True or JsonValueKind.False,
+        "null" => value.ValueKind == JsonValueKind.Null,
+        "number" => value.ValueKind == JsonValueKind.Number,
+        "integer" => value.ValueKind == JsonValueKind.Number && IsIntegerNumber(value),
+        _ => true,
+    };
+
+    private static bool JsonElementsStructurallyEqual(JsonElement left, JsonElement right)
+    {
+        if (left.ValueKind != right.ValueKind) return false;
+        switch (left.ValueKind)
+        {
+            case JsonValueKind.Null:
+            case JsonValueKind.True:
+            case JsonValueKind.False:
+                return true;
+            case JsonValueKind.String:
+                return string.Equals(left.GetString(), right.GetString(), StringComparison.Ordinal);
+            case JsonValueKind.Number:
+                if (left.TryGetDecimal(out var ld) && right.TryGetDecimal(out var rd))
+                    return ld == rd;
+                if (left.TryGetDouble(out var lf) && right.TryGetDouble(out var rf))
+                    return lf.Equals(rf);
+                return string.Equals(left.GetRawText(), right.GetRawText(), StringComparison.Ordinal);
+            case JsonValueKind.Array:
+                if (left.GetArrayLength() != right.GetArrayLength()) return false;
+                var le = left.EnumerateArray();
+                var re = right.EnumerateArray();
+                while (le.MoveNext() && re.MoveNext())
+                    if (!JsonElementsStructurallyEqual(le.Current, re.Current)) return false;
+                return true;
+            case JsonValueKind.Object:
+                var leftProps = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+                foreach (var p in left.EnumerateObject()) leftProps[p.Name] = p.Value;
+                var rightCount = 0;
+                foreach (var p in right.EnumerateObject())
+                {
+                    rightCount++;
+                    if (!leftProps.TryGetValue(p.Name, out var lv) || !JsonElementsStructurallyEqual(lv, p.Value))
+                        return false;
+                }
+                return rightCount == leftProps.Count;
+            default:
+                return string.Equals(left.GetRawText(), right.GetRawText(), StringComparison.Ordinal);
+        }
     }
 
     private static bool IsIntegerNumber(JsonElement number)
