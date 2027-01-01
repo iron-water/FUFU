@@ -53,6 +53,10 @@ public sealed record CapabilityDescriptor(PureToolDefinition Definition, ToolEff
 {
     /// <summary>工具自身能否请求挂起，与审批前等待、调度器在插话时挂起在途任务相互独立。</summary>
     public bool Suspendable { get; init; }
+    /// <summary>工具执行中途是否允许经 <see cref="ToolRecovery.YieldAsync"/> 原地冻结异步状态机并请求模型选择恢复路径。</summary>
+    public bool Recoverable { get; init; }
+    /// <summary>单次工具调用最多允许连续触发协程恢复的次数上限（防死循环挂起）。</summary>
+    public int MaxRecoveryYields { get; init; } = 3;
     /// <summary>有实时插话时把在途任务作为非阻塞挂起，最终结果由同批次的 resumed 事件交付。</summary>
     public ToolSuspension? SuspendOnSteer { get; init; }
     /// <summary>纯只读检索工具在人类实时插话时立刻取消，避免大目录扫描无限阻塞插话生效。</summary>

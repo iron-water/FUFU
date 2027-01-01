@@ -51,4 +51,6 @@ public sealed record LoopOptions
     internal Func<bool>? HasPendingWorkspaceSwitch { get; init; }
     /// <summary>取出并清空当前回合登记的主工作区热切换交接请求。</summary>
     internal Func<WorkspaceSwitchHandoff?>? TakePendingWorkspaceSwitch { get; init; }
+    /// <summary>回合级活协程恢复管理器；非空时允许 Recoverable 工具原地冻结并在同回合经 resume_recovery 续跑。</summary>
+    public ToolRecoveryManager? Recovery { get; init; }
 }

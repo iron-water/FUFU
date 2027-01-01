@@ -2,6 +2,7 @@ using FuFuCode.Extensions.Sdk;
 using Fumo;
 using Fumo.Extensions;
 using Fumo.Kernel;
+using Fumo.Kernel.Inference;
 using FuFuCode.Core.Backend;
 using System.Text;
 using Fumo.Kernel.Services;
@@ -89,6 +90,7 @@ public sealed class ExtensionRuntime : IAsyncDisposable
         Register(Panels);
         Register(Diagrams);
         Register<ISidebarPanelRegistry>(SidebarPanels);
+        Register<IStatelessInference>(StatelessInference);
         Panels.Changed += SyncLocalSidebarPanels;
         State.Changed += OnStateChanged;
     }
@@ -108,6 +110,8 @@ public sealed class ExtensionRuntime : IAsyncDisposable
     public Contributions<ExtensionPanel> Panels { get; } = new();
     public Contributions<DiagramRenderer> Diagrams { get; } = new();
     public SidebarPanelRegistry SidebarPanels { get; } = new();
+    /// <summary>按调用方会话路由的无状态子推理入口（供 RLM 等扩展经 IExtensionScope.Get&lt;IStatelessInference&gt;() 取用）。</summary>
+    public SessionRoutedStatelessInference StatelessInference { get; } = new();
 
     private void SyncLocalSidebarPanels()
     {

@@ -17,6 +17,9 @@ public sealed record KernelEvent(string Kind, PureAgentMessage? Message = null, 
     /// <summary>主工作区热切换事件载荷（记录切出与切入的工作区根路径）。</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public WorkspaceSwitchRecord? WorkspaceSwitch { get; init; }
+    /// <summary>游牧主体迁出/迁入的来源房间锚点（participant-departed / participant-arrived / adopt generation）。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ParticipantMindSource? AdoptedFrom { get; init; }
     /// <summary>Historical context from a parent. Never count an inherited assistant reply as a new request.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool Inherited { get; init; }
@@ -126,7 +129,8 @@ public sealed partial class KernelEventLog : IKernelEventLog
                 if (entry.Sequence <= afterSequence) break;
                 if (entry.Inherited) continue;
                 if (!(entry.Kind == "message" && entry.Message?.Role == PureAgentRole.Assistant) &&
-                    !(entry.Kind == "request-failed" && entry.Usage != null)) continue;
+                    !(entry.Kind == "request-failed" && entry.Usage != null) &&
+                    !(entry.Kind == "inference-usage" && entry.Usage != null)) continue;
                 if ((entry.Usage ?? entry.Message?.Usage)?.TotalTokens is >= 0 and long total) tokens += total;
                 else ++unknown;
             }

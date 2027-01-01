@@ -195,6 +195,14 @@ public sealed class KernelScheduler
                         results[i] = skipped;
                         options.OnToolSettled?.Invoke(calls[i], skipped);
                     }
+                    else if (options.Recovery is { ActiveCount: > 0 } recoveryMgr &&
+                             recoveryMgr.HasWriteConflict(descriptor.Claims(calls[i], workspace), options.Scheduler, out var conflictId))
+                    {
+                        var blocked = Error(calls[i],
+                            $"目标资源正被挂起恢复中的工具现场持有（recovery_id={conflictId}）；可先调用只读工具核查环境，再通过 kernel(action=\"resume_recovery\", id=\"{conflictId}\", ...) 恢复或中止。");
+                        results[i] = blocked;
+                        options.OnToolSettled?.Invoke(calls[i], blocked);
+                    }
                     else running[i] = Launch(i, descriptor, rules);
                 }
                 if (running.Count == 0) continue;
@@ -234,11 +242,14 @@ public sealed class KernelScheduler
         async Task<(PureToolResult Result, bool Steered)> Launch(int i, CapabilityDescriptor descriptor, SchedulingRules rules)
         {
             var call = calls[i];
+            var recoveryBridge = descriptor.Recoverable && options.Recovery is not null
+                ? new ToolRecoveryBridge(descriptor.MaxRecoveryYields)
+                : null;
             var background = descriptor.SuspendOnSteer;
-            var handoff = background is { Blocking: false } && !string.IsNullOrWhiteSpace(background.WaitingFor) &&
+            var handoff = recoveryBridge is null && background is { Blocking: false } && !string.IsNullOrWhiteSpace(background.WaitingFor) &&
                 options is { WaitForSteering: not null, ResumeBackground: not null, RecordEvent: not null, BatchId: not null }
                 ? new Handoff(call.Id) : null;
-            var cancelOnSteer = handoff is null && descriptor.CancelOnSteer &&
+            var cancelOnSteer = recoveryBridge is null && handoff is null && descriptor.CancelOnSteer &&
                 !descriptor.ChangesWorkspace && !descriptor.ExternalEffects &&
                 options.WaitForSteering is not null;
             var lifetimeToken = handoff is null ? ct : options.ToolCancellationProvider?.Invoke(call) ?? CancellationToken.None;
@@ -247,6 +258,24 @@ public sealed class KernelScheduler
             using var link = handoff is null ? default : ct.Register(Cancel);
             // 等容量或等人工审批时不交接，否则审批挂起会被当作后台结果，或命中自己的未决 ID。
             var task = Invoke();
+            if (recoveryBridge is not null)
+            {
+                var yieldTask = recoveryBridge.CurrentYieldTask;
+                var winner = await Task.WhenAny(task, yieldTask).ConfigureAwait(false);
+                if (ReferenceEquals(winner, yieldTask) && !task.IsCompleted)
+                {
+                    var pendingYield = await yieldTask.ConfigureAwait(false);
+                    var claims = descriptor.Claims(call, workspace);
+                    options.Recovery!.Park(pendingYield.Point, call, task, recoveryBridge, pendingYield.DecisionTcs, claims, options.BatchId);
+                    var recoverySuspension = new ToolSuspension(pendingYield.Point.RecoveryId, Blocking: false)
+                    {
+                        Recovery = pendingYield.Point,
+                    };
+                    options.RecordEvent?.Invoke(new("recovery-yielded", Call: call, Detail: pendingYield.Point.RecoveryId)
+                    { BatchId = options.BatchId });
+                    return (new PureToolResult(call.Id, true, recoverySuspension.Placeholder) { Suspension = recoverySuspension }, false);
+                }
+            }
             if (handoff is not null && !handoff.Started.Task.IsCompleted)
                 await Task.WhenAny(task, handoff.Started.Task).ConfigureAwait(false);
             if (handoff is not null && !task.IsCompleted)
@@ -298,6 +327,8 @@ public sealed class KernelScheduler
             }
             var result = await task.ConfigureAwait(false);
             if (result.Suspension is not { } wait) return (result, false);
+            // 连续协程恢复点已由 ToolRecoveryManager.ResumeAsync 完成挂起与 recovery-yielded 记账，直接原样回传。
+            if (wait.Recovery is not null) return (result, false);
             // 审批等待由调度器前置的安全门发起，不要求普通读写工具自身声明可挂起。
             var allowed = wait.BeforeApproval ? options.Guarded && wait.Blocking : descriptor.Suspendable;
             if (!allowed || options.RecordEvent is null || options.BatchId is null || string.IsNullOrWhiteSpace(wait.WaitingFor))
@@ -327,10 +358,12 @@ public sealed class KernelScheduler
                 List<IDisposable> leases = [];
                 var previous = InvocationDeadline.Current.Value;
                 var parentHandoff = CurrentHandoff.Value;
+                var previousRecovery = ToolRecovery.ActiveChannel.Value;
                 try
                 {
                     InvocationDeadline.Current.Value = timer;
                     CurrentHandoff.Value = handoff;
+                    ToolRecovery.ActiveChannel.Value = recoveryBridge;
                     foreach (var claim in descriptor.Pools.OrderBy(p => p.Name, StringComparer.Ordinal))
                         leases.Add(await ProcessCapacity.EnterAsync(claim, linked.Token).ConfigureAwait(false));
                     linked.Token.ThrowIfCancellationRequested();
@@ -347,6 +380,7 @@ public sealed class KernelScheduler
                 catch (Exception e) { return Error(call, e.Message); }
                 finally
                 {
+                    ToolRecovery.ActiveChannel.Value = previousRecovery;
                     CurrentHandoff.Value = parentHandoff;
                     InvocationDeadline.Current.Value = previous;
                     _active.TryRemove(call.Id, out _);

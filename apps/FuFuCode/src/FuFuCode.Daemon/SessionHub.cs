@@ -210,6 +210,7 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
     internal void NoteLargePayloadBytes(long bytes) => _reclaimer.NoteBurstBytes(bytes);
 
     internal TeamRuntime Teams { get; }
+    internal ParticipantRegistry Participants => services.Participants;
     public PersistentSessionManager Manager => services.Manager;
     public string? FocusedSessionId => _focusedSessionId;
 

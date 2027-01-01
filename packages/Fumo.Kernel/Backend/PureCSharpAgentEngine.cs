@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 
 
 using Fumo.Kernel.Diagnostics;
+using Fumo.Kernel.Inference;
 
 namespace Fumo.Kernel;
 
@@ -62,6 +63,8 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
     private IPureModelClient _modelClient;
     private readonly NativeAgentLoop _loop;
     public KernelScheduler Scheduler { get; } = new();
+    /// <summary>回合级活协程恢复管理器：承载原地冻结的 Recoverable 工具异步状态机。</summary>
+    public ToolRecoveryManager Recovery { get; } = new();
     // 当前代的可丢弃视图；持久真源只有 Events。回合闸门只允许一个渲染写者。
     private readonly List<PureAgentMessage> _history = [];
     private readonly ContextRenderer _renderer = new();
@@ -94,6 +97,29 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
         var response = await InvokeSummarizerAsync(new(messages, frame.Names, model, frame.Tools, frame.Reasoning, NativeWebSearch: frame.NativeWebSearch), cancellationToken).ConfigureAwait(false);
         Events.Append(new(kind, Detail: response.Text) { Usage = response.Usage });
         return response;
+    }
+
+    private IStatelessInference? _statelessInference;
+
+    /// <summary>当前引擎绑定的默认无状态子推理通道（不读主历史、不写对话消息流，用量以 inference-usage 记账）。</summary>
+    public IStatelessInference StatelessInference => _statelessInference ??= CreateStatelessInference();
+
+    /// <summary>创建与本引擎模型端点、路由降档与计费账本绑定的无状态推理执行器。</summary>
+    public IStatelessInference CreateStatelessInference(
+        Func<string?>? rootEffortProvider = null,
+        Func<string, bool>? isModelAllowed = null)
+    {
+        return new StatelessInferenceRunner(
+            clientProvider: () => { lock (_gate) return _modelClient; },
+            rootModelProvider: () => { lock (_gate) return Events.Frame?.Model ?? _modelId; },
+            rootEffortProvider: rootEffortProvider ?? (() => { lock (_gate) return Events.Frame?.Reasoning; }),
+            budgetStopReason: () => Host?.BudgetStopReason?.Invoke(),
+            onUsageRecorded: (traceId, usage, model) =>
+            {
+                if (usage is { IsEmpty: false })
+                    Events.Append(new("inference-usage", Detail: string.IsNullOrWhiteSpace(model) ? traceId : $"{traceId}:{model}") { Usage = usage });
+            },
+            isModelAllowed: isModelAllowed);
     }
     /// <summary>批次收敛安全点回调：在整批工具结果按序回填后、下一次模型请求前，按需产出单条尾部 OriginKernelNote（OnDemand 手册与 Live 差量）。</summary>
     public Func<IReadOnlyList<PureToolCall>, IReadOnlyList<PureToolResult>, PureAgentMessage?>? OnAfterToolBatch { get; set; }
@@ -160,6 +186,131 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
             // 换代清帧：下一回合按最新工具分区与系统前缀重新建立 GenerationFrame（让代内热挂脚本/扩展在新代晋升）。
             NewGeneration("reload", _history);
         }
+    }
+
+    /// <summary>
+    /// 在安全边界从当前房间剥离思考主体的可移植思维快照（Participant ≠ Channel）：
+    /// 1) 剥离源房间 [0] System 前缀与工作区绑定分节补丁，仅携带完整配对的对话思维视图；
+    /// 2) 源房间事件日志与工作区检查点完整留在原地，仅追加一条 participant-departed 记录；
+    /// 3) 严禁携带任何源工作区权限、提权或目录授权。
+    /// </summary>
+    public ParticipantMindSnapshot DetachMind(
+        string participantId,
+        string? handle = null,
+        string? goal = null,
+        string? channelId = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(participantId);
+        lock (_gate)
+        {
+            if (_isRunning) throw new InvalidOperationException("回合运行中不能剥离主体思维，请在安全点停机后再迁出。");
+            CompleteInterruptedBatch();
+            var lastComplete = NativeHistoryGroups.Enumerate(_history).TakeWhile(g => g.Complete).LastOrDefault();
+            var carried = new List<PureAgentMessage>(Math.Max(0, lastComplete.End));
+            for (var i = 0; i < lastComplete.End; i++)
+            {
+                var msg = _history[i];
+                if (i == 0 && msg.Role == PureAgentRole.System) continue;
+                // 剥离源工作区的结构化分节补丁，防止目标房间重放旧路径分节。
+                if (msg.SectionPatches is not null)
+                    msg = msg with { SectionPatches = null };
+                carried.Add(msg);
+            }
+
+            var source = new ParticipantMindSource(
+                ChannelId: string.IsNullOrWhiteSpace(channelId) ? (Host?.Identity ?? "channel") : channelId,
+                Sequence: Events.Count,
+                Workspace: Host?.Workspace);
+            Events.Append(new("participant-departed", Detail: participantId) { AdoptedFrom = source });
+
+            return new ParticipantMindSnapshot(
+                ParticipantId: participantId,
+                Handle: handle,
+                ContextView: carried.ToArray(),
+                Goal: goal,
+                PlanSnippet: CurrentPlanSnippet,
+                ModelId: Events.Frame?.Model ?? _modelId,
+                ReasoningEffort: Events.Frame?.Reasoning,
+                Source: source,
+                CapturedAtUtc: DateTimeOffset.UtcNow);
+        }
+    }
+
+    /// <summary>
+    /// 在目标房间接纳游牧主体思维快照并开启新代（Reason="adopt"）：
+    /// 1) 目标房间既有历史完整留在其事件日志中供按需 recall，严禁硬灌进迁入主体的活跃上下文窗口；
+    /// 2) 系统前缀、权限锁、工具面与目录绑定 100% 由目标宿主重新确立，绝不继承源房间授权。
+    /// </summary>
+    public KernelEvent AdoptMind(
+        ParticipantMindSnapshot snapshot,
+        PureAgentMessage? destinationSystemPrefix = null,
+        string? arrivalNotice = null)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        lock (_gate)
+        {
+            if (_isRunning) throw new InvalidOperationException("目标房间有回合正在运行，拒绝中途迁入主体。");
+            ActivatePendingClient();
+
+            var prefix = destinationSystemPrefix
+                ?? GenerationPrefix?.Invoke()
+                ?? (_history.FirstOrDefault()?.Role == PureAgentRole.System ? _history[0] : null);
+
+            var nextView = new List<PureAgentMessage>(snapshot.ContextView.Count + 2);
+            if (prefix is not null)
+                nextView.Add(prefix);
+
+            var carried = snapshot.ContextView.ToList();
+            RepairToolCallPairing(carried);
+            foreach (var msg in carried)
+            {
+                if (msg.Role == PureAgentRole.System) continue;
+                nextView.Add(msg.SectionPatches is not null ? msg with { SectionPatches = null } : msg);
+            }
+
+            var noticeText = !string.IsNullOrWhiteSpace(arrivalNotice)
+                ? arrivalNotice.Trim()
+                : BuildDefaultArrivalNotice(snapshot, Host?.Workspace);
+            nextView.Add(new PureAgentMessage(PureAgentRole.User, noticeText)
+            {
+                Origin = PureAgentMessage.OriginKernelNote,
+            });
+
+            Events.Append(new("participant-arrived", Detail: snapshot.ParticipantId) { AdoptedFrom = snapshot.Source });
+            var generation = Events.CurrentGeneration;
+            if (generation != 1 || Events.HasGeneration || Events.Frame is not null) generation++;
+            var nextFrame = BuildNextGenerationFrame(Events.Frame);
+            var entry = Events.Append(new("generation", Detail: "adopt")
+            {
+                Generation = generation,
+                View = nextView.ToArray(),
+                Frame = nextFrame,
+                Agent = Host?.EffectiveAgent,
+                Payload = GenerationState?.Invoke(),
+                AdoptedFrom = snapshot.Source,
+            });
+
+            _lastPromptTokens = 0;
+            _history.Clear();
+            _history.AddRange(nextView);
+            return entry;
+        }
+    }
+
+    private static string BuildDefaultArrivalNotice(ParticipantMindSnapshot snapshot, string? destinationWorkspace)
+    {
+        var sb = new StringBuilder(256);
+        sb.Append("[主体迁入] 你的思考上下文已从房间 ");
+        sb.Append(snapshot.Source?.ChannelId ?? "parked");
+        if (!string.IsNullOrWhiteSpace(snapshot.Source?.Workspace))
+            sb.Append("（原工作区：").Append(snapshot.Source.Workspace).Append('）');
+        sb.Append(" 迁入当前房间");
+        if (!string.IsNullOrWhiteSpace(destinationWorkspace))
+            sb.Append("（新工作区：").Append(destinationWorkspace).Append('）');
+        sb.Append("。权限锁与目录授权已按当前项目重新计算；当前房间迁入前的旧历史未硬灌入上下文，如需了解请按需使用 recall 读取。");
+        if (!string.IsNullOrWhiteSpace(snapshot.Goal))
+            sb.Append("\n携带目标：").Append(snapshot.Goal);
+        return sb.ToString();
     }
     private readonly object _gate = new();
     private readonly SemaphoreSlim _turnGate = new(1, 1);
@@ -656,6 +807,7 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
                 OnAfterToolBatch = OnAfterToolBatch,
                 HasPendingWorkspaceSwitch = () => HasPendingWorkspaceSwitch,
                 TakePendingWorkspaceSwitch = TakePendingWorkspaceSwitch,
+                Recovery = Recovery,
             }, cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
             if (result.PendingWorkspaceSwitch is not null)
@@ -678,6 +830,7 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
         }
         finally
         {
+            await Recovery.AbortAllAsync(e => Events.Append(e)).ConfigureAwait(false);
             lock (_gate) _isRunning = false;
             _turnGate.Release();
         }

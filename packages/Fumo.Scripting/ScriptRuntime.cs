@@ -16,6 +16,12 @@ public sealed record ScriptLimits(int Statements = 100_000, int Depth = 48, long
 
 /// <summary>只向两种解释器公开 JSON 字符串。脚本看不到宿主对象、CLR、文件、网络或事件循环。</summary>
 public interface IScriptServices { string? Read(string name); void Emit(string topic, string json); }
+
+/// <summary>可选扩展服务：允许受控脚本在沙箱控制流内反调内核无状态推理算子（Code wraps LLM）。</summary>
+public interface IAsyncScriptServices : IScriptServices
+{
+    Task<string> InferAsync(string task, string? contextJson, string? schemaJson, CancellationToken ct);
+}
 public sealed class ScriptRuntime(ScriptLimits? limits = null)
 {
     private readonly ScriptLimits _limits = limits ?? new();
@@ -58,6 +64,11 @@ public sealed class ScriptRuntime(ScriptLimits? limits = null)
         js.SetValue("args", new Jint.Native.Json.JsonParser(js).Parse(json));
         js.SetValue("service", new Func<string, string?>(services.Read));
         js.SetValue("emit", new Action<string, string>(services.Emit));
+        if (services is IAsyncScriptServices asyncServices)
+        {
+            js.SetValue("infer", new Func<string, string?, string?, string>((task, contextJson, schemaJson) =>
+                asyncServices.InferAsync(task, contextJson, schemaJson, ct).GetAwaiter().GetResult()));
+        }
         var result = js.Evaluate("(function(){'use strict';\n" + tool.Source + "\n})()");
         if (result.IsUndefined() || result.IsNull())
             return "null";
@@ -79,6 +90,20 @@ public sealed class ScriptRuntime(ScriptLimits? limits = null)
             state.Environment["args"] = ToLuaValue(argDoc.RootElement);
         state.Environment["service"] = new LuaFunction((context, _) => new(context.Return(services.Read(context.GetArgument<string>(0)) ?? "null")));
         state.Environment["emit"] = new LuaFunction((context, _) => { services.Emit(context.GetArgument<string>(0), context.GetArgument<string>(1)); return new(context.Return()); });
+        if (services is IAsyncScriptServices asyncServices)
+        {
+            state.Environment["infer"] = new LuaFunction(async (context, innerCt) =>
+            {
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, innerCt);
+                var taskText = context.GetArgument<string>(0);
+                var ctxJson = context.ArgumentCount > 1 && context.GetArgument(1).Type != LuaValueType.Nil
+                    ? context.GetArgument<string>(1) : null;
+                var schemaJson = context.ArgumentCount > 2 && context.GetArgument(2).Type != LuaValueType.Nil
+                    ? context.GetArgument<string>(2) : null;
+                var reply = await asyncServices.InferAsync(taskText, ctxJson, schemaJson, linked.Token).ConfigureAwait(false);
+                return context.Return(reply);
+            });
+        }
         int instructions = 0; long start = GC.GetAllocatedBytesForCurrentThread();
         var clock = _limits.Milliseconds > 0 ? Stopwatch.StartNew() : null;
         state.SetHook(new LuaFunction((context, _) =>

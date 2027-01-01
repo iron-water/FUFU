@@ -77,6 +77,9 @@ internal static class Program
         new("adaptive-mechanisms", Heavy: false, ParallelSafe: true),
         new("prompt-sections", Heavy: false, ParallelSafe: true),
         new("tool-contracts", Heavy: false, ParallelSafe: true),
+        new("stateless-inference", Heavy: false, ParallelSafe: true),
+        new("tool-recovery", Heavy: false, ParallelSafe: true),
+        new("participant-mind", Heavy: false, ParallelSafe: true),
     ];
 
     private static async Task<int> Main(string[] args)
@@ -353,6 +356,9 @@ internal static class Program
         "adaptive-mechanisms" => AdaptiveMechanismsTests.RunAsync(checks),
         "prompt-sections" => PromptSectionEngineTests.RunAsync(checks),
         "tool-contracts" => ToolContractLintTests.RunAsync(checks),
+        "stateless-inference" => StatelessInferenceTests.RunAsync(checks),
+        "tool-recovery" => ToolRecoveryTests.RunAsync(checks),
+        "participant-mind" => ParticipantMindTests.RunAsync(checks),
         _ => throw new InvalidOperationException("unknown case " + name),
     };
 

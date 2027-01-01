@@ -26,10 +26,15 @@ public sealed record ToolSuspension(string WaitingFor, bool Blocking = true)
     // 移交事实可重放，任务所有权只存在于实际接管的内核，不能从日志反序列化出来。
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool Background { get; init; }
+    /// <summary>同回合代数效应式协程恢复点；非空时表示原工具的 C# async 状态机仍冻结在堆上等待 resume_recovery。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ToolRecoveryPoint? Recovery { get; init; }
     internal bool HasBackgroundOwner { get; init; }
-    internal string Placeholder => BeforeApproval
-        ? $"[已挂起，等待 {WaitingFor} 审批。工具尚未执行。]"
-        : $"[已挂起，等待 {WaitingFor}。答复将另行追加。]";
+    internal string Placeholder => Recovery is { } recovery
+        ? recovery.FormatForModel()
+        : BeforeApproval
+            ? $"[已挂起，等待 {WaitingFor} 审批。工具尚未执行。]"
+            : $"[已挂起，等待 {WaitingFor}。答复将另行追加。]";
 }
 
 /// <summary>内核和终态投影共用同一配对规则。旧日志可能同时有多批同 ID 的等待，不能用末条覆盖前条。</summary>

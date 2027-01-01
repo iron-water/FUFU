@@ -34,8 +34,8 @@ public static class KernelCapability
 
     public static PureToolDefinition Definition { get; } = new(
         ToolName,
-        "查询或调整会话内核状态、模型、上下文、权限三闸门、策略配置与工具手册（默认 inspect，动作见 action 枚举）。",
-        """{"type":"object","properties":{"action":{"type":"string","enum":["inspect","models","context","permissions","get","search","set_permission","set","lock","configure","tighten_approval","guide"],"description":"操作（默认 inspect）；guide 主动列出或读取精简工具手册"},"target":{"type":"string","description":"[guide] 目标工具名或手册键（省略则列出全部可用手册）"},"key":{"type":"string","description":"[permissions / search / get / set_permission / set / lock] 目标权限键或过滤字；[guide] 兼容 target"},"category":{"type":"string","description":"[permissions / search] 按分类过滤（session/fumo/security/team/browser/ext/agent/ui）"},"setting":{"type":"string","enum":["timeout","skip_writes_after_failure","compaction_threshold","renderer"],"description":"[configure] 目标项"},"id":{"type":"string","description":"[configure:timeout] 在途工具调用 ID"},"value":{"description":"[configure / set_permission / set] 目标新值（布尔、整数、小数、字符串或数组）"},"scope":{"type":"string","enum":["session","global"],"description":"[set_permission / set] 生效作用域：session=仅本次会话覆写（不改全局磁盘）；global=全局落盘（默认按锁与键类型决定）"},"bound":{"type":"object","description":"[lock] 可选范围锁边界（仅支持 minimum / maximum / enum）；省略表示硬锁"},"level":{"type":"string","enum":["Automatic","Rules","Human"],"description":"[tighten_approval] 更严格的审批档位"}}}""");
+        "查询或调整会话内核状态、模型、上下文、权限三闸门、策略配置、工具手册与协程恢复（默认 inspect，动作见 action 枚举）。",
+        """{"type":"object","properties":{"action":{"type":"string","enum":["inspect","models","context","permissions","get","search","set_permission","set","lock","configure","tighten_approval","guide","resume_recovery"],"description":"操作（默认 inspect）；guide 查精简手册；resume_recovery 原地唤醒挂起恢复中的工具现场"},"target":{"type":"string","description":"[guide] 目标工具名或手册键（省略则列出全部可用手册）"},"key":{"type":"string","description":"[permissions / search / get / set_permission / set / lock] 目标权限键或过滤字；[guide] 兼容 target"},"category":{"type":"string","description":"[permissions / search] 按分类过滤（session/fumo/security/team/browser/ext/agent/ui）"},"setting":{"type":"string","enum":["timeout","skip_writes_after_failure","compaction_threshold","renderer"],"description":"[configure] 目标项"},"id":{"type":"string","description":"[configure:timeout / resume_recovery] 在途工具调用 ID 或挂起恢复点 recovery_id"},"option":{"type":"string","description":"[resume_recovery] 选定的恢复重启路径名称"},"abort":{"type":"boolean","description":"[resume_recovery] 为 true 时中止并释放该挂起工具现场"},"value":{"description":"[configure / set_permission / set / resume_recovery] 目标新值或恢复重启路径的结构化参数"},"scope":{"type":"string","enum":["session","global"],"description":"[set_permission / set] 生效作用域：session=仅本次会话覆写（不改全局磁盘）；global=全局落盘（默认按锁与键类型决定）"},"bound":{"type":"object","description":"[lock] 可选范围锁边界（仅支持 minimum / maximum / enum）；省略表示硬锁"},"level":{"type":"string","enum":["Automatic","Rules","Human"],"description":"[tighten_approval] 更严格的审批档位"}}}""");
 
     public static bool IsReadOnlyCall(PureToolCall call)
     {
@@ -371,9 +371,27 @@ public static class KernelCapability
                         }
                         return ResolveFallbackGuide(call.Id, target, TryEngine(engine), permissions, authority);
                     }
+                    case "resume_recovery":
+                    {
+                        var activeEngine = TryEngine(engine);
+                        if (activeEngine is null)
+                            return new PureToolResult(call.Id, false, "当前会话未挂载可执行协程恢复的引擎实例。");
+                        var recoveryId = args.TryGetProperty("id", out var idElem) && idElem.ValueKind == JsonValueKind.String
+                            ? idElem.GetString()?.Trim() : null;
+                        var optionName = args.TryGetProperty("option", out var optElem) && optElem.ValueKind == JsonValueKind.String
+                            ? optElem.GetString()?.Trim() : null;
+                        var abort = args.TryGetProperty("abort", out var abortElem) && abortElem.ValueKind == JsonValueKind.True;
+                        string? argsJson = null;
+                        if (args.TryGetProperty("value", out var valElem) && valElem.ValueKind != JsonValueKind.Null)
+                            argsJson = valElem.ValueKind == JsonValueKind.String ? valElem.GetString() : valElem.GetRawText();
+                        return await activeEngine.Recovery.ResumeAsync(
+                            call.Id, recoveryId ?? string.Empty, optionName, argsJson, abort,
+                            recordEvent: e => log.Append(e),
+                            cancellationToken: ct).ConfigureAwait(false);
+                    }
                     default:
                         return new PureToolResult(call.Id, false,
-                            $"未知 action '{action}'；支持 inspect / models / context / permissions / get / search / set_permission / set / lock / configure / tighten_approval / guide。");
+                            $"未知 action '{action}'；支持 inspect / models / context / permissions / get / search / set_permission / set / lock / configure / tighten_approval / guide / resume_recovery。");
                 }
             });
     }
