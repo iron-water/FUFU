@@ -370,7 +370,7 @@ function D2(n2, t3) {
   return typeof t3 == "function" ? t3(n2) : t3;
 }
 
-// ../../src/Web/src/markdown.ts
+// ../../../apps/FuFuCode/src/Web/src/markdown.ts
 var SYMBOLS = {
   alpha: "\u03B1",
   beta: "\u03B2",
@@ -561,7 +561,7 @@ function renderSafeMarkdown(markdown) {
   return sanitizeHtml(assembled);
 }
 
-// ../../src/Web/src/session-drafts.ts
+// ../../../apps/FuFuCode/src/Web/src/session-drafts.ts
 var emptyDraft = {
   text: "",
   attachments: [],
@@ -608,7 +608,7 @@ var emptyDraft = {
   setMultiTabIds = this.field("multiTabIds");
 };
 
-// ../../src/Web/src/session-protocol.ts
+// ../../../apps/FuFuCode/src/Web/src/session-protocol.ts
 var fields = (value) => value && typeof value == "object" && !Array.isArray(value) ? value : {}, text = (value) => typeof value == "string" ? value : void 0, strings = (value) => Array.isArray(value) ? value.filter((item) => typeof item == "string") : void 0, jsonText = (value) => value == null ? void 0 : text(value) ?? JSON.stringify(value);
 function checkResult(value) {
   let r3 = fields(value);
@@ -674,12 +674,22 @@ function normalizePage(value) {
   let entries = messages.map(normalizeEntry).filter((m3) => m3 !== null);
   return { entries, hasMoreEntries: entries.length > 0 && (r3.hasEarlier ?? r3.hasMoreEntries ?? r3.hasMore) === !0 };
 }
+function normalizeDirectories(value) {
+  if (Array.isArray(value))
+    return value.flatMap((item) => {
+      let d3 = fields(item), path = text(d3.path);
+      if (!path) return [];
+      let rawAccess = text(d3.access)?.toLowerCase(), access = rawAccess === "ro" || rawAccess === "readonly" ? "ro" : "rw", alias = text(d3.alias) ?? null, displayName = text(d3.displayName) || alias || path.split(/[\\/]/).filter(Boolean).pop() || path;
+      return [{ path, access, alias, displayName }];
+    });
+}
 function sessionStatus(s3, previous) {
   return {
     id: previous?.id ?? text(s3.id) ?? "",
     projectId: text(s3.projectId) ?? previous?.projectId ?? "",
     projectPath: text(s3.projectPath) ?? previous?.projectPath ?? "",
     projectName: text(s3.projectName) ?? previous?.projectName ?? "",
+    additionalDirectories: normalizeDirectories(s3.additionalDirectories) ?? previous?.additionalDirectories ?? [],
     name: text(s3.name) ?? previous?.name ?? null,
     backend: text(s3.backend) ?? previous?.backend ?? "fumo",
     activity: text(s3.activity) ?? previous?.activity ?? "Idle",
@@ -720,7 +730,7 @@ function initialSessionId(tree, saved) {
   return [saved, tree.activeSessionId].find((id) => id && sessions.some((s3) => s3.id === id)) ?? sessions.find((s3) => s3.isActiveHostSession)?.id ?? tree.projects.find((p3) => p3.path === tree.activeProjectPath)?.sessions[0]?.id ?? sessions[0]?.id;
 }
 
-// ../../src/Web/src/session-events.ts
+// ../../../apps/FuFuCode/src/Web/src/session-events.ts
 var aliases = {
   text_delta: "textDelta",
   thinking_delta: "thinkingDelta",
@@ -816,7 +826,7 @@ function applyFrame(hostId, snapshot, message) {
   return result;
 }
 
-// ../../src/Web/src/session-client.ts
+// ../../../apps/FuFuCode/src/Web/src/session-client.ts
 var emptyPanel = {
   hostId: null,
   tree: null,
@@ -992,7 +1002,7 @@ function u3(e3, t3, n2, o3, i3, u4) {
   return l.vnode && l.vnode(l3), l3;
 }
 
-// ../../src/Web/src/Composer.tsx
+// ../../../apps/FuFuCode/src/Web/src/Composer.tsx
 function Composer(p3) {
   let [showTabs, setShowTabs] = d2(!1), [showSlash, setShowSlash] = d2(!1), activeTab = p3.targetTab, readFiles = (files) => {
     if (files)
@@ -1126,37 +1136,63 @@ function Composer(p3) {
   ] });
 }
 
-// ../../src/Web/src/Panels.tsx
-function GitDiffPane({ projectPath, rpc: rpc3 }) {
-  let [files, setFiles] = d2([]), [selected, setSelected] = d2(null), [hunks, setHunks] = d2([]), [err, setErr] = d2(null), filesSeq = A2(0), diffSeq = A2(0), load = q2(async () => {
+// ../../../apps/FuFuCode/src/Web/src/Panels.tsx
+function GitDiffPane({ projectPath, additionalDirectories = [], rpc: rpc3 }) {
+  let [selectedRoot, setSelectedRoot] = d2(projectPath), [files, setFiles] = d2([]), [selected, setSelected] = d2(null), [hunks, setHunks] = d2([]), [err, setErr] = d2(null), filesSeq = A2(0), diffSeq = A2(0);
+  h2(() => {
+    setSelectedRoot((prev) => prev && (prev === projectPath || additionalDirectories.some((d3) => d3.path === prev)) ? prev : projectPath);
+  }, [projectPath, additionalDirectories]);
+  let effectiveRoot = selectedRoot || projectPath, load = q2(async () => {
     let seq = ++filesSeq.current;
-    if (!projectPath) {
+    if (!effectiveRoot) {
       setFiles([]), setErr(null);
       return;
     }
     setErr(null);
     try {
-      let d3 = await rpc3.gitChanges(projectPath);
+      let d3 = await rpc3.gitChanges(effectiveRoot);
       if (seq !== filesSeq.current) return;
       setFiles(d3?.files ?? []), d3?.error && setErr(d3.error);
     } catch (e3) {
       seq === filesSeq.current && setErr(e3 instanceof Error ? e3.message : String(e3));
     }
-  }, [projectPath]);
+  }, [effectiveRoot, rpc3]);
   return h2(() => {
     diffSeq.current++, setSelected(null), setHunks([]), setFiles([]), setErr(null), load();
   }, [load]), /* @__PURE__ */ u3("div", { style: { display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }, children: [
-    /* @__PURE__ */ u3("div", { className: "topbar", style: { justifyContent: "space-between" }, children: [
+    /* @__PURE__ */ u3("div", { className: "topbar", style: { justifyContent: "space-between", gap: 6 }, children: [
       /* @__PURE__ */ u3("strong", { children: [
         "Git \u53D8\u66F4 (",
         files.length,
         ")"
       ] }),
+      projectPath && additionalDirectories.length > 0 && /* @__PURE__ */ u3(
+        "select",
+        {
+          className: "select",
+          style: { flex: 1, minWidth: 0, fontSize: 11 },
+          value: effectiveRoot ?? "",
+          onChange: (e3) => setSelectedRoot(e3.currentTarget.value),
+          children: [
+            /* @__PURE__ */ u3("option", { value: projectPath, children: [
+              "\u4E3B\u76EE\u5F55 \xB7 ",
+              projectPath.split(/[\\/]/).filter(Boolean).pop() || projectPath
+            ] }),
+            additionalDirectories.map((d3) => /* @__PURE__ */ u3("option", { value: d3.path, children: [
+              "+",
+              d3.displayName || d3.path,
+              " (",
+              d3.access,
+              ")"
+            ] }, d3.path))
+          ]
+        }
+      ),
       /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: load, children: "\u27F3" })
     ] }),
     err && /* @__PURE__ */ u3("div", { className: "banner-warn", style: { margin: 8 }, children: err }),
     /* @__PURE__ */ u3("div", { className: "scroll-y", style: { display: "flex", flexDirection: "column", gap: 5 }, children: [
-      projectPath ? files.map((f4) => /* @__PURE__ */ u3(
+      effectiveRoot ? files.map((f4) => /* @__PURE__ */ u3(
         "button",
         {
           className: `btn-ghost ${selected === f4.path ? "active" : ""}`,
@@ -1165,7 +1201,7 @@ function GitDiffPane({ projectPath, rpc: rpc3 }) {
             let seq = ++diffSeq.current;
             setSelected(f4.path), setHunks([]), setErr(null);
             try {
-              let d3 = await rpc3.gitDiff(projectPath, f4.path);
+              let d3 = await rpc3.gitDiff(effectiveRoot, f4.path);
               if (seq !== diffSeq.current) return;
               setHunks(d3?.hunks ?? []), d3?.error && setErr(d3.error);
             } catch (e3) {
@@ -1285,7 +1321,7 @@ function InspectPane({ inspect, onInject, onCopy }) {
   ] }) : /* @__PURE__ */ u3("div", { style: { padding: 14, color: "var(--muted)" }, children: "\u70B9\u51FB\u201C\u62FE\u53D6\u201D\u6216\u6309 Ctrl+Shift+X \u67E5\u770B\u76D2\u6A21\u578B\u3001ARIA \u4E0E React/Vue \u6E90\u7801\u7EBF\u7D22\u3002" });
 }
 
-// ../../src/Web/src/App.tsx
+// ../../../apps/FuFuCode/src/Web/src/App.tsx
 function App({ rpc: rpc3, initPanel, subscribe, SettingsModal: SettingsModal2, TeachModal: TeachModal2 }) {
   let isFullTab = T2(() => new URLSearchParams(location.search).get("mode") === "fulltab", []), [drawerTab, setDrawerTab] = d2("chat"), [rightTab, setRightTab] = d2("diff"), [hosts, setHosts] = d2([]), [nativeConnected, setNativeConnected] = d2(!1), [nativeError, setNativeError] = d2(null), [tabs, setTabs] = d2([]), [debugTabs, setDebugTabs] = d2([]), [inputs, setInputs] = d2(emptyDraft), drafts = T2(() => new SessionDrafts(setInputs), []), { text: draft, attachments, inspect: inspectResult, tabMode, pinnedTabId, multiTabIds } = inputs, { setDraft, setAttachments, setInspectResult, setTabMode, setPinnedTabId, setMultiTabIds } = drafts, [reverseConfirms, setReverseConfirms] = d2([]), [uiTexts, setUiTexts] = d2({}), [teachOpen, setTeachOpen] = d2(!1), [teachState, setTeachState] = d2({ recording: !1, steps: [] }), [shortcuts, setShortcuts] = d2([]), [settingsOpen, setSettingsOpen] = d2(!1), [sensitiveDomains, setSensitiveDomains] = d2([]), [toast, setToast] = d2(null), bottomRef = A2(null), flash = q2((m3) => {
     setToast(m3), setTimeout(() => setToast((p3) => p3 === m3 ? null : p3), 3e3);
@@ -1341,7 +1377,7 @@ ${m3.payload.content}`) : m3.t === "relay:frame" && m3.frame && sessions.receive
       sessions.invalidate(), unsubscribe();
     };
   }, [boot, isFullTab, sessions, subscribe, deleted]);
-  let { hostId: selectedHostId, tree, snapshot, models, thinkingLevels, error } = panel, pendingUi = snapshot?.pendingUi ?? [], entries = snapshot?.entries ?? [], activeSessionId = snapshot?.session.id, activeProjectPath = snapshot?.session.projectPath || tree?.activeProjectPath || null, busy = isBusy(snapshot?.session.activity), currentTab = tabs.find((t3) => tabMode === "pin" ? t3.tabId === pinnedTabId : t3.active), referenceTabId = () => {
+  let { hostId: selectedHostId, tree, snapshot, models, thinkingLevels, error } = panel, pendingUi = snapshot?.pendingUi ?? [], entries = snapshot?.entries ?? [], activeSessionId = snapshot?.session.id, activeProjectPath = snapshot?.session.projectPath || tree?.activeProjectPath || null, additionalDirectories = snapshot?.session.additionalDirectories ?? [], busy = isBusy(snapshot?.session.activity), currentTab = tabs.find((t3) => tabMode === "pin" ? t3.tabId === pinnedTabId : t3.active), referenceTabId = () => {
     if (!currentTab) throw new Error(tabMode === "pin" ? "\u8BF7\u9009\u62E9\u53EF\u7528\u7684\u56FA\u5B9A\u6807\u7B7E\u9875" : "\u8BF7\u5148\u6253\u5F00\u53EF\u5F15\u7528\u7684\u7F51\u9875");
     return currentTab.tabId;
   }, selectedHost = hosts.find((h3) => h3.id === selectedHostId), online = !!(selectedHost && tree && (selectedHost.hostType !== "native" || nativeConnected) && (!snapshot?.session.connection || snapshot.session.connection === "Connected")), lastEntry = entries.at(-1);
@@ -1462,7 +1498,7 @@ ${c3.content.slice(0, 6e3)}`);
       isFullTab && /* @__PURE__ */ u3("div", { className: "col-left", children: renderTree() }),
       /* @__PURE__ */ u3("div", { className: "col-center", children: [
         !isFullTab && drawerTab === "tree" && renderTree(),
-        !isFullTab && drawerTab === "diff" && /* @__PURE__ */ u3(GitDiffPane, { rpc: rpc3, projectPath: activeProjectPath }),
+        !isFullTab && drawerTab === "diff" && /* @__PURE__ */ u3(GitDiffPane, { rpc: rpc3, projectPath: activeProjectPath, additionalDirectories }),
         !isFullTab && drawerTab === "inspect" && /* @__PURE__ */ u3(InspectPane, { inspect: inspectResult, onInject: injectInspectToDraft, onCopy: (s3) => {
           navigator.clipboard.writeText(s3), flash("\u5DF2\u590D\u5236");
         } }),
@@ -1494,6 +1530,48 @@ ${e3.blocks.map((b2) => b2.text || "").join(`
                 }
               }, children: "\u5BFC\u51FA GIF" })
             ] })
+          ] }),
+          activeSessionId && (additionalDirectories.length > 0 || rpc3.addDirectory) && /* @__PURE__ */ u3("div", { style: { display: "flex", flexWrap: "wrap", alignItems: "center", gap: 4, padding: "4px 10px", borderBottom: "1px solid var(--border)", fontSize: 11 }, children: [
+            activeProjectPath && /* @__PURE__ */ u3("span", { className: "btn-ghost", style: { padding: "1px 6px", cursor: "default" }, title: `\u4E3B\u76EE\u5F55\uFF1A${activeProjectPath}`, children: [
+              "\u2605 ",
+              snapshot?.session.projectName || activeProjectPath
+            ] }),
+            additionalDirectories.map((dir) => /* @__PURE__ */ u3("span", { className: "btn-ghost", style: { padding: "1px 6px", display: "inline-flex", alignItems: "center", gap: 4 }, title: `${dir.path} (${dir.access})`, children: [
+              /* @__PURE__ */ u3("span", { children: dir.displayName || dir.path }),
+              rpc3.addDirectory && /* @__PURE__ */ u3(
+                "button",
+                {
+                  className: "btn-ghost",
+                  style: { padding: "0 3px", fontSize: 10 },
+                  title: "\u70B9\u51FB\u5207\u6362 rw / ro",
+                  onClick: () => changeSetting((sid) => rpc3.addDirectory(sid, dir.path, dir.access === "ro" ? "rw" : "ro", dir.alias ?? void 0)),
+                  children: dir.access
+                }
+              ),
+              rpc3.removeDirectory && /* @__PURE__ */ u3(
+                "button",
+                {
+                  className: "btn-ghost",
+                  style: { padding: "0 2px", fontSize: 10 },
+                  title: "\u79FB\u9664\u9644\u52A0\u76EE\u5F55",
+                  onClick: () => changeSetting((sid) => rpc3.removeDirectory(sid, dir.path)),
+                  children: "\u2715"
+                }
+              )
+            ] }, dir.path)),
+            rpc3.addDirectory && /* @__PURE__ */ u3(
+              "button",
+              {
+                className: "btn-ghost",
+                style: { padding: "1px 6px", fontSize: 11 },
+                title: "\u7ED1\u5B9A\u9644\u52A0\u76EE\u5F55\uFF08\u652F\u6301 ro:alias=path \u8BED\u6CD5\uFF09",
+                onClick: () => {
+                  let raw = prompt("\u7ED1\u5B9A\u9644\u52A0\u76EE\u5F55\uFF08\u53EF\u5199 [ro:][alias=]\u8DEF\u5F84\uFF09\uFF1A", "");
+                  raw && raw.trim() && changeSetting((sid) => rpc3.addDirectory(sid, raw.trim()));
+                },
+                children: "+ \u76EE\u5F55"
+              }
+            )
           ] }),
           /* @__PURE__ */ u3("div", { className: "scroll-y", children: [
             entries.map((entry) => {
@@ -1693,7 +1771,7 @@ ${c3.content.slice(0, 8e3)}`), flash(`\u5DF2\u6DFB\u52A0${kind}${c3.content.leng
           /* @__PURE__ */ u3("button", { className: `btn-ghost ${rightTab === "diff" ? "active" : ""}`, onClick: () => setRightTab("diff"), children: "Git Diff" }),
           /* @__PURE__ */ u3("button", { className: `btn-ghost ${rightTab === "inspect" ? "active" : ""}`, onClick: () => setRightTab("inspect"), children: "Inspect Pro" })
         ] }),
-        rightTab === "diff" ? /* @__PURE__ */ u3(GitDiffPane, { rpc: rpc3, projectPath: activeProjectPath }) : /* @__PURE__ */ u3(InspectPane, { inspect: inspectResult, onInject: injectInspectToDraft, onCopy: (s3) => {
+        rightTab === "diff" ? /* @__PURE__ */ u3(GitDiffPane, { rpc: rpc3, projectPath: activeProjectPath, additionalDirectories }) : /* @__PURE__ */ u3(InspectPane, { inspect: inspectResult, onInject: injectInspectToDraft, onCopy: (s3) => {
           navigator.clipboard.writeText(s3), flash("\u5DF2\u590D\u5236");
         } })
       ] })

@@ -10,16 +10,21 @@ import { PendingDrafts } from "./pending-drafts";
 import { collectOptions, collectTabMd } from "./page-context";
 import { callHostHttp, discoverAllHosts, loadRemoteProfiles, pairHostWithCode, saveRemoteProfiles, toWebSocketUrl } from "./remote-relay";
 import { pickReverseHost, reverseHostKey } from "./reverse-host";
-import { isReadOnlyBrowserAction, isScriptRestrictionError, resolveTabContext, resolveCommandTimeoutMs } from "./tab-runtime";
+import { isDebuggerConflictError, isReadOnlyBrowserAction, isScriptRestrictionError, resolveTabContext, resolveCommandTimeoutMs } from "./tab-runtime";
 import {
+  clearTabLockFromUser,
   clearWorkingTab,
+  consumeUserUnlocked,
+  effectiveTabUrl,
   ensureScriptInjected,
   ensureTabInChatGroup,
   ensureTabStateHydrated,
   executeScriptSafe,
   findSessionTab,
+  getTabLock,
   getTabOwner,
   groupTabsExplicit,
+  isPendingNavigationTab,
   isRestrictedTabUrl,
   listOpenTabs,
   notifyUser,
@@ -31,7 +36,9 @@ import {
   setTabOwner,
   setWorkingTab,
   tabToBrief,
-  ungroupTabsExplicit
+  touchSessionTab,
+  ungroupTabsExplicit,
+  waitForTabUrlCommit
 } from "./tab-groups";
 import { encodeFramesToGif, getRunScreenshots, pickOnPage, runInspectProPick, runRegionCapturePick } from "./capture";
 import {
@@ -39,6 +46,7 @@ import {
   detachAllHolders,
   detachDebugger,
   evaluateInTabViaDebugger,
+  getPendingDialog,
   getTabDiagnostics,
   initDebuggerListeners,
   isDebuggerAttached,
@@ -57,7 +65,7 @@ declare const FUFUCODE_EXT_BUILD: string | undefined;
 const draftInbox = new PendingDrafts(chrome.storage.session);
 const KEEPALIVE_ALARM = "fufucode-relay-keepalive";
 const RELOAD_PROTOCOL_VERSION = 1;
-const RELAY_CAPS = ["dom", "collect", "cdp", "aria", "screenshot", "debugger", "downloads", "emulation", "cookies", "inspect-pro", "tab-groups", "tabs"];
+const RELAY_CAPS = ["dom", "collect", "cdp", "aria", "screenshot", "labels", "batch", "devtools-insights", "lock", "debugger", "downloads", "emulation", "cookies", "inspect-pro", "tab-groups", "tabs"];
 
 const extensionVersion = () => (typeof FUFUCODE_EXT_VERSION === "string" ? FUFUCODE_EXT_VERSION : chrome.runtime.getManifest().version);
 const extensionBuild = () => (typeof FUFUCODE_EXT_BUILD === "string" ? FUFUCODE_EXT_BUILD : undefined);
@@ -77,6 +85,7 @@ let hostsCache: RelayHostEndpoint[] = [], selectedHostId: string | null = null, 
 let reverseWs: WebSocket | null = null, reverseHostId: string | null = null, reverseConnKey: string | null = null, lpAbort: AbortController | null = null;
 let reverseReconnectTimer: ReturnType<typeof setTimeout> | null = null, reverseBackoffMs = 1000;
 let hydrateOnce: Promise<void> | null = null;
+let lastFocusedWindowId: number | null = null;
 type ApprovalTarget = { hostId: string; sessionId: string };
 const pendingConfirms = new Map<string, { target: ApprovalTarget; request: PendingConfirmationRequest; resolve: (ok: boolean) => void; timer: ReturnType<typeof setTimeout> }>();
 const notifActions = new Map<string, { windowId?: number; tabId?: number }>();
@@ -403,8 +412,9 @@ async function runReverseCommand(hostId: string, action: string, rawArgs: Record
     const caller = typeof args.__sessionId === "string" ? args.__sessionId.trim() : "";
     delete args.__sessionId;
     const preApproved = args.__preApproved === true;
+    const hostActionApproved = args.__actionApproved === true;
     const hostConfirmed = args.__confirmed === true || args.confirmed === true;
-    delete args.__owner; delete args.__preApproved; delete args.__confirmed; delete args.confirmed;
+    delete args.__owner; delete args.__preApproved; delete args.__actionApproved; delete args.__confirmed; delete args.confirmed;
 
     const act = action.toLowerCase();
     const isHostAgent = owner !== "browser-extension";
@@ -446,14 +456,24 @@ async function runReverseCommand(hostId: string, action: string, rawArgs: Record
     }
     if (act === "open_tab") {
       const url = String(args.url || "");
-      if (!/^https?:\/\//i.test(url)) return reply(false, null, "仅允许 http/https 地址");
+      if (!/^https?:\/\//i.test(url)) {
+        return reply(false, null, "仅允许 http/https 地址（不支持 edge://、chrome://、file:// 或 about:blank；本地预览可先启动 127.0.0.1 HTTP 服务）。");
+      }
       const created = await chrome.tabs.create({ url, active: args.active !== false });
       if (created.id) {
         await ensureTabInChatGroup(created.id, sessionKey);
         if (args.wait !== false) await waitForTabNavigation(created.id, String(args.waitUntil || "load"), Number(args.timeoutMs) || 8000);
       }
       const finalTab = created.id ? await chrome.tabs.get(created.id).catch(() => created) : created;
-      return reply(true, { ok: true, tabId: finalTab?.id, url: redactUrl(finalTab?.url || url), title: finalTab?.title || "" });
+      const resolvedUrl = effectiveTabUrl(finalTab) || url;
+      return reply(true, {
+        ok: true,
+        tabId: finalTab?.id,
+        url: redactUrl(resolvedUrl),
+        title: finalTab?.title || "",
+        status: finalTab?.status,
+        ...(isPendingNavigationTab(finalTab) ? { loading: true } : {})
+      });
     }
     if (act === "activate_tab") {
       const tid = Number(args.tabId);
@@ -462,8 +482,9 @@ async function runReverseCommand(hostId: string, action: string, rawArgs: Record
       if (respectOwner && tabOwner && tabOwner !== sessionKey) return reply(false, null, `标签页正被另一会话 (${tabOwner}) 占用`);
       const t = await chrome.tabs.update(tid, { active: true }).catch(() => null);
       if (!t) return reply(false, null, `未找到标签页 ${tid}`);
+      if (t.id && (!tabOwner || tabOwner === sessionKey)) touchSessionTab(t.id, sessionKey);
       if (t.windowId !== undefined) await chrome.windows.update(t.windowId, { focused: true }).catch(() => {});
-      return reply(true, { ok: true, tabId: t.id, title: t.title || "", url: redactUrl(t.url || "") });
+      return reply(true, { ok: true, tabId: t.id, title: t.title || "", url: redactUrl(effectiveTabUrl(t)) });
     }
     if (act === "close_tab") {
       const tid = Number(args.tabId);
@@ -475,16 +496,33 @@ async function runReverseCommand(hostId: string, action: string, rawArgs: Record
       return reply(true, { ok: true, closedTabId: tid });
     }
 
-    let tab = typeof args.tabId === "number" ? await chrome.tabs.get(args.tabId).catch(() => null) : await activeTab();
-    if (typeof args.tabId !== "number" && (!tab?.id || isRestrictedTabUrl(tab.url) || (respectOwner && getTabOwner(tab.id) && getTabOwner(tab.id) !== sessionKey))) {
+    const explicitTabId = typeof args.tabId === "number" ? args.tabId : null;
+    let tab: chrome.tabs.Tab | null = null;
+    let focusedUserTab: chrome.tabs.Tab | null = null;
+    if (explicitTabId !== null) {
+      tab = await chrome.tabs.get(explicitTabId).catch(() => null);
+      if (!tab?.id) {
+        return reply(false, null, `未找到标签页 ${explicitTabId}（可能已关闭），请调用 tabs 查看当前标签页或使用 open_tab 新建。`);
+      }
+    } else {
+      focusedUserTab = await activeTab();
+      tab = focusedUserTab;
       const ownTab = await findSessionTab(sessionKey);
-      if (ownTab) tab = ownTab;
+      if (ownTab?.id) {
+        const focusedOwner = tab?.id ? getTabOwner(tab.id) : null;
+        const focusedRestricted = !tab?.id || isRestrictedTabUrl(effectiveTabUrl(tab));
+        const focusedOtherSession = Boolean(respectOwner && focusedOwner && focusedOwner !== sessionKey);
+        // 会话粘性：当会话已拥有自己的活动标签页且用户切换到了其他未归属标签页时，默认停留在会话标签页，避免人机互相打偏。
+        if (focusedRestricted || focusedOtherSession || (Boolean(caller) && focusedOwner !== sessionKey)) {
+          tab = ownTab;
+        }
+      }
     }
 
     if (act === "open_url" || act === "navigate") {
       const navDir = String(args.direction || args.action || (args.url ? "goto" : "")).toLowerCase();
       if (navDir === "back" || navDir === "forward" || navDir === "reload") {
-        if (!tab?.id || isRestrictedTabUrl(tab.url)) return reply(false, null, "无可用的非受保护标签页");
+        if (!tab?.id || isRestrictedTabUrl(effectiveTabUrl(tab))) return reply(false, null, "无可用的非受保护标签页");
         const activeOwner = getTabOwner(tab.id);
         if (respectOwner && activeOwner && activeOwner !== sessionKey) return reply(false, null, `目标标签页正被另一会话 (${activeOwner}) 占用`);
         const gLabel = await ensureTabInChatGroup(tab.id, sessionKey);
@@ -495,9 +533,11 @@ async function runReverseCommand(hostId: string, action: string, rawArgs: Record
         } finally { await clearWorkingTab(tab.id); }
       }
       const url = String(args.url || "");
-      if (!/^https?:\/\//i.test(url)) return reply(false, null, "仅允许 http/https 地址");
+      if (!/^https?:\/\//i.test(url)) {
+        return reply(false, null, "仅允许 http/https 地址（不支持 edge://、chrome://、file:// 或 about:blank；本地预览可先启动 127.0.0.1 HTTP 服务）。");
+      }
       const activeOwner = tab?.id ? getTabOwner(tab.id) : null;
-      const shouldCreate = !tab?.id || isRestrictedTabUrl(tab.url) || (respectOwner && activeOwner && activeOwner !== sessionKey);
+      const shouldCreate = !tab?.id || isRestrictedTabUrl(effectiveTabUrl(tab)) || (respectOwner && activeOwner && activeOwner !== sessionKey);
       tab = shouldCreate ? await chrome.tabs.create({ url, active: true }) : ((await chrome.tabs.update(tab!.id!, { url })) ?? tab);
       if (tab?.id) {
         const navTabId = tab.id;
@@ -510,10 +550,45 @@ async function runReverseCommand(hostId: string, action: string, rawArgs: Record
           await clearWorkingTab(navTabId);
         }
       }
-      return reply(true, { ok: true, tabId: tab?.id, url: redactUrl(tab?.url || url), title: tab?.title || "" });
+      return reply(true, {
+        ok: true,
+        tabId: tab?.id,
+        url: redactUrl(effectiveTabUrl(tab) || url),
+        title: tab?.title || "",
+        status: tab?.status,
+        ...(isPendingNavigationTab(tab) ? { loading: true } : {})
+      });
     }
 
-    if (!tab?.id || isRestrictedTabUrl(tab.url)) {
+    if (tab?.id && isPendingNavigationTab(tab) && act !== "wait") {
+      const waitBudget = Math.min(8_000, Math.max(1_500, deadline - Date.now() - 2_000));
+      const committed = await waitForTabUrlCommit(tab.id, waitBudget);
+      if (!committed?.id) {
+        return reply(false, null, `标签页 ${tab.id} 已关闭。`);
+      }
+      tab = committed;
+    }
+
+    if (tab?.id && isPendingNavigationTab(tab) && act !== "wait") {
+      const pendingUrl = redactUrl(tab.pendingUrl || "");
+      if (act === "state" || act === "snapshot") {
+        return reply(true, {
+          ok: true,
+          state: {
+            loading: true,
+            tabId: tab.id,
+            url: pendingUrl,
+            title: tab.title || "",
+            message: "目标标签页仍在加载，尚未提交页面文档；可调用 wait（loadState: 'domcontentloaded'）等待加载完成。",
+            tabs: await listOpenTabs()
+          }
+        });
+      }
+      return reply(false, null, `标签页 ${tab.id} 仍在加载（${pendingUrl}），尚未提交页面文档；可调用 wait（tabId: ${tab.id}, loadState: "domcontentloaded"）等待加载完成后重试。`);
+    }
+
+    const effectiveUrl = effectiveTabUrl(tab);
+    if (!tab?.id || (act !== "wait" ? isRestrictedTabUrl(tab.url) : isRestrictedTabUrl(effectiveUrl))) {
       if (act === "state" || act === "snapshot") {
         return reply(true, {
           ok: true,
@@ -533,19 +608,30 @@ async function runReverseCommand(hostId: string, action: string, rawArgs: Record
     if (respectOwner && existingOwner && existingOwner !== sessionKey) {
       return reply(false, null, `目标标签页正被另一会话 (${existingOwner}) 占用，请使用 open_tab 新建标签页或在面板点击「接管」。`);
     }
+    const tabLock = getTabLock(tab.id);
+    if (tabLock && tabLock.owner !== sessionKey && act !== "unlock") {
+      return reply(false, null, `目标标签页已被会话 (${tabLock.owner}) 独占锁定，请等待解锁或换用 open_tab。`);
+    }
+    if (consumeUserUnlocked(tab.id) && act !== "lock" && act !== "unlock" && !isReadOnlyBrowserAction(act, args)) {
+      return reply(false, null, "用户在锁定期间点击了「接管解锁」，已中止后续自动写入；请先调用 state 确认当前页面状态后再继续。");
+    }
+    if (existingOwner === sessionKey) {
+      touchSessionTab(tab.id, sessionKey);
+    }
 
     // Pre-inspect resolved DOM target (e.g. { ref } / (x,y) / aria-ref / text/ selector) so dangerous buttons cannot bypass keyword/submit checks.
+    const documentId = typeof args.documentId === "string" && args.documentId.trim() ? args.documentId.trim() : undefined;
     let peek: { found: boolean; selector?: string; text?: string; type?: string; isSubmitLike?: boolean } | undefined;
     if (["click", "dblclick", "rightclick", "drag", "type", "fill", "input", "press_key", "key", "submit"].includes(act)) {
-      await ensureScriptInjected(tab.id, ["content/dom-agent.js"]);
+      await ensureScriptInjected(tab.id, ["content/dom-agent.js"], documentId);
       const targetArgs = act === "drag" ? { selector: args.fromSelector ?? args.toSelector, ref: args.fromRef ?? args.toRef, x: args.fromX ?? args.toX, y: args.fromY ?? args.toY } : args;
-      peek = (await executeScriptSafe(tab.id, { args: [targetArgs], func: (b: Record<string, unknown>) => window.__fufucodeDomAgent?.peekTarget(b) ?? { found: false } }))?.[0]?.result as typeof peek;
+      peek = (await executeScriptSafe(tab.id, { args: [targetArgs], func: (b: Record<string, unknown>) => window.__fufucodeDomAgent?.peekTarget(b) ?? { found: false } }, documentId ? { documentId } : undefined))?.[0]?.result as typeof peek;
     }
 
     const risk = requiresExtensionConfirmation({
       action,
       argumentsObj: args,
-      url: tab.url,
+      url: effectiveUrl,
       selector: (args.selector as string) || peek?.selector,
       targetText: (args.targetText as string) || peek?.text,
       targetType: peek?.type,
@@ -555,19 +641,20 @@ async function runReverseCommand(hostId: string, action: string, rawArgs: Record
 
     if (risk.required && !hostConfirmed) {
       if (isHostAgent) {
-        // A host-owned turn asks the host for the decision.
-        return await reply(true, { ok: false, needsConfirmation: true, reason: risk.reason, text: peek?.text || risk.reason, url: redactUrl(tab.url || "") });
-      }
-      if (!preApproved || risk.highRisk) {
+        // 动作级风险（evaluate/cdp/cookies/upload/dialog）若已由宿主显式审批通过且未命中敏感域名/敏感控件，避免多余二次往返。
+        if (!(risk.source === "action" && hostActionApproved)) {
+          return await reply(true, { ok: false, needsConfirmation: true, reason: risk.reason, text: peek?.text || risk.reason, tabId: tab.id, url: redactUrl(effectiveUrl) });
+        }
+      } else if (!preApproved || risk.highRisk) {
         const summary = typeof args.method === "string"
           ? `${action} ${args.method} ${JSON.stringify(args.params ?? {}).slice(0, 80)}`
           : Array.isArray(args.files)
             ? `${action} ${(args.files as unknown[]).join(", ").slice(0, 100)}`
             : `${action} ${JSON.stringify(args).slice(0, 120)}`;
-        const approved = await waitConfirm({ hostId, sessionId: sessionKey }, tab.id, tab.windowId, tab.url || "", action, risk.reason, summary, deadline);
+        const approved = await waitConfirm({ hostId, sessionId: sessionKey }, tab.id, tab.windowId, effectiveUrl, action, risk.reason, summary, deadline);
         if (replied || Date.now() >= deadline) return reply(false, null, "安全确认已超时");
         if (!approved) return await reply(false, null, `扩展侧安全拦截：${risk.reason}`);
-        if ((await chrome.tabs.get(tab.id)).url !== tab.url || getTabOwner(tab.id) !== existingOwner)
+        if (effectiveTabUrl(await chrome.tabs.get(tab.id)) !== effectiveUrl || getTabOwner(tab.id) !== existingOwner)
           return reply(false, null, "确认期间目标网页或所属会话已切换，请重试");
       }
     }
@@ -579,14 +666,170 @@ async function runReverseCommand(hostId: string, action: string, rawArgs: Record
       await setWorkingTab(tab.id, `FuFuCode · ${action}`, gLabel);
     }
     try {
+      if (act === "batch") {
+        const rawSteps = Array.isArray(args.actions) ? (args.actions as Array<Record<string, unknown>>) : [];
+        if (!rawSteps.length) return await reply(false, null, "batch 需要非空的 actions 数组。");
+        if (rawSteps.length > 25) return await reply(false, null, "batch 单次最多 25 个动作，请拆批执行。");
+        const stopOnError = args.stopOnError !== false;
+        const customSensitiveDomains = await getSensitiveDomains();
+        const stepResults: Array<{ index: number; action: string; ok: boolean; result?: unknown; error?: string }> = [];
+        let abortedReason: string | undefined;
+        const startUrl = effectiveUrl;
+
+        for (let i = 0; i < rawSteps.length; i++) {
+          const item = rawSteps[i] || {};
+          const subAct = String(item.action || "").trim().toLowerCase();
+          if (!subAct || subAct === "batch") {
+            abortedReason = !subAct ? `第 ${i + 1} 步缺少 action` : "禁止在 batch 内嵌套 batch";
+            stepResults.push({ index: i, action: subAct || "(empty)", ok: false, error: abortedReason });
+            break;
+          }
+          const subArgs: Record<string, unknown> = {
+            ...(item.arguments && typeof item.arguments === "object" && !Array.isArray(item.arguments) ? (item.arguments as Record<string, unknown>) : {}),
+            ...item
+          };
+          delete subArgs.action;
+          delete subArgs.arguments;
+          if (documentId && subArgs.documentId === undefined) subArgs.documentId = documentId;
+
+          const latestTab = await chrome.tabs.get(tab.id).catch(() => null);
+          if (!latestTab?.id) {
+            abortedReason = `标签页 ${tab.id} 在第 ${i + 1} 步前已关闭`;
+            break;
+          }
+          const curUrl = effectiveTabUrl(latestTab);
+          if (i > 0 && curUrl && curUrl !== startUrl && !["wait", "state", "aria_snapshot", "collect", "screenshot"].includes(subAct)) {
+            abortedReason = `检测到主帧导航变更（${redactUrl(startUrl)} → ${redactUrl(curUrl)}），已按安全策略在第 ${i + 1} 步前中止批处理，请刷新状态后继续。`;
+            break;
+          }
+          if (getPendingDialog(tab.id)?.open && subAct !== "dialog") {
+            abortedReason = `第 ${i + 1} 步前检测到未处理的 JS 弹窗，已中止批处理。`;
+            break;
+          }
+
+          let subPeek: typeof peek;
+          if (["click", "dblclick", "rightclick", "drag", "type", "fill", "input", "press_key", "key", "submit"].includes(subAct)) {
+            await ensureScriptInjected(tab.id, ["content/dom-agent.js"], documentId);
+            subPeek = (await executeScriptSafe(tab.id, { args: [subArgs], func: (b: Record<string, unknown>) => window.__fufucodeDomAgent?.peekTarget(b) ?? { found: false } }, documentId ? { documentId } : undefined))?.[0]?.result as typeof peek;
+          }
+          const subRisk = requiresExtensionConfirmation({
+            action: subAct,
+            argumentsObj: subArgs,
+            url: curUrl,
+            selector: (subArgs.selector as string) || subPeek?.selector,
+            targetText: (subArgs.targetText as string) || subPeek?.text,
+            targetType: subPeek?.type,
+            isSubmitLike: subPeek?.isSubmitLike,
+            customSensitiveDomains
+          });
+          if (subRisk.required && !hostConfirmed && !(subRisk.source === "action" && hostActionApproved)) {
+            if (isHostAgent && i === 0) {
+              return await reply(true, { ok: false, needsConfirmation: true, reason: `batch[0] ${subRisk.reason}`, text: subPeek?.text || subRisk.reason, tabId: tab.id, url: redactUrl(curUrl) });
+            }
+            abortedReason = `第 ${i + 1} 步 (${subAct}) 触发安全确认：${subRisk.reason}；已中止剩余批处理，请单独执行该敏感步骤。`;
+            stepResults.push({ index: i, action: subAct, ok: false, error: abortedReason });
+            break;
+          }
+
+          let stepOut: { ok?: boolean; error?: string; [k: string]: unknown };
+          try {
+            if (subAct === "collect") {
+              const options = collectOptions(subArgs);
+              const data = await collectTabMd(tab.id, options, latestTab.url);
+              stepOut = { ok: true, tabId: tab.id, scope: options.scope, ...data };
+            } else if (subAct === "evaluate") {
+              const value = await evaluateInTabViaDebugger(tab.id, String(subArgs.script || subArgs.expression || ""), {
+                sessionId: typeof subArgs.sessionId === "string" ? subArgs.sessionId : undefined,
+                timeoutMs: typeof subArgs.timeoutMs === "number" ? subArgs.timeoutMs : undefined,
+                clearForeignFrames: subArgs.clearForeignFrames === true
+              });
+              stepOut = { ok: true, tabId: tab.id, value };
+            } else {
+              stepOut = await runCdpEnhancedAction(latestTab as chrome.tabs.Tab & { id: number }, subAct, subArgs, sessionKey);
+            }
+          } catch (stepErr) {
+            stepOut = { ok: false, error: stepErr instanceof Error ? stepErr.message : String(stepErr) };
+          }
+          stepResults.push({
+            index: i,
+            action: subAct,
+            ok: stepOut.ok !== false,
+            ...(stepOut.ok === false ? { error: stepOut.error || "执行失败" } : { result: stepOut })
+          });
+          if (stepOut.ok === false && stopOnError) {
+            abortedReason = `第 ${i + 1} 步 (${subAct}) 失败：${stepOut.error || "执行失败"}`;
+            break;
+          }
+        }
+        const finalTab = await chrome.tabs.get(tab.id).catch(() => tab);
+        const completedCount = stepResults.filter((s) => s.ok).length;
+        const skippedCount = Math.max(0, rawSteps.length - stepResults.length);
+        return await reply(true, {
+          ok: !abortedReason,
+          tabId: tab.id,
+          url: redactUrl(effectiveTabUrl(finalTab)),
+          completedCount,
+          totalCount: rawSteps.length,
+          skippedCount,
+          ...(abortedReason ? { abortedReason } : {}),
+          results: stepResults
+        });
+      }
       if (act === "collect") {
         const options = collectOptions(args);
         const data = await collectTabMd(tab.id, options, tab.url);
         return await reply(true, { ok: true, tabId: tab.id, scope: options.scope, ...data });
       }
-      if (act === "evaluate") return await reply(true, { ok: true, value: await evaluateInTabViaDebugger(tab.id, String(args.script || args.expression || ""), typeof args.sessionId === "string" ? args.sessionId : undefined) });
+      if (act === "evaluate") {
+        const script = String(args.script || args.expression || "");
+        const evalSessionId = typeof args.sessionId === "string" ? args.sessionId : undefined;
+        const evalTimeout = typeof args.timeoutMs === "number" ? args.timeoutMs : undefined;
+        try {
+          const value = await evaluateInTabViaDebugger(tab.id, script, {
+            sessionId: evalSessionId,
+            timeoutMs: evalTimeout,
+            clearForeignFrames: args.clearForeignFrames === true
+          });
+          return await reply(true, { ok: true, tabId: tab.id, value });
+        } catch (evalErr) {
+          if (evalSessionId || !isDebuggerConflictError(evalErr)) throw evalErr;
+          // F12 或第三方扩展 iframe 阻塞 CDP attach 时，降级尝试 MAIN world scripting 执行（受页面 CSP 约束）。
+          const fallbackRes = await executeScriptSafe<Promise<{ ok: boolean; value?: unknown; error?: string; cspBlocked?: boolean }>>(tab.id, {
+            world: "MAIN",
+            args: [script],
+            func: async (code: string) => {
+              try {
+                const value = await (0, eval)(code);
+                return { ok: true, value };
+              } catch (e) {
+                const msg = e instanceof Error ? e.message : String(e);
+                const cspBlocked = /unsafe-eval|Content Security Policy|EvalError/i.test(msg);
+                return { ok: false, error: msg, cspBlocked };
+              }
+            }
+          }, { timeoutMs: evalTimeout ?? 15_000, documentId }).catch(() => null);
+          const payload = fallbackRes?.[0]?.result;
+          if (payload?.ok) {
+            return await reply(true, { ok: true, tabId: tab.id, fallback: "scripting-main", value: payload.value ?? null });
+          }
+          if (payload && !payload.cspBlocked && payload.error) {
+            throw new Error(payload.error);
+          }
+          throw evalErr;
+        }
+      }
       try {
         const res = await runCdpEnhancedAction(tab as chrome.tabs.Tab & { id: number }, action, args, sessionKey);
+        if ((act === "state" || act === "snapshot") && res.ok !== false &&
+            focusedUserTab?.id && focusedUserTab.id !== tab.id &&
+            !isRestrictedTabUrl(effectiveTabUrl(focusedUserTab)) &&
+            res.state && typeof res.state === "object") {
+          (res.state as Record<string, unknown>).otherFocusedTab = {
+            tabId: focusedUserTab.id,
+            title: focusedUserTab.title || "",
+            url: redactUrl(effectiveTabUrl(focusedUserTab))
+          };
+        }
         return await reply(res.ok !== false, res, res.error);
       } catch (actionErr) {
         // 顶层兜底：即使浏览器引入新的内置不可注入 URL（如 Edge 新标签页/扩展商店），未显式指定 tabId 的 state 查询也自动切到下一个普通页或返回受限提示 + 全量 tabs。
@@ -854,17 +1097,33 @@ chrome.runtime.onConnect.addListener((port) => {
   });
   port.onDisconnect.addListener(() => disconnectPanel(id, port));
 });
+void chrome.windows?.getLastFocused?.().then((w) => {
+  if (typeof w?.id === "number" && w.id !== chrome.windows.WINDOW_ID_NONE) lastFocusedWindowId = w.id;
+}).catch(() => {});
 chrome.tabs.onCreated.addListener(updatePanelTabs);
 chrome.tabs.onRemoved.addListener(updatePanelTabs);
-chrome.tabs.onActivated.addListener(updatePanelTabs);
-chrome.windows.onFocusChanged.addListener(updatePanelTabs);
-chrome.tabs.onCreated.addListener((t) => pushReverseTelemetry("tabCreated", { tab: tabToBrief(t) }));
+chrome.tabs.onActivated.addListener((info) => {
+  updatePanelTabs();
+  void chrome.tabs.get(info.tabId).then((t) => {
+    const windowFocused = lastFocusedWindowId === null || t.windowId === lastFocusedWindowId;
+    pushReverseTelemetry("tabUpdated", { tab: tabToBrief(t), windowFocused });
+  }).catch(() => {});
+});
+chrome.windows.onFocusChanged.addListener((windowId) => {
+  if (windowId !== chrome.windows.WINDOW_ID_NONE) lastFocusedWindowId = windowId;
+  updatePanelTabs();
+});
+chrome.tabs.onCreated.addListener((t) => {
+  const windowFocused = lastFocusedWindowId === null || t.windowId === lastFocusedWindowId;
+  pushReverseTelemetry("tabCreated", { tab: tabToBrief(t), windowFocused });
+});
 chrome.tabs.onRemoved.addListener((tabId) => pushReverseTelemetry("tabRemoved", { tabId }));
 chrome.tabs.onUpdated.addListener((tabId, info, t) => {
   if (info.status === "complete") void restoreWorkingOverlayIfNeeded(tabId);
   if (info.url || info.title || info.discarded !== undefined || info.groupId !== undefined) updatePanelTabs();
   if (info.status || info.url || info.title || info.discarded !== undefined) {
-    pushReverseTelemetry("tabUpdated", { tab: tabToBrief(t) });
+    const windowFocused = lastFocusedWindowId === null || t.windowId === lastFocusedWindowId;
+    pushReverseTelemetry("tabUpdated", { tab: tabToBrief(t), windowFocused });
   }
 });
 
@@ -878,6 +1137,10 @@ attachRpcServer(sender => createRpcHandlers(panelPorts.get(sender.documentId ?? 
   }
   if (msg.t === "overlay:viewConfirmRequested") {
     await openPanelOrFocus(sender.tab?.windowId, sender.tab?.id);
+    return { ok: true };
+  }
+  if (msg.t === "overlay:userUnlocked") {
+    if (sender.tab?.id) clearTabLockFromUser(sender.tab.id);
     return { ok: true };
   }
   if (msg.t === "recorder:step") { await appendRecordedStep(msg.step as never); return { ok: true }; }

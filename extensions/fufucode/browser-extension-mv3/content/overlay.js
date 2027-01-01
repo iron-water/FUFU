@@ -24,7 +24,7 @@
     ), mk = (tag, cls, txt) => {
       let n = document.createElement(tag);
       return cls && (n.className = cls), txt !== void 0 && (n.textContent = txt), n;
-    }, host = null, shadow = null, frameEl, barEl, barTxt, grpEl, stopBtn, ptrEl, ptrChip, rippleEl, working = !1, needsYou = !1, barTop = !1, curX = innerWidth / 2, curY = innerHeight / 2, origIcons = null, tempIcon = null;
+    }, host = null, shadow = null, frameEl, barEl, barTxt, grpEl, stopBtn, ptrEl, ptrChip, rippleEl, labelsLayer, lockShield, lockPill, lockTxt, unlockBtn, working = !1, needsYou = !1, locked = !1, barTop = !1, curX = innerWidth / 2, curY = innerHeight / 2, origIcons = null, tempIcon = null;
     function ensureHost() {
       if (shadow && host?.isConnected) return shadow;
       host = document.createElement("fufucode-relay-overlay"), host.style.cssText = "position:fixed;inset:0;z-index:2147483646;pointer-events:none;", shadow = host.attachShadow({ mode: "closed" });
@@ -50,7 +50,18 @@
       .b{border:1px solid #fff2;background:#ffffff0f;color:#e5eef5;border-radius:6px;padding:4px 8px;cursor:pointer;font-size:12px}
       .b.on{background:#4bbce047;border-color:#4bbce0}.b.pri{background:linear-gradient(135deg,#4bbce0,#2e749c);border:0;font-weight:600}
       .in{background:#ffffff14;border:1px solid #ffffff2e;color:#fff;border-radius:6px;padding:4px 7px;width:155px;outline:none}
-      svg.draw{position:fixed;inset:0;pointer-events:none;z-index:25}`, frameEl = mk("div", "frame"), barEl = mk("div", "pill");
+      svg.draw{position:fixed;inset:0;pointer-events:none;z-index:25}
+      .som-layer{position:fixed;inset:0;pointer-events:none;z-index:28;display:none}
+      .som-layer.on{display:block}
+      .som-box{position:fixed;border:1.8px solid #ef4444;background:#ef444416;border-radius:3px;pointer-events:none}
+      .som-tag{position:absolute;left:-1px;top:-15px;padding:0 4px;border-radius:3px;background:#dc2626;color:#fff;font:700 10.5px/14px ui-monospace,Consolas,monospace;white-space:nowrap;box-shadow:0 1px 3px #0009}
+      .lock-shield{position:fixed;inset:0;display:none;pointer-events:auto;background:#0b122014;cursor:not-allowed;z-index:18;border:2px solid #f59e0bcc}
+      .lock-shield.on{display:block}
+      .lock-shield.pass{pointer-events:none}
+      .lock-pill{position:fixed;left:50%;top:14px;transform:translateX(-50%);display:none;align-items:center;gap:8px;padding:6px 12px;border-radius:999px;background:#0f1722f2;color:#fef3c7;border:1px solid #f59e0b99;box-shadow:0 8px 24px #0007;pointer-events:auto;z-index:19}
+      .lock-pill.on{display:inline-flex}
+      .unlock{border:0;border-radius:999px;padding:4px 10px;cursor:pointer;background:#f59e0b38;color:#fde68a;font:600 11.5px/1 inherit}
+      .unlock:hover{background:#f59e0b70;color:#fff}`, frameEl = mk("div", "frame"), barEl = mk("div", "pill");
       let dot = mk("span", "dot");
       return barTxt = mk("span", "", "FuFuCode \u6B63\u5728\u64CD\u4F5C\u2026"), grpEl = mk("span", "grp"), stopBtn = mk("button", "stop", "\u505C\u6B62"), stopBtn.type = "button", stopBtn.onclick = (e) => {
         e.stopPropagation(), stopBtn.classList.add("ack"), needsYou ? (stopBtn.textContent = "\u5DF2\u6253\u5F00\u67E5\u770B\u2026", chrome.runtime.sendMessage({ t: "overlay:viewConfirmRequested" }).catch(() => {
@@ -59,7 +70,16 @@
       }, barEl.append(dot, barTxt, grpEl, stopBtn), barEl.addEventListener("mousemove", (e) => {
         let r = barEl.getBoundingClientRect();
         e.clientY >= r.top - 10 && e.clientY <= r.bottom + 10 && barEl.classList.toggle("top", barTop = !barTop);
-      }), ptrEl = mk("div", "ptr"), ptrEl.innerHTML = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none"><path d="M4 3l7.2 17 2.5-6.2L20 11.2 4 3z" fill="#4BBCE0" stroke="#0F1722" stroke-width="1.8"/></svg>', ptrChip = mk("span", "ptr-chip"), ptrChip.style.display = "none", ptrEl.appendChild(ptrChip), rippleEl = mk("div", "ripple"), shadow.append(style, frameEl, barEl, ptrEl, rippleEl), (document.documentElement || document.body).appendChild(host), shadow;
+      }), ptrEl = mk("div", "ptr"), ptrEl.innerHTML = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none"><path d="M4 3l7.2 17 2.5-6.2L20 11.2 4 3z" fill="#4BBCE0" stroke="#0F1722" stroke-width="1.8"/></svg>', ptrChip = mk("span", "ptr-chip"), ptrChip.style.display = "none", ptrEl.appendChild(ptrChip), rippleEl = mk("div", "ripple"), labelsLayer = mk("div", "som-layer"), lockShield = mk("div", "lock-shield"), lockShield.addEventListener("mousedown", (e) => {
+        e.preventDefault(), e.stopPropagation();
+      }, !0), lockShield.addEventListener("click", (e) => {
+        e.preventDefault(), e.stopPropagation();
+      }, !0), lockShield.addEventListener("wheel", (e) => {
+        e.preventDefault(), e.stopPropagation();
+      }, { passive: !1, capture: !0 }), lockPill = mk("div", "lock-pill"), lockTxt = mk("span", "", "FuFuCode \u72EC\u5360\u64CD\u4F5C\u4E2D\uFF08\u9632\u8BEF\u89E6\u5DF2\u9501\u5B9A\uFF09"), unlockBtn = mk("button", "unlock", "\u63A5\u7BA1\u89E3\u9501"), unlockBtn.type = "button", unlockBtn.onclick = (e) => {
+        e.stopPropagation(), locked = !1, lockShield.classList.remove("on", "pass"), lockPill.classList.remove("on"), chrome.runtime.sendMessage({ t: "overlay:userUnlocked" }).catch(() => {
+        });
+      }, lockPill.append(lockTxt, unlockBtn), shadow.append(style, frameEl, lockShield, lockPill, barEl, ptrEl, rippleEl, labelsLayer), (document.documentElement || document.body).appendChild(host), shadow;
     }
     function setFavicon(on) {
       try {
@@ -249,6 +269,26 @@
       clearNeedsYou() {
         needsYou = !1, refresh();
       },
+      showLabels(items) {
+        ensureHost(), labelsLayer.textContent = "";
+        let palette = ["#dc2626", "#0284c7", "#d97706", "#059669", "#7c3aed"];
+        (Array.isArray(items) ? items.slice(0, 120) : []).forEach((it, idx) => {
+          if (!it || it.width <= 0 || it.height <= 0) return;
+          let color = palette[idx % palette.length], box = mk("div", "som-box");
+          box.style.left = `${Math.max(0, Math.round(it.x))}px`, box.style.top = `${Math.max(0, Math.round(it.y))}px`, box.style.width = `${Math.max(6, Math.round(it.width))}px`, box.style.height = `${Math.max(6, Math.round(it.height))}px`, box.style.borderColor = color, box.style.background = `${color}1a`;
+          let tag = mk("span", "som-tag", it.ref);
+          tag.style.background = color, it.y < 18 && (tag.style.top = "0px"), box.appendChild(tag), labelsLayer.appendChild(box);
+        }), frameEl.style.visibility = "hidden", barEl.style.visibility = "hidden", ptrEl.style.visibility = "hidden", lockShield.style.visibility = "hidden", lockPill.style.visibility = "hidden", labelsLayer.classList.add("on"), host && Object.assign(host.style, { visibility: "visible", opacity: "1" });
+      },
+      clearLabels() {
+        shadow && (labelsLayer.classList.remove("on"), labelsLayer.textContent = "", frameEl.style.visibility = "", barEl.style.visibility = "", ptrEl.style.visibility = "", lockShield.style.visibility = "", lockPill.style.visibility = "");
+      },
+      setLocked(on, label) {
+        locked = !!on, ensureHost(), label && (lockTxt.textContent = `FuFuCode \u72EC\u5360\u64CD\u4F5C\u4E2D \xB7 ${label}`), lockShield.classList.toggle("on", locked), lockShield.classList.remove("pass"), lockPill.classList.toggle("on", locked), refresh();
+      },
+      setPassThrough(pass) {
+        !shadow || !locked || lockShield.classList.toggle("pass", !!pass);
+      },
       movePointer: (x, y, l) => movePointer(x, y, l, !1),
       clickPointer: (x, y, l) => movePointer(x, y, l, !0),
       conceal() {
@@ -280,6 +320,8 @@
         return reply({ ok: !0 }), !1;
       if (act === "conceal")
         return api.conceal(), afterFrames(2, () => reply({ ok: !0 })), !0;
+      if (act === "showLabels")
+        return api.showLabels(Array.isArray(m.items) ? m.items : []), afterFrames(2, () => reply({ ok: !0 })), !0;
       if (act === "pickElement")
         return api.startElementPick().then(reply), !0;
       if (act === "pickRegion")
@@ -289,6 +331,10 @@
         hideWorking: () => api.hideWorking(),
         needsYou: () => api.showNeedsYou(m.label),
         clearNeedsYou: () => api.clearNeedsYou(),
+        clearLabels: () => api.clearLabels(),
+        lock: () => api.setLocked(!0, m.label),
+        unlock: () => api.setLocked(!1),
+        passThrough: () => api.setPassThrough(!!m.enabled),
         pointerMove: () => api.movePointer(m.x ?? 0, m.y ?? 0, m.label),
         pointerClick: () => api.clickPointer(m.x ?? 0, m.y ?? 0, m.label),
         reveal: () => api.reveal()

@@ -29,7 +29,35 @@ declare global {
 
 const SELECTION_MAX = 12000;
 const MARKDOWN_MAX = 48000;
-const SKIP = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "SVG", "NAV", "FOOTER", "ASIDE", "IFRAME", "TEMPLATE"]);
+const SKIP = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "SVG", "NAV", "FOOTER", "ASIDE", "IFRAME", "TEMPLATE", "FUFUCODE-RELAY-OVERLAY", "VITE-ERROR-OVERLAY", "NEXTJS-PORTAL"]);
+
+function getShadowChildNodes(el: Element): Node[] {
+  const sr = (el as HTMLElement).shadowRoot as { childNodes?: ArrayLike<Node> } | null | undefined;
+  if (!sr || !sr.childNodes || typeof sr.childNodes.length !== "number" || sr.childNodes.length === 0) return [];
+  return Array.from(sr.childNodes);
+}
+
+function collectShadowAwareRoots(root: Document | ShadowRoot, out: (Document | ShadowRoot)[] = []): (Document | ShadowRoot)[] {
+  out.push(root);
+  const visit = (node: { children?: ArrayLike<Element>; childNodes?: ArrayLike<Node> } | null | undefined) => {
+    if (!node || out.length >= 48) return;
+    const kids: Element[] = node.children
+      ? Array.from(node.children)
+      : (node.childNodes ? Array.from(node.childNodes).filter((n): n is Element => n.nodeType === Node.ELEMENT_NODE) : []);
+    for (const el of kids) {
+      if (out.length >= 48) return;
+      if (SKIP.has(el.tagName)) continue;
+      const sr = (el as HTMLElement).shadowRoot;
+      if (sr && typeof (sr as ShadowRoot).querySelector === "function") {
+        collectShadowAwareRoots(sr, out);
+      }
+      visit(el);
+    }
+  };
+  const start = "documentElement" in root ? (root.body || root.documentElement) : root;
+  visit(start);
+  return out;
+}
 
 /** 显式 scope 下的失败必须说清原因（空 / 无效 / 未命中），不允许静默回落整页。 */
 function fail(message: string): never {
@@ -59,24 +87,29 @@ function scrapeDevErrorOverlays(): string[] {
 }
 
 function pickMainRoot(): Element {
-  const explicit = document.querySelector("article, main, [role='main'], .markdown-body");
-  if (explicit && (explicit.textContent?.trim().length ?? 0) > 180) return explicit;
+  const roots = collectShadowAwareRoots(document);
+  for (const r of roots) {
+    const explicit = r.querySelector?.("article, main, [role='main'], .markdown-body");
+    if (explicit && (explicit.textContent?.trim().length ?? 0) > 180) return explicit;
+  }
   let best: Element = document.body || document.documentElement;
   let bestScore = -1;
-  document.querySelectorAll("section, div, article, main").forEach((el) => {
-    if (SKIP.has(el.tagName)) return;
-    let textLen = 0, blockCount = 0;
-    el.querySelectorAll("p, pre, h1, h2, h3").forEach((c) => {
-      if (c.closest("nav, footer, aside")) return;
-      const len = c.textContent?.trim().length ?? 0;
-      if (len > 10) { textLen += Math.min(600, len); blockCount++; }
+  for (const r of roots) {
+    r.querySelectorAll?.("section, div, article, main").forEach((el) => {
+      if (SKIP.has(el.tagName)) return;
+      let textLen = 0, blockCount = 0;
+      el.querySelectorAll("p, pre, h1, h2, h3").forEach((c) => {
+        if (c.closest("nav, footer, aside")) return;
+        const len = c.textContent?.trim().length ?? 0;
+        if (len > 10) { textLen += Math.min(600, len); blockCount++; }
+      });
+      if (!blockCount) return;
+      const total = Math.max(1, el.textContent?.length ?? 1);
+      const density = textLen / total;
+      const score = textLen * (0.4 + Math.min(1, density));
+      if (score > bestScore) { bestScore = score; best = el; }
     });
-    if (!blockCount) return;
-    const total = Math.max(1, el.textContent?.length ?? 1);
-    const density = textLen / total;
-    const score = textLen * (0.4 + Math.min(1, density));
-    if (score > bestScore) { bestScore = score; best = el; }
-  });
+  }
   return best;
 }
 
@@ -85,7 +118,11 @@ function nodeToMd(node: Node, listDepth = 0): string {
   if (node.nodeType !== Node.ELEMENT_NODE) return "";
   const el = node as Element;
   if (SKIP.has(el.tagName) || (el as HTMLElement).hidden) return "";
-  const children = (d = listDepth) => Array.from(el.childNodes).map((c) => nodeToMd(c, d)).join("");
+  const children = (d = listDepth) => {
+    const shadow = getShadowChildNodes(el);
+    const light = Array.from(el.childNodes);
+    return [...shadow, ...light].map((c) => nodeToMd(c, d)).join("");
+  };
   const tag = el.tagName;
   if (/^H[1-6]$/.test(tag)) return `\n\n${"#".repeat(+tag[1])} ${children().trim()}\n\n`;
   if (tag === "PRE") {
@@ -176,7 +213,10 @@ function resolveElement(selector: string): Element {
   if (!selector) fail('scope="element" 需要提供非空的 CSS selector');
   let el: Element | null = null;
   try {
-    el = document.querySelector(selector);
+    for (const r of collectShadowAwareRoots(document)) {
+      el = r.querySelector?.(selector) ?? null;
+      if (el) break;
+    }
   } catch (e) {
     fail(`无效的 CSS selector "${selector}"（${e instanceof Error ? e.message : String(e)}）`);
   }

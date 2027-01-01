@@ -123,6 +123,51 @@ public static class BrowserRelayInstaller
             warnings);
     }
 
+    /// <summary>
+    /// 仅当本机已安装过扩展（extension/manifest.json 存在）且源码/随包构建的 build-meta.json 哈希发生变化时，
+    /// 静默同步扩展文件并刷新 installs.json 的版本/哈希元数据，配合 reloadProtocol=1 触发浏览器自动热重载。
+    /// 不触碰注册表或未安装环境的临时数据根。
+    /// </summary>
+    public static bool SyncInstalledExtensionIfStale(AppDataLayout layout, string? explicitSourcePath = null)
+    {
+        ArgumentNullException.ThrowIfNull(layout);
+        var extTarget = InstalledExtensionDirectory(layout);
+        if (!File.Exists(Path.Combine(extTarget, "manifest.json")))
+            return false;
+        var sourceDir = FindExtensionSource(explicitSourcePath);
+        if (sourceDir is null)
+            return false;
+        if (string.Equals(Path.GetFullPath(sourceDir), Path.GetFullPath(extTarget), StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        var sourceBuild = ReadExtensionBuild(sourceDir);
+        var installedBuild = ReadExtensionBuild(extTarget);
+        if (string.IsNullOrWhiteSpace(sourceBuild) ||
+            string.Equals(sourceBuild, installedBuild, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        CopyDirectoryClean(sourceDir, extTarget);
+        UpdateInstallsBuildMetadata(layout, extTarget, ReadManifestVersion(extTarget), sourceBuild);
+        return true;
+    }
+
+    private static void UpdateInstallsBuildMetadata(AppDataLayout layout, string extDir, string? extVersion, string extBuild)
+    {
+        var installsPath = InstallsJsonPath(layout);
+        if (!File.Exists(installsPath)) return;
+        try
+        {
+            var node = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(installsPath, Encoding.UTF8)) as System.Text.Json.Nodes.JsonObject;
+            if (node is null) return;
+            node["extensionVersion"] = extVersion;
+            node["extensionBuild"] = extBuild;
+            node["extensionDirectory"] = extDir;
+            node["updatedAtUtc"] = DateTimeOffset.UtcNow;
+            WriteAtomicUtf8(installsPath, node.ToJsonString(JsonOptions));
+        }
+        catch { }
+    }
+
     public static string? FindExtensionSource(string? explicitPath = null)
     {
         var candidates = new List<string>();

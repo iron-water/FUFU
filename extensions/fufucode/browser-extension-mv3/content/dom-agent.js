@@ -37,7 +37,7 @@
   // src/content/dom-agent.ts
   (() => {
     if (window.__fufucodeDomAgent) return;
-    let refs = /* @__PURE__ */ new Map(), ariaRefs = /* @__PURE__ */ new Map(), Q = 'a[href],button,input,select,textarea,[role="button"],[role="link"],[role="menuitem"],[role="tab"],[contenteditable="true"]';
+    let refs = /* @__PURE__ */ new Map(), ariaRefs = /* @__PURE__ */ new Map(), lastAriaUrl = "", lastAriaSigs = /* @__PURE__ */ new Set(), Q = 'a[href],button,input,select,textarea,[role="button"],[role="link"],[role="menuitem"],[role="tab"],[contenteditable="true"]';
     function collectRoots(root, out = []) {
       out.push(root);
       let els = root.querySelectorAll?.("*") ?? [];
@@ -114,7 +114,7 @@
       return null;
     }
     function queryUnifiedSelector(selector) {
-      let trimmed = selector.trim(), ariaRef = /^(?:(?:aria-ref=|aria-ref\/|ariaref\/)\s*|@?)(e\d+)$/i.exec(trimmed);
+      let trimmed = selector.trim(), ariaRef = /^(?:(?:aria-ref=|aria-ref\/|ariaref\/)\s*|@?)([ef]\d+)$/i.exec(trimmed);
       return ariaRef ? ariaRefs.get(ariaRef[1].toLowerCase()) ?? null : /^\d+$/.test(trimmed) ? refs.get(Number(trimmed)) ?? null : trimmed.startsWith("xpath/") ? queryByXPath(trimmed.slice(6)) : trimmed.startsWith("text/") ? queryByText(trimmed.slice(5)) : trimmed.startsWith("aria/") ? queryByAria(trimmed.slice(5)) : trimmed.startsWith("pierce/") ? deepQuerySelector(trimmed.slice(7)) : deepQuerySelector(trimmed);
     }
     function deepElementFromPoint(x, y) {
@@ -194,7 +194,7 @@
         let r = el.getBoundingClientRect(), cs = getComputedStyle(el);
         if (r.width <= 1 || r.height <= 1 || r.bottom < -120 || r.top > innerHeight + 120 || cs.visibility === "hidden" || cs.display === "none") continue;
         let ref = elements.length + 1;
-        refs.set(ref, el);
+        refs.set(ref, el), ariaRefs.set(`e${ref}`, el);
         let inp = el, desc = describeElement(el);
         elements.push({
           ref,
@@ -221,21 +221,25 @@
       };
     }
     function ariaSnapshot(a = {}) {
-      ariaRefs.clear();
+      for (let key of [...ariaRefs.keys()])
+        key.startsWith("e") && ariaRefs.delete(key);
       let rootSel = typeof a.selector == "string" && a.selector ? a.selector : null, root = (rootSel ? queryUnifiedSelector(rootSel) : null) || document.body || document.documentElement;
       if (rootSel && !root) throw new Error(`aria_snapshot: \u672A\u627E\u5230\u6839\u9009\u62E9\u5668 ${rootSel}`);
-      let maxDepth = Math.min(18, Math.max(2, Number(a.maxDepth ?? a.depth) || 12)), lines = [], hrefs = {}, idx = 0, interactiveRoles = /* @__PURE__ */ new Set(["button", "link", "textbox", "searchbox", "checkbox", "radio", "combobox", "slider", "menuitem", "tab", "switch"]), structuralRoles = /* @__PURE__ */ new Set(["navigation", "main", "banner", "contentinfo", "form", "dialog", "heading", "list", "listitem", "table", "row", "region", "img"]), walk = (el, depth) => {
+      let maxDepth = Math.min(18, Math.max(2, Number(a.maxDepth ?? a.depth) || 12)), lines = [], entrySigs = [], hrefs = {}, idx = 0, interactiveRoles = /* @__PURE__ */ new Set(["button", "link", "textbox", "searchbox", "checkbox", "radio", "combobox", "slider", "menuitem", "tab", "switch"]), structuralRoles = /* @__PURE__ */ new Set(["navigation", "main", "banner", "contentinfo", "form", "dialog", "heading", "list", "listitem", "table", "row", "region", "img"]), interactiveOnly = a.interactiveOnly === !0 || a.interactive === !0, walk = (el, depth) => {
         if (depth > maxDepth || lines.length >= 260 || el.tagName === "FUFUCODE-RELAY-OVERLAY" || el.tagName === "SCRIPT" || el.tagName === "STYLE" || el.tagName === "NOSCRIPT" || !isElementVisible(el)) return;
-        let role = inferRole(el), keep = role !== null && (interactiveRoles.has(role) || structuralRoles.has(role)), nextDepth = depth;
+        let role = inferRole(el), keep = role !== null && (interactiveOnly ? interactiveRoles.has(role) : interactiveRoles.has(role) || structuralRoles.has(role)), nextDepth = depth;
         if (keep && role) {
           let refId = `e${++idx}`;
           ariaRefs.set(refId, el);
-          let name = accessibleNameOf(el).slice(0, 90), inp = el, attrs = [`ref=${refId}`];
-          role === "heading" && /^H([1-6])$/.test(el.tagName) && attrs.push(`level=${el.tagName[1]}`), (inp.disabled || el.getAttribute("aria-disabled") === "true") && attrs.push("disabled"), typeof inp.checked == "boolean" && (role === "checkbox" || role === "radio") && attrs.push(inp.checked ? "checked" : "unchecked");
+          let name = accessibleNameOf(el).slice(0, 90), inp = el, attrs = [`ref=${refId}`], sigAttrs = [];
+          if (role === "heading" && /^H([1-6])$/.test(el.tagName) && (attrs.push(`level=${el.tagName[1]}`), sigAttrs.push(`l${el.tagName[1]}`)), (inp.disabled || el.getAttribute("aria-disabled") === "true") && (attrs.push("disabled"), sigAttrs.push("disabled")), typeof inp.checked == "boolean" && (role === "checkbox" || role === "radio")) {
+            let chk = inp.checked ? "checked" : "unchecked";
+            attrs.push(chk), sigAttrs.push(chk);
+          }
           let expanded = el.getAttribute("aria-expanded");
-          (expanded === "true" || expanded === "false") && attrs.push(`expanded=${expanded}`), el.tagName === "A" && el.href && (hrefs[refId] = redactUrl(el.href));
-          let val = el.tagName === "INPUT" && !/password|hidden|submit|button|checkbox|radio/i.test(inp.type) || el.tagName === "TEXTAREA" || el.tagName === "SELECT" ? redactText(String(inp.value ?? "").slice(0, 80)) : "", valPart = val ? `: ${JSON.stringify(val)}` : "", namePart = name ? ` ${JSON.stringify(name)}` : "";
-          lines.push(`${"  ".repeat(depth)}- ${role}${namePart} [${attrs.join(", ")}]${valPart}`), nextDepth = depth + 1;
+          (expanded === "true" || expanded === "false") && (attrs.push(`expanded=${expanded}`), sigAttrs.push(`exp=${expanded}`)), el.tagName === "A" && el.href && (hrefs[refId] = redactUrl(el.href));
+          let val = el.tagName === "INPUT" && !/password|hidden|submit|button|checkbox|radio/i.test(inp.type) || el.tagName === "TEXTAREA" || el.tagName === "SELECT" ? redactText(String(inp.value ?? "").slice(0, 80)) : "", valPart = val ? `: ${JSON.stringify(val)}` : "", namePart = name ? ` ${JSON.stringify(name)}` : "", sig = `${role}|${name}|${sigAttrs.join(",")}|${val}`, line = `${"  ".repeat(depth)}- ${role}${namePart} [${attrs.join(", ")}]${valPart}`;
+          lines.push(line), entrySigs.push({ sig, line }), nextDepth = depth + 1;
         }
         if (el.shadowRoot)
           for (let ch of Array.from(el.shadowRoot.children)) walk(ch, nextDepth);
@@ -247,15 +251,67 @@
           }
         for (let ch of Array.from(el.children)) walk(ch, nextDepth);
       };
-      return root && walk(root, 0), {
+      root && walk(root, 0);
+      let curSigs = new Set(entrySigs.map((e) => e.sig)), wantDiff = a.diff === !0, markNew = a.markNew === !0 || wantDiff, sameUrl = lastAriaUrl === location.href && lastAriaSigs.size > 0, outSnapshot = lines.join(`
+`), diffMeta = {};
+      if (sameUrl && markNew) {
+        let addedLines = [], unchangedCount = 0, markedLines = entrySigs.map((e) => {
+          if (!lastAriaSigs.has(e.sig)) {
+            let tagged = `${e.line} [new]`;
+            return addedLines.push(tagged), tagged;
+          }
+          return unchangedCount++, e.line;
+        }), removed = [...lastAriaSigs].filter((s) => !curSigs.has(s)).slice(0, 40);
+        outSnapshot = wantDiff ? addedLines.join(`
+`) : markedLines.join(`
+`), diffMeta = {
+          diff: wantDiff,
+          addedCount: addedLines.length,
+          removedCount: removed.length,
+          unchangedCount,
+          ...removed.length ? { removed } : {}
+        };
+      } else wantDiff && (diffMeta = { diff: !1, diffReset: lastAriaSigs.size === 0 ? "first_snapshot" : "url_changed" });
+      return lastAriaUrl = location.href, lastAriaSigs = curSigs, {
         url: redactUrl(location.href),
         title: document.title,
         viewport: { width: innerWidth, height: innerHeight, scrollX, scrollY },
-        snapshot: lines.join(`
-`),
+        snapshot: outSnapshot,
         hrefs,
-        refCount: idx
+        refCount: idx,
+        ...diffMeta
       };
+    }
+    function findElements(a = {}) {
+      for (let key of [...ariaRefs.keys()])
+        key.startsWith("f") && ariaRefs.delete(key);
+      let needle = (typeof a.query == "string" ? a.query : typeof a.text == "string" ? a.text : "").trim().toLowerCase(), wantRole = typeof a.role == "string" && a.role.trim() ? a.role.trim().toLowerCase() : null, wantTag = typeof a.tag == "string" && a.tag.trim() ? a.tag.trim().toLowerCase() : null, cssSel = typeof a.selector == "string" && a.selector.trim() ? a.selector.trim() : null, visibleOnly = a.visibleOnly !== !1, limit = Math.min(100, Math.max(1, Number(a.limit) || 30)), pool = deepQuerySelectorAll(cssSel || "a[href],button,input,select,textarea,[role],label,summary,h1,h2,h3,h4,h5,h6,li,td,th,span,div,p"), matches = [], totalMatches = 0, seen = /* @__PURE__ */ new Set();
+      for (let el of pool) {
+        if (seen.has(el) || el.tagName === "FUFUCODE-RELAY-OVERLAY") continue;
+        seen.add(el);
+        let visible = isElementVisible(el);
+        if (visibleOnly && !visible) continue;
+        let role = inferRole(el);
+        if (wantRole && role !== wantRole || wantTag && el.tagName.toLowerCase() !== wantTag) continue;
+        let name = accessibleNameOf(el);
+        if (needle && !`${name} ${el.getAttribute("placeholder") || ""} ${el.getAttribute("name") || ""} ${el.id || ""}`.toLowerCase().includes(needle) || (totalMatches++, matches.length >= limit)) continue;
+        let refId = `f${matches.length + 1}`;
+        ariaRefs.set(refId, el);
+        let r = el.getBoundingClientRect(), inp = el, desc = describeElement(el);
+        matches.push({
+          ref: refId,
+          tag: desc.tagName,
+          role,
+          text: name,
+          selector: desc.selector,
+          visible,
+          inViewport: r.bottom >= 0 && r.top <= innerHeight && r.right >= 0 && r.left <= innerWidth,
+          rect: { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) },
+          ...el.tagName === "A" && el.href ? { href: redactUrl(el.href) } : {},
+          ...el.tagName === "INPUT" && !/password|hidden/i.test(inp.type) && inp.value ? { value: redactText(String(inp.value).slice(0, 80)) } : {}
+        });
+      }
+      return { url: redactUrl(location.href), title: document.title, totalMatches, matches };
     }
     let centerOf = (el) => {
       let r = el.getBoundingClientRect(), dx = 0, dy = 0, win = el.ownerDocument.defaultView;
@@ -308,18 +364,25 @@
       };
     }
     async function waitCondition(a) {
-      let timeoutMs = Math.min(3e4, Math.max(100, Number(a.timeoutMs ?? a.ms) || 5e3)), started = Date.now(), deadline = started + timeoutMs, wantText = typeof a.text == "string" && a.text.length > 0 ? a.text : typeof a.waitForText == "string" ? a.waitForText : "", wantUrl = typeof a.url == "string" && a.url.length > 0 ? a.url : typeof a.waitForUrl == "string" ? a.waitForUrl : "", hasTarget = typeof a.selector == "string" || typeof a.ref == "number" || typeof a.ref == "string";
+      let timeoutMs = Math.min(3e4, Math.max(100, Number(a.timeoutMs ?? a.ms) || 5e3)), started = Date.now(), deadline = started + timeoutMs, wantText = typeof a.text == "string" && a.text.length > 0 ? a.text : typeof a.waitForText == "string" ? a.waitForText : "", wantUrl = typeof a.url == "string" && a.url.length > 0 ? a.url : typeof a.waitForUrl == "string" ? a.waitForUrl : "", wantState = typeof a.state == "string" ? a.state.trim().toLowerCase() : "visible", hasTarget = typeof a.selector == "string" || typeof a.ref == "number" || typeof a.ref == "string";
       if (!hasTarget && !wantText && !wantUrl)
         return await new Promise((r) => setTimeout(r, timeoutMs)), { ok: !0, waitedMs: Date.now() - started };
       for (; Date.now() < deadline; ) {
         if (wantUrl) {
           if (a.exact === !0 ? location.href === wantUrl : location.href.includes(wantUrl)) return { ok: !0, url: redactUrl(location.href), elapsedMs: Date.now() - started };
         } else if (wantText) {
-          let scope = hasTarget ? resolve(a) : document.body, txt = normalizeText(scope?.innerText || scope?.textContent || "");
-          if (a.exact === !0 ? txt === wantText : txt.includes(wantText)) return { ok: !0, text: wantText, elapsedMs: Date.now() - started };
+          let scope = hasTarget ? resolve(a) : document.body, txt = normalizeText(scope?.innerText || scope?.textContent || ""), hit = a.exact === !0 ? txt === wantText : txt.includes(wantText);
+          if (wantState === "hidden" || wantState === "detached" ? !hit : hit) return { ok: !0, text: wantText, state: wantState, elapsedMs: Date.now() - started };
         } else if (hasTarget) {
           let hit = resolve(a);
-          if (hit && isElementVisible(hit)) return { ok: !0, found: !0, elapsedMs: Date.now() - started, ...describeElement(hit) };
+          if (wantState === "detached") {
+            if (!hit) return { ok: !0, state: "detached", elapsedMs: Date.now() - started };
+          } else if (wantState === "hidden") {
+            if (!hit || !isElementVisible(hit)) return { ok: !0, state: "hidden", elapsedMs: Date.now() - started };
+          } else if (wantState === "attached") {
+            if (hit) return { ok: !0, found: !0, state: "attached", elapsedMs: Date.now() - started, ...describeElement(hit) };
+          } else if (hit && isElementVisible(hit))
+            return { ok: !0, found: !0, state: "visible", elapsedMs: Date.now() - started, ...describeElement(hit) };
         }
         await new Promise((r) => setTimeout(r, 100));
       }
@@ -346,6 +409,21 @@
           html: redactText(root.outerHTML).slice(0, maxHtml)
         };
       }
+      if (!(/* @__PURE__ */ new Set([
+        "click",
+        "dblclick",
+        "rightclick",
+        "hover",
+        "type",
+        "fill",
+        "input",
+        "clear",
+        "select",
+        "select_option",
+        "press_key",
+        "key"
+      ])).has(act))
+        return { ok: !1, error: `\u4E0D\u652F\u6301\u7684\u64CD\u4F5C\uFF1A${action}\uFF08\u82E5\u521A\u66F4\u65B0 FuFuCode\uFF0C\u8BF7\u5728\u6D4F\u89C8\u5668\u6269\u5C55\u9875\u91CD\u8F7D FuFuCode \u6269\u5C55\uFF09` };
       let isKey = act === "press_key" || act === "key", el = resolve(a) || (isKey ? document.activeElement && document.activeElement !== document.body ? document.activeElement : document.body : null);
       if (!el) return { ok: !1, error: "\u672A\u627E\u5230\u76EE\u6807\u9875\u9762\u5143\u7D20\uFF0C\u8BF7\u5237\u65B0\u72B6\u6001\u3002" };
       el.scrollIntoView({ block: "center", inline: "center" });
@@ -398,6 +476,6 @@
       }
       return { ok: !1, error: `\u4E0D\u652F\u6301\u7684\u64CD\u4F5C\uFF1A${action}` };
     }
-    window.__fufucodeDomAgent = { getState: collectState, peekTarget, prepareTarget, ariaSnapshot, waitCondition, performAction };
+    window.__fufucodeDomAgent = { getState: collectState, peekTarget, prepareTarget, ariaSnapshot, findElements, waitCondition, performAction };
   })();
 })();

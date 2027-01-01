@@ -132,6 +132,15 @@ internal sealed class HostBrowserRelayService : IAsyncDisposable
         CancellationToken cancellationToken)
     {
         var relaySettings = FuFuCode.Core.Backend.BrowserSettingsStore.ReadRelaySettings(layout.Root);
+        try
+        {
+            if (BrowserRelayInstaller.SyncInstalledExtensionIfStale(layout))
+                log.Write("browser-relay synced updated MV3 extension payload to local install directory");
+        }
+        catch (Exception ex)
+        {
+            log.Write($"browser-relay extension auto-sync skipped: {ex.Message}");
+        }
         var bind = ResolveBind(options.BrowserRelayBind, relaySettings.Settings.BrowserRelayBind);
         var service = new HostBrowserRelayService(layout, hub, extensions, log, bind, options.BrowserRelayAutoApprove);
         var port = options.BrowserRelayPort ?? relaySettings.Settings.ExternalBrowserPort;

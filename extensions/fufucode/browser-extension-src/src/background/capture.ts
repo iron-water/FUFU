@@ -117,7 +117,7 @@ async function cropAndAnnotate(
   } finally { bmp.close?.(); }
 }
 
-async function probeMainWorldFramework(tabId: number, x: number, y: number, selector?: string): Promise<InspectProResult["framework"]> {
+export async function probeMainWorldFramework(tabId: number, x: number, y: number, selector?: string): Promise<InspectProResult["framework"]> {
   try {
     const r = await chrome.scripting.executeScript({
       target: { tabId }, world: "MAIN", args: [x, y, selector || ""],

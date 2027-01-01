@@ -34,6 +34,29 @@ declare global {
         snapshot: string;
         hrefs: Record<string, string>;
         refCount: number;
+        diff?: boolean;
+        diffReset?: string;
+        addedCount?: number;
+        removedCount?: number;
+        unchangedCount?: number;
+        removed?: string[];
+      };
+      findElements(args?: Record<string, unknown>): {
+        url: string;
+        title: string;
+        totalMatches: number;
+        matches: Array<{
+          ref: string;
+          tag: string;
+          role: string | null;
+          text: string;
+          selector?: string;
+          visible: boolean;
+          inViewport: boolean;
+          rect: { x: number; y: number; width: number; height: number };
+          href?: string;
+          value?: string;
+        }>;
       };
       waitCondition(args: Record<string, unknown>): Promise<unknown>;
       performAction(a: string, args: Record<string, unknown>): Promise<unknown>;
@@ -45,6 +68,8 @@ declare global {
   if (window.__fufucodeDomAgent) return;
   const refs = new Map<number, Element>();
   const ariaRefs = new Map<string, Element>();
+  let lastAriaUrl = "";
+  let lastAriaSigs = new Set<string>();
   const Q = 'a[href],button,input,select,textarea,[role="button"],[role="link"],[role="menuitem"],[role="tab"],[contenteditable="true"]';
 
   function collectRoots(root: Document | ShadowRoot, out: (Document | ShadowRoot)[] = []) {
@@ -136,7 +161,7 @@ declare global {
 
   function queryUnifiedSelector(selector: string): Element | null {
     const trimmed = selector.trim();
-    const ariaRef = /^(?:(?:aria-ref=|aria-ref\/|ariaref\/)\s*|@?)(e\d+)$/i.exec(trimmed);
+    const ariaRef = /^(?:(?:aria-ref=|aria-ref\/|ariaref\/)\s*|@?)([ef]\d+)$/i.exec(trimmed);
     if (ariaRef) return ariaRefs.get(ariaRef[1].toLowerCase()) ?? null;
     if (/^\d+$/.test(trimmed)) return refs.get(Number(trimmed)) ?? null;
     if (trimmed.startsWith("xpath/")) return queryByXPath(trimmed.slice(6));
@@ -239,6 +264,7 @@ declare global {
       const r = el.getBoundingClientRect(), cs = getComputedStyle(el);
       if (r.width <= 1 || r.height <= 1 || r.bottom < -120 || r.top > innerHeight + 120 || cs.visibility === "hidden" || cs.display === "none") continue;
       const ref = elements.length + 1; refs.set(ref, el);
+      ariaRefs.set(`e${ref}`, el);
       const inp = el as HTMLInputElement;
       const desc = describeElement(el);
       elements.push({
@@ -260,17 +286,21 @@ declare global {
   }
 
   function ariaSnapshot(a: Record<string, unknown> = {}) {
-    ariaRefs.clear();
+    for (const key of [...ariaRefs.keys()]) {
+      if (key.startsWith("e")) ariaRefs.delete(key);
+    }
     const rootSel = typeof a.selector === "string" && a.selector ? a.selector : null;
     const root = (rootSel ? queryUnifiedSelector(rootSel) : null) || document.body || document.documentElement;
     if (rootSel && !root) throw new Error(`aria_snapshot: 未找到根选择器 ${rootSel}`);
     const maxDepth = Math.min(18, Math.max(2, Number(a.maxDepth ?? a.depth) || 12));
     const lines: string[] = [];
+    const entrySigs: Array<{ sig: string; line: string }> = [];
     const hrefs: Record<string, string> = {};
     let idx = 0;
 
     const interactiveRoles = new Set(["button", "link", "textbox", "searchbox", "checkbox", "radio", "combobox", "slider", "menuitem", "tab", "switch"]);
     const structuralRoles = new Set(["navigation", "main", "banner", "contentinfo", "form", "dialog", "heading", "list", "listitem", "table", "row", "region", "img"]);
+    const interactiveOnly = a.interactiveOnly === true || a.interactive === true;
 
     const walk = (el: Element, depth: number) => {
       if (depth > maxDepth || lines.length >= 260) return;
@@ -278,7 +308,7 @@ declare global {
       if (!isElementVisible(el)) return;
 
       const role = inferRole(el);
-      const keep = role !== null && (interactiveRoles.has(role) || structuralRoles.has(role));
+      const keep = role !== null && (interactiveOnly ? interactiveRoles.has(role) : (interactiveRoles.has(role) || structuralRoles.has(role)));
       let nextDepth = depth;
       if (keep && role) {
         const refId = `e${++idx}`;
@@ -286,17 +316,24 @@ declare global {
         const name = accessibleNameOf(el).slice(0, 90);
         const inp = el as HTMLInputElement;
         const attrs: string[] = [`ref=${refId}`];
-        if (role === "heading" && /^H([1-6])$/.test(el.tagName)) attrs.push(`level=${el.tagName[1]}`);
-        if (inp.disabled || el.getAttribute("aria-disabled") === "true") attrs.push("disabled");
-        if (typeof inp.checked === "boolean" && (role === "checkbox" || role === "radio")) attrs.push(inp.checked ? "checked" : "unchecked");
+        const sigAttrs: string[] = [];
+        if (role === "heading" && /^H([1-6])$/.test(el.tagName)) { attrs.push(`level=${el.tagName[1]}`); sigAttrs.push(`l${el.tagName[1]}`); }
+        if (inp.disabled || el.getAttribute("aria-disabled") === "true") { attrs.push("disabled"); sigAttrs.push("disabled"); }
+        if (typeof inp.checked === "boolean" && (role === "checkbox" || role === "radio")) {
+          const chk = inp.checked ? "checked" : "unchecked";
+          attrs.push(chk); sigAttrs.push(chk);
+        }
         const expanded = el.getAttribute("aria-expanded");
-        if (expanded === "true" || expanded === "false") attrs.push(`expanded=${expanded}`);
+        if (expanded === "true" || expanded === "false") { attrs.push(`expanded=${expanded}`); sigAttrs.push(`exp=${expanded}`); }
         if (el.tagName === "A" && (el as HTMLAnchorElement).href) hrefs[refId] = redactUrl((el as HTMLAnchorElement).href);
         const val = (el.tagName === "INPUT" && !/password|hidden|submit|button|checkbox|radio/i.test(inp.type)) || el.tagName === "TEXTAREA" || el.tagName === "SELECT"
           ? redactText(String(inp.value ?? "").slice(0, 80)) : "";
         const valPart = val ? `: ${JSON.stringify(val)}` : "";
         const namePart = name ? ` ${JSON.stringify(name)}` : "";
-        lines.push(`${"  ".repeat(depth)}- ${role}${namePart} [${attrs.join(", ")}]${valPart}`);
+        const sig = `${role}|${name}|${sigAttrs.join(",")}|${val}`;
+        const line = `${"  ".repeat(depth)}- ${role}${namePart} [${attrs.join(", ")}]${valPart}`;
+        lines.push(line);
+        entrySigs.push({ sig, line });
         nextDepth = depth + 1;
       }
 
@@ -313,14 +350,118 @@ declare global {
     };
 
     if (root) walk(root, 0);
+
+    const curSigs = new Set(entrySigs.map((e) => e.sig));
+    const wantDiff = a.diff === true;
+    const markNew = a.markNew === true || wantDiff;
+    const sameUrl = lastAriaUrl === location.href && lastAriaSigs.size > 0;
+
+    let outSnapshot = lines.join("\n");
+    let diffMeta: Record<string, unknown> = {};
+    if (sameUrl && markNew) {
+      const addedLines: string[] = [];
+      let unchangedCount = 0;
+      const markedLines = entrySigs.map((e) => {
+        if (!lastAriaSigs.has(e.sig)) {
+          const tagged = `${e.line} [new]`;
+          addedLines.push(tagged);
+          return tagged;
+        }
+        unchangedCount++;
+        return e.line;
+      });
+      const removed = [...lastAriaSigs].filter((s) => !curSigs.has(s)).slice(0, 40);
+      outSnapshot = wantDiff ? addedLines.join("\n") : markedLines.join("\n");
+      diffMeta = {
+        diff: wantDiff,
+        addedCount: addedLines.length,
+        removedCount: removed.length,
+        unchangedCount,
+        ...(removed.length ? { removed } : {})
+      };
+    } else if (wantDiff) {
+      diffMeta = { diff: false, diffReset: lastAriaSigs.size === 0 ? "first_snapshot" : "url_changed" };
+    }
+
+    lastAriaUrl = location.href;
+    lastAriaSigs = curSigs;
+
     return {
       url: redactUrl(location.href),
       title: document.title,
       viewport: { width: innerWidth, height: innerHeight, scrollX, scrollY },
-      snapshot: lines.join("\n"),
+      snapshot: outSnapshot,
       hrefs,
-      refCount: idx
+      refCount: idx,
+      ...diffMeta
     };
+  }
+
+  function findElements(a: Record<string, unknown> = {}) {
+    for (const key of [...ariaRefs.keys()]) {
+      if (key.startsWith("f")) ariaRefs.delete(key);
+    }
+    const rawQuery = typeof a.query === "string" ? a.query : (typeof a.text === "string" ? a.text : "");
+    const needle = rawQuery.trim().toLowerCase();
+    const wantRole = typeof a.role === "string" && a.role.trim() ? a.role.trim().toLowerCase() : null;
+    const wantTag = typeof a.tag === "string" && a.tag.trim() ? a.tag.trim().toLowerCase() : null;
+    const cssSel = typeof a.selector === "string" && a.selector.trim() ? a.selector.trim() : null;
+    const visibleOnly = a.visibleOnly !== false;
+    const limit = Math.min(100, Math.max(1, Number(a.limit) || 30));
+
+    const pool = cssSel
+      ? deepQuerySelectorAll(cssSel)
+      : deepQuerySelectorAll("a[href],button,input,select,textarea,[role],label,summary,h1,h2,h3,h4,h5,h6,li,td,th,span,div,p");
+
+    const matches: Array<{
+      ref: string;
+      tag: string;
+      role: string | null;
+      text: string;
+      selector?: string;
+      visible: boolean;
+      inViewport: boolean;
+      rect: { x: number; y: number; width: number; height: number };
+      href?: string;
+      value?: string;
+    }> = [];
+    let totalMatches = 0;
+    const seen = new Set<Element>();
+
+    for (const el of pool) {
+      if (seen.has(el) || el.tagName === "FUFUCODE-RELAY-OVERLAY") continue;
+      seen.add(el);
+      const visible = isElementVisible(el);
+      if (visibleOnly && !visible) continue;
+      const role = inferRole(el);
+      if (wantRole && role !== wantRole) continue;
+      if (wantTag && el.tagName.toLowerCase() !== wantTag) continue;
+      const name = accessibleNameOf(el);
+      if (needle) {
+        const hay = `${name} ${el.getAttribute("placeholder") || ""} ${el.getAttribute("name") || ""} ${el.id || ""}`.toLowerCase();
+        if (!hay.includes(needle)) continue;
+      }
+      totalMatches++;
+      if (matches.length >= limit) continue;
+      const refId = `f${matches.length + 1}`;
+      ariaRefs.set(refId, el);
+      const r = el.getBoundingClientRect();
+      const inp = el as HTMLInputElement;
+      const desc = describeElement(el);
+      matches.push({
+        ref: refId,
+        tag: desc.tagName,
+        role,
+        text: name,
+        selector: desc.selector,
+        visible,
+        inViewport: r.bottom >= 0 && r.top <= innerHeight && r.right >= 0 && r.left <= innerWidth,
+        rect: { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) },
+        ...(el.tagName === "A" && (el as HTMLAnchorElement).href ? { href: redactUrl((el as HTMLAnchorElement).href) } : {}),
+        ...(el.tagName === "INPUT" && !/password|hidden/i.test(inp.type) && inp.value ? { value: redactText(String(inp.value).slice(0, 80)) } : {})
+      });
+    }
+    return { url: redactUrl(location.href), title: document.title, totalMatches, matches };
   }
 
   const centerOf = (el: Element) => {
@@ -402,6 +543,7 @@ declare global {
 
     const wantText = typeof a.text === "string" && a.text.length > 0 ? a.text : (typeof a.waitForText === "string" ? a.waitForText : "");
     const wantUrl = typeof a.url === "string" && a.url.length > 0 ? a.url : (typeof a.waitForUrl === "string" ? a.waitForUrl : "");
+    const wantState = typeof a.state === "string" ? a.state.trim().toLowerCase() : "visible";
     const hasTarget = typeof a.selector === "string" || typeof a.ref === "number" || typeof a.ref === "string";
 
     if (!hasTarget && !wantText && !wantUrl) {
@@ -417,10 +559,19 @@ declare global {
         const scope = hasTarget ? resolve(a) : document.body;
         const txt = normalizeText((scope as HTMLElement | null)?.innerText || scope?.textContent || "");
         const hit = a.exact === true ? txt === wantText : txt.includes(wantText);
-        if (hit) return { ok: true, text: wantText, elapsedMs: Date.now() - started };
+        const matched = wantState === "hidden" || wantState === "detached" ? !hit : hit;
+        if (matched) return { ok: true, text: wantText, state: wantState, elapsedMs: Date.now() - started };
       } else if (hasTarget) {
         const hit = resolve(a);
-        if (hit && isElementVisible(hit)) return { ok: true, found: true, elapsedMs: Date.now() - started, ...describeElement(hit) };
+        if (wantState === "detached") {
+          if (!hit) return { ok: true, state: "detached", elapsedMs: Date.now() - started };
+        } else if (wantState === "hidden") {
+          if (!hit || !isElementVisible(hit)) return { ok: true, state: "hidden", elapsedMs: Date.now() - started };
+        } else if (wantState === "attached") {
+          if (hit) return { ok: true, found: true, state: "attached", elapsedMs: Date.now() - started, ...describeElement(hit) };
+        } else if (hit && isElementVisible(hit)) {
+          return { ok: true, found: true, state: "visible", elapsedMs: Date.now() - started, ...describeElement(hit) };
+        }
       }
       await new Promise((r) => setTimeout(r, 100));
     }
@@ -452,6 +603,14 @@ declare global {
       };
     }
 
+    const ELEMENT_ACTIONS = new Set([
+      "click", "dblclick", "rightclick", "hover",
+      "type", "fill", "input", "clear",
+      "select", "select_option", "press_key", "key"
+    ]);
+    if (!ELEMENT_ACTIONS.has(act)) {
+      return { ok: false, error: `不支持的操作：${action}（若刚更新 FuFuCode，请在浏览器扩展页重载 FuFuCode 扩展）` };
+    }
     const isKey = act === "press_key" || act === "key";
     const el = resolve(a) || (isKey ? (document.activeElement && document.activeElement !== document.body ? document.activeElement : document.body) : null);
     if (!el) return { ok: false, error: "未找到目标页面元素，请刷新状态。" };
@@ -528,5 +687,5 @@ declare global {
     return { ok: false, error: `不支持的操作：${action}` };
   }
 
-  window.__fufucodeDomAgent = { getState: collectState, peekTarget, prepareTarget, ariaSnapshot, waitCondition, performAction };
+  window.__fufucodeDomAgent = { getState: collectState, peekTarget, prepareTarget, ariaSnapshot, findElements, waitCondition, performAction };
 })();

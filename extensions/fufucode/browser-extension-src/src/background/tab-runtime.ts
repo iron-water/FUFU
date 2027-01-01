@@ -1,7 +1,14 @@
 export const DEFAULT_SCRIPT_TIMEOUT_MS = 8_000;
 export const DEFAULT_OVERLAY_TIMEOUT_MS = 800;
 export const DEFAULT_CDP_TIMEOUT_MS = 15_000;
+export const MAX_CDP_TIMEOUT_MS = 60_000;
 export const DEFAULT_WAKE_TIMEOUT_MS = 8_000;
+
+export function clampCdpTimeoutMs(raw?: unknown, fallback = DEFAULT_CDP_TIMEOUT_MS): number {
+  const n = Number(raw);
+  if (Number.isFinite(n) && n > 0) return Math.min(MAX_CDP_TIMEOUT_MS, Math.max(1_000, Math.round(n)));
+  return fallback;
+}
 
 export function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   if (!Number.isFinite(ms) || ms <= 0) return promise;
@@ -24,29 +31,54 @@ export const isRestrictedTabUrl = (url?: string) =>
   !url ||
   /^(chrome|edge|about|chrome-extension|extension|devtools|view-source|chrome-untrusted|edge-untrusted):|^https:\/\/(chromewebstore\.google\.com|chrome\.google\.com\/webstore|microsoftedge\.microsoft\.com\/addons|ntp\.msn\.(com|cn)\/)/i.test(url);
 
+export const effectiveTabUrl = (tab?: { url?: string; pendingUrl?: string } | null): string =>
+  tab?.url || tab?.pendingUrl || "";
+
+export const isPendingNavigationTab = (tab?: { url?: string; pendingUrl?: string } | null): boolean =>
+  Boolean(tab && !tab.url && tab.pendingUrl && !isRestrictedTabUrl(tab.pendingUrl));
+
 export function isScriptRestrictionError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err ?? "");
   return /cannot be scripted|extensions gallery|Cannot access (?:a |contents of )|受保护|restricted/i.test(msg);
+}
+
+export function isDebuggerConflictError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /附加调试器失败|Another debugger is already attached|different extension|chrome-extension:\/\//i.test(msg);
 }
 
 const ALWAYS_READONLY_ACTIONS = new Set([
   "state",
   "snapshot",
   "aria_snapshot",
+  "find",
   "get_dom",
   "collect",
+  "inspect",
   "cdp_targets",
   "cdp_detach",
   "tabs",
   "screenshot",
   "pdf",
   "console",
-  "network",
 ]);
 
 export function isReadOnlyBrowserAction(action: string, args?: Record<string, unknown>): boolean {
   const act = action.toLowerCase();
   if (ALWAYS_READONLY_ACTIONS.has(act)) return true;
+  if (act === "performance") {
+    const op = String(args?.op || "vitals").toLowerCase();
+    return op === "vitals" || op === "metrics";
+  }
+  if (act === "heap") {
+    const op = String(args?.op || "snapshot").toLowerCase();
+    return op === "snapshot" || op === "diff";
+  }
+  if (act === "network") {
+    if (args?.clear === true) return false;
+    const op = String(args?.op || "list").toLowerCase();
+    return op === "list" || op === "body";
+  }
   if (act === "cookies" || act === "storage") {
     const op = String(args?.op || "get").toLowerCase();
     return op === "get";
@@ -64,9 +96,20 @@ export function isReadOnlyBrowserAction(action: string, args?: Record<string, un
 export function resolveCommandTimeoutMs(action: string, args?: Record<string, unknown>): number {
   const act = action.toLowerCase();
   let extraMs = 0;
-  if (["wait", "navigate", "open_url", "open_tab", "back", "forward", "reload", "download", "downloads"].includes(act)) {
+  if ([
+    "wait", "navigate", "open_url", "open_tab", "back", "forward", "reload",
+    "download", "downloads", "screenshot", "evaluate", "eval", "cdp", "pdf",
+    "batch", "fill_form", "performance", "heap", "network"
+  ].includes(act)) {
     const candidate = Number(args?.timeoutMs ?? args?.ms ?? 0);
     if (Number.isFinite(candidate) && candidate > 0) extraMs = candidate;
+  }
+  if (extraMs <= 0) {
+    if (act === "batch" || act === "heap" || (act === "performance" && String(args?.op || "").toLowerCase() === "stop_trace")) {
+      extraMs = 35_000;
+    } else if ((act === "screenshot" && args?.fullPage === true) || act === "pdf") {
+      extraMs = 30_000;
+    }
   }
   if (extraMs > 0) return Math.min(75_000, Math.max(20_000, extraMs + 12_000));
   return 22_000;
@@ -75,6 +118,7 @@ export function resolveCommandTimeoutMs(action: string, args?: Record<string, un
 export interface TabCandidate {
   id?: number;
   url?: string;
+  pendingUrl?: string;
   active?: boolean;
   frozen?: boolean;
   discarded?: boolean;

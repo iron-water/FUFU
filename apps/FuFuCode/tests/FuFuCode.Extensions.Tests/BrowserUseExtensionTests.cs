@@ -154,6 +154,61 @@ internal static class BrowserUseExtensionTests
                 """{"action":"click","selector":"#missing"}"""));
             checks.Check(!failResult.Success, "扩展返回 ok=false 时工具结果正确标记为失败");
 
+            bridge.NextResult = """{"ok":true,"result":{}}""";
+            var cdpResult = await native.CapabilityBus.DispatchAsync(new PureToolCall(
+                "c4",
+                BrowserUseTools.ExternalCdpTool,
+                """{"method":"Page.captureScreenshot","timeout_ms":35000,"tab_id":9}"""));
+            using (var cdpArgs = JsonDocument.Parse(bridge.LastArgumentsJson!))
+                checks.Check(cdpResult.Success &&
+                             cdpArgs.RootElement.GetProperty("timeoutMs").GetInt32() == 35000 &&
+                             cdpArgs.RootElement.GetProperty("tabId").GetInt32() == 9,
+                    "external_browser_cdp 正确归一化 timeout_ms 与 tab_id");
+
+            bridge.NextResult = """{"ok":true,"framework":{"kind":"react","componentName":"SubmitButton"}}""";
+            var inspectRes = await native.CapabilityBus.DispatchAsync(new PureToolCall(
+                "c5",
+                BrowserUseTools.ExternalActionTool,
+                """{"action":"inspect","selector":"#go","document_id":"doc-1"}"""));
+            using (var inspectArgs = JsonDocument.Parse(bridge.LastArgumentsJson!))
+                checks.Check(inspectRes.Success &&
+                             bridge.LastAction == ExternalBrowserActions.Inspect &&
+                             inspectArgs.RootElement.GetProperty("documentId").GetString() == "doc-1",
+                    "inspect 动作与 document_id 正确归一化透传");
+
+            bridge.NextResult = """{"ok":true,"body":"{}"}""";
+            var netRes = await native.CapabilityBus.DispatchAsync(new PureToolCall(
+                "c6",
+                BrowserUseTools.ExternalActionTool,
+                """{"action":"network","op":"body","request_id":"r-42","max_chars":4096}"""));
+            using (var netArgs = JsonDocument.Parse(bridge.LastArgumentsJson!))
+                checks.Check(netRes.Success &&
+                             netArgs.RootElement.GetProperty("requestId").GetString() == "r-42" &&
+                             netArgs.RootElement.GetProperty("maxChars").GetInt32() == 4096,
+                    "network(op=body) 的 request_id 与 max_chars 正确归一化透传");
+
+            bridge.NextResult = """{"ok":true,"completedCount":2,"totalCount":2}""";
+            var batchRes = await native.CapabilityBus.DispatchAsync(new PureToolCall(
+                "c7",
+                BrowserUseTools.ExternalActionTool,
+                """{"action":"batch","stop_on_error":true,"actions":[{"action":"fill","selector":"#q","text":"hi"},{"action":"click","selector":"#go"}]}"""));
+            using (var batchArgs = JsonDocument.Parse(bridge.LastArgumentsJson!))
+                checks.Check(batchRes.Success &&
+                             bridge.LastAction == ExternalBrowserActions.Batch &&
+                             batchArgs.RootElement.GetProperty("stopOnError").GetBoolean(),
+                    "batch 动作与 stop_on_error 参数正确归一化透传");
+
+            bridge.NextResult = """{"ok":true,"totalMatches":1,"matches":[{"ref":"f1"}]}""";
+            var findRes = await native.CapabilityBus.DispatchAsync(new PureToolCall(
+                "c8",
+                BrowserUseTools.ExternalActionTool,
+                """{"action":"find","query":"Submit","visible_only":true}"""));
+            using (var findArgs = JsonDocument.Parse(bridge.LastArgumentsJson!))
+                checks.Check(findRes.Success &&
+                             bridge.LastAction == ExternalBrowserActions.Find &&
+                             findArgs.RootElement.GetProperty("visibleOnly").GetBoolean(),
+                    "find 动作与 visible_only 参数正确归一化透传");
+
             // 6) 撤回桥或停用扩展时工具可逆卸载
             await bridgeLease.DisposeAsync();
             checks.Check(!runtime.Tools.Capabilities.Any(c => c.Descriptor.Name.StartsWith("external_browser_", StringComparison.Ordinal)),

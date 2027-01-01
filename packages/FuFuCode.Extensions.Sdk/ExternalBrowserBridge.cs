@@ -35,6 +35,9 @@ public static class ExternalBrowserActions
 {
     public const string State = "state";
     public const string AriaSnapshot = "aria_snapshot";
+    public const string Find = "find";
+    public const string Batch = "batch";
+    public const string FillForm = "fill_form";
     public const string Navigate = "navigate";
     public const string Back = "back";
     public const string Forward = "forward";
@@ -55,10 +58,15 @@ public static class ExternalBrowserActions
     public const string Dialog = "dialog";
     public const string GetDom = "get_dom";
     public const string Collect = "collect";
+    public const string Inspect = "inspect";
     public const string Screenshot = "screenshot";
     public const string Pdf = "pdf";
     public const string Console = "console";
     public const string Network = "network";
+    public const string Performance = "performance";
+    public const string Heap = "heap";
+    public const string Lock = "lock";
+    public const string Unlock = "unlock";
     public const string Downloads = "downloads";
     public const string Download = "download";
     public const string Cookies = "cookies";

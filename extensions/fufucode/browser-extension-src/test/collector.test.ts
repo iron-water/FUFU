@@ -267,4 +267,28 @@ describe("collector: __fufucodeCollect 作用域契约", () => {
     expect(fakeWindow.__fufucodeCollect?.({ scope: "selection" }).selection).toBe("via window");
     expect(fakeWindow.__fufucodeCollect?.().selection).toBe("via window");
   });
+
+  it("穿透普通组件 shadowRoot 提取正文与指定元素，且不把 vite-error-overlay 混入正文", () => {
+    const shadowArticle = el("article", { id: "shadow-card" },
+      el("h2", {}, "Shadow Title"),
+      el("p", {}, "Shadow body paragraph ".repeat(12))
+    );
+    const host = el("my-widget");
+    (host as unknown as { shadowRoot: unknown }).shadowRoot = {
+      childNodes: [shadowArticle],
+      querySelector: (s: string) => (s === "#shadow-card" || s.includes("article") ? shadowArticle : null),
+      querySelectorAll: (s: string) => (s === "*" || s.includes("article") ? [shadowArticle] : [])
+    };
+    const overlay = el("vite-error-overlay");
+    overlay.shadowRoot = { textContent: "overlay boom" };
+    installDocument("Shadow Page", el("html", {}, el("body", {}, host, overlay)));
+
+    const pageRes = collect({ scope: "page" });
+    expect(pageRes.markdown).toContain("## Shadow Title");
+    expect(pageRes.markdown).toContain("Shadow body paragraph");
+    expect(pageRes.markdown).not.toContain("overlay boom");
+
+    const elemRes = collect({ scope: "element", selector: "#shadow-card" });
+    expect(elemRes.markdown).toContain("## Shadow Title");
+  });
 });

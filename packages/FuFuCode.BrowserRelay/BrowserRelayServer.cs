@@ -56,6 +56,7 @@ public sealed partial class BrowserRelayServer : ExternalBrowserBridge, IAsyncDi
         public string? LastHost;
         public int TabCount;
         public string[] Capabilities = [];
+        public Dictionary<int, string> TabUrls { get; } = [];
         public DateTimeOffset LastHandshakeUtc = DateTimeOffset.MinValue;
         public DateTimeOffset LastSeenUtc = DateTimeOffset.MinValue;
         public string? ClaimedByAgent;
@@ -276,6 +277,81 @@ public sealed partial class BrowserRelayServer : ExternalBrowserBridge, IAsyncDi
         lock (state.Sync) return state.ActiveUrl;
     }
 
+    private static string? ReadBrowserTabUrl(BrowserClientState state, int tabId)
+    {
+        lock (state.Sync) return state.TabUrls.TryGetValue(tabId, out var u) ? u : null;
+    }
+
+    private BrowserClientState? ResolvePrimaryBrowserState()
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (!string.IsNullOrWhiteSpace(_clientId) &&
+            _browsers.TryGetValue(_clientId, out var primary) &&
+            IsBrowserAlive(primary, now, out _))
+            return primary;
+        foreach (var state in _browsers.Values)
+        {
+            if (IsBrowserAlive(state, now, out _))
+                return state;
+        }
+        return null;
+    }
+
+    private static string? RequiredCapabilityForAction(string action) => action.Trim().ToLowerInvariant() switch
+    {
+        ExternalBrowserActions.Collect => "collect",
+        ExternalBrowserActions.Inspect => "inspect-pro",
+        ExternalBrowserActions.AriaSnapshot => "aria",
+        ExternalBrowserActions.Batch => "batch",
+        ExternalBrowserActions.Performance or ExternalBrowserActions.Heap => "devtools-insights",
+        ExternalBrowserActions.Lock or ExternalBrowserActions.Unlock => "lock",
+        ExternalBrowserActions.Cdp or ExternalBrowserActions.CdpTargets or ExternalBrowserActions.CdpDetach => "cdp",
+        ExternalBrowserActions.Download or ExternalBrowserActions.Downloads => "downloads",
+        ExternalBrowserActions.Emulate => "emulation",
+        ExternalBrowserActions.Cookies => "cookies",
+        ExternalBrowserActions.GroupTabs or ExternalBrowserActions.UngroupTabs => "tab-groups",
+        _ => null,
+    };
+
+    private static (bool UsesFullCdp, bool HighRisk) InspectBatchRisk(string argsJson)
+    {
+        var usesFullCdp = false;
+        var highRisk = false;
+        try
+        {
+            using var doc = JsonDocument.Parse(argsJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object ||
+                !doc.RootElement.TryGetProperty("actions", out var arr) ||
+                arr.ValueKind != JsonValueKind.Array)
+                return (false, false);
+            foreach (var item in arr.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object ||
+                    !item.TryGetProperty("action", out var actEl) ||
+                    actEl.ValueKind != JsonValueKind.String)
+                    continue;
+                var sub = actEl.GetString()?.Trim().ToLowerInvariant() ?? "";
+                if (sub is ExternalBrowserActions.Evaluate or "eval" or ExternalBrowserActions.Cdp)
+                {
+                    usesFullCdp = true;
+                    highRisk = true;
+                }
+                else if (sub is ExternalBrowserActions.Upload or "file_upload" or ExternalBrowserActions.Cookies or ExternalBrowserActions.Dialog)
+                {
+                    highRisk = true;
+                }
+                else if (sub == ExternalBrowserActions.Network &&
+                         ((item.TryGetProperty("op", out var opEl) && opEl.ValueKind == JsonValueKind.String && string.Equals(opEl.GetString(), "intercept", StringComparison.OrdinalIgnoreCase)) ||
+                          (item.TryGetProperty("arguments", out var subArgs) && subArgs.ValueKind == JsonValueKind.Object && subArgs.TryGetProperty("op", out var subOp) && subOp.ValueKind == JsonValueKind.String && string.Equals(subOp.GetString(), "intercept", StringComparison.OrdinalIgnoreCase))))
+                {
+                    highRisk = true;
+                }
+            }
+        }
+        catch { }
+        return (usesFullCdp, highRisk);
+    }
+
     public Func<bool>? IsExternalBrowserEnabled { get; set; }
     public Func<string?, bool>? IsExternalBrowserEnabledForAgent { get; set; }
     public Func<string?, string>? SitePermissionEvaluator { get; set; }
@@ -452,32 +528,71 @@ public sealed partial class BrowserRelayServer : ExternalBrowserBridge, IAsyncDi
 
         // 剥离任何外部注入的控制与确认标记
         args = JsonSerializer.Serialize(parsed.RootElement.EnumerateObject()
-            .Where(p => p.Name is not ("confirmed" or "__confirmed" or "__owner" or "__preApproved" or "__sessionId"))
+            .Where(p => p.Name is not ("confirmed" or "__confirmed" or "__owner" or "__preApproved" or "__actionApproved" or "__sessionId"))
             .ToDictionary(p => p.Name, p => p.Value));
 
+        var inspectState = target ?? ResolvePrimaryBrowserState();
+        if (RequiredCapabilityForAction(action) is { } requiredCap)
+        {
+            string[] caps;
+            string? extBuild;
+            if (inspectState is not null)
+            {
+                lock (inspectState.Sync)
+                {
+                    caps = inspectState.Capabilities;
+                    extBuild = inspectState.ExtensionBuild;
+                }
+            }
+            else
+            {
+                caps = _capabilities;
+                extBuild = _extensionBuild;
+            }
+            if (caps.Length > 0 && !caps.Contains(requiredCap, StringComparer.OrdinalIgnoreCase))
+            {
+                return Error($"已连接的浏览器扩展缺少能力 '{requiredCap}'（当前构建 {extBuild ?? "unknown"}），请重载浏览器扩展或运行 fufucode browser-relay install 同步后重试。");
+            }
+        }
+
+        var batchRisk = string.Equals(action, ExternalBrowserActions.Batch, StringComparison.OrdinalIgnoreCase)
+            ? InspectBatchRisk(args)
+            : (UsesFullCdp: false, HighRisk: false);
         var targetUrl = ReadString(args, "url");
-        var sourceUrl = target is not null ? ReadBrowserUrl(target) : _lastUrl;
-        var sourceOrigin = OriginOf(sourceUrl);
+        var explicitTabId = ReadInt(args, "tabId");
+        if (explicitTabId <= 0) explicitTabId = ReadInt(args, "tab_id");
         var sourceClient = target is not null ? target.BrowserId : _clientId;
-        var address = !string.IsNullOrWhiteSpace(targetUrl) ? targetUrl : sourceUrl;
         var trackPageDrift = RequiresStablePageOrigin(action, args);
         var gate = target is not null ? target.Gate : _executeGate;
         // timeoutMs 是传给扩展的动作参数，不可把排队、两次人工确认或回传等待计入动作期限。
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _cts?.Token ?? CancellationToken.None);
         var token = lifetime.Token;
 
-        string? Denial(bool checkPageDrift)
+        string? ResolveCurrentUrl(int? tabId = null)
+        {
+            if (tabId is int tid && tid > 0 && inspectState is not null && ReadBrowserTabUrl(inspectState, tid) is { Length: > 0 } tabUrl)
+                return tabUrl;
+            return target is not null ? ReadBrowserUrl(target) : _lastUrl;
+        }
+
+        var sourceUrl = ResolveCurrentUrl(explicitTabId > 0 ? explicitTabId : null);
+        var sourceOrigin = OriginOf(sourceUrl);
+        var address = !string.IsNullOrWhiteSpace(targetUrl) ? targetUrl : sourceUrl;
+
+        string? Denial(bool checkPageDrift, int? pinnedTabId = null, string? pinnedOrigin = null)
         {
             token.ThrowIfCancellationRequested();
             if (!ExternalEnabled()) return externalDisabledMessage;
             var perm = SitePermissionEvaluator?.Invoke(address) ?? "approval";
             if (perm == "block") return "站点权限为“禁止访问”。";
+            var expectedOrigin = pinnedOrigin ?? sourceOrigin;
+            var observedUrl = pinnedTabId is > 0 ? ResolveCurrentUrl(pinnedTabId) : (target is not null ? ReadBrowserUrl(target) : _lastUrl);
             if (target is not null)
             {
                 if (!Running || !IsBrowserAlive(target, DateTimeOffset.UtcNow, out _))
                     return "设备浏览器页面或连接已改变，请重新请求。";
-                if (checkPageDrift && trackPageDrift && sourceOrigin is not null &&
-                    !string.Equals(OriginOf(ReadBrowserUrl(target)), sourceOrigin, StringComparison.OrdinalIgnoreCase))
+                if (checkPageDrift && trackPageDrift && expectedOrigin is not null &&
+                    !string.Equals(OriginOf(observedUrl), expectedOrigin, StringComparison.OrdinalIgnoreCase))
                     return "设备浏览器页面或连接已改变，请重新请求。";
                 lock (_claimGate)
                 {
@@ -488,13 +603,14 @@ public sealed partial class BrowserRelayServer : ExternalBrowserBridge, IAsyncDi
             }
             else if (!IsConnected ||
                      (_clientId != sourceClient && sourceClient is not null) ||
-                     (checkPageDrift && trackPageDrift && sourceOrigin is not null &&
-                      !string.Equals(OriginOf(_lastUrl), sourceOrigin, StringComparison.OrdinalIgnoreCase)))
+                     (checkPageDrift && trackPageDrift && expectedOrigin is not null &&
+                      !string.Equals(OriginOf(observedUrl), expectedOrigin, StringComparison.OrdinalIgnoreCase)))
             {
                 return "设备浏览器页面或连接已改变，请重新请求。";
             }
             if ((string.Equals(action, ExternalBrowserActions.Evaluate, StringComparison.OrdinalIgnoreCase) ||
-                 string.Equals(action, ExternalBrowserActions.Cdp, StringComparison.OrdinalIgnoreCase)) &&
+                 string.Equals(action, ExternalBrowserActions.Cdp, StringComparison.OrdinalIgnoreCase) ||
+                 batchRisk.UsesFullCdp) &&
                 !EvaluateAllowed())
                 return "完整 CDP 访问权限未开启（browser.full-cdp=false），不能执行底层 CDP 或任意 JavaScript。可调用 ask_user 并携带 elevations（[{\"key\":\"browser.full-cdp\",\"action\":\"grant\",\"value\":true,\"scope\":\"session\"|\"global\",\"reason\":\"...\"}]）向人类申请开启。";
             if (string.Equals(action, ExternalBrowserActions.Screenshot, StringComparison.OrdinalIgnoreCase) &&
@@ -525,15 +641,24 @@ public sealed partial class BrowserRelayServer : ExternalBrowserBridge, IAsyncDi
             await gate.WaitAsync(token).ConfigureAwait(false);
             try
             {
+                // 入闸后再采样基线 URL，避免排队等待前置 navigate 完成时把旧页面当成本次调用基线。
+                sourceUrl = ResolveCurrentUrl(explicitTabId > 0 ? explicitTabId : null);
+                sourceOrigin = OriginOf(sourceUrl);
+                address = !string.IsNullOrWhiteSpace(targetUrl) ? targetUrl : sourceUrl;
+
                 if (Denial(checkPageDrift: false) is { } queued) return Error(queued);
                 var perm = SitePermissionEvaluator?.Invoke(address) ?? "approval";
                 var ssMode = ScreenshotPolicy?.Invoke() ?? "ask";
+                var isNetworkIntercept = action.Equals(ExternalBrowserActions.Network, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(ReadString(args, "op"), "intercept", StringComparison.OrdinalIgnoreCase);
                 var highRiskAction = action.Equals(ExternalBrowserActions.Evaluate, StringComparison.OrdinalIgnoreCase) ||
                     action.Equals(ExternalBrowserActions.Cdp, StringComparison.OrdinalIgnoreCase) ||
                     action.Equals(ExternalBrowserActions.Upload, StringComparison.OrdinalIgnoreCase) ||
                     action.Equals("file_upload", StringComparison.OrdinalIgnoreCase) ||
                     action.Equals(ExternalBrowserActions.Cookies, StringComparison.OrdinalIgnoreCase) ||
-                    action.Equals(ExternalBrowserActions.Dialog, StringComparison.OrdinalIgnoreCase);
+                    action.Equals(ExternalBrowserActions.Dialog, StringComparison.OrdinalIgnoreCase) ||
+                    isNetworkIntercept ||
+                    batchRisk.HighRisk;
                 var needsApproval = highRiskAction ||
                     perm != "allow" ||
                     (string.Equals(action, ExternalBrowserActions.Screenshot, StringComparison.OrdinalIgnoreCase) && ssMode == "ask");
@@ -550,7 +675,8 @@ public sealed partial class BrowserRelayServer : ExternalBrowserBridge, IAsyncDi
                 var preApproved = needsApproval ||
                     string.Equals(execMode, "manual", StringComparison.OrdinalIgnoreCase) ||
                     string.Equals(execMode, "full", StringComparison.OrdinalIgnoreCase);
-                var dispatchArgs = WithControlMeta(args, owner, normalizedAgent, preApproved, confirmed: false);
+                var actionApproved = needsApproval && highRiskAction;
+                var dispatchArgs = WithControlMeta(args, owner, normalizedAgent, preApproved, confirmed: false, actionApproved: actionApproved);
                 var result = await DispatchCommandAsync(action, dispatchArgs, target, token).ConfigureAwait(false);
                 using (var resp = JsonDocument.Parse(result))
                 {
@@ -559,10 +685,24 @@ public sealed partial class BrowserRelayServer : ExternalBrowserBridge, IAsyncDi
                         conf.ValueKind == JsonValueKind.True)
                     {
                         var reasonText = ReadString(result, "text") ?? ReadString(result, "reason") ?? action;
+                        var confirmTabId = ReadInt(result, "tabId");
+                        var confirmUrl = ReadString(result, "url");
+                        var confirmOrigin = OriginOf(confirmUrl) ?? sourceOrigin;
+                        if (confirmTabId > 0 && !string.IsNullOrWhiteSpace(confirmUrl) && inspectState is not null)
+                        {
+                            lock (inspectState.Sync) inspectState.TabUrls[confirmTabId] = confirmUrl;
+                        }
                         if (!await ApproveAsync("敏感操作：" + reasonText, isEscalation: true).ConfigureAwait(false))
                             return Error("用户拒绝了敏感操作。");
-                        if (Denial(checkPageDrift: true) is { } postSensitive) return Error(postSensitive);
-                        result = await DispatchCommandAsync(action, WithControlMeta(args, owner, normalizedAgent, preApproved: true, confirmed: true), target, token).ConfigureAwait(false);
+                        if (Denial(checkPageDrift: true, pinnedTabId: confirmTabId > 0 ? confirmTabId : null, pinnedOrigin: confirmOrigin) is { } postSensitive)
+                            return Error(postSensitive);
+                        var retryArgs = WithControlMeta(
+                            args, owner, normalizedAgent,
+                            preApproved: true,
+                            confirmed: true,
+                            actionApproved: actionApproved,
+                            pinnedTabId: explicitTabId <= 0 && confirmTabId > 0 ? confirmTabId : null);
+                        result = await DispatchCommandAsync(action, retryArgs, target, token).ConfigureAwait(false);
                     }
                 }
                 token.ThrowIfCancellationRequested();
@@ -654,11 +794,16 @@ public sealed partial class BrowserRelayServer : ExternalBrowserBridge, IAsyncDi
             return custom;
         var extraMs = 0;
         var act = action.ToLowerInvariant();
-        if (act is "wait" or "navigate" or "open_url" or "open_tab" or "back" or "forward" or "reload" or "download" or "downloads")
+        if (act is "wait" or "navigate" or "open_url" or "open_tab" or "back" or "forward" or "reload"
+            or "download" or "downloads" or "screenshot" or "evaluate" or "eval" or "cdp" or "pdf" or "network"
+            or "batch" or "fill_form" or "performance" or "heap")
         {
             extraMs = ReadInt(argsJson, "timeoutMs");
             if (extraMs <= 0) extraMs = ReadInt(argsJson, "ms");
         }
+        if (extraMs <= 0 && ((act == "screenshot" && ReadBool(argsJson, "fullPage")) || act is "pdf" or "batch" or "heap" ||
+            (act == "performance" && string.Equals(ReadString(argsJson, "op"), "stop_trace", StringComparison.OrdinalIgnoreCase))))
+            extraMs = 35_000;
         var totalMs = extraMs > 0 ? Math.Clamp(extraMs + 15_000, 25_000, 90_000) : 25_000;
         return TimeSpan.FromMilliseconds(totalMs);
     }
@@ -1215,19 +1360,34 @@ public sealed partial class BrowserRelayServer : ExternalBrowserBridge, IAsyncDi
                     lock (state.Sync)
                     {
                         state.LastSeenUtc = now;
+                        if (t == "tabRemoved" &&
+                            root.TryGetProperty("tabId", out var remEl) && remEl.ValueKind == JsonValueKind.Number &&
+                            remEl.TryGetInt32(out var remTabId))
+                        {
+                            state.TabUrls.Remove(remTabId);
+                        }
                         if ((t is "tabUpdated" or "tabCreated") &&
                             root.TryGetProperty("tab", out var tabEl) &&
                             tabEl.ValueKind == JsonValueKind.Object &&
-                            tabEl.TryGetProperty("active", out var actEl) && actEl.ValueKind == JsonValueKind.True &&
                             tabEl.TryGetProperty("url", out var urlEl) && urlEl.ValueKind == JsonValueKind.String)
                         {
                             var u = urlEl.GetString();
                             if (!string.IsNullOrWhiteSpace(u))
                             {
-                                state.ActiveUrl = u;
-                                state.LastHost = HostOf(u) ?? state.LastHost;
-                                _lastUrl = u;
-                                _lastHost = state.LastHost ?? _lastHost;
+                                if (tabEl.TryGetProperty("tabId", out var tidEl) && tidEl.ValueKind == JsonValueKind.Number &&
+                                    tidEl.TryGetInt32(out var tid) && tid > 0)
+                                {
+                                    state.TabUrls[tid] = u;
+                                }
+                                var isActive = tabEl.TryGetProperty("active", out var actEl) && actEl.ValueKind == JsonValueKind.True;
+                                var isFocusedWindow = !root.TryGetProperty("windowFocused", out var wfEl) || wfEl.ValueKind != JsonValueKind.False;
+                                if (isActive && isFocusedWindow)
+                                {
+                                    state.ActiveUrl = u;
+                                    state.LastHost = HostOf(u) ?? state.LastHost;
+                                    _lastUrl = u;
+                                    _lastHost = state.LastHost ?? _lastHost;
+                                }
                             }
                         }
                     }
@@ -1449,6 +1609,25 @@ public sealed partial class BrowserRelayServer : ExternalBrowserBridge, IAsyncDi
             state.Capabilities = capabilities;
             state.LastHandshakeUtc = now;
             state.LastSeenUtc = now;
+            try
+            {
+                using var hsDoc = JsonDocument.Parse(body);
+                if (hsDoc.RootElement.TryGetProperty("tabs", out var tabsEl) && tabsEl.ValueKind == JsonValueKind.Array)
+                {
+                    state.TabUrls.Clear();
+                    foreach (var item in tabsEl.EnumerateArray())
+                    {
+                        if (item.ValueKind == JsonValueKind.Object &&
+                            item.TryGetProperty("tabId", out var tidEl) && tidEl.TryGetInt32(out var tid) && tid > 0 &&
+                            item.TryGetProperty("url", out var uEl) && uEl.ValueKind == JsonValueKind.String &&
+                            uEl.GetString() is { Length: > 0 } tabUrl)
+                        {
+                            state.TabUrls[tid] = tabUrl;
+                        }
+                    }
+                }
+            }
+            catch { }
         }
         StatusChanged?.Invoke();
 
@@ -1477,6 +1656,9 @@ public sealed partial class BrowserRelayServer : ExternalBrowserBridge, IAsyncDi
             if (root.ValueKind != JsonValueKind.Object) return;
             string? parsedUrl = null;
             string? parsedHost = null;
+            int? parsedTabId = null;
+            if (root.TryGetProperty("tabId", out var tidEl) && tidEl.ValueKind == JsonValueKind.Number && tidEl.TryGetInt32(out var tid) && tid > 0)
+                parsedTabId = tid;
             if (root.TryGetProperty("url", out var url) && url.ValueKind == JsonValueKind.String)
             {
                 parsedUrl = url.GetString();
@@ -1488,13 +1670,16 @@ public sealed partial class BrowserRelayServer : ExternalBrowserBridge, IAsyncDi
                 parsedHost = host.GetString();
                 _lastHost = parsedHost;
             }
-            if (browserId is not null && (parsedUrl is not null || parsedHost is not null) &&
-                _browsers.TryGetValue(browserId, out var state))
+            var targetId = browserId ?? _clientId;
+            if (targetId is not null && (parsedUrl is not null || parsedHost is not null) &&
+                _browsers.TryGetValue(targetId, out var state))
             {
                 lock (state.Sync)
                 {
                     if (parsedUrl is not null)
                     {
+                        if (parsedTabId is int knownTid && knownTid > 0)
+                            state.TabUrls[knownTid] = parsedUrl;
                         state.ActiveUrl = parsedUrl;
                         state.LastHost = HostOf(parsedUrl) ?? state.LastHost;
                     }
@@ -1592,27 +1777,44 @@ public sealed partial class BrowserRelayServer : ExternalBrowserBridge, IAsyncDi
             ExternalBrowserActions.CloseTab or ExternalBrowserActions.GroupTabs or ExternalBrowserActions.UngroupTabs or
             ExternalBrowserActions.Navigate or "open_url" or ExternalBrowserActions.Back or ExternalBrowserActions.Forward or
             ExternalBrowserActions.Reload or ExternalBrowserActions.State or "snapshot" or ExternalBrowserActions.AriaSnapshot or
+            ExternalBrowserActions.Find or ExternalBrowserActions.Inspect or ExternalBrowserActions.Performance or
+            ExternalBrowserActions.Heap or ExternalBrowserActions.Lock or ExternalBrowserActions.Unlock or
             ExternalBrowserActions.Downloads or ExternalBrowserActions.CdpTargets or ExternalBrowserActions.CdpDetach)
             return false;
         try
         {
             using var doc = JsonDocument.Parse(argsJson);
-            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
-                (doc.RootElement.TryGetProperty("tabId", out _) || doc.RootElement.TryGetProperty("tab_id", out _)))
-                return false;
+            if (doc.RootElement.ValueKind == JsonValueKind.Object)
+            {
+                if (doc.RootElement.TryGetProperty("tabId", out _) || doc.RootElement.TryGetProperty("tab_id", out _))
+                    return false;
+                if (act == ExternalBrowserActions.Cdp &&
+                    doc.RootElement.TryGetProperty("method", out var mEl) &&
+                    mEl.ValueKind == JsonValueKind.String &&
+                    mEl.GetString() is { Length: > 0 } cdpMethod)
+                {
+                    var trimmed = cdpMethod.Trim();
+                    if (trimmed.StartsWith("Target.", StringComparison.OrdinalIgnoreCase) ||
+                        trimmed.StartsWith("Browser.", StringComparison.OrdinalIgnoreCase) ||
+                        trimmed.StartsWith("SystemInfo.", StringComparison.OrdinalIgnoreCase) ||
+                        trimmed.StartsWith("Memory.", StringComparison.OrdinalIgnoreCase) ||
+                        trimmed.StartsWith("Storage.", StringComparison.OrdinalIgnoreCase))
+                        return false;
+                }
+            }
         }
         catch { }
         return true;
     }
 
-    private static string WithControlMeta(string argsJson, string? owner, string? sessionId, bool preApproved, bool confirmed)
+    private static string WithControlMeta(string argsJson, string? owner, string? sessionId, bool preApproved, bool confirmed, bool actionApproved = false, int? pinnedTabId = null)
     {
         try
         {
             using var doc = JsonDocument.Parse(argsJson);
             var dict = doc.RootElement.ValueKind == JsonValueKind.Object
                 ? doc.RootElement.EnumerateObject()
-                    .Where(p => p.Name is not ("confirmed" or "__confirmed" or "__owner" or "__preApproved" or "__sessionId"))
+                    .Where(p => p.Name is not ("confirmed" or "__confirmed" or "__owner" or "__preApproved" or "__actionApproved" or "__sessionId"))
                     .ToDictionary(p => p.Name, p => p.Value.GetRawText(), StringComparer.Ordinal)
                 : new Dictionary<string, string>(StringComparer.Ordinal);
             if (!string.IsNullOrWhiteSpace(owner))
@@ -1621,6 +1823,10 @@ public sealed partial class BrowserRelayServer : ExternalBrowserBridge, IAsyncDi
                 dict["__sessionId"] = JsonSerializer.Serialize(sessionId, SafeJson);
             if (preApproved)
                 dict["__preApproved"] = "true";
+            if (actionApproved)
+                dict["__actionApproved"] = "true";
+            if (pinnedTabId is int tid && tid > 0 && !dict.ContainsKey("tabId") && !dict.ContainsKey("tab_id"))
+                dict["tabId"] = tid.ToString(System.Globalization.CultureInfo.InvariantCulture);
             if (confirmed)
             {
                 dict["confirmed"] = "true";

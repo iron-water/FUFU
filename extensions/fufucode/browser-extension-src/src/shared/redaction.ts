@@ -61,6 +61,8 @@ export function isSensitiveUrl(rawUrl?: string, custom: string[] = []): { sensit
   return { sensitive: false };
 }
 
+export type ConfirmationRiskSource = "domain" | "action" | "target";
+
 export function requiresExtensionConfirmation(p: {
   action: string;
   argumentsObj?: Record<string, unknown>;
@@ -70,29 +72,32 @@ export function requiresExtensionConfirmation(p: {
   targetType?: string;
   isSubmitLike?: boolean;
   customSensitiveDomains?: string[];
-}): { required: boolean; reason: string; highRisk?: boolean } {
+}): { required: boolean; reason: string; highRisk?: boolean; source?: ConfirmationRiskSource } {
   const act = p.action.toLowerCase();
   const dom = isSensitiveUrl(p.url, p.customSensitiveDomains);
-  if (dom.sensitive) return { required: true, highRisk: true, reason: `敏感域名保护命中 "${dom.matchedPattern}"` };
-  if (act === "evaluate" || act === "eval") return { required: true, highRisk: true, reason: "远程执行页面 JavaScript (evaluate)" };
+  if (dom.sensitive) return { required: true, highRisk: true, source: "domain", reason: `敏感域名保护命中 "${dom.matchedPattern}"` };
+  if (act === "evaluate" || act === "eval") return { required: true, highRisk: true, source: "action", reason: "远程执行页面 JavaScript (evaluate)" };
   if (act === "cdp") {
     const method = typeof p.argumentsObj?.method === "string" && p.argumentsObj.method ? p.argumentsObj.method : "unknown";
-    return { required: true, highRisk: true, reason: `远程调用底层 CDP (${method})` };
+    return { required: true, highRisk: true, source: "action", reason: `远程调用底层 CDP (${method})` };
   }
-  if (act === "cookies") return { required: true, highRisk: true, reason: "读取或修改站点 Cookies" };
-  if (act === "upload" || act === "file_upload") return { required: true, highRisk: true, reason: "上传本地文件" };
+  if (act === "cookies") return { required: true, highRisk: true, source: "action", reason: "读取或修改站点 Cookies" };
+  if (act === "network" && String(p.argumentsObj?.op || "").toLowerCase() === "intercept") {
+    return { required: true, highRisk: true, source: "action", reason: "拦截或模拟页面网络请求 (network intercept)" };
+  }
+  if (act === "upload" || act === "file_upload") return { required: true, highRisk: true, source: "action", reason: "上传本地文件" };
   if (act === "dialog" && p.argumentsObj?.accept !== false && String(p.argumentsObj?.decision || "").toLowerCase() !== "dismiss") {
-    return { required: true, highRisk: true, reason: "确认网页弹窗 (dialog accept)" };
+    return { required: true, highRisk: true, source: "action", reason: "确认网页弹窗 (dialog accept)" };
   }
   if (act === "submit" || Boolean(p.argumentsObj?.submit) || p.isSubmitLike || ((act === "click" || act === "dblclick") && (p.targetType || "").toLowerCase() === "submit")) {
-    return { required: true, highRisk: true, reason: "触发表单提交 (submit)" };
+    return { required: true, highRisk: true, source: "target", reason: "触发表单提交 (submit)" };
   }
   if (act === "click" || act === "dblclick" || act === "rightclick" || act === "drag" || act === "press_key" || act === "key") {
     const hint = `${p.selector ?? ""} ${p.targetText ?? ""}`.toLowerCase();
     const kw = SENSITIVE_ACTION_KEYWORDS.find((w) => hint.includes(w));
-    if (kw) return { required: true, highRisk: true, reason: `目标控件含高风险动作 "${kw}"` };
+    if (kw) return { required: true, highRisk: true, source: "target", reason: `目标控件含高风险动作 "${kw}"` };
     if (p.targetText && /提交|确认|付款|支付|购买|下单|删除|注销|清空|转账|撤销/.test(p.targetText)) {
-      return { required: true, highRisk: true, reason: `目标按钮含敏感动作 "${p.targetText.slice(0, 20)}"` };
+      return { required: true, highRisk: true, source: "target", reason: `目标按钮含敏感动作 "${p.targetText.slice(0, 20)}"` };
     }
   }
   return { required: false, reason: "" };

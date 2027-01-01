@@ -145,5 +145,21 @@ describe("dom-agent 16-action contract & extended confirmation rules", () => {
 
     const waitRes = await agent.performAction("wait", { selector: "#pay", timeoutMs: 300 });
     expect(waitRes.ok).toBe(true);
+
+    const waitHiddenMissing = await agent.performAction("wait", { selector: "#spinner-gone", state: "hidden", timeoutMs: 300 });
+    expect(waitHiddenMissing.ok).toBe(true);
+    expect(waitHiddenMissing.state).toBe("hidden");
+
+    const waitDetached = await agent.performAction("wait", { selector: "#spinner-gone", state: "detached", timeoutMs: 300 });
+    expect(waitDetached.ok).toBe(true);
+    expect(waitDetached.state).toBe("detached");
+
+    const waitAttached = await agent.performAction("wait", { selector: "#pay", state: "attached", timeoutMs: 300 });
+    expect(waitAttached.ok).toBe(true);
+
+    const unknownRes = await agent.performAction("future_unknown_action", { scope: "page" });
+    expect(unknownRes.ok).toBe(false);
+    expect(unknownRes.error).toContain("不支持的操作");
+    expect(unknownRes.error).not.toContain("未找到目标页面元素");
   });
 });

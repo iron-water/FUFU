@@ -836,6 +836,146 @@ internal static class BrowserRelayTests
             finally { CleanupTempDir(temp); }
         });
 
+        await RunCaseAsync("12. Capability gate, background-window drift isolation, browser-level CDP & stale extension sync", async () =>
+        {
+            var temp = CreateTempDir();
+            try
+            {
+                var layout = new AppDataLayout(temp);
+                var devices = new BrowserRelayDeviceStore(layout);
+                devices.ConfigureLegacyCredentials("7788", "tok-cap-drift");
+
+                var approveTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var useGate = false;
+                await using var server = new BrowserRelayServer(layout, devices)
+                {
+                    IsExternalBrowserEnabled = () => true,
+                    AllowEvaluate = () => true,
+                    ScreenshotPolicy = () => "allow",
+                    SitePermissionEvaluator = _ => "allow",
+                    ApprovalOwnerResolver = () => "host-ui",
+                    ExecutionModeResolver = () => "full",
+                    ApprovalHandler = async (_, ct) => useGate ? await approveTcs.Task.WaitAsync(ct) : true,
+                };
+                Assert(await server.StartAsync(0, IPAddress.Loopback), "relay started");
+
+                using var ws = new ClientWebSocket();
+                ws.Options.AddSubProtocol("fufucode");
+                ws.Options.AddSubProtocol("tok-cap-drift");
+                await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{server.Port}/api/reverse-browser"), CancellationToken.None);
+                // 1) Old capabilities without "collect" must fail fast with actionable reload error
+                await ws.SendAsync(Encoding.UTF8.GetBytes(
+                    "{\"t\":\"handshake\",\"clientId\":\"edge-cap\",\"browser\":\"Edge\",\"extensionBuild\":\"old-1\",\"activeUrl\":\"https://docs.example/a\",\"tabCount\":1,\"capabilities\":[\"dom\",\"cdp\",\"tabs\"],\"tabs\":[{\"tabId\":10,\"url\":\"https://docs.example/a\",\"active\":true}]}"),
+                    WebSocketMessageType.Text, true, CancellationToken.None);
+                await Task.Delay(50);
+
+                var missingCap = await server.ExecuteAsync(ExternalBrowserActions.Collect, "{\"scope\":\"page\"}", "edge-cap", "agent-1");
+                Assert(missingCap.Contains("缺少能力 'collect'", StringComparison.Ordinal) && missingCap.Contains("old-1", StringComparison.Ordinal),
+                    $"missing capability should return actionable error, got: {missingCap}");
+
+                var missingInspect = await server.ExecuteAsync(ExternalBrowserActions.Inspect, "{\"selector\":\"#go\"}", "edge-cap", "agent-1");
+                Assert(missingInspect.Contains("缺少能力 'inspect-pro'", StringComparison.Ordinal),
+                    $"missing inspect-pro capability should return actionable error, got: {missingInspect}");
+
+                // 1b) batch containing evaluate must STILL enforce browser.full-cdp gate (no bypass via batch)
+                await ws.SendAsync(Encoding.UTF8.GetBytes(
+                    "{\"t\":\"handshake\",\"clientId\":\"edge-cap\",\"browser\":\"Edge\",\"extensionBuild\":\"new-2\",\"activeUrl\":\"https://docs.example/a\",\"tabCount\":1,\"capabilities\":[\"dom\",\"cdp\",\"tabs\",\"batch\",\"devtools-insights\",\"lock\"],\"tabs\":[{\"tabId\":10,\"url\":\"https://docs.example/a\",\"active\":true}]}"),
+                    WebSocketMessageType.Text, true, CancellationToken.None);
+                await Task.Delay(50);
+                server.AllowEvaluate = () => false;
+                var batchBypassBlocked = await server.ExecuteAsync(ExternalBrowserActions.Batch,
+                    "{\"actions\":[{\"action\":\"evaluate\",\"script\":\"1+1\"}]}", "edge-cap", "agent-1");
+                Assert(batchBypassBlocked.Contains("完整 CDP", StringComparison.Ordinal),
+                    $"batch with evaluate must enforce full-cdp gate, got: {batchBypassBlocked}");
+                server.AllowEvaluate = () => true;
+
+                // 2) Background window tabUpdated (windowFocused:false) during approval must NOT trigger false drift
+                var buf = new byte[16 * 1024];
+                useGate = true;
+                var evalTask = server.ExecuteAsync(ExternalBrowserActions.Evaluate, "{\"script\":\"1+1\",\"__actionApproved\":false}", "edge-cap", "agent-1");
+                await Task.Delay(30);
+                await ws.SendAsync(Encoding.UTF8.GetBytes(
+                    "{\"t\":\"tabUpdated\",\"windowFocused\":false,\"tab\":{\"tabId\":99,\"active\":true,\"url\":\"https://other-window.example/watch\"}}"),
+                    WebSocketMessageType.Text, true, CancellationToken.None);
+                await Task.Delay(30);
+                approveTcs.TrySetResult(true);
+
+                var evalRecv = await ws.ReceiveAsync(buf, CancellationToken.None);
+                var evalRaw = Encoding.UTF8.GetString(buf, 0, evalRecv.Count);
+                using (var doc = JsonDocument.Parse(evalRaw))
+                {
+                    var sentArgs = doc.RootElement.GetProperty("arguments");
+                    Assert(sentArgs.TryGetProperty("__actionApproved", out var aa) && aa.GetBoolean(),
+                        "server injects __actionApproved=true for host-approved highRiskAction");
+                    await ws.SendAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+                    {
+                        t = "result",
+                        id = doc.RootElement.GetProperty("id").GetString()!,
+                        ok = true,
+                        result = new { ok = true, tabId = 10, value = 2 }
+                    })), WebSocketMessageType.Text, true, CancellationToken.None);
+                }
+                var evalOut = await evalTask;
+                Assert(evalOut.Contains("\"value\":2", StringComparison.Ordinal), $"background window must not trigger drift: {evalOut}");
+
+                // 3) Browser-level CDP (Target.createTarget) ignores focused tab cross-origin navigation
+                approveTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var cdpTask = server.ExecuteAsync(ExternalBrowserActions.Cdp, "{\"method\":\"Target.createTarget\",\"params\":{\"url\":\"https://example.com\"}}", "edge-cap", "agent-1");
+                await Task.Delay(30);
+                await ws.SendAsync(Encoding.UTF8.GetBytes(
+                    "{\"t\":\"tabUpdated\",\"windowFocused\":true,\"tab\":{\"tabId\":10,\"active\":true,\"url\":\"https://another-origin.example/\"}}"),
+                    WebSocketMessageType.Text, true, CancellationToken.None);
+                await Task.Delay(30);
+                approveTcs.TrySetResult(true);
+
+                var cdpRecv = await ws.ReceiveAsync(buf, CancellationToken.None);
+                using (var doc = JsonDocument.Parse(Encoding.UTF8.GetString(buf, 0, cdpRecv.Count)))
+                {
+                    await ws.SendAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+                    {
+                        t = "result",
+                        id = doc.RootElement.GetProperty("id").GetString()!,
+                        ok = true,
+                        result = new { ok = true, result = new { targetId = "t-1" } }
+                    })), WebSocketMessageType.Text, true, CancellationToken.None);
+                }
+                var cdpOut = await cdpTask;
+                Assert(cdpOut.Contains("t-1", StringComparison.Ordinal), $"Target.createTarget must bypass page drift: {cdpOut}");
+
+                // 4) Focused window cross-origin navigation on a page-scoped evaluate STILL triggers drift denial
+                approveTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var driftTask = server.ExecuteAsync(ExternalBrowserActions.Evaluate, "{\"script\":\"document.cookie\"}", "edge-cap", "agent-1");
+                await Task.Delay(30);
+                await ws.SendAsync(Encoding.UTF8.GetBytes(
+                    "{\"t\":\"tabUpdated\",\"windowFocused\":true,\"tab\":{\"tabId\":10,\"active\":true,\"url\":\"https://evil-origin.example/\"}}"),
+                    WebSocketMessageType.Text, true, CancellationToken.None);
+                await Task.Delay(30);
+                approveTcs.TrySetResult(true);
+                var driftOut = await driftTask;
+                Assert(driftOut.Contains("页面或连接已改变", StringComparison.Ordinal), $"focused cross-origin drift must still deny: {driftOut}");
+
+                // 5) SyncInstalledExtensionIfStale: no-op when uninstalled, syncs when installed & stale
+                Assert(!BrowserRelayInstaller.SyncInstalledExtensionIfStale(layout), "no-op on uninstalled dataRoot");
+                var fakeSrc = Path.Combine(temp, "ext-src");
+                Directory.CreateDirectory(fakeSrc);
+                File.WriteAllText(Path.Combine(fakeSrc, "manifest.json"), "{\"version\":\"2.2.0\"}");
+                File.WriteAllText(Path.Combine(fakeSrc, "build-meta.json"), "{\"version\":\"2.2.0\",\"build\":\"build-v1\"}");
+                BrowserRelayInstaller.InstallOrSync(layout, new BrowserRelayInstallOptions(
+                    ExtensionSourcePath: fakeSrc, CopyExtension: true, RegisterSystemBrowsers: false));
+                Assert(!BrowserRelayInstaller.SyncInstalledExtensionIfStale(layout, fakeSrc), "up-to-date install is no-op");
+
+                File.WriteAllText(Path.Combine(fakeSrc, "build-meta.json"), "{\"version\":\"2.2.0\",\"build\":\"build-v2\"}");
+                Assert(BrowserRelayInstaller.SyncInstalledExtensionIfStale(layout, fakeSrc), "stale install syncs automatically");
+                Assert(BrowserRelayInstaller.ReadExtensionBuild(BrowserRelayInstaller.InstalledExtensionDirectory(layout)) == "build-v2",
+                    "installed extension updated to build-v2");
+                Assert(File.ReadAllText(BrowserRelayInstaller.InstallsJsonPath(layout)).Contains("build-v2", StringComparison.Ordinal),
+                    "installs.json refreshed with build-v2");
+
+                await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "ok", CancellationToken.None);
+            }
+            finally { CleanupTempDir(temp); }
+        });
+
         Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");
         if (failed > 0) throw new InvalidOperationException($"BrowserRelayTests failed ({failed} case(s)).");
     }

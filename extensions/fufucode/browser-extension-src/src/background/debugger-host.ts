@@ -1,13 +1,23 @@
 import { redactHeaders, redactText, redactUrl } from "../shared/redaction";
 import type { DiagnosticConsoleError, DiagnosticNetworkFailure } from "../shared/protocol";
+import { clearTabInsightsState, handleHeapChunkCdpEvent, handleTracingCdpEvent } from "./devtools-insights";
 import { recordDownloadWillBegin } from "./downloads";
-import { DEFAULT_CDP_TIMEOUT_MS, withTimeout } from "./tab-runtime";
+import { clampCdpTimeoutMs, DEFAULT_CDP_TIMEOUT_MS, withTimeout } from "./tab-runtime";
+
+export interface ConsoleStackFrame {
+  functionName?: string;
+  url: string;
+  line: number; // 1-based
+  column: number; // 1-based
+}
 
 export interface ConsoleEntry {
   level: string;
   text: string;
   url?: string;
   line?: number;
+  column?: number;
+  stackFrames?: ConsoleStackFrame[];
   timestamp: string;
 }
 
@@ -21,7 +31,34 @@ export interface NetworkEntry {
   failed?: boolean;
   errorText?: string;
   durationMs?: number;
+  hasPostData?: boolean;
+  postDataPreview?: string;
+  requestHeaders?: Record<string, string>;
+  responseHeaders?: Record<string, string>;
   timestamp: string;
+}
+
+export interface NetworkInterceptRule {
+  id: string;
+  urlPattern: string;
+  method?: string;
+  mode: "fulfill" | "fail" | "modify";
+  status?: number;
+  body?: string;
+  contentType?: string;
+  headers?: Record<string, string>;
+  errorReason?: string;
+}
+
+interface NetworkResponseWaiter {
+  tabId: number;
+  urlNeedle?: string;
+  method?: string;
+  status?: number;
+  started: number;
+  resolve: (entry: NetworkEntry & { elapsedMs: number }) => void;
+  reject: (err: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
 }
 
 export interface PendingDialogState {
@@ -50,7 +87,8 @@ interface TabAttachState {
 }
 
 const AUTOMATION_IDLE_MS = 90_000;
-const ATTACH_ERROR_HINT = "附加调试器失败：当前标签页已被 F12 DevTools 或其他扩展占用调试权限，请关闭 F12 / 冲突扩展后重试。";
+const ATTACH_ERROR_HINT = "附加调试器失败：当前标签页已被 F12 DevTools 或其他调试器占用，请关闭 F12 后重试。";
+const ATTACH_FOREIGN_FRAME_HINT = "附加调试器失败：页面含其他浏览器扩展注入的 iframe，阻塞了 debugger 附加；若已获授权可传 clearForeignFrames: true 重试（仅隐藏冲突扩展 iframe），或改用 collect / state / get_dom 读取页面。";
 
 const tabs = new Map<number, TabAttachState>();
 const tabQueues = new Map<number, Promise<unknown>>();
@@ -62,6 +100,8 @@ const consoleLog = new Map<number, ConsoleEntry[]>();
 const netLog = new Map<number, NetworkEntry[]>();
 const reqMap = new Map<number, Map<string, { method: string; url: string; startTs: number; entry?: NetworkEntry }>>();
 const inflightReqs = new Map<number, Set<string>>();
+const interceptRules = new Map<number, NetworkInterceptRule[]>();
+const responseWaiters = new Set<NetworkResponseWaiter>();
 
 let cdpEventCallback: ((event: { tabId: number; sessionId?: string; method: string; params: unknown }) => void) | null = null;
 let detachedCallback: ((tabId: number, reason: string) => void) | null = null;
@@ -102,6 +142,14 @@ function cleanupTabAttachment(tabId: number) {
   pendingDialogs.delete(tabId);
   reqMap.delete(tabId);
   inflightReqs.delete(tabId);
+  interceptRules.delete(tabId);
+  clearTabInsightsState(tabId);
+  for (const w of [...responseWaiters]) {
+    if (w.tabId !== tabId) continue;
+    clearTimeout(w.timer);
+    responseWaiters.delete(w);
+    w.reject(new Error("目标标签页调试器已断开，等待网络响应中止。"));
+  }
 }
 
 export const isDebuggerAttached = (tabId: number) => tabs.has(tabId);
@@ -124,20 +172,229 @@ export const clearTabConsoleEntries = (tabId: number) => {
   cErrs.delete(tabId);
 };
 
-export const getTabNetworkEntries = (tabId: number, opts?: { errorsOnly?: boolean; filter?: string; limit?: number }): NetworkEntry[] => {
+export const getTabNetworkEntries = (tabId: number, opts?: { errorsOnly?: boolean; filter?: string; limit?: number; includeHeaders?: boolean }): NetworkEntry[] => {
   let list = [...(netLog.get(tabId) ?? [])];
   if (opts?.errorsOnly) list = list.filter((x) => x.failed || (x.status !== undefined && x.status >= 400));
   if (opts?.filter) {
     const f = opts.filter.toLowerCase();
     list = list.filter((x) => x.url.toLowerCase().includes(f) || x.method.toLowerCase().includes(f));
   }
-  return list.slice(-Math.max(1, Math.min(250, opts?.limit ?? 100)));
+  const sliced = list.slice(-Math.max(1, Math.min(250, opts?.limit ?? 100)));
+  if (opts?.includeHeaders) return sliced;
+  return sliced.map(({ requestHeaders: _rq, responseHeaders: _rs, ...rest }) => rest);
 };
 
 export const clearTabNetworkEntries = (tabId: number) => {
   netLog.delete(tabId);
   nErrs.delete(tabId);
 };
+
+function matchesWildcardPattern(value: string, pattern: string): boolean {
+  if (!pattern || pattern === "*") return true;
+  const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+  return new RegExp(`^${escaped}$`, "i").test(value) || value.toLowerCase().includes(pattern.replace(/\*/g, "").toLowerCase());
+}
+
+function utf8ToBase64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(bin);
+}
+
+export async function getNetworkResponseBody(
+  tabId: number,
+  requestId?: string,
+  opts?: { url?: string; maxChars?: number; timeoutMs?: number }
+): Promise<{
+  requestId: string;
+  url?: string;
+  method?: string;
+  status?: number;
+  mimeType?: string;
+  requestHeaders?: Record<string, string>;
+  responseHeaders?: Record<string, string>;
+  postDataPreview?: string;
+  base64Encoded: boolean;
+  body: string;
+  totalChars: number;
+  truncated: boolean;
+}> {
+  let rid = requestId?.trim() || "";
+  let entry: NetworkEntry | undefined;
+  const list = netLog.get(tabId) ?? [];
+  if (rid) {
+    entry = reqMap.get(tabId)?.get(rid)?.entry ?? list.find((x) => x.requestId === rid);
+  } else if (opts?.url) {
+    const needle = opts.url.toLowerCase();
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (list[i].url.toLowerCase().includes(needle)) {
+        entry = list[i];
+        rid = entry.requestId;
+        break;
+      }
+    }
+  }
+  if (!rid) {
+    throw new Error("未找到匹配的网络请求；请先调用 network(op: 'list') 获取 requestId，或传入 url 子串。");
+  }
+  const maxChars = Math.min(80_000, Math.max(500, Number(opts?.maxChars) || 24_000));
+  const res = await sendCdpCommand<{ body?: string; base64Encoded?: boolean }>(
+    tabId,
+    "Network.getResponseBody",
+    { requestId: rid },
+    { timeoutMs: opts?.timeoutMs }
+  );
+  const base64Encoded = Boolean(res?.base64Encoded);
+  const rawBody = String(res?.body ?? "");
+  const cleanBody = base64Encoded ? rawBody : redactText(rawBody);
+  const truncated = cleanBody.length > maxChars;
+  return {
+    requestId: rid,
+    url: entry?.url,
+    method: entry?.method,
+    status: entry?.status,
+    mimeType: entry?.mimeType,
+    requestHeaders: entry?.requestHeaders,
+    responseHeaders: entry?.responseHeaders,
+    postDataPreview: entry?.postDataPreview,
+    base64Encoded,
+    body: truncated ? cleanBody.slice(0, maxChars) : cleanBody,
+    totalChars: cleanBody.length,
+    truncated
+  };
+}
+
+export async function addNetworkInterceptRule(
+  tabId: number,
+  rule: Omit<NetworkInterceptRule, "id">
+): Promise<{ rule: NetworkInterceptRule; ruleCount: number }> {
+  const list = interceptRules.get(tabId) ?? [];
+  const next: NetworkInterceptRule = {
+    id: `ir_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    urlPattern: rule.urlPattern?.trim() || "*",
+    method: rule.method?.trim().toUpperCase() || undefined,
+    mode: rule.mode,
+    status: typeof rule.status === "number" ? rule.status : 200,
+    body: rule.body ?? "",
+    contentType: rule.contentType,
+    headers: rule.headers,
+    errorReason: rule.errorReason || "Failed"
+  };
+  list.push(next);
+  if (list.length > 32) list.shift();
+  interceptRules.set(tabId, list);
+  await sendCdpCommand(tabId, "Fetch.enable", {
+    patterns: list.map((r) => ({ urlPattern: r.urlPattern, requestStage: "Request" }))
+  });
+  return { rule: next, ruleCount: list.length };
+}
+
+export async function clearNetworkInterceptRules(tabId: number, ruleId?: string): Promise<{ remaining: number }> {
+  const list = interceptRules.get(tabId) ?? [];
+  if (ruleId) {
+    const filtered = list.filter((r) => r.id !== ruleId);
+    if (filtered.length > 0) {
+      interceptRules.set(tabId, filtered);
+      await sendCdpCommand(tabId, "Fetch.enable", {
+        patterns: filtered.map((r) => ({ urlPattern: r.urlPattern, requestStage: "Request" }))
+      }).catch(() => {});
+      return { remaining: filtered.length };
+    }
+  }
+  interceptRules.delete(tabId);
+  if (isDebuggerAttached(tabId)) {
+    await sendCdpCommand(tabId, "Fetch.disable", {}).catch(() => {});
+  }
+  return { remaining: 0 };
+}
+
+export async function waitForNetworkResponse(
+  tabId: number,
+  opts: { url?: string; method?: string; status?: number; timeoutMs?: number }
+): Promise<NetworkEntry & { elapsedMs: number }> {
+  await sendCdpCommand(tabId, "Network.enable").catch(() => {});
+  const timeoutMs = clampCdpTimeoutMs(opts.timeoutMs, 15_000);
+  const started = Date.now();
+  return new Promise((resolve, reject) => {
+    const waiter: NetworkResponseWaiter = {
+      tabId,
+      urlNeedle: opts.url?.trim().toLowerCase() || undefined,
+      method: opts.method?.trim().toUpperCase() || undefined,
+      status: typeof opts.status === "number" ? opts.status : undefined,
+      started,
+      resolve,
+      reject,
+      timer: setTimeout(() => {
+        responseWaiters.delete(waiter);
+        reject(new Error(`等待网络响应超时（${timeoutMs}ms${opts.url ? `，目标 ${opts.url}` : ""}）`));
+      }, timeoutMs)
+    };
+    responseWaiters.add(waiter);
+  });
+}
+
+function notifyResponseWaiters(tabId: number, entry: NetworkEntry) {
+  for (const w of [...responseWaiters]) {
+    if (w.tabId !== tabId) continue;
+    if (w.urlNeedle && !entry.url.toLowerCase().includes(w.urlNeedle)) continue;
+    if (w.method && entry.method.toUpperCase() !== w.method) continue;
+    if (w.status !== undefined && entry.status !== w.status) continue;
+    clearTimeout(w.timer);
+    responseWaiters.delete(w);
+    w.resolve({ ...entry, elapsedMs: Date.now() - w.started });
+  }
+}
+
+async function handleFetchRequestPaused(tabId: number, sessionId: string | undefined, params: {
+  requestId?: string;
+  request?: { url?: string; method?: string; headers?: Record<string, string> };
+}) {
+  const requestId = params.requestId;
+  if (!requestId) return;
+  const target = (sessionId ? { tabId, sessionId } : { tabId }) as chrome.debugger.Debuggee;
+  const url = params.request?.url || "";
+  const method = (params.request?.method || "GET").toUpperCase();
+  const rules = interceptRules.get(tabId) ?? [];
+  const matched = [...rules].reverse().find((r) =>
+    matchesWildcardPattern(url, r.urlPattern) && (!r.method || r.method === method)
+  );
+  try {
+    if (!matched) {
+      await chrome.debugger.sendCommand(target, "Fetch.continueRequest", { requestId });
+      return;
+    }
+    if (matched.mode === "fail") {
+      await chrome.debugger.sendCommand(target, "Fetch.failRequest", {
+        requestId,
+        errorReason: matched.errorReason || "Failed"
+      });
+      return;
+    }
+    if (matched.mode === "modify") {
+      const merged: Record<string, string> = { ...(params.request?.headers ?? {}), ...(matched.headers ?? {}) };
+      await chrome.debugger.sendCommand(target, "Fetch.continueRequest", {
+        requestId,
+        headers: Object.entries(merged).map(([name, value]) => ({ name, value }))
+      });
+      return;
+    }
+    const headersObj: Record<string, string> = { ...(matched.headers ?? {}) };
+    if (matched.contentType && !Object.keys(headersObj).some((k) => k.toLowerCase() === "content-type")) {
+      headersObj["content-type"] = matched.contentType;
+    }
+    await chrome.debugger.sendCommand(target, "Fetch.fulfillRequest", {
+      requestId,
+      responseCode: matched.status ?? 200,
+      responseHeaders: Object.entries(headersObj).map(([name, value]) => ({ name, value })),
+      body: utf8ToBase64(matched.body ?? "")
+    });
+  } catch {
+    await chrome.debugger.sendCommand(target, "Fetch.continueRequest", { requestId }).catch(() => {});
+  }
+}
 
 export const getPendingDialog = (tabId: number): PendingDialogState | null => pendingDialogs.get(tabId) ?? null;
 export const getInflightNetworkCount = (tabId: number): number => inflightReqs.get(tabId)?.size ?? 0;
@@ -264,7 +521,7 @@ export async function acquireDebuggerHolder(
               } catch { /* retry */ }
             }
           }
-          if (!attached) throw new Error(ATTACH_ERROR_HINT);
+          if (!attached) throw new Error(ATTACH_FOREIGN_FRAME_HINT);
         } else {
           throw e instanceof Error ? e : new Error(raw);
         }
@@ -333,7 +590,7 @@ export async function sendCdpCommand<T = unknown>(
   tabId: number,
   method: string,
   params: Record<string, unknown> = {},
-  opts?: { sessionId?: string; holderKey?: string; clearForeignFrames?: boolean; interceptFileChooser?: boolean; focusEmulation?: boolean }
+  opts?: { sessionId?: string; holderKey?: string; clearForeignFrames?: boolean; interceptFileChooser?: boolean; focusEmulation?: boolean; timeoutMs?: number }
 ): Promise<T> {
   const holder = opts?.holderKey || "automation";
   await acquireDebuggerHolder(tabId, holder, {
@@ -345,9 +602,10 @@ export async function sendCdpCommand<T = unknown>(
     const st = tabs.get(tabId);
     if (st && holder === "automation") scheduleAutomationIdleDetach(tabId, st);
     const target = (opts?.sessionId ? { tabId, sessionId: opts.sessionId } : { tabId }) as chrome.debugger.Debuggee;
+    const timeoutMs = clampCdpTimeoutMs(opts?.timeoutMs, DEFAULT_CDP_TIMEOUT_MS);
     return (await withTimeout(
       chrome.debugger.sendCommand(target, method, params),
-      DEFAULT_CDP_TIMEOUT_MS,
+      timeoutMs,
       `CDP ${method}`
     )) as T;
   });
@@ -367,12 +625,21 @@ export async function wakeFrozenTabViaCdp(tabId: number): Promise<boolean> {
   }
 }
 
-export async function evaluateInTabViaDebugger(tabId: number, expression: string, sessionId?: string) {
+export async function evaluateInTabViaDebugger(
+  tabId: number,
+  expression: string,
+  opts?: string | { sessionId?: string; timeoutMs?: number; clearForeignFrames?: boolean }
+) {
+  const resolved = typeof opts === "string" ? { sessionId: opts } : (opts ?? {});
   const res = (await sendCdpCommand<{ result?: { value?: unknown; description?: string }; exceptionDetails?: { text?: string; exception?: { description?: string } } }>(
     tabId,
     "Runtime.evaluate",
     { expression, awaitPromise: true, returnByValue: true },
-    { sessionId }
+    {
+      sessionId: resolved.sessionId,
+      timeoutMs: resolved.timeoutMs,
+      clearForeignFrames: resolved.clearForeignFrames
+    }
   ));
   if (res.exceptionDetails) {
     throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text || "evaluate 执行异常");
@@ -426,7 +693,13 @@ export function initDebuggerListeners() {
     const ts = new Date().toISOString();
     const sessionId = (src as chrome.debugger.Debuggee & { sessionId?: string }).sessionId;
 
-    if (method === "Target.attachedToTarget" && p.sessionId) {
+    if (method === "Fetch.requestPaused") {
+      void handleFetchRequestPaused(id, sessionId, p);
+    } else if (method === "Tracing.dataCollected" || method === "Tracing.tracingComplete") {
+      handleTracingCdpEvent(id, method, p);
+    } else if (method === "HeapProfiler.addHeapSnapshotChunk") {
+      handleHeapChunkCdpEvent(id, p);
+    } else if (method === "Target.attachedToTarget" && p.sessionId) {
       childSessions.set(String(p.sessionId), {
         sessionId: String(p.sessionId),
         tabId: id,
@@ -464,7 +737,16 @@ export function initDebuggerListeners() {
       const rid = String(p.requestId);
       let m = reqMap.get(id);
       if (!m) { m = new Map(); reqMap.set(id, m); }
-      const entry: NetworkEntry = { requestId: rid, method: p.request?.method || "GET", url: redactUrl(p.request?.url || ""), timestamp: ts };
+      const rawPost = typeof p.request?.postData === "string" ? p.request.postData : undefined;
+      const entry: NetworkEntry = {
+        requestId: rid,
+        method: p.request?.method || "GET",
+        url: redactUrl(p.request?.url || ""),
+        ...(p.request?.hasPostData || rawPost ? { hasPostData: true } : {}),
+        ...(rawPost ? { postDataPreview: redactText(rawPost).slice(0, 1500) } : {}),
+        ...(p.request?.headers ? { requestHeaders: redactHeaders(p.request.headers) } : {}),
+        timestamp: ts
+      };
       m.set(rid, { method: entry.method, url: entry.url, startTs: Date.now(), entry });
       pushCapped(netLog, id, entry, 250);
       let inf = inflightReqs.get(id);
@@ -478,17 +760,50 @@ export function initDebuggerListeners() {
       const rid = String(p.requestId);
       inflightReqs.get(id)?.delete(rid);
       const tracked = reqMap.get(id)?.get(rid);
-      if (tracked?.entry) tracked.entry.durationMs = Date.now() - tracked.startTs;
+      if (tracked?.entry) {
+        tracked.entry.durationMs = Date.now() - tracked.startTs;
+        notifyResponseWaiters(id, tracked.entry);
+      }
     } else if (method === "Runtime.exceptionThrown") {
       const text = redactText(p.exceptionDetails?.exception?.description || p.exceptionDetails?.text || "Exception");
-      const url = redactUrl(p.exceptionDetails?.url || "");
+      const rawUrl = String(p.exceptionDetails?.url || "");
+      const url = redactUrl(rawUrl);
       const line = typeof p.exceptionDetails?.lineNumber === "number" ? p.exceptionDetails.lineNumber + 1 : undefined;
-      pushCapped(consoleLog, id, { level: "exception", text, url, line, timestamp: ts }, 200);
+      const column = typeof p.exceptionDetails?.columnNumber === "number" ? p.exceptionDetails.columnNumber + 1 : undefined;
+      const frames: ConsoleStackFrame[] = Array.isArray(p.exceptionDetails?.stackTrace?.callFrames)
+        ? (p.exceptionDetails.stackTrace.callFrames as Array<{ functionName?: string; url?: string; lineNumber?: number; columnNumber?: number }>)
+            .filter((f) => typeof f?.url === "string" && f.url)
+            .slice(0, 6)
+            .map((f) => ({
+              ...(f.functionName ? { functionName: f.functionName } : {}),
+              url: String(f.url),
+              line: (f.lineNumber ?? 0) + 1,
+              column: (f.columnNumber ?? 0) + 1
+            }))
+        : (rawUrl && line ? [{ url: rawUrl, line, column: column ?? 1 }] : []);
+      pushCapped(consoleLog, id, { level: "exception", text, url, line, column, ...(frames.length ? { stackFrames: frames } : {}), timestamp: ts }, 200);
       pushCapped(cErrs, id, { level: "exception", text, url, line, timestamp: ts }, 80);
     } else if (method === "Runtime.consoleAPICalled") {
       const text = redactText((p.args || []).map((a: { value?: unknown; description?: string }) => a?.value ?? a?.description ?? "").join(" ")).slice(0, 2000);
       const level = String(p.type || "log");
-      pushCapped(consoleLog, id, { level, text, timestamp: ts }, 200);
+      const frames: ConsoleStackFrame[] = (level === "error" || level === "assert" || level === "warning") && Array.isArray(p.stackTrace?.callFrames)
+        ? (p.stackTrace.callFrames as Array<{ functionName?: string; url?: string; lineNumber?: number; columnNumber?: number }>)
+            .filter((f) => typeof f?.url === "string" && f.url)
+            .slice(0, 4)
+            .map((f) => ({
+              ...(f.functionName ? { functionName: f.functionName } : {}),
+              url: String(f.url),
+              line: (f.lineNumber ?? 0) + 1,
+              column: (f.columnNumber ?? 0) + 1
+            }))
+        : [];
+      pushCapped(consoleLog, id, {
+        level,
+        text,
+        ...(frames[0] ? { url: redactUrl(frames[0].url), line: frames[0].line, column: frames[0].column } : {}),
+        ...(frames.length ? { stackFrames: frames } : {}),
+        timestamp: ts
+      }, 200);
       if (level === "error" || level === "assert") pushCapped(cErrs, id, { level, text, timestamp: ts }, 80);
     } else if (method === "Log.entryAdded" && p.entry) {
       const level = String(p.entry.level || "log");
@@ -504,6 +819,7 @@ export function initDebuggerListeners() {
         reqInfo.entry.statusText = p.response?.statusText;
         reqInfo.entry.mimeType = p.response?.mimeType;
         reqInfo.entry.failed = (p.response?.status ?? 0) >= 400;
+        if (p.response?.headers) reqInfo.entry.responseHeaders = redactHeaders(p.response.headers);
       }
       if ((p.response?.status ?? 0) >= 400) {
         const item: DiagnosticNetworkFailure = {

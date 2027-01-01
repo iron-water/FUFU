@@ -35,7 +35,25 @@
   }
 
   // src/content/collector.ts
-  var SELECTION_MAX = 12e3, MARKDOWN_MAX = 48e3, SKIP = /* @__PURE__ */ new Set(["SCRIPT", "STYLE", "NOSCRIPT", "SVG", "NAV", "FOOTER", "ASIDE", "IFRAME", "TEMPLATE"]);
+  var SELECTION_MAX = 12e3, MARKDOWN_MAX = 48e3, SKIP = /* @__PURE__ */ new Set(["SCRIPT", "STYLE", "NOSCRIPT", "SVG", "NAV", "FOOTER", "ASIDE", "IFRAME", "TEMPLATE", "FUFUCODE-RELAY-OVERLAY", "VITE-ERROR-OVERLAY", "NEXTJS-PORTAL"]);
+  function getShadowChildNodes(el) {
+    let sr = el.shadowRoot;
+    return !sr || !sr.childNodes || typeof sr.childNodes.length != "number" || sr.childNodes.length === 0 ? [] : Array.from(sr.childNodes);
+  }
+  function collectShadowAwareRoots(root, out = []) {
+    out.push(root);
+    let visit = (node) => {
+      if (!node || out.length >= 48) return;
+      let kids = node.children ? Array.from(node.children) : node.childNodes ? Array.from(node.childNodes).filter((n) => n.nodeType === Node.ELEMENT_NODE) : [];
+      for (let el of kids) {
+        if (out.length >= 48) return;
+        if (SKIP.has(el.tagName)) continue;
+        let sr = el.shadowRoot;
+        sr && typeof sr.querySelector == "function" && collectShadowAwareRoots(sr, out), visit(el);
+      }
+    }, start = "documentElement" in root ? root.body || root.documentElement : root;
+    return visit(start), out;
+  }
   function fail(message) {
     throw new Error(`collect: ${message}`);
   }
@@ -60,27 +78,35 @@ ${t.slice(0, 3e3)}`);
 ${blazor.textContent.trim().slice(0, 1500)}`), out.map(redactText);
   }
   function pickMainRoot() {
-    let explicit = document.querySelector("article, main, [role='main'], .markdown-body");
-    if (explicit && (explicit.textContent?.trim().length ?? 0) > 180) return explicit;
+    let roots = collectShadowAwareRoots(document);
+    for (let r of roots) {
+      let explicit = r.querySelector?.("article, main, [role='main'], .markdown-body");
+      if (explicit && (explicit.textContent?.trim().length ?? 0) > 180) return explicit;
+    }
     let best = document.body || document.documentElement, bestScore = -1;
-    return document.querySelectorAll("section, div, article, main").forEach((el) => {
-      if (SKIP.has(el.tagName)) return;
-      let textLen = 0, blockCount = 0;
-      if (el.querySelectorAll("p, pre, h1, h2, h3").forEach((c) => {
-        if (c.closest("nav, footer, aside")) return;
-        let len = c.textContent?.trim().length ?? 0;
-        len > 10 && (textLen += Math.min(600, len), blockCount++);
-      }), !blockCount) return;
-      let total = Math.max(1, el.textContent?.length ?? 1), density = textLen / total, score = textLen * (0.4 + Math.min(1, density));
-      score > bestScore && (bestScore = score, best = el);
-    }), best;
+    for (let r of roots)
+      r.querySelectorAll?.("section, div, article, main").forEach((el) => {
+        if (SKIP.has(el.tagName)) return;
+        let textLen = 0, blockCount = 0;
+        if (el.querySelectorAll("p, pre, h1, h2, h3").forEach((c) => {
+          if (c.closest("nav, footer, aside")) return;
+          let len = c.textContent?.trim().length ?? 0;
+          len > 10 && (textLen += Math.min(600, len), blockCount++);
+        }), !blockCount) return;
+        let total = Math.max(1, el.textContent?.length ?? 1), density = textLen / total, score = textLen * (0.4 + Math.min(1, density));
+        score > bestScore && (bestScore = score, best = el);
+      });
+    return best;
   }
   function nodeToMd(node, listDepth = 0) {
     if (node.nodeType === Node.TEXT_NODE) return (node.textContent || "").replace(/\s+/g, " ");
     if (node.nodeType !== Node.ELEMENT_NODE) return "";
     let el = node;
     if (SKIP.has(el.tagName) || el.hidden) return "";
-    let children = (d = listDepth) => Array.from(el.childNodes).map((c) => nodeToMd(c, d)).join(""), tag = el.tagName;
+    let children = (d = listDepth) => {
+      let shadow = getShadowChildNodes(el), light = Array.from(el.childNodes);
+      return [...shadow, ...light].map((c) => nodeToMd(c, d)).join("");
+    }, tag = el.tagName;
     if (/^H[1-6]$/.test(tag)) return `
 
 ${"#".repeat(+tag[1])} ${children().trim()}
@@ -185,7 +211,8 @@ ${children().trim()}
     selector || fail('scope="element" \u9700\u8981\u63D0\u4F9B\u975E\u7A7A\u7684 CSS selector');
     let el = null;
     try {
-      el = document.querySelector(selector);
+      for (let r of collectShadowAwareRoots(document))
+        if (el = r.querySelector?.(selector) ?? null, el) break;
     } catch (e) {
       fail(`\u65E0\u6548\u7684 CSS selector "${selector}"\uFF08${e instanceof Error ? e.message : String(e)}\uFF09`);
     }

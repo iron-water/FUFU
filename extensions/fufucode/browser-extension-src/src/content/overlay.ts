@@ -7,6 +7,15 @@ export interface AnnotationStroke {
   text?: string;
 }
 
+export interface LabelMarker {
+  ref: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  role?: string;
+}
+
 declare global {
   interface Window {
     __fufucodeOverlay?: {
@@ -14,6 +23,10 @@ declare global {
       hideWorking(): void;
       showNeedsYou(label?: string): void;
       clearNeedsYou(): void;
+      showLabels(items: LabelMarker[]): void;
+      clearLabels(): void;
+      setLocked(locked: boolean, label?: string): void;
+      setPassThrough(passThrough: boolean): void;
       movePointer(x: number, y: number, label?: string): void;
       clickPointer(x: number, y: number, label?: string): void;
       conceal(): void;
@@ -41,7 +54,8 @@ declare global {
   let host: HTMLElement | null = null, shadow: ShadowRoot | null = null;
   let frameEl: HTMLDivElement, barEl: HTMLDivElement, barTxt: HTMLSpanElement, grpEl: HTMLSpanElement, stopBtn: HTMLButtonElement;
   let ptrEl: HTMLDivElement, ptrChip: HTMLSpanElement, rippleEl: HTMLDivElement;
-  let working = false, needsYou = false, barTop = false, curX = innerWidth / 2, curY = innerHeight / 2;
+  let labelsLayer: HTMLDivElement, lockShield: HTMLDivElement, lockPill: HTMLDivElement, lockTxt: HTMLSpanElement, unlockBtn: HTMLButtonElement;
+  let working = false, needsYou = false, locked = false, barTop = false, curX = innerWidth / 2, curY = innerHeight / 2;
   let origIcons: { rel: string; href: string }[] | null = null, tempIcon: HTMLLinkElement | null = null;
 
   function ensureHost(): ShadowRoot {
@@ -72,7 +86,18 @@ declare global {
       .b{border:1px solid #fff2;background:#ffffff0f;color:#e5eef5;border-radius:6px;padding:4px 8px;cursor:pointer;font-size:12px}
       .b.on{background:#4bbce047;border-color:#4bbce0}.b.pri{background:linear-gradient(135deg,#4bbce0,#2e749c);border:0;font-weight:600}
       .in{background:#ffffff14;border:1px solid #ffffff2e;color:#fff;border-radius:6px;padding:4px 7px;width:155px;outline:none}
-      svg.draw{position:fixed;inset:0;pointer-events:none;z-index:25}`;
+      svg.draw{position:fixed;inset:0;pointer-events:none;z-index:25}
+      .som-layer{position:fixed;inset:0;pointer-events:none;z-index:28;display:none}
+      .som-layer.on{display:block}
+      .som-box{position:fixed;border:1.8px solid #ef4444;background:#ef444416;border-radius:3px;pointer-events:none}
+      .som-tag{position:absolute;left:-1px;top:-15px;padding:0 4px;border-radius:3px;background:#dc2626;color:#fff;font:700 10.5px/14px ui-monospace,Consolas,monospace;white-space:nowrap;box-shadow:0 1px 3px #0009}
+      .lock-shield{position:fixed;inset:0;display:none;pointer-events:auto;background:#0b122014;cursor:not-allowed;z-index:18;border:2px solid #f59e0bcc}
+      .lock-shield.on{display:block}
+      .lock-shield.pass{pointer-events:none}
+      .lock-pill{position:fixed;left:50%;top:14px;transform:translateX(-50%);display:none;align-items:center;gap:8px;padding:6px 12px;border-radius:999px;background:#0f1722f2;color:#fef3c7;border:1px solid #f59e0b99;box-shadow:0 8px 24px #0007;pointer-events:auto;z-index:19}
+      .lock-pill.on{display:inline-flex}
+      .unlock{border:0;border-radius:999px;padding:4px 10px;cursor:pointer;background:#f59e0b38;color:#fde68a;font:600 11.5px/1 inherit}
+      .unlock:hover{background:#f59e0b70;color:#fff}`;
 
     frameEl = mk("div", "frame");
     barEl = mk("div", "pill");
@@ -104,8 +129,25 @@ declare global {
     ptrChip.style.display = "none";
     ptrEl.appendChild(ptrChip);
     rippleEl = mk("div", "ripple");
+    labelsLayer = mk("div", "som-layer");
+    lockShield = mk("div", "lock-shield");
+    lockShield.addEventListener("mousedown", (e) => { e.preventDefault(); e.stopPropagation(); }, true);
+    lockShield.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); }, true);
+    lockShield.addEventListener("wheel", (e) => { e.preventDefault(); e.stopPropagation(); }, { passive: false, capture: true });
+    lockPill = mk("div", "lock-pill");
+    lockTxt = mk("span", "", "FuFuCode 独占操作中（防误触已锁定）");
+    unlockBtn = mk("button", "unlock", "接管解锁");
+    unlockBtn.type = "button";
+    unlockBtn.onclick = (e) => {
+      e.stopPropagation();
+      locked = false;
+      lockShield.classList.remove("on", "pass");
+      lockPill.classList.remove("on");
+      chrome.runtime.sendMessage({ t: "overlay:userUnlocked" }).catch(() => {});
+    };
+    lockPill.append(lockTxt, unlockBtn);
 
-    shadow.append(style, frameEl, barEl, ptrEl, rippleEl);
+    shadow.append(style, frameEl, lockShield, lockPill, barEl, ptrEl, rippleEl, labelsLayer);
     (document.documentElement || document.body).appendChild(host);
     return shadow;
   }
@@ -361,6 +403,59 @@ declare global {
     hideWorking() { working = false; ptrEl.classList.remove("show"); refresh(); },
     showNeedsYou(label = "需要你的确认") { needsYou = true; ensureHost(); barTxt.textContent = label; refresh(); },
     clearNeedsYou() { needsYou = false; refresh(); },
+    showLabels(items: LabelMarker[]) {
+      ensureHost();
+      labelsLayer.textContent = "";
+      const palette = ["#dc2626", "#0284c7", "#d97706", "#059669", "#7c3aed"];
+      const list = Array.isArray(items) ? items.slice(0, 120) : [];
+      list.forEach((it, idx) => {
+        if (!it || it.width <= 0 || it.height <= 0) return;
+        const color = palette[idx % palette.length];
+        const box = mk("div", "som-box");
+        box.style.left = `${Math.max(0, Math.round(it.x))}px`;
+        box.style.top = `${Math.max(0, Math.round(it.y))}px`;
+        box.style.width = `${Math.max(6, Math.round(it.width))}px`;
+        box.style.height = `${Math.max(6, Math.round(it.height))}px`;
+        box.style.borderColor = color;
+        box.style.background = `${color}1a`;
+        const tag = mk("span", "som-tag", it.ref);
+        tag.style.background = color;
+        if (it.y < 18) tag.style.top = "0px";
+        box.appendChild(tag);
+        labelsLayer.appendChild(box);
+      });
+      // Hide status chrome while capturing clean Set-of-Mark screenshot; labelsLayer stays visible.
+      frameEl.style.visibility = "hidden";
+      barEl.style.visibility = "hidden";
+      ptrEl.style.visibility = "hidden";
+      lockShield.style.visibility = "hidden";
+      lockPill.style.visibility = "hidden";
+      labelsLayer.classList.add("on");
+      if (host) Object.assign(host.style, { visibility: "visible", opacity: "1" });
+    },
+    clearLabels() {
+      if (!shadow) return;
+      labelsLayer.classList.remove("on");
+      labelsLayer.textContent = "";
+      frameEl.style.visibility = "";
+      barEl.style.visibility = "";
+      ptrEl.style.visibility = "";
+      lockShield.style.visibility = "";
+      lockPill.style.visibility = "";
+    },
+    setLocked(on: boolean, label?: string) {
+      locked = Boolean(on);
+      ensureHost();
+      if (label) lockTxt.textContent = `FuFuCode 独占操作中 · ${label}`;
+      lockShield.classList.toggle("on", locked);
+      lockShield.classList.remove("pass");
+      lockPill.classList.toggle("on", locked);
+      refresh();
+    },
+    setPassThrough(pass: boolean) {
+      if (!shadow || !locked) return;
+      lockShield.classList.toggle("pass", Boolean(pass));
+    },
     movePointer: (x: number, y: number, l?: string) => movePointer(x, y, l, false),
     clickPointer: (x: number, y: number, l?: string) => movePointer(x, y, l, true),
     conceal() { if (host) Object.assign(host.style, { visibility: "hidden", opacity: "0" }); },
@@ -397,6 +492,7 @@ declare global {
     const act = t.slice(8);
     if (act === "ping") { reply({ ok: true }); return false; }
     if (act === "conceal") { api.conceal(); afterFrames(2, () => reply({ ok: true })); return true; }
+    if (act === "showLabels") { api.showLabels(Array.isArray(m.items) ? m.items : []); afterFrames(2, () => reply({ ok: true })); return true; }
     if (act === "pickElement") { api.startElementPick().then(reply); return true; }
     if (act === "pickRegion") { api.startRegionPick().then(reply); return true; }
     const syncMap: Record<string, () => void> = {
@@ -404,6 +500,10 @@ declare global {
       hideWorking: () => api.hideWorking(),
       needsYou: () => api.showNeedsYou(m.label),
       clearNeedsYou: () => api.clearNeedsYou(),
+      clearLabels: () => api.clearLabels(),
+      lock: () => api.setLocked(true, m.label),
+      unlock: () => api.setLocked(false),
+      passThrough: () => api.setPassThrough(Boolean(m.enabled)),
       pointerMove: () => api.movePointer(m.x ?? 0, m.y ?? 0, m.label),
       pointerClick: () => api.clickPointer(m.x ?? 0, m.y ?? 0, m.label),
       reveal: () => api.reveal()

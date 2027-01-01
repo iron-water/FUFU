@@ -1,6 +1,10 @@
 import { describe, expect, it } from "bun:test";
 import { isReverseCapableHost, pickReverseHost, reverseHostKey } from "../src/background/reverse-host";
 import {
+  clampCdpTimeoutMs,
+  effectiveTabUrl,
+  isDebuggerConflictError,
+  isPendingNavigationTab,
   isReadOnlyBrowserAction,
   isRestrictedTabUrl,
   pickPreferredActiveTab,
@@ -8,6 +12,7 @@ import {
   resolveTabContext,
   withTimeout
 } from "../src/background/tab-runtime";
+import { requiresExtensionConfirmation } from "../src/shared/redaction";
 import type { RelayHostEndpoint } from "../src/shared/protocol";
 
 const makeHost = (patch: Partial<RelayHostEndpoint>): RelayHostEndpoint => ({
@@ -98,21 +103,52 @@ describe("tab runtime resilience (omp-inspired)", () => {
   it("classifies read-only inspection actions without mutating tab groups or overlays", () => {
     expect(isReadOnlyBrowserAction("state")).toBe(true);
     expect(isReadOnlyBrowserAction("collect", { scope: "selection" })).toBe(true);
+    expect(isReadOnlyBrowserAction("inspect")).toBe(true);
     expect(isReadOnlyBrowserAction("aria_snapshot")).toBe(true);
     expect(isReadOnlyBrowserAction("cdp_targets")).toBe(true);
     expect(isReadOnlyBrowserAction("screenshot")).toBe(true);
+    expect(isReadOnlyBrowserAction("network", { op: "list" })).toBe(true);
+    expect(isReadOnlyBrowserAction("network", { op: "body" })).toBe(true);
+    expect(isReadOnlyBrowserAction("network", { op: "intercept" })).toBe(false);
     expect(isReadOnlyBrowserAction("cookies", { op: "get" })).toBe(true);
     expect(isReadOnlyBrowserAction("cookies", { op: "set" })).toBe(false);
     expect(isReadOnlyBrowserAction("click")).toBe(false);
     expect(isReadOnlyBrowserAction("fill")).toBe(false);
+    expect(isDebuggerConflictError(new Error("Another debugger is already attached"))).toBe(true);
+    expect(isDebuggerConflictError(new Error("附加调试器失败：F12"))).toBe(true);
+    expect(isDebuggerConflictError(new Error("network timeout"))).toBe(false);
+    expect(requiresExtensionConfirmation({ action: "network", argumentsObj: { op: "intercept" } }).required).toBe(true);
+    expect(requiresExtensionConfirmation({ action: "network", argumentsObj: { op: "body" } }).required).toBe(false);
   });
 
   it("enforces bounded command timeouts and rejects hung promises via withTimeout", async () => {
     expect(resolveCommandTimeoutMs("state")).toBe(22_000);
     expect(resolveCommandTimeoutMs("wait", { timeoutMs: 30_000 })).toBe(42_000);
     expect(resolveCommandTimeoutMs("wait", { timeoutMs: 999_999 })).toBe(75_000);
+    expect(resolveCommandTimeoutMs("screenshot", { fullPage: true })).toBe(42_000);
+    expect(resolveCommandTimeoutMs("screenshot", { timeoutMs: 35_000 })).toBe(47_000);
+    expect(resolveCommandTimeoutMs("evaluate", { timeoutMs: 40_000 })).toBe(52_000);
+    expect(resolveCommandTimeoutMs("cdp", { timeoutMs: 30_000 })).toBe(42_000);
+    expect(clampCdpTimeoutMs(35_000)).toBe(35_000);
+    expect(clampCdpTimeoutMs(120_000)).toBe(60_000);
+    expect(clampCdpTimeoutMs(undefined, 15_000)).toBe(15_000);
 
     await expect(withTimeout(new Promise(() => {}), 30, "hung-op")).rejects.toThrow(/超时/);
     await expect(withTimeout(Promise.resolve("ok"), 1000, "fast-op")).resolves.toBe("ok");
+  });
+
+  it("distinguishes pending navigation tabs from restricted browser tabs and classifies confirmation sources", () => {
+    const loadingHttp = { id: 9, url: "", pendingUrl: "https://www.spaceship.com/zh/domain-search/?tab=pricing" };
+    const loadingEdge = { id: 10, url: "", pendingUrl: "edge://extensions/" };
+    const committed = { id: 11, url: "https://github.com/", pendingUrl: undefined };
+
+    expect(effectiveTabUrl(loadingHttp)).toBe("https://www.spaceship.com/zh/domain-search/?tab=pricing");
+    expect(isPendingNavigationTab(loadingHttp)).toBe(true);
+    expect(isPendingNavigationTab(loadingEdge)).toBe(false);
+    expect(isPendingNavigationTab(committed)).toBe(false);
+
+    expect(requiresExtensionConfirmation({ action: "evaluate", url: "https://example.com" }).source).toBe("action");
+    expect(requiresExtensionConfirmation({ action: "evaluate", url: "https://pay.alipay.com/checkout" }).source).toBe("domain");
+    expect(requiresExtensionConfirmation({ action: "click", url: "https://example.com", targetText: "确认付款" }).source).toBe("target");
   });
 });

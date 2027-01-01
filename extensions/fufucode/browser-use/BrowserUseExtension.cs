@@ -41,7 +41,7 @@ public sealed class BrowserUseTools : ICapabilityProvider
     /// <summary>设备自带浏览器的原始 CDP 协议直通工具（需开启完整 CDP 权限）。</summary>
     public const string ExternalCdpTool = "external_browser_cdp";
 
-    private static readonly CapacityClaim ExternalBrowserPool = new("external-browser", 1);
+    private static readonly CapacityClaim ExternalBrowserPool = new("external-browser", 4);
 
     private static readonly Dictionary<string, string> ActionAliases = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -60,8 +60,25 @@ public sealed class BrowserUseTools : ICapabilityProvider
     [
         ("tab_id", "tabId"),
         ("tab_ids", "tabIds"),
+        ("document_id", "documentId"),
         ("session_id", "sessionId"),
         ("browser_id", "browserId"),
+        ("request_id", "requestId"),
+        ("response_url", "responseUrl"),
+        ("wait_for_response", "responseUrl"),
+        ("response_status", "responseStatus"),
+        ("url_pattern", "urlPattern"),
+        ("content_type", "contentType"),
+        ("include_headers", "includeHeaders"),
+        ("max_chars", "maxChars"),
+        ("error_reason", "errorReason"),
+        ("rule_id", "ruleId"),
+        ("stop_on_error", "stopOnError"),
+        ("interactive_only", "interactiveOnly"),
+        ("mark_new", "markNew"),
+        ("visible_only", "visibleOnly"),
+        ("resolve_source_maps", "resolveSourceMaps"),
+        ("top_n", "topN"),
         ("timeout_ms", "timeoutMs"),
         ("full_page", "fullPage"),
         ("max_text", "maxText"),
@@ -152,9 +169,9 @@ public sealed class BrowserUseTools : ICapabilityProvider
 
     private const string ExternalActionSchema =
         "{\"type\":\"object\",\"properties\":{" +
-        "\"action\":{\"type\":\"string\",\"enum\":[\"state\",\"aria_snapshot\",\"navigate\",\"back\",\"forward\",\"reload\",\"click\",\"dblclick\",\"rightclick\",\"drag\",\"hover\",\"type\",\"fill\",\"clear\",\"scroll\",\"key\",\"select\",\"wait\",\"upload\",\"dialog\",\"get_dom\",\"collect\",\"screenshot\",\"pdf\",\"console\",\"network\",\"downloads\",\"download\",\"cookies\",\"storage\",\"emulate\",\"evaluate\",\"cdp\",\"cdp_targets\",\"cdp_detach\",\"tabs\",\"activate_tab\",\"open_tab\",\"close_tab\",\"group_tabs\",\"ungroup_tabs\"]," +
-        "\"description\":\"动作类型。collect 读取网页上下文，arguments.scope 取 page（默认正文）、selection（仅选区）或 element（需 CSS selector），可选 tabId。\"}," +
-        "\"arguments\":{\"type\":[\"object\",\"string\"],\"description\":\"动作参数对象（也可直接平铺到顶层），含 url/selector/ref/x/y/text/key/value/timeoutMs/fullPage/tabId/script/returnBase64 等\"}," +
+        "\"action\":{\"type\":\"string\",\"enum\":[\"state\",\"aria_snapshot\",\"find\",\"batch\",\"fill_form\",\"navigate\",\"back\",\"forward\",\"reload\",\"click\",\"dblclick\",\"rightclick\",\"drag\",\"hover\",\"type\",\"fill\",\"clear\",\"scroll\",\"key\",\"select\",\"wait\",\"upload\",\"dialog\",\"get_dom\",\"collect\",\"inspect\",\"screenshot\",\"pdf\",\"console\",\"network\",\"performance\",\"heap\",\"lock\",\"unlock\",\"downloads\",\"download\",\"cookies\",\"storage\",\"emulate\",\"evaluate\",\"cdp\",\"cdp_targets\",\"cdp_detach\",\"tabs\",\"activate_tab\",\"open_tab\",\"close_tab\",\"group_tabs\",\"ungroup_tabs\"]," +
+        "\"description\":\"动作类型。读正文优先 collect；多步操作用 batch/fill_form；全页搜元素用 find；前端排障用 inspect/performance/heap/console/network；防误触用 lock/unlock；navigate/open_tab 仅支持 http/https。\"}," +
+        "\"arguments\":{\"type\":[\"object\",\"string\"],\"description\":\"动作参数对象（也可直接平铺到顶层），常用 tabId/documentId/sessionId/actions/fields/query/role/diff/labels/url/waitUntil/selector/ref/x/y/text/key/value/state/responseUrl/op/requestId/urlPattern/offset/maxChars/timeoutMs/fullPage/script/clearForeignFrames/returnBase64 等\"}," +
         "\"browserId\":{\"type\":\"string\",\"description\":\"多浏览器时指定目标浏览器 ID（兼容 browser_id）\"}}," +
         "\"required\":[\"action\"]}";
 
@@ -164,6 +181,7 @@ public sealed class BrowserUseTools : ICapabilityProvider
         "\"params\":{\"type\":[\"object\",\"string\"],\"description\":\"参数对象或 JSON 字符串\"}," +
         "\"tabId\":{\"type\":\"integer\",\"description\":\"可选标签页 ID（兼容 tab_id）\"}," +
         "\"sessionId\":{\"type\":\"string\",\"description\":\"可选子帧 sessionId（兼容 session_id）\"}," +
+        "\"timeoutMs\":{\"type\":\"integer\",\"description\":\"可选 CDP 超时毫秒数，默认 15000，上限 60000（兼容 timeout_ms）\"}," +
         "\"browserId\":{\"type\":\"string\",\"description\":\"多浏览器时指定目标浏览器 ID（兼容 browser_id）\"}," +
         "\"clearForeignFrames\":{\"type\":\"boolean\",\"description\":\"仅在明确授权时移除冲突第三方 iframe\"}}," +
         "\"required\":[\"method\"]}";
@@ -182,7 +200,12 @@ public sealed class BrowserUseTools : ICapabilityProvider
             GuideTitle: "浏览器控制（browser-use）",
             BuildGuide: _ =>
                 (bridge is not null ? "内置浏览器：先用 `browser_get_state` / `browser_get_dom` 确认地址与元素，再用 `browser_navigate` / `browser_click` / `browser_type` / `browser_wait` / `browser_screenshot` / `browser_cdp` 操作；`browser_key` 按 Enter 会触发敏感确认。\n" : "") +
-                (externalBridge is not null ? "设备浏览器（Chrome/Edge）：先 `external_browser_state` 查标签页与可交互元素，再用 `external_browser_action`（navigate/click/type/collect/screenshot/aria 等，多浏览器可传 `browserId`/`tabId`），底层调试用 `external_browser_cdp`。" : ""));
+                (externalBridge is not null
+                    ? "设备浏览器（Chrome/Edge）：① 读正文优先 `collect`（Shadow DOM/offset/maxChars/sessionId），大页定元素用 `find` 或 `aria_snapshot`（支持 `diff:true` 增量和 `[new]` 标注），复杂视觉页用 `screenshot(labels:true)` 看编号点 `ref`；" +
+                      "② 多步填表/连点优先 `batch(actions:[...])` 或 `fill_form(fields:[...])` 减少往返，关键多步写入前可 `lock`/`unlock` 防误触；" +
+                      "③ 前端排障：`inspect` 查 React/Vue 组件与源码、`console` 自动 SourceMap 还原堆栈、`network(list|body|intercept)` 读响应体/Mock、`performance(vitals|start_trace|stop_trace)` 查 CWV/长任务、`heap(snapshot|diff|gc)` 查内存泄漏、`wait(responseUrl|state:\"hidden\")` 等异步完成；" +
+                      "④ `open_tab`/`navigate` 仅支持 `http/https`，连续操作复用 `tabId`/`documentId`，耗时动作可传 `timeoutMs`（上限 60000）。"
+                    : ""));
         if (bridge is not null)
         {
             PureToolDefinition[] builtinDefs =
@@ -216,7 +239,7 @@ public sealed class BrowserUseTools : ICapabilityProvider
                 new(ExternalActionTool,
                     "控制设备浏览器（导航、交互、ARIA/DOM/collect/截图、控制台/网络/Cookie、JS 与标签页管理）。",
                     ExternalActionSchema),
-                new(ExternalCdpTool, "在设备浏览器标签页或子帧调用底层 CDP 方法。", ExternalCdpSchema),
+                new(ExternalCdpTool, "在设备浏览器标签页或子帧调用底层 CDP 方法（支持 timeoutMs 与 clearForeignFrames）。", ExternalCdpSchema),
             ];
             tools.AddRange(externalDefs);
             foreach (var d in externalDefs)
