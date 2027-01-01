@@ -232,5 +232,44 @@ public static class CliSessionCommands
         await output.WriteLineAsync(json ? JsonSerializer.Serialize(new { deleted = true, id }) : $"Deleted {id}.");
     }
 
+    public static async Task HandoverAsync(
+        AppDataLayout layout,
+        string sourceSessionId,
+        string targetProjectPath,
+        string? targetSessionId,
+        string? name,
+        string? goal,
+        bool trust,
+        bool json,
+        TextWriter output,
+        CancellationToken cancellationToken)
+    {
+        var client = new RemoteHostClient(new RemoteSessionOptions(layout, "cli-handover"));
+        var result = await client.HandoverSessionAsync(
+            new HostHandoverSessionArgs(sourceSessionId, targetProjectPath, targetSessionId, name, goal, trust),
+            cancellationToken).ConfigureAwait(false);
+        if (json)
+        {
+            await output.WriteLineAsync(JsonSerializer.Serialize(new
+            {
+                sourceSessionId = result.SourceSessionId,
+                sourceProjectPath = result.SourceProjectPath,
+                targetSessionId = result.TargetSession.Id,
+                targetProjectPath = result.TargetSession.ProjectPath,
+                targetName = result.TargetSession.Name,
+                effectiveTargetApproval = result.EffectiveTargetApproval.ToString(),
+                targetApprovalLocked = result.TargetApprovalLocked,
+                createdTargetSession = result.CreatedTargetSession,
+            }));
+        }
+        else
+        {
+            var modeNote = result.CreatedTargetSession ? "新建" : "既有";
+            var lockNote = result.TargetApprovalLocked ? "，已锁定" : string.Empty;
+            await output.WriteLineAsync(
+                $"Handed over {result.SourceSessionId} ({result.SourceProjectPath}) -> {result.TargetSession.Id} ({modeNote}，{result.TargetSession.ProjectPath}，生效审批：{result.EffectiveTargetApproval}{lockNote})。");
+        }
+    }
+
     private static string Bound(string text) => text.Length > 2000 ? text[..2000] + "…" : text;
 }

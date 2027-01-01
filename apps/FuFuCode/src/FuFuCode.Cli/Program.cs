@@ -259,6 +259,35 @@ public static class Program
             case "sessions" when args.Count == 2 && sub == "delete":
                 await CliSessionCommands.DeleteAsync(layout, options.ProjectPath, args[1], options.Json, Console.Out);
                 return 0;
+            case "sessions" when args.Count >= 3 && sub == "handover":
+            {
+                var sourceId = args[1];
+                var targetProject = args[2];
+                string? targetSessionId = null;
+                string? targetName = null;
+                string? goal = null;
+                var trust = false;
+                for (var index = 3; index < args.Count; index++)
+                {
+                    switch (args[index].ToLowerInvariant())
+                    {
+                        case "--target" when index + 1 < args.Count:
+                            targetSessionId = args[++index]; break;
+                        case "--name" when index + 1 < args.Count:
+                            targetName = args[++index]; break;
+                        case "--goal" when index + 1 < args.Count:
+                            goal = args[++index]; break;
+                        case "--trust":
+                            trust = true; break;
+                        default:
+                            throw new ArgumentException(
+                                "Usage: sessions handover <sourceId> <targetProjectPath> [--target <sessionId>] [--name <name>] [--goal <text>] [--trust].");
+                    }
+                }
+                await CliSessionCommands.HandoverAsync(layout, sourceId, targetProject, targetSessionId, targetName,
+                    goal, trust, options.Json, Console.Out, cancellationToken);
+                return 0;
+            }
             case "sessions" when args.Count >= 1 && sub == "import-claude":
                 return await ImportClaudeAsync(layout, options, args);
             case "dirs":

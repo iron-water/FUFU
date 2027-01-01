@@ -210,7 +210,6 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
     internal void NoteLargePayloadBytes(long bytes) => _reclaimer.NoteBurstBytes(bytes);
 
     internal TeamRuntime Teams { get; }
-    internal ParticipantRegistry Participants => services.Participants;
     public PersistentSessionManager Manager => services.Manager;
     public string? FocusedSessionId => _focusedSessionId;
 
@@ -900,6 +899,136 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
             NewProjectPath: switched.NewProject.Path,
             CheckpointsAvailable: checkpointsAvailable,
             CheckpointsNote: checkpointsNote);
+    }
+
+    /// <summary>
+    /// 原房间留档跨项目交接（Leave-Archive Handover）：
+    /// 1) 源会话保留全部对话历史与检查点留在原项目，仅在安全点剥离便携思维快照并记入 <c>participant-departed</c>；
+    /// 2) 目标项目独立执行 <c>ProjectTrust</c> 与 <c>locks.json</c> 权限重算，清空目标既有房间临时提权，独立本地化图片资产；
+    /// 3) 不向目标会话活跃上下文硬灌目标房间既有旧历史（旧历史保留供按需 <c>recall</c>）；
+    /// 4) 若源会话仍属 Labmem 团队，须先执行 <c>team detach</c> 脱离团队，严守 Labmem 单项目拓扑不变量。
+    /// </summary>
+    public async Task<HostHandoverSessionResult> HandoverSessionAsync(
+        HostHandoverSessionArgs args,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(args);
+        ArgumentException.ThrowIfNullOrWhiteSpace(args.SourceSessionId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(args.TargetProjectPath);
+
+        var sourceId = args.SourceSessionId.Trim();
+        var targetSessionId = string.IsNullOrWhiteSpace(args.TargetSessionId) ? null : args.TargetSessionId.Trim();
+        if (targetSessionId is not null && string.Equals(sourceId, targetSessionId, StringComparison.Ordinal))
+            throw new ArgumentException("源会话与目标会话不能相同。");
+
+        var normalizedTargetProject = AppDataLayout.NormalizeProjectPath(args.TargetProjectPath);
+        if (!Directory.Exists(normalizedTargetProject))
+            throw new DirectoryNotFoundException($"目标项目目录不存在：{normalizedTargetProject}");
+
+        if (Teams.FindTeamForMember(sourceId) is not null)
+            throw new InvalidOperationException("该会话当前属于 Labmem 团队，请先执行 team detach 脱离团队后再跨项目交接。");
+
+        var manager = services.Manager;
+        manager.Settings.ReloadIfChanged();
+        if (manager.GetProjectTrustStatus(normalizedTargetProject).RequiresDecision)
+        {
+            if (!args.Trust) throw new InvalidOperationException("project-trust-required");
+            manager.SetProjectTrustDecision(normalizedTargetProject, ProjectTrustDecision.Trust);
+        }
+
+        // 预检目标会话（若显式指定），在剥离源会话之前挡掉全部无效目标，避免白白在源会话写入 participant-departed。
+        if (targetSessionId is not null)
+        {
+            if (Teams.FindTeamForMember(targetSessionId) is not null)
+                throw new InvalidOperationException("目标会话当前属于 Labmem 团队，不能直接覆盖接纳外部思维上下文。");
+
+            var (preflightTarget, preflightPin) = await AcquireAsync(targetSessionId, cancellationToken).ConfigureAwait(false);
+            using (preflightPin)
+            {
+                if (preflightTarget.State.Busy)
+                    throw new InvalidOperationException("目标会话正在运行回合，无法接纳交接上下文。");
+                if (preflightTarget.State.BackgroundCommands.Count > 0)
+                    throw new InvalidOperationException("目标会话仍有运行中的后台命令，请等待或停止后再接纳交接上下文。");
+                if (preflightTarget.Session.Chat is not NativeCSharpChatSession)
+                    throw new NotSupportedException("仅 FUMO 原生会话支持跨项目思维交接。");
+                var dstProject = AppDataLayout.NormalizeProjectPath(preflightTarget.Info.ProjectPath);
+                if (!PlatformFs.PathComparer.Equals(dstProject, normalizedTargetProject))
+                    throw new InvalidOperationException($"目标会话 '{targetSessionId}' 属于项目 '{dstProject}'，与目标项目 '{normalizedTargetProject}' 不一致。");
+            }
+        }
+
+        // Phase 1：在源会话安全点剥离便携思维快照（原房间历史、文件与检查点完整留在原项目）。
+        ParticipantMindSnapshot snapshot;
+        string sourceProjectPath;
+        string? sourceName;
+        var (srcSession, srcPin) = await AcquireAsync(sourceId, cancellationToken).ConfigureAwait(false);
+        using (srcPin)
+        {
+            if (srcSession.State.Busy)
+                throw new InvalidOperationException("源会话正在运行回合，请在安全点停机后再交接。");
+            if (srcSession.Session.Chat is not NativeCSharpChatSession srcNative)
+                throw new NotSupportedException("仅 FUMO 原生会话支持跨项目思维交接。");
+            sourceProjectPath = AppDataLayout.NormalizeProjectPath(srcSession.Info.ProjectPath);
+            sourceName = srcSession.Info.Name;
+            snapshot = srcNative.DetachParticipantMind(sourceId, sourceName, args.Goal);
+            srcSession.EmitNotice("handover", $"已将思维上下文交接至项目 {normalizedTargetProject}（本会话历史与检查点完整保留）。");
+            srcSession.RefreshState();
+        }
+
+        // Phase 2：在目标项目创建或复用空闲原生会话并接纳思维快照（按目标项目重算 locks.json 并清空旧提权）。
+        var createdTarget = false;
+        string resolvedTargetId;
+        if (targetSessionId is null)
+        {
+            var targetName = !string.IsNullOrWhiteSpace(args.Name)
+                ? args.Name.Trim()
+                : !string.IsNullOrWhiteSpace(sourceName)
+                    ? $"{sourceName} (handover)"
+                    : null;
+            var created = await CreateAsync(
+                new HostCreateArgs(normalizedTargetProject, Name: targetName, Trust: args.Trust),
+                cancellationToken,
+                focus: false).ConfigureAwait(false);
+            resolvedTargetId = created.Id;
+            createdTarget = true;
+        }
+        else
+        {
+            resolvedTargetId = targetSessionId;
+        }
+
+        HostSessionInfo targetInfo;
+        ApprovalLevel effectiveApproval;
+        bool approvalLocked;
+        var (dstSession, dstPin) = await AcquireAsync(resolvedTargetId, cancellationToken).ConfigureAwait(false);
+        using (dstPin)
+        {
+            if (dstSession.State.Busy)
+                throw new InvalidOperationException("目标会话正在运行回合，无法接纳交接上下文。");
+            if (dstSession.Session.Chat is not NativeCSharpChatSession dstNative)
+                throw new NotSupportedException("仅 FUMO 原生会话支持跨项目思维交接。");
+            var dstProject = AppDataLayout.NormalizeProjectPath(dstSession.Info.ProjectPath);
+            if (!PlatformFs.PathComparer.Equals(dstProject, normalizedTargetProject))
+                throw new InvalidOperationException($"目标会话 '{resolvedTargetId}' 属于项目 '{dstProject}'，与目标项目 '{normalizedTargetProject}' 不一致。");
+
+            dstNative.AdoptParticipantMind(snapshot);
+            var goalSuffix = string.IsNullOrWhiteSpace(snapshot.Goal) ? string.Empty : $"（目标：{snapshot.Goal}）";
+            dstSession.EmitNotice("handover", $"已从项目 {sourceProjectPath} 的会话 {sourceId} 交接思维上下文至此房间{goalSuffix}。");
+            dstSession.RefreshState();
+
+            targetInfo = dstSession.Info;
+            effectiveApproval = dstNative.CurrentApprovalLevel;
+            approvalLocked = dstNative.Governance?.FindEntry(CapabilityRegistry.SessionApproval)?.Locked == true
+                || dstNative.Host?.Permissions.Locked == true;
+        }
+
+        return new HostHandoverSessionResult(
+            SourceSessionId: sourceId,
+            SourceProjectPath: sourceProjectPath,
+            TargetSession: targetInfo,
+            EffectiveTargetApproval: effectiveApproval,
+            TargetApprovalLocked: approvalLocked,
+            CreatedTargetSession: createdTarget);
     }
 
     Task<HostSwitchDirectoryResult> IBrowserSessionHost.SwitchDirectoryAsync(

@@ -183,7 +183,7 @@ internal sealed partial class TeamRuntime : IDisposable
         ProposalTrack[]? tracks = null, bool flushToDisk = true)
     {
         _shutdown.Token.ThrowIfCancellationRequested();
-        if (kind is "summon" or "attach" or "policy") team = WithPeerEdges(team);
+        if (kind is "summon" or "attach" or "detach" or "policy") team = WithPeerEdges(team);
         var edgeCount = team.Edges.Length;
         if (team.Edges.Any(e => e.Kind == "conflict")) team = team with { Edges = team.Edges.Where(e => e.Kind != "conflict").ToArray() };
         var saved = _store.Append(team.Id, kind, team with { Updated = DateTimeOffset.UtcNow }, notice, intents, tracks, flushToDisk);
@@ -281,6 +281,7 @@ internal sealed partial class TeamRuntime : IDisposable
                 return await DeleteAsync(team.Id, token);
             case "propose": case "approve_proposal": case "export": return await ProposeOrExportAsync(team, command, actor, token);
             case "retire": return await RetireAsync(team.Id, Require(command.MemberId, "memberId"), actor, token);
+            case "detach": return await DetachAsync(team.Id, Require(command.MemberId, "memberId"), actor, token);
             case "batch": return await BatchAsync(team, command, token);
         }
         List<TeamNotice>? boardWakes = null;

@@ -64,7 +64,7 @@ internal static partial class CliTeamCommands
                     new TeamCommand("approve_proposal", team, member, Id: notice, VerifiedGeneration: generation),
                 ["batch", var team, var member] when json != null =>
                     new TeamCommand("batch", team, member) { Steps = ParseBatchSteps(json) },
-                ["stop" or "retire", var team, var member] => new TeamCommand(args[0], team, member),
+                ["stop" or "retire" or "detach", var team, var member] => new TeamCommand(args[0], team, member),
                 ["attach", var team, var session] => new TeamCommand("attach", team, session),
                 ["attach", var team, var session, var owner] => new TeamCommand("attach", team, session, OtherId: owner),
                 ["connect", var team, var a, var b] => new TeamCommand("connect", team, a, OtherId: b),

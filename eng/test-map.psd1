@@ -196,7 +196,7 @@
             Name = 'labmem-daemon'
             Globs = @('apps/FuFuCode/src/FuFuCode.Daemon/Labmem/**')
             Suites = @(
-                @{ Project = 'FuFuCode.Host.Tests'; FastCases = @('daemon:labmem: deterministic simulation', 'daemon:labmem: store and tools', 'daemon:labmem: conversation hooks', 'daemon:labmem: shared topology', 'daemon:labmem: team frame wire'); ImpactCases = @('daemon:labmem:', 'session-directories') }
+                @{ Project = 'FuFuCode.Host.Tests'; FastCases = @('daemon:labmem: deterministic simulation', 'daemon:labmem: store and tools', 'daemon:labmem: conversation hooks', 'daemon:labmem: shared topology', 'daemon:labmem: team frame wire', 'labmem-handover'); ImpactCases = @('daemon:labmem:', 'session-directories', 'labmem-handover') }
             )
         }
         @{
@@ -211,7 +211,7 @@
             Name = 'daemon-general'
             Globs = @('apps/FuFuCode/src/FuFuCode.Daemon/**')
             Suites = @(
-                @{ Project = 'FuFuCode.Host.Tests'; FastCases = @('daemon:protocol:', 'daemon:endpoint:', 'daemon:handshake:', 'daemon:labmem: deterministic simulation'); ImpactCases = @('arch', 'daemon', 'session-directories') }
+                @{ Project = 'FuFuCode.Host.Tests'; FastCases = @('daemon:protocol:', 'daemon:endpoint:', 'daemon:handshake:', 'daemon:labmem: deterministic simulation', 'labmem-handover'); ImpactCases = @('arch', 'daemon', 'session-directories', 'labmem-handover') }
             )
         }
         @{
@@ -225,7 +225,7 @@
             Name = 'core-general'
             Globs = @('packages/FuFuCode.Core/**', 'packages/FuFuCode.Imports/**')
             Suites = @(
-                @{ Project = 'FuFuCode.Host.Tests'; FastCases = @('history', 'attention', 'review-fixes', 'arch', 'daemon:protocol:', 'daemon:surface: ui.*'); ImpactCases = @('history', 'claude-import', 'adoption', 'attention', 'review-fixes', 'a13', 'settings', 'arch', 'daemon:protocol:', 'daemon:remote:', 'daemon:surface:', 'session-directories') }
+                @{ Project = 'FuFuCode.Host.Tests'; FastCases = @('history', 'attention', 'review-fixes', 'arch', 'daemon:protocol:', 'daemon:surface: ui.*', 'labmem-handover'); ImpactCases = @('history', 'claude-import', 'adoption', 'attention', 'review-fixes', 'a13', 'settings', 'arch', 'daemon:protocol:', 'daemon:remote:', 'daemon:surface:', 'session-directories', 'labmem-handover') }
             )
         }
         @{
@@ -348,7 +348,7 @@
             Name = 'tests-host-general'
             Globs = @('apps/FuFuCode/tests/FuFuCode.Host.Tests/**')
             Suites = @(
-                @{ Project = 'FuFuCode.Host.Tests'; FastCases = @('daemon:labmem: deterministic simulation', 'daemon:protocol:', 'arch'); ImpactCases = @('daemon', 'arch', 'history', 'attention', 'review-fixes', 'settings', 'browser-relay', 'session-directories') }
+                @{ Project = 'FuFuCode.Host.Tests'; FastCases = @('daemon:labmem: deterministic simulation', 'daemon:protocol:', 'arch', 'labmem-handover'); ImpactCases = @('daemon', 'arch', 'history', 'attention', 'review-fixes', 'settings', 'browser-relay', 'session-directories', 'labmem-handover') }
             )
         }
         @{

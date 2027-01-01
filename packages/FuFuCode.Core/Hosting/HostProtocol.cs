@@ -70,6 +70,7 @@ public static class HostProtocol
         public const string AddDirectory = "session.addDirectory";
         public const string RemoveDirectory = "session.removeDirectory";
         public const string SwitchDirectory = "session.switchDirectory";
+        public const string Handover = "session.handover";
         public const string Reconnect = "session.reconnect";
         public const string Restart = "session.restart";
         public const string Rename = "session.rename";
@@ -1018,6 +1019,23 @@ public sealed record HostSwitchDirectoryResult(
     string NewProjectPath,
     bool CheckpointsAvailable,
     string? CheckpointsNote = null);
+
+/// <summary>原房间留档跨项目交接（Leave-Archive Handover）：源会话历史与检查点完整留在原项目，仅将便携思维上下文交接至目标项目会话。</summary>
+public sealed record HostHandoverSessionArgs(
+    string SourceSessionId,
+    string TargetProjectPath,
+    string? TargetSessionId = null,
+    string? Name = null,
+    string? Goal = null,
+    bool Trust = false);
+
+public sealed record HostHandoverSessionResult(
+    string SourceSessionId,
+    string SourceProjectPath,
+    HostSessionInfo TargetSession,
+    ApprovalLevel EffectiveTargetApproval,
+    bool TargetApprovalLocked,
+    bool CreatedTargetSession);
 
 public sealed record HostApprovalsListArgs(string? SessionId = null);
 

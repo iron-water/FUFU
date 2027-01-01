@@ -124,6 +124,7 @@ public sealed partial class WorkspaceTimeline : IWorkspaceTimeline
     }
 
     public bool IsAvailable => _history is not null && Volatile.Read(ref _unavailableReason) is null;
+    public bool HasActiveForegroundCommand => _history?.ForegroundActive == true;
     public string? UnavailableReason => Volatile.Read(ref _unavailableReason);
     public string Backend { get; }
     public RefsCheckpointHistory? CheckpointHistory => _history;

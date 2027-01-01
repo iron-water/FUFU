@@ -11,7 +11,6 @@ namespace FuFuCode.Daemon;
 internal sealed class HostServices(PersistentSessionManager manager, ExtensionRuntime extensions, HostResourcePool resources, HostLog log)
 {
     internal TeamRuntime? Teams { get; set; }
-    internal ParticipantRegistry Participants { get; } = new(manager.Layout.Root);
     internal WorkbenchSurfaceCoordinator? Surfaces { get; set; }
     internal Func<HubSession, WorkspaceSwitchHandoff, string?,
         IReadOnlyList<(string Text, IReadOnlyList<PureImageAttachment>? Images)>,

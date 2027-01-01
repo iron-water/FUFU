@@ -21,7 +21,7 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
 
     private static readonly Surface Team = new(CapabilityNames.Team,
         "编排与管理 Labmem 团队成员、模型、策略与候选提交（动作见 action 枚举）。",
-        ["summon", "send", "steer", "wait", "stop", "retire", "status", "list", "read_result", "connect", "attach", "observe", "bill", "policy", "model", "reply", "propose", "approve_proposal"],
+        ["summon", "send", "steer", "wait", "stop", "retire", "detach", "status", "list", "read_result", "connect", "attach", "observe", "bill", "policy", "model", "reply", "propose", "approve_proposal"],
         ["memberId", "goal", "tasks", "workspace", "doneWhen", "body", "inReplyTo", "otherId", "timeoutSeconds", "refs", "policy", "model", "effort", "tier", "scope", "relation", "summary", "ref", "id", "verifiedGeneration"]);
     private static readonly Surface Msg = new(CapabilityNames.Msg,
         "沿连接边与团队成员通信：send | ask | reply。",
@@ -79,7 +79,7 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
                 {
                     var roleNote = member ? "当前为团队成员（已具备 msg / board）" : "当前为普通/根会话（首次 team(summon) 后本回合即开放 msg / board）";
                     return $"{roleNote}。\n" +
-                           "team：召集用 `summon` + `goal` 或 `tasks[]`（模型/档位/工作区/关系请在 `tasks[].model/effort/tier/workspace/relation/reportDelivery/idleWake` 指定，或单任务配顶层 `tier`/`relation`；可用 `tier` 或 `model: \"@档位名\"` 选用预设档位；`relation: \"peer\"` 创建平级协作者；Plan 模式须用 `ro` 或 `none`）；`list`/`status`/`observe`/`bill`/`read_result` 只读巡检（上级可跨层读取任意后代结果）；`send`/`steer` 通信，`wait` 等待（默认 `scope: \"direct\"` 直属下属，可设 `scope: \"subtree\"` 等整棵子树；建议省略 `timeoutSeconds` 阻塞等待或继续推进其他工作，切忌反复短超时轮询），`reply` 仅答复带 `ReplyRequested` 的 `ask`；`model` 可热切换空闲/失败/挂起下属的模型（支持 `tier` / `@档位名`）并保留上下文；`policy` 在授权界内调空闲下属未锁项（含 `reportDelivery`/`idleWake`）；改动自洽后用 `propose` 交付自己当前状态，`summary` 与目标 `ref` 可选；通过 `status` 获取待核验通知，上级用 `approve_proposal` 携 memberId、id 和 verifiedGeneration 批准；`stop`/`retire` 停止或退役回收；`connect`/`attach` 建立连接或接入空闲会话。\n" +
+                           "team：召集用 `summon` + `goal` 或 `tasks[]`（模型/档位/工作区/关系请在 `tasks[].model/effort/tier/workspace/relation/reportDelivery/idleWake` 指定，或单任务配顶层 `tier`/`relation`；可用 `tier` 或 `model: \"@档位名\"` 选用预设档位；`relation: \"peer\"` 创建平级协作者；Plan 模式须用 `ro` 或 `none`）；`list`/`status`/`observe`/`bill`/`read_result` 只读巡检（上级可跨层读取任意后代结果）；`send`/`steer` 通信，`wait` 等待（默认 `scope: \"direct\"` 直属下属，可设 `scope: \"subtree\"` 等整棵子树；建议省略 `timeoutSeconds` 阻塞等待或继续推进其他工作，切忌反复短超时轮询），`reply` 仅答复带 `ReplyRequested` 的 `ask`；`model` 可热切换空闲/失败/挂起下属的模型（支持 `tier` / `@档位名`）并保留上下文；`policy` 在授权界内调空闲下属未锁项（含 `reportDelivery`/`idleWake`）；改动自洽后用 `propose` 交付自己当前状态，`summary` 与目标 `ref` 可选；通过 `status` 获取待核验通知，上级用 `approve_proposal` 携 memberId、id 和 verifiedGeneration 批准；`stop`/`retire` 停止或退役回收，`detach` 将空闲已结清的非根成员安全脱离为普通独立会话（不杀下属并向上改挂至原上级）；`connect`/`attach` 建立连接或接入空闲会话。\n" +
                            "msg / board：`msg` 沿连接边通信（同级成员与祖先↔后代默认互通）——普通汇报或回复非 `ask` 消息请直接用 `send`，需要对方定向答复再用 `ask`（默认阻塞），`reply` 仅用于答复带 `ReplyRequested` 的 `ask`（传原 `inReplyTo`）；`board` 为共享事实板（`post`/`list`/`read`，命中高优标签可唤醒空闲根/平级/订阅协调者；`read` 的 `id` 须取 `board(action=\"list\")` 或新条目标注的真实条目 ID，勿填被动通知封套 `board:...`）。";
                 },
                 ShouldPrime: static ctx => ctx.HasActiveTeam),
@@ -238,7 +238,7 @@ internal sealed class TeamTools(TeamRuntime runtime, string sessionId, bool memb
         {
             "board_list" => result.Teams.SelectMany(t => t.Board).Select(e => e with { Body = null }),
             "post" or "read" => new { result.Entry, result.Message },
-            "send" or "steer" or "ask" or "reply" or "propose" or "approve_proposal" or "retire" or "model" => new { result.Message },
+            "send" or "steer" or "ask" or "reply" or "propose" or "approve_proposal" or "retire" or "detach" or "model" => new { result.Message },
             "policy" => new { result.Policy },
             "status" or "observe" => new { result.Message, teams = result.Teams.Select(t => new
             {

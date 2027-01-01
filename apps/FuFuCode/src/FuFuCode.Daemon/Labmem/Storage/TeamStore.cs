@@ -532,14 +532,15 @@ internal sealed class TeamStore : IDisposable
                     if (change.Members is { } edits)
                     {
                         var seen = new HashSet<string>(StringComparer.Ordinal);
-                        foreach (var (i, member) in edits.Items)
+                        foreach (var member in snapshot.Members)
                         {
-                            bool known = _membership.TryGetValue(member.Id, out var binding);
-                            if (known && binding.Slot != slot) throw new InvalidOperationException("会话已绑定其他团队。");
-                            if (!seen.Add(member.Id) || known && binding.Position < edits.Length && !edits.Items.ContainsKey(binding.Position))
+                            if (_membership.TryGetValue(member.Id, out var binding) && binding.Slot != slot)
+                                throw new InvalidOperationException("会话已绑定其他团队。");
+                            if (!seen.Add(member.Id))
                                 throw new ArgumentException("Duplicate member ID.", nameof(snapshot));
-                            edits.Items[i] = Detach(member);
                         }
+                        foreach (var (i, member) in edits.Items)
+                            edits.Items[i] = Detach(member);
                     }
                     if (change.Inbox is { } inbox)
                         foreach (var (i, n) in inbox.Items)
@@ -586,13 +587,11 @@ internal sealed class TeamStore : IDisposable
                     team.Bytes = newLength;
                     team.Apply(change);
                     committed = team.Current!;
-                    if (change.Members is { } members)
+                    if (change.Members is not null)
                     {
                         var prior = previous?.Members ?? [];
-                        for (int i = members.Length; i < prior.Length; i++) _membership.Remove(prior[i].Id);
-                        foreach (int i in members.Items.Keys)
-                            if (i < prior.Length) _membership.Remove(prior[i].Id);
-                        foreach (int i in members.Items.Keys) _membership[committed.Members[i].Id] = (slot, i);
+                        for (int i = 0; i < prior.Length; i++) _membership.Remove(prior[i].Id);
+                        for (int i = 0; i < committed.Members.Length; i++) _membership[committed.Members[i].Id] = (slot, i);
                     }
                     catalog = TeamCatalogEntry.FromProjection(team, newLength, mtimeTicks);
                     slot.Catalog = catalog;

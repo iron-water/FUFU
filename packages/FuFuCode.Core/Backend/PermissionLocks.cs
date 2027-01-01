@@ -1630,6 +1630,19 @@ public sealed class SessionElevationTracker
                 if (removedAny) _valuesSnapshot = null;
                 continue;
             }
+            if (string.Equals(entry.Kind, "participant-arrived", StringComparison.Ordinal) ||
+                (string.Equals(entry.Kind, "generation", StringComparison.Ordinal) &&
+                 string.Equals(entry.Detail, "adopt", StringComparison.Ordinal)))
+            {
+                // 游牧主体迁入房间时清空前任主体留下的临时会话提权与会话值覆写（目标项目 locks.json 永久锁仍严格生效）。
+                _entries.Clear();
+                if (_values.Count > 0)
+                {
+                    _values.Clear();
+                    _valuesSnapshot = null;
+                }
+                continue;
+            }
             if (string.IsNullOrWhiteSpace(entry.Detail)) continue;
             if (string.Equals(entry.Kind, EventKind, StringComparison.Ordinal))
             {

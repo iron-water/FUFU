@@ -62,7 +62,7 @@ internal static class Program
             new("arch", Heavy: false, ParallelSafe: true, () => ArchitectureTests.RunAsync(root, shrink: false)),
             new("external-agent", Heavy: false, ParallelSafe: true, () => ExternalAgentFoundationTests.RunAsync(root)),
             new("session-directories", Heavy: false, ParallelSafe: true, SessionDirectoriesHostTests.RunAsync),
-            new("participants", Heavy: false, ParallelSafe: true, ParticipantMigrationTests.RunAsync),
+            new("labmem-handover", Heavy: false, ParallelSafe: true, LabmemHandoverTests.RunAsync),
             new("project-relocation", Heavy: false, ParallelSafe: true, ProjectRelocationTests.RunAsync),
             new("custom-shells", Heavy: false, ParallelSafe: false, CustomShellCliTests.RunAsync),
             new("settings", Heavy: true, ParallelSafe: true, () => SettingsAndDiagnosticsTests.RunAsync(root)),

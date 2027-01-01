@@ -110,7 +110,9 @@ internal sealed record TeamCompactionState(
     string[] DeliveredIds,
     TeamNotice[] PendingIntents,
     string[] SummonedIds,
-    TeamActivityState Activity, ProposalTrack[]? Tracks = null);
+    TeamActivityState Activity, ProposalTrack[]? Tracks = null,
+    long DetachedTokens = 0,
+    int DetachedUnknownTokenMessages = 0);
 
 internal sealed record TeamEvent(int Version, long Seq, string TeamId, string Kind, DateTimeOffset Time,
     string? Goal, string? DoneWhen, bool DoneWhenChanged, TeamChanges<TeamMember>? Members,
@@ -130,6 +132,8 @@ internal sealed class TeamProjection
     private readonly TeamActivity _activity = new();
     private readonly Dictionary<string, ProposalTrack> _tracks = new(StringComparer.Ordinal);
     public ProposalTrack Track(string id) => _tracks.GetValueOrDefault(id) ?? new(id);
+    private long _detachedTokens;
+    private int _detachedUnknownTokenMessages;
     private DateTimeOffset _start;
     public TeamSnapshot? Current { get; private set; }
     public long Sequence { get; private set; }
@@ -176,7 +180,8 @@ internal sealed class TeamProjection
             TrimDeliveredForCompaction(current),
             _pending.Values.Select(CloneNotice).ToArray(),
             _summoned.ToArray(),
-            _activity.ExportState(), _tracks.Count == 0 ? null : [.. _tracks.Values]);
+            _activity.ExportState(), _tracks.Count == 0 ? null : [.. _tracks.Values],
+            _detachedTokens, _detachedUnknownTokenMessages);
         return new(1, Sequence, current.Id, "checkpoint_compact", current.Updated, null, null, false,
             null, null, null, null, null, false, Checkpoint: checkpoint);
     }
@@ -271,7 +276,10 @@ internal sealed class TeamProjection
             if (checkpoint.SummonedIds != null)
                 foreach (var summonedId in checkpoint.SummonedIds) _summoned.Add(summonedId);
             _activity.RestoreState(checkpoint.Activity);
+            _tracks.Clear();
             foreach (var track in checkpoint.Tracks ?? []) _tracks[track.MemberId] = track;
+            _detachedTokens = checkpoint.DetachedTokens;
+            _detachedUnknownTokenMessages = checkpoint.DetachedUnknownTokenMessages;
             var restored = Copy(checkpoint.Snapshot);
             restored = restored with
             {
@@ -295,6 +303,18 @@ internal sealed class TeamProjection
             foreach (var member in members.Skip(prior.Length))
                 if (member.OperatorId != null && member.Identity?.TeamId == e.TeamId && member.Identity.MemberId == member.Id)
                     _summoned.Add(member.Id);
+        if (e.Kind == "detach" && prior.Length > 0)
+        {
+            var remainingIds = members.Select(m => m.Id).ToHashSet(StringComparer.Ordinal);
+            foreach (var departed in prior)
+            {
+                if (remainingIds.Contains(departed.Id)) continue;
+                _detachedTokens += departed.Tokens;
+                _detachedUnknownTokenMessages += departed.UnknownTokenMessages;
+                _summoned.Remove(departed.Id);
+                _tracks.Remove(departed.Id);
+            }
+        }
         var b = old?.Bill ?? new TeamBill(0, 0, 0, 0, 0, 0, 0, 0, 0);
         var elapsed = old is null ? 0 : Math.Max(0, (e.Time - old.Updated).TotalSeconds);
         var wall = Math.Max(0, (e.Time - _start).TotalSeconds);
@@ -319,17 +339,19 @@ internal sealed class TeamProjection
         }
         // A canceled or failed receiver (or an explicitly stopped root / canceled wait) no longer has a deliverable intent.
         // Derive this from the same transition on replay, without inventing a successful receipt or incrementing Messages.
-        if ((e.Members != null || e.Kind is "root-stopped" or "wait-canceled") && _pending.Count > 0)
+        if ((e.Members != null || e.Kind is "root-stopped" or "wait-canceled" or "detach") && _pending.Count > 0)
         {
+            var present = members.Select(m => m.Id).ToHashSet(StringComparer.Ordinal);
             var terminal = members.Where(m => m.State is "ended" or "canceled" or "failed" ||
-                e.Kind == "root-stopped" && m.OperatorId == null).Select(m => m.Id).ToHashSet();
+                e.Kind == "root-stopped" && m.OperatorId == null).Select(m => m.Id).ToHashSet(StringComparer.Ordinal);
             var waitCanceledMember = e.Kind == "wait-canceled" ? e.Notice?.To : null;
-            foreach (var item in _pending.Values.Where(n => terminal.Contains(n.To) ||
-                         n.Delivery == "ask" && terminal.Contains(n.From) ||
+            foreach (var item in _pending.Values.Where(n =>
+                         terminal.Contains(n.To) || (n.To != "human" && !present.Contains(n.To)) ||
+                         n.Delivery == "ask" && (terminal.Contains(n.From) || !present.Contains(n.From)) ||
                          waitCanceledMember != null && (n.Delivery == "reply" && n.To == waitCanceledMember ||
                              n.Delivery == "ask" && n.From == waitCanceledMember)).ToArray()) _pending.Remove(item.DeliveryId);
         }
-        var bill = new TeamBill(wall, active, wall == 0 ? 0 : active / wall, members.Sum(m => m.Tokens),
+        var bill = new TeamBill(wall, active, wall == 0 ? 0 : active / wall, members.Sum(m => m.Tokens) + _detachedTokens,
             messages, questions, b.Failures + Entered("failed"), b.Cancellations + Entered("canceled"), waiting);
         var inbox = e.Inbox?.Apply(old?.Inbox ?? []) ?? old?.Inbox ?? [];
         // If the host closed a question before the original handoff (e.g. the sole response
@@ -341,6 +363,8 @@ internal sealed class TeamProjection
                 _pending.Remove(question.DeliveryId);
         }
         bill = _activity.Advance(b, bill, old, members, inbox, e, e.AfterRestart ? 0 : elapsed, messages != b.Messages);
+        if (_detachedUnknownTokenMessages > 0)
+            bill = bill with { UnknownTokenMessages = bill.UnknownTokenMessages + _detachedUnknownTokenMessages };
         Current = new TeamSnapshot(e.TeamId, e.Goal ?? old?.Goal ?? throw new InvalidDataException("Missing team goal."), e.Time,
             members, e.Edges?.Apply(old?.Edges ?? []) ?? old?.Edges ?? [],
             inbox, e.Board?.Apply(old?.Board ?? []) ?? old?.Board ?? [],

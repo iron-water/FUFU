@@ -301,6 +301,8 @@ internal sealed partial class HostConnection(HostRuntime runtime, WebSocket sock
                 return new { deleted = true };
             case HostProtocol.Ops.SwitchDirectory:
                 return await hub.SwitchPrimaryDirectoryAsync(Args<HostSwitchDirectoryArgs>(request), token).ConfigureAwait(false);
+            case HostProtocol.Ops.Handover:
+                return await hub.HandoverSessionAsync(Args<HostHandoverSessionArgs>(request), token).ConfigureAwait(false);
             case HostProtocol.Ops.Focus:
             {
                 var id = Args<HostSessionArgs>(request).SessionId;

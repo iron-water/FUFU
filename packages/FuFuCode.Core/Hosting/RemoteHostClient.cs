@@ -167,6 +167,9 @@ public sealed class RemoteHostClient(RemoteSessionOptions options)
         RemoteSession.QueryAsync<HostForkResult>(Options, HostProtocol.Ops.Fork,
             new HostForkArgs(sessionId, entryId), ct);
 
+    public Task<HostHandoverSessionResult> HandoverSessionAsync(HostHandoverSessionArgs args, CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<HostHandoverSessionResult>(Options, HostProtocol.Ops.Handover, args, ct);
+
     /// <summary>
     /// 优雅（或强制）停止当前数据根的 FumoHost 并立即以当前进程权限重新拉起新宿主；
     /// 正在连接的 RemoteSession 会通过断线重连自动接管新宿主并恢复会话。
