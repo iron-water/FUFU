@@ -191,7 +191,10 @@ internal sealed partial class TerminalLayout
                         Text = "│ " + Pad(row.Text, inner) + " │",
                         Ink = ink,
                         ImageIndent = row.ImageIndent + 2,
-                        Spans = FrameSpans(row, "│ ", " │", inner, Ink.ToolBorder, ink)
+                        Spans = FrameSpans(row, "│ ", " │", inner, Ink.ToolBorder, ink),
+                        Rich = row.Rich is { } rm
+                            ? rm with { BandPrefix = "│ ", BandPrefixInk = Ink.ToolBorder, BandSuffix = " │", FramedInnerWidth = inner }
+                            : null
                     });
                 }
                 var bottomText = CardBottom(safeCols);
@@ -246,7 +249,8 @@ internal sealed partial class TerminalLayout
                         Text = "┆ " + row.Text,
                         Ink = Ink.Thinking,
                         ImageIndent = row.ImageIndent + 2,
-                        Spans = FrameSpans(row, "┆ ", "", -1, Ink.Thinking)
+                        Spans = FrameSpans(row, "┆ ", "", -1, Ink.Thinking),
+                        Rich = row.Rich is { } rm ? rm with { BandPrefix = "┆ ", BandPrefixInk = Ink.Thinking } : null
                     });
                 return;
             }
@@ -254,12 +258,16 @@ internal sealed partial class TerminalLayout
             var indent = new string(' ', TerminalText.Width(prefix));
             foreach (var row in rows)
             {
+                var rowInk = row.Ink == Ink.Plain ? _roleInk : row.Ink;
                 _rows.Add(row with
                 {
                     Text = prefix + row.Text,
-                    Ink = row.Ink == Ink.Plain ? _roleInk : row.Ink,
+                    Ink = rowInk,
                     ImageIndent = row.ImageIndent + TerminalText.Width(prefix),
-                    Spans = FrameSpans(row, prefix, "", -1, row.Ink == Ink.Plain ? _roleInk : row.Ink)
+                    Spans = FrameSpans(row, prefix, "", -1, rowInk),
+                    Rich = row.Rich is { } rm && prefix.Length > 0
+                        ? rm with { BandPrefix = prefix, BandPrefixInk = rowInk }
+                        : row.Rich
                 });
                 prefix = indent;
             }

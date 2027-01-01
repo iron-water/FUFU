@@ -61,25 +61,40 @@ internal static class MermaidSkiaRenderer
     private static SKTypeface? _cjkTypeface;
     private static SKTypeface? _latinTypeface;
 
-    private static SKTypeface ResolveTypeface(string text, bool bold)
+    private static bool ContainsCjk(string text)
     {
-        var hasNonAscii = false;
         foreach (var ch in text)
         {
-            if (ch > 127) { hasNonAscii = true; break; }
+            if (ch is >= '\u2e80' and <= '\u9fff' or >= '\uf900' and <= '\ufaff' or >= '\uff01' and <= '\uff60')
+                return true;
         }
-        if (hasNonAscii)
+        return false;
+    }
+
+    private static SKTypeface ResolveTypeface(string text, bool bold)
+    {
+        var hasCjk = ContainsCjk(text);
+        var hasNonAscii = hasCjk;
+        if (!hasNonAscii)
+        {
+            foreach (var ch in text)
+            {
+                if (ch > 127) { hasNonAscii = true; break; }
+            }
+        }
+        if (hasCjk || hasNonAscii)
         {
             lock (FontGate)
             {
-                if (_cjkTypeface is null)
-                {
-                    var sample = text.FirstOrDefault(ch => ch > 127, '中');
-                    _cjkTypeface = SKFontManager.Default.MatchCharacter(sample)
-                        ?? SKTypeface.FromFamilyName("Microsoft YaHei UI")
-                        ?? SKTypeface.FromFamilyName("Noto Sans CJK SC")
-                        ?? SKTypeface.Default;
-                }
+                // Always match an actual CJK ideograph ('中') rather than the first non-ASCII symbol
+                // (e.g. '·' or '→'), otherwise a Latin/symbol font gets permanently cached and renders CJK as tofu.
+                _cjkTypeface ??= SKTypeface.FromFamilyName("Microsoft YaHei UI")
+                    ?? SKTypeface.FromFamilyName("Microsoft YaHei")
+                    ?? SKTypeface.FromFamilyName("Noto Sans CJK SC")
+                    ?? SKFontManager.Default.MatchCharacter('中')
+                    ?? SKTypeface.Default;
+                if (hasCjk && _cjkTypeface.GetGlyph('中') == 0)
+                    _cjkTypeface = SKFontManager.Default.MatchCharacter('中') ?? _cjkTypeface;
                 return _cjkTypeface;
             }
         }
@@ -133,14 +148,16 @@ internal static class MermaidSkiaRenderer
         else if (lines.Count == maxLines - 1)
             lines.Add(current);
 
-        // If text still remained beyond break, append remaining runes onto last line clipped with ellipsis.
+        // If text still remained beyond break, append remaining runes onto last line clipped with ellipsis
+        // without ever splitting UTF-16 surrogate pairs.
         var consumed = string.Concat(lines);
         if (consumed.Length < text.Length)
         {
             var last = text[string.Concat(lines.Take(lines.Count - 1)).Length..];
-            while (last.Length > 1 && font.MeasureText(last + "…") > maxW)
-                last = last[..^1];
-            lines[^1] = last + "…";
+            var runes = last.EnumerateRunes().ToList();
+            while (runes.Count > 1 && font.MeasureText(string.Concat(runes.Select(r => r.ToString())) + "…") > maxW)
+                runes.RemoveAt(runes.Count - 1);
+            lines[^1] = string.Concat(runes.Select(r => r.ToString())) + "…";
         }
         return lines.ToArray();
     }
@@ -211,6 +228,111 @@ internal static class MermaidSkiaRenderer
         if (!TryBuildScene(source, Math.Clamp(preferredLayoutWidthPx, 420f, 1800f), out var scene, out _) || scene is null)
             return null;
         return RenderScene(scene, isDark, maxWidthPx, maxHeightPx, allowUpscale: true);
+    }
+
+    /// <summary>
+    /// Renders only the visible viewport slice of a Mermaid vector scene at the requested zoom & pan
+    /// with 2× SSAA so fullscreen zoom up to 400% stays razor-sharp in O(viewport) memory.
+    /// </summary>
+    internal static bool TryRenderViewportSlice(
+        string source,
+        bool isDark,
+        int zoomPercent,
+        bool autoFit,
+        int panPxX,
+        int panPxY,
+        int viewPxW,
+        int viewPxH,
+        float preferredLayoutWidthPx,
+        out DecodedImage? slice,
+        out int sceneW,
+        out int sceneH,
+        out int virtW,
+        out int virtH,
+        out int clampedPanX,
+        out int clampedPanY,
+        out string error)
+    {
+        slice = null;
+        sceneW = sceneH = virtW = virtH = clampedPanX = clampedPanY = 0;
+        error = "";
+        if (viewPxW < 16 || viewPxH < 16)
+        {
+            error = "视口尺寸过小";
+            return false;
+        }
+        if (!TryBuildScene(source, Math.Clamp(preferredLayoutWidthPx, 480f, 1800f), out var scene, out error) || scene is null)
+            return false;
+
+        var lw = Math.Clamp(scene.Width, 64f, MaxCanvasEdge);
+        var lh = Math.Clamp(scene.Height, 64f, MaxCanvasEdge);
+        sceneW = (int)MathF.Ceiling(lw);
+        sceneH = (int)MathF.Ceiling(lh);
+
+        var fitScale = Math.Min((double)viewPxW / lw, (double)viewPxH / lh);
+        fitScale = Math.Min(fitScale, 3.0);
+        var zoomFactor = autoFit ? 1.0 : Math.Clamp(zoomPercent, 50, 400) / 100.0;
+        var scale = Math.Max(0.1, fitScale * zoomFactor);
+
+        virtW = Math.Max(16, (int)Math.Round(lw * scale));
+        virtH = Math.Max(16, (int)Math.Round(lh * scale));
+        var maxPanX = Math.Max(0, virtW - viewPxW);
+        var maxPanY = Math.Max(0, virtH - viewPxH);
+        clampedPanX = Math.Clamp(panPxX, 0, maxPanX);
+        clampedPanY = Math.Clamp(panPxY, 0, maxPanY);
+
+        var outW = Math.Clamp(Math.Min(viewPxW, virtW - clampedPanX), 16, ImageRaster.MaxViewportWidth);
+        var outH = Math.Clamp(Math.Min(viewPxH, virtH - clampedPanY), 16, ImageRaster.MaxViewportHeight);
+        var palette = GetPalette(isDark);
+        var ssFactor = (outW <= 1600 && outH <= 1200) ? 2 : 1;
+        var ssW = outW * ssFactor;
+        var ssH = outH * ssFactor;
+
+        using var hi = new SKBitmap(new SKImageInfo(ssW, ssH, SKColorType.Rgba8888, SKAlphaType.Premul));
+        using (var canvas = new SKCanvas(hi))
+        {
+            canvas.Clear(palette.Background);
+            canvas.Scale(ssFactor);
+            canvas.Translate(-clampedPanX, -clampedPanY);
+            canvas.Scale((float)scale);
+            scene.Draw(canvas, palette);
+            canvas.Flush();
+        }
+
+        SKBitmap target = hi;
+        SKBitmap? resized = null;
+        try
+        {
+            if (ssFactor > 1)
+            {
+                resized = hi.Resize(new SKImageInfo(outW, outH, SKColorType.Rgba8888, SKAlphaType.Premul),
+                    new SKSamplingOptions(SKCubicResampler.Mitchell));
+                if (resized is null) { error = "矢量切片缩放失败"; return false; }
+                target = resized;
+            }
+            var outRgba = new byte[checked(outW * outH * 4)];
+            var unpremul = new SKImageInfo(outW, outH, SKColorType.Rgba8888, SKAlphaType.Unpremul);
+            var handle = System.Runtime.InteropServices.GCHandle.Alloc(outRgba, System.Runtime.InteropServices.GCHandleType.Pinned);
+            try
+            {
+                using var pixmap = target.PeekPixels();
+                if (pixmap is null || !pixmap.ReadPixels(unpremul, handle.AddrOfPinnedObject(), outW * 4, 0, 0))
+                {
+                    error = "矢量像素读取失败";
+                    return false;
+                }
+                slice = new DecodedImage(outRgba, outW, outH, "MERMAID");
+                return true;
+            }
+            finally
+            {
+                handle.Free();
+            }
+        }
+        finally
+        {
+            resized?.Dispose();
+        }
     }
 
     private static DecodedImage? RenderScene(VectorScene scene, bool isDark, int maxW, int maxH, bool allowUpscale)
@@ -405,6 +527,13 @@ internal static class MermaidSkiaRenderer
         var hasSubgraphs = subgraphs.Count > 0 && order.Any(n => n.Subgraph is not null);
         var maxBandW = MathF.Max(180f, bandWidths.DefaultIfEmpty(180f).Max());
         var totalW = padX * 2 + leftBackMargin + maxBandW + rightCorridorMargin + (hasSubgraphs ? sgPadX * 2 : 0f);
+        // Reserve enough horizontal space for long subgraph titles so cards never clip on the right edge.
+        foreach (var sg in subgraphs)
+        {
+            if (string.IsNullOrWhiteSpace(sg.Title)) continue;
+            var titleReq = padX * 2 + leftBackMargin + MeasureText(sg.Title, TitleFontSize) + 28f;
+            if (titleReq > totalW) totalW = titleReq;
+        }
 
         var nodeBand = new Dictionary<string, int>(StringComparer.Ordinal);
         for (var bi = 0; bi < bands.Count; bi++)
@@ -472,16 +601,17 @@ internal static class MermaidSkiaRenderer
                 canvas.DrawText(sg.Title, minX + 10f, minY + 17f, SKTextAlign.Left, titleFont, titlePaint);
             }
 
-            // 2. Edges (smooth cubic curves / back-edges / self-loops)
-            void DrawArrow(SKPoint from, SKPoint to, bool dashed, string label, bool curveLeft = false)
+            // 2. Edges (smooth cubic curves / horizontal arrows / back-edges / self-loops)
+            void DrawArrow(SKPoint from, SKPoint to, bool dashed, string label, bool curveLeft = false, bool horizontal = false)
             {
+                using var dashEffect = dashed ? SKPathEffect.CreateDash([6f, 4f], 0f) : null;
                 using var paint = new SKPaint
                 {
                     Color = p.Edge,
                     Style = SKPaintStyle.Stroke,
                     StrokeWidth = 1.6f,
                     IsAntialias = true,
-                    PathEffect = dashed ? SKPathEffect.CreateDash([6f, 4f], 0f) : null
+                    PathEffect = dashEffect
                 };
                 using var path = new SKPath();
                 path.MoveTo(from);
@@ -494,16 +624,23 @@ internal static class MermaidSkiaRenderer
                     mid = new(cx, (from.Y + to.Y) * 0.5f);
                     angle = 0f;
                 }
+                else if (horizontal || MathF.Abs(to.Y - from.Y) < 4f)
+                {
+                    var dx = to.X - from.X;
+                    var cx1 = from.X + dx * 0.35f;
+                    var cx2 = to.X - dx * 0.35f;
+                    path.CubicTo(cx1, from.Y, cx2, to.Y, to.X, to.Y);
+                    mid = new((from.X + to.X) * 0.5f, (from.Y + to.Y) * 0.5f - 10f);
+                    angle = MathF.Atan2(to.Y - from.Y, dx == 0 ? 1f : dx);
+                }
                 else
                 {
                     var dy = to.Y - from.Y;
-                    var cy1 = from.Y + MathF.Sign(dy == 0 ? 1 : dy) * MathF.Max(18f, MathF.Abs(dy) * 0.45f);
-                    var cy2 = to.Y - MathF.Sign(dy == 0 ? 1 : dy) * MathF.Max(18f, MathF.Abs(dy) * 0.45f);
+                    var cy1 = from.Y + MathF.Sign(dy) * MathF.Max(18f, MathF.Abs(dy) * 0.45f);
+                    var cy2 = to.Y - MathF.Sign(dy) * MathF.Max(18f, MathF.Abs(dy) * 0.45f);
                     path.CubicTo(from.X, cy1, to.X, cy2, to.X, to.Y);
                     mid = new((from.X + to.X) * 0.5f, (from.Y + to.Y) * 0.5f);
-                    angle = MathF.Atan2(to.Y - cy2, to.X - to.X);
-                    if (MathF.Abs(to.Y - from.Y) < 4f)
-                        angle = MathF.Atan2(0f, to.X - from.X);
+                    angle = MathF.Atan2(to.Y - cy2, 0f);
                 }
                 canvas.DrawPath(path, paint);
 
@@ -542,7 +679,7 @@ internal static class MermaidSkiaRenderer
                     DrawArrow(
                         new(goRight ? a.X + a.W : a.X, a.Y + a.H * 0.5f),
                         new(goRight ? b.X : b.X + b.W, b.Y + b.H * 0.5f),
-                        e.Dashed, e.Label);
+                        e.Dashed, e.Label, horizontal: true);
                 }
                 else
                 {
@@ -563,13 +700,28 @@ internal static class MermaidSkiaRenderer
             {
                 var a = boxes[e.From.Id];
                 var sx = a.X + a.W;
-                var sy = a.Y + a.H * 0.35f;
-                var ey = a.Y + a.H * 0.7f;
+                var sy = a.Y + a.H * 0.32f;
+                var ey = a.Y + a.H * 0.72f;
+                using var selfDash = e.Dashed ? SKPathEffect.CreateDash([5f, 3f], 0f) : null;
                 using var path = new SKPath();
                 path.MoveTo(sx, sy);
                 path.CubicTo(sx + 28f, sy - 6f, sx + 28f, ey + 6f, sx + 2f, ey);
-                using var paint = new SKPaint { Color = p.Edge, Style = SKPaintStyle.Stroke, StrokeWidth = 1.5f, IsAntialias = true };
+                using var paint = new SKPaint { Color = p.Edge, Style = SKPaintStyle.Stroke, StrokeWidth = 1.5f, IsAntialias = true, PathEffect = selfDash };
                 canvas.DrawPath(path, paint);
+                // Arrowhead pointing left back into the node box
+                using var head = new SKPath();
+                head.MoveTo(sx + 1f, ey);
+                head.LineTo(sx + 8f, ey - 3.5f);
+                head.LineTo(sx + 8f, ey + 3.5f);
+                head.Close();
+                using var headPaint = new SKPaint { Color = p.Edge, Style = SKPaintStyle.Fill, IsAntialias = true };
+                canvas.DrawPath(head, headPaint);
+                if (!string.IsNullOrWhiteSpace(e.Label))
+                {
+                    using var lf = MakeFont(e.Label, EdgeFontSize);
+                    using var lp = new SKPaint { Color = p.Muted, IsAntialias = true };
+                    canvas.DrawText(e.Label, sx + 26f, (sy + ey) * 0.5f + 4f, SKTextAlign.Left, lf, lp);
+                }
             }
 
             // 3. Node boxes
@@ -663,12 +815,13 @@ internal static class MermaidSkiaRenderer
 
             var lineTop = titleH + padY + boxH;
             var lineBot = totalH - padY - boxH;
+            using var lifelineDash = SKPathEffect.CreateDash([4f, 4f], 0f);
             using var linePaint = new SKPaint
             {
                 Color = p.SubgraphBorder,
                 Style = SKPaintStyle.Stroke,
                 StrokeWidth = 1.2f,
-                PathEffect = SKPathEffect.CreateDash([4f, 4f], 0f)
+                PathEffect = lifelineDash
             };
             for (var i = 0; i < count; i++)
                 canvas.DrawLine(centers[i], lineTop, centers[i], lineBot, linePaint);
@@ -701,13 +854,14 @@ internal static class MermaidSkiaRenderer
                     {
                         var x1 = centers[msg.From];
                         var x2 = centers[msg.To];
+                        using var msgDash = msg.Dashed ? SKPathEffect.CreateDash([5f, 4f], 0f) : null;
                         using var ep = new SKPaint
                         {
                             Color = p.Edge,
                             Style = SKPaintStyle.Stroke,
                             StrokeWidth = 1.5f,
                             IsAntialias = true,
-                            PathEffect = msg.Dashed ? SKPathEffect.CreateDash([5f, 4f], 0f) : null
+                            PathEffect = msgDash
                         };
                         if (msg.From == msg.To)
                         {
@@ -768,7 +922,8 @@ internal static class MermaidSkiaRenderer
                         break;
                     case MermaidDiagram.SeqFrameElse fe:
                     {
-                        using var lp = new SKPaint { Color = p.SubgraphBorder, StrokeWidth = 1f, PathEffect = SKPathEffect.CreateDash([4f, 3f], 0f) };
+                        using var elseDash = SKPathEffect.CreateDash([4f, 3f], 0f);
+                        using var lp = new SKPaint { Color = p.SubgraphBorder, StrokeWidth = 1f, PathEffect = elseDash };
                         canvas.DrawLine(padX, y, totalW - padX, y, lp);
                         if (!string.IsNullOrEmpty(fe.Label))
                         {

@@ -20,6 +20,9 @@ internal sealed partial class TuiController
         ArgumentNullException.ThrowIfNull(block);
         _transcriptSelection = null;
         _selectingTranscript = false;
+        ClosePicker();
+        CloseCompletion();
+        _inlineEdit = null;
         _richViewport = new FuiRichViewport(block, preferImage: block.SupportsImageMode && block.IsCurrentlyImage);
         Dirty = true;
     }
@@ -58,11 +61,13 @@ internal sealed partial class TuiController
 
     private void CopyRichBlockSource(FuiRichBlock block)
     {
-        if (string.IsNullOrEmpty(block.Source)) return;
-        var res = _clipboard.CopyText(block.Source);
-        _osc52Copy?.Invoke(block.Source);
+        var payload = !string.IsNullOrEmpty(block.Source) ? block.Source : block.LocalFilePath;
+        if (string.IsNullOrEmpty(payload)) return;
+        var res = _clipboard.CopyText(payload);
+        _osc52Copy?.Invoke(payload);
+        var kindLabel = !string.IsNullOrEmpty(block.Source) ? $"{block.Title} 源码（{payload.Length} 字符）" : $"{block.Title} 路径";
         var msg = res.Success || _osc52Copy is not null
-            ? $"已复制 {block.Title} 源码（{block.Source.Length} 字符）"
+            ? $"已复制 {kindLabel}"
             : $"复制失败：{res.Error ?? "未知原因"}";
         _status = msg;
         if (_richViewport is not null) _richViewport.StatusMessage = msg;
@@ -74,6 +79,8 @@ internal sealed partial class TuiController
         if (_lastFrame?.Mouse?.RichBlockHits is not { Length: > 0 } hits) return false;
         var chatOffsetX = _lastFrame.Mouse.ChatOffsetX;
         var chatWidth = _lastFrame.Mouse.ChatWidth > 0 ? _lastFrame.Mouse.ChatWidth : Math.Max(1, _lastFrame.Width - chatOffsetX);
+        var chatCol = mouse.Column - chatOffsetX;
+        if (chatCol < 0 || chatCol >= chatWidth) return false;
         foreach (var hit in hits)
         {
             if (mouse.Row < hit.RowStart || mouse.Row > hit.RowEnd) continue;
@@ -144,7 +151,7 @@ internal sealed partial class TuiController
                 rv.PanBy(0, 12);
                 break;
             case ConsoleKey.Home:
-                rv.PanBy(-10000, -10000);
+                rv.ResetPan();
                 break;
             case ConsoleKey.M:
                 rv.CycleMode();

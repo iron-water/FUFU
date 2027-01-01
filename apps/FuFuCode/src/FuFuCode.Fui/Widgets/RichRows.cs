@@ -1513,21 +1513,25 @@ internal sealed partial class RichRows
             FuiRichBlock? richBlock = null;
             if (raster is not null)
             {
-                var pathOnly = StripQueryAndFragment(item.Target);
-                var isPluginFile = !MarkdownImages.IsDataUri(item.Target) && !MarkdownImages.IsRemoteUrl(item.Target) && DiagramHost.CanHandleFile(pathOnly);
-                var localPath = !MarkdownImages.IsDataUri(item.Target) && !MarkdownImages.IsRemoteUrl(item.Target) ? TryResolveLocalFilePath(pathOnly) : null;
-                byte[]? imgBytes = null;
-                string? imgMime = null;
-                if (MarkdownImages.IsDataUri(item.Target) && MarkdownImages.TryDecodeDataUri(item.Target, out var dm, out var db))
+                var target = item.Target;
+                var pathOnly = StripQueryAndFragment(target);
+                var isDataUri = MarkdownImages.IsDataUri(target);
+                var isRemote = MarkdownImages.IsRemoteUrl(target);
+                var isPluginFile = !isDataUri && !isRemote && DiagramHost.CanHandleFile(pathOnly);
+                var localPath = !isDataUri && !isRemote ? TryResolveLocalFilePath(pathOnly) : null;
+                var hasLocalFile = localPath is not null && File.Exists(localPath);
+                string? imgMime = isDataUri ? ExtractDataUriMime(target) : null;
+                Func<byte[]?>? lazyLoader = null;
+                if (isDataUri)
                 {
-                    imgBytes = db;
-                    imgMime = dm;
+                    lazyLoader = () => MarkdownImages.TryDecodeDataUri(target, out _, out var db) ? db : null;
                 }
-                else if (resolveImage?.Invoke(item.Target) is { } resImg)
+                else if (!hasLocalFile && resolveImage is not null)
                 {
-                    imgBytes = resImg.Bytes;
-                    imgMime = resImg.MimeType;
+                    var capturedResolver = resolveImage;
+                    lazyLoader = () => capturedResolver(target)?.Bytes;
                 }
+
                 var label = !string.IsNullOrWhiteSpace(item.Alt) ? item.Alt : Path.GetFileName(pathOnly);
                 if (string.IsNullOrWhiteSpace(label)) label = "图片";
                 if (isPluginFile)
@@ -1536,15 +1540,16 @@ internal sealed partial class RichRows
                         FuiRichBlock.ComputeKey(FuiRichBlockKind.PluginDiagram, pathOnly, localPath ?? pathOnly),
                         FuiRichBlockKind.PluginDiagram, label, pathOnly, "",
                         SupportsImageMode: true, SupportsTextMode: false, IsCurrentlyImage: true,
-                        LocalFilePath: localPath, ImageBytes: imgBytes, ImageMime: imgMime);
+                        LocalFilePath: localPath, ImageMime: imgMime, LoadImageBytes: lazyLoader);
                 }
-                else if (imgBytes is { Length: > 0 } || (localPath is not null && File.Exists(localPath)))
+                else if (hasLocalFile || lazyLoader is not null)
                 {
                     richBlock = new FuiRichBlock(
-                        FuiRichBlock.ComputeKey(FuiRichBlockKind.Image, imgMime ?? "image", item.Target),
+                        FuiRichBlock.ComputeKey(FuiRichBlockKind.Image, imgMime ?? "image", target),
                         FuiRichBlockKind.Image, label, imgMime ?? "image", "",
                         SupportsImageMode: true, SupportsTextMode: false, IsCurrentlyImage: true,
-                        ImageBytes: imgBytes, ImageMime: imgMime, LocalFilePath: localPath);
+                        ImageMime: imgMime, LocalFilePath: hasLocalFile ? localPath : null,
+                        LoadImageBytes: lazyLoader);
                 }
             }
             if (item.KeepText)
@@ -2875,19 +2880,32 @@ internal sealed partial class RichRows
             return false;
         if (overflowed && unclippedLines is { Length: > 0 })
         {
-            var rawTable = JoinFenceBody(lines, start - 1, next);
+            var rawTable = JoinSourceLines(lines, start, next);
+            var unclippedSpans = new StyledSpanList?[_tableScratch.Count];
+            for (var k = 0; k < _tableScratch.Count; k++)
+                unclippedSpans[k] = _tableScratch[k].Spans;
             var tBlock = new FuiRichBlock(
                 FuiRichBlock.ComputeKey(FuiRichBlockKind.Table, "table", rawTable),
                 FuiRichBlockKind.Table, "宽表", "markdown", rawTable,
                 SupportsImageMode: false, SupportsTextMode: true,
                 UnclippedTextLines: unclippedLines, NaturalTextWidth: naturalWidth,
-                AllowInlinePan: naturalWidth > width, IsCurrentlyImage: false);
+                AllowInlinePan: naturalWidth > width, IsCurrentlyImage: false,
+                UnclippedTextSpans: unclippedSpans);
             EmitRichActionHeader(tBlock, width);
             for (var k = 0; k < _tableScratch.Count; k++)
             {
                 var row = _tableScratch[k];
-                _rows.Add(new(TerminalText.Clip(row.Text, width), row.Ink == Ink.Plain ? baseInk : row.Ink,
-                    Spans: row.Spans, Rich: new FuiRichRowMeta(tBlock, k)));
+                var rowInk = row.Ink == Ink.Plain ? baseInk : row.Ink;
+                if (row.Spans is { Count: > 0 } rowSpans)
+                {
+                    var clippedSpans = TerminalText.SliceSpans(rowSpans, 0, width, out var clippedText);
+                    _rows.Add(new(clippedText, rowInk, Spans: clippedSpans, Rich: new FuiRichRowMeta(tBlock, k)));
+                }
+                else
+                {
+                    _rows.Add(new(TerminalText.SliceColumns(row.Text, 0, width, out _, out _), rowInk,
+                        Rich: new FuiRichRowMeta(tBlock, k)));
+                }
             }
             return true;
         }
@@ -3222,19 +3240,21 @@ internal sealed partial class RichRows
             }
             return;
         }
-        foreach (var item in attached)
+        for (var attachIdx = 0; attachIdx < attached.Count; attachIdx++)
         {
+            var item = attached[attachIdx];
             var raster = GetAttachedImage(item, width, cell);
             if (raster is not null)
             {
-                var bytes = item.Bytes ?? item.LoadBytes?.Invoke();
-                var imgBlock = bytes is { Length: > 0 }
+                var hasPayload = item.Bytes is { Length: > 0 } || item.LoadBytes is not null;
+                var imgBlock = hasPayload
                     ? new FuiRichBlock(
-                        FuiRichBlock.ComputeKey(FuiRichBlockKind.Image, item.MimeType ?? "image", item.Label + "|" + bytes.Length),
+                        FuiRichBlock.ComputeKey(FuiRichBlockKind.Image, item.MimeType ?? "image",
+                            $"{item.Label}|{attachIdx}|{item.Bytes?.Length ?? 0}"),
                         FuiRichBlockKind.Image, string.IsNullOrWhiteSpace(item.Label) ? "图片" : item.Label,
                         item.MimeType ?? "image", "",
                         SupportsImageMode: true, SupportsTextMode: false, IsCurrentlyImage: true,
-                        ImageBytes: bytes, ImageMime: item.MimeType)
+                        ImageBytes: item.Bytes, ImageMime: item.MimeType, LoadImageBytes: item.LoadBytes)
                     : null;
                 if (imgBlock is not null && raster.Strips.Count >= 3)
                     EmitRichActionHeader(imgBlock, width);
@@ -3325,5 +3345,28 @@ internal sealed partial class RichRows
         var count = 0;
         while (index > 0 && text[--index] == '\\') count++;
         return (count & 1) != 0;
+    }
+
+    private static string JoinSourceLines(IReadOnlyList<MarkdownLines.SourceLine> lines, int start, int end)
+    {
+        if (start >= end) return "";
+        var sb = new StringBuilder();
+        for (var idx = start; idx < end && idx < lines.Count; idx++)
+        {
+            if (idx > start) sb.Append('\n');
+            sb.Append(lines[idx].Text);
+        }
+        return sb.ToString();
+    }
+
+    private static string? ExtractDataUriMime(string target)
+    {
+        if (!target.StartsWith("data:", StringComparison.OrdinalIgnoreCase)) return null;
+        var comma = target.IndexOf(',');
+        if (comma <= 5) return null;
+        var header = target.AsSpan(5, comma - 5);
+        var semi = header.IndexOf(';');
+        var mime = (semi >= 0 ? header[..semi] : header).Trim();
+        return mime.Length > 0 ? mime.ToString() : null;
     }
 }

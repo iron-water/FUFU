@@ -40,7 +40,9 @@ internal sealed record FuiRichBlock(
     string? HintOverride = null,
     int? SourceWidthPx = null,
     int? SourceHeightPx = null,
-    Func<int, int, bool, DecodedImage?>? DynamicBitmapProvider = null)
+    Func<int, int, bool, DecodedImage?>? DynamicBitmapProvider = null,
+    Func<byte[]?>? LoadImageBytes = null,
+    StyledSpanList?[]? UnclippedTextSpans = null)
 {
     internal static string ComputeKey(FuiRichBlockKind kind, string language, string source)
     {
@@ -123,28 +125,56 @@ internal sealed record FuiRichBlock(
 
     internal static ScreenRow SliceTextRow(ScreenRow row, FuiRichBlock block, int lineIndex, int panX, int viewportWidth)
     {
+        var (_, clamped, _) = ComputeHorizontalRange(block.NaturalTextWidth, viewportWidth, panX);
+        if (block.UnclippedTextSpans is { } spanLines && (uint)lineIndex < (uint)spanLines.Length &&
+            spanLines[lineIndex] is { } richSpans)
+        {
+            var slicedSpans = TerminalText.SliceSpans(richSpans, clamped, viewportWidth, out var spanText);
+            return new ScreenRow(spanText, row.Ink, Spans: slicedSpans, Rich: row.Rich);
+        }
         var sourceText = block.UnclippedTextLines is { } lines && (uint)lineIndex < (uint)lines.Length
             ? lines[lineIndex]
             : row.Text;
-        var (_, clamped, _) = ComputeHorizontalRange(block.NaturalTextWidth, viewportWidth, panX);
         var sliced = TerminalText.SliceColumns(sourceText, clamped, viewportWidth, out _, out _);
         return new ScreenRow(sliced, row.Ink, Rich: row.Rich);
     }
 
-    internal static ScreenRow SliceTextRowWithPrefix(ScreenRow row, FuiRichBlock block, int lineIndex,
-        int panX, int viewportWidth, string prefix, Ink prefixInk)
+    internal static ScreenRow SliceTextRowWithFrame(ScreenRow row, FuiRichBlock block, int lineIndex,
+        int panX, int innerWidth, string prefix, Ink prefixInk, string? suffix = null, int padInnerTo = -1)
     {
-        var prefixW = TerminalText.Width(prefix);
-        var innerW = Math.Max(1, viewportWidth - prefixW);
-        var sourceText = block.UnclippedTextLines is { } lines && (uint)lineIndex < (uint)lines.Length
-            ? lines[lineIndex]
-            : row.Text;
-        var (_, clamped, _) = ComputeHorizontalRange(block.NaturalTextWidth, innerW, panX);
-        var sliced = TerminalText.SliceColumns(sourceText, clamped, innerW, out _, out _);
-        var spans = prefixW > 0
-            ? StyledSpanList.From([new StyledSpan(prefix, prefixInk), new StyledSpan(sliced, row.Ink)])
-            : null;
-        return new ScreenRow(prefix + sliced, row.Ink, Spans: spans, Rich: row.Rich);
+        var effInner = Math.Max(1, innerWidth);
+        var (_, clamped, _) = ComputeHorizontalRange(block.NaturalTextWidth, effInner, panX);
+        string bodyText;
+        StyledSpanList? bodySpans = null;
+        if (block.UnclippedTextSpans is { } spanLines && (uint)lineIndex < (uint)spanLines.Length &&
+            spanLines[lineIndex] is { } richSpans)
+        {
+            bodySpans = TerminalText.SliceSpans(richSpans, clamped, effInner, out bodyText);
+        }
+        else
+        {
+            var sourceText = block.UnclippedTextLines is { } lines && (uint)lineIndex < (uint)lines.Length
+                ? lines[lineIndex]
+                : row.Text;
+            bodyText = TerminalText.SliceColumns(sourceText, clamped, effInner, out _, out _);
+        }
+
+        var suf = suffix ?? "";
+        var pad = padInnerTo >= 0 ? Math.Max(0, padInnerTo - TerminalText.Width(bodyText)) : 0;
+        var fullText = prefix + bodyText + (pad > 0 ? new string(' ', pad) : "") + suf;
+
+        if (prefix.Length == 0 && suf.Length == 0 && pad == 0)
+            return new ScreenRow(fullText, row.Ink, Spans: bodySpans, Rich: row.Rich);
+
+        var spans = new List<StyledSpan>((bodySpans?.Count ?? 1) + 3);
+        if (prefix.Length > 0) spans.Add(new StyledSpan(prefix, prefixInk));
+        if (bodySpans is { Count: > 0 })
+            spans.AddRange(bodySpans);
+        else if (bodyText.Length > 0)
+            spans.Add(new StyledSpan(bodyText, row.Ink));
+        if (pad > 0) spans.Add(new StyledSpan(new string(' ', pad), prefixInk));
+        if (suf.Length > 0) spans.Add(new StyledSpan(suf, prefixInk));
+        return new ScreenRow(fullText, row.Ink, Spans: StyledSpanList.From(spans), Rich: row.Rich);
     }
 }
 
@@ -153,7 +183,9 @@ internal sealed record FuiRichRowMeta(
     int LineIndex = -1,
     bool IsActionHeader = false,
     string? BandPrefix = null,
-    Ink BandPrefixInk = Ink.ToolBorder);
+    Ink BandPrefixInk = Ink.ToolBorder,
+    string? BandSuffix = null,
+    int FramedInnerWidth = -1);
 
 internal sealed record RichBlockHit(
     int RowStart,

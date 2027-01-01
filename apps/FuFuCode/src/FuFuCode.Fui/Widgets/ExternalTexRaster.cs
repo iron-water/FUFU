@@ -94,35 +94,7 @@ internal static class ExternalTexRaster
         }
 
         var fullDoc = EnsureStandaloneWrapper(latexSource, opt.IsDark);
-        var cacheKey = $"{tc.CompilerKind}|{tc.SvgConverterKind}|{fullDoc}";
-
-        byte[]? svgBytes;
-        lock (CacheGate)
-        {
-            if (SvgCache.TryGetValue(cacheKey, out var cachedSvg))
-            {
-                svgBytes = cachedSvg;
-                if (svgBytes is null)
-                {
-                    diagnostic = "TeX 编译失败（已缓存）";
-                    return null;
-                }
-                return FormulaRaster.RasterizeSvg(svgBytes, availableColumns, cell, opt, contentScale: 0.95f, applyAlphaLift: true, maxHalfBlockRows: 24);
-            }
-        }
-
-        svgBytes = CompileToSvg(tc, fullDoc, out diagnostic);
-        lock (CacheGate)
-        {
-            if (SvgCache.Count >= MaxCacheEntries && CacheOrder.First is { } oldest)
-            {
-                SvgCache.Remove(oldest.Value);
-                CacheOrder.RemoveFirst();
-            }
-            SvgCache[cacheKey] = svgBytes;
-            CacheOrder.AddLast(cacheKey);
-        }
-
+        var svgBytes = GetOrCompileSvg(tc, fullDoc, out diagnostic);
         if (svgBytes is null) return null;
         var raster = FormulaRaster.RasterizeSvg(svgBytes, availableColumns, cell, opt, contentScale: 0.95f, applyAlphaLift: true, maxHalfBlockRows: 24);
         if (raster is null) diagnostic = "SVG 栅格化失败";
@@ -146,20 +118,38 @@ internal static class ExternalTexRaster
             return false;
         }
         var fullDoc = EnsureStandaloneWrapper(WrapTikzDocument(tikz, opt.IsDark), opt.IsDark);
-        var cacheKey = $"{tc.CompilerKind}|{tc.SvgConverterKind}|{fullDoc}";
-        byte[]? svgBytes;
-        lock (CacheGate)
-        {
-            if (SvgCache.TryGetValue(cacheKey, out var cachedSvg))
-                svgBytes = cachedSvg;
-            else
-                svgBytes = null;
-        }
-        svgBytes ??= CompileToSvg(tc, fullDoc, out diagnostic);
+        var svgBytes = GetOrCompileSvg(tc, fullDoc, out diagnostic);
         if (svgBytes is null) return false;
         bitmap = FormulaRaster.RasterizeSvgToBitmap(svgBytes, maxW, maxH, opt, contentScale: 1.0f, applyAlphaLift: true);
         if (bitmap is null) diagnostic = "TeX SVG 栅格化失败";
         return bitmap is not null;
+    }
+
+    private static byte[]? GetOrCompileSvg(TexToolchain tc, string fullDoc, out string diagnostic)
+    {
+        diagnostic = "";
+        var cacheKey = $"{tc.CompilerKind}|{tc.SvgConverterKind}|{fullDoc}";
+        lock (CacheGate)
+        {
+            if (SvgCache.TryGetValue(cacheKey, out var cachedSvg))
+            {
+                if (cachedSvg is null) diagnostic = "TeX 编译失败（已缓存）";
+                return cachedSvg;
+            }
+        }
+
+        var compiled = CompileToSvg(tc, fullDoc, out diagnostic);
+        lock (CacheGate)
+        {
+            if (SvgCache.Count >= MaxCacheEntries && CacheOrder.First is { } oldest)
+            {
+                SvgCache.Remove(oldest.Value);
+                CacheOrder.RemoveFirst();
+            }
+            SvgCache[cacheKey] = compiled;
+            CacheOrder.AddLast(cacheKey);
+        }
+        return compiled;
     }
 
     internal static string WrapTikzDocument(string tikz, bool isDark)

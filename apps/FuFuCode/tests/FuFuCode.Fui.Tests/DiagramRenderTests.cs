@@ -1137,5 +1137,169 @@ internal static class DiagramRenderTests
         vp.ResetFit();
         Check(vp.AutoFit && vp.ZoomPercent == 100 && vp.PanX == 0 && vp.PanY == 0,
             "FuiRichViewport ResetFit restores fit & pan origin");
+
+        TestFullscreenImageZoomPanAndAuditRegressions();
+    }
+
+    private static void TestFullscreenImageZoomPanAndAuditRegressions()
+    {
+        // 1. Reproduce the exact 1560x755 image fullscreen zoom/pan scenario on a wide 180x50 terminal (9x18 cell).
+        var samplePng = BuildGradientGridPng(1560, 755);
+        var lazyLoadedCount = 0;
+        var imgBlock = new FuiRichBlock(
+            "img-test-1560",
+            FuiRichBlockKind.Image,
+            "头部精修三视图",
+            "image/png",
+            "",
+            SupportsImageMode: true,
+            SupportsTextMode: false,
+            IsCurrentlyImage: true,
+            ImageMime: "image/png",
+            LoadImageBytes: () => { lazyLoadedCount++; return samplePng; });
+
+        var bigCell = new ImageCells(9, 18, 0xF8FAFC, 0x121622);
+        var vp = new FuiRichViewport(imgBlock, preferImage: true);
+
+        // AutoFit must break free of inline 960x420 caps and fill the wide terminal viewport.
+        var fitRows = vp.RenderRegion(180, 50, isDark: true, bigCell, out _, out var fitZones, out _, out _);
+        Check(lazyLoadedCount == 1, $"image bytes loaded lazily once on first render (got {lazyLoadedCount})");
+        Check(vp.LastSourceWidthPx == 1560 && vp.LastSourceHeightPx == 755,
+            $"viewport preserves true source dimensions 1560x755 (got {vp.LastSourceWidthPx}x{vp.LastSourceHeightPx})");
+        Check(vp.LastRenderedColumns > 110 && vp.LastRenderedRows > 24,
+            $"AutoFit fullscreen image exceeds old 960x420 inline cap (got {vp.LastRenderedColumns} cols x {vp.LastRenderedRows} rows)");
+        var fitStrips = ExtractSixelStrips(fitRows);
+        Check(fitStrips.Length > 24, "AutoFit produced fullscreen SIXEL strips");
+        Check(!fitZones.Any(z => z.Action == "rv:mode"), "single-mode raster image hides unused [切换视图] button");
+        Check(!fitRows[^1].Text.Contains("M 切模式", StringComparison.Ordinal),
+            "single-mode raster image bottom hint omits unused M shortcut");
+
+        // Zoom to 300%: must actually magnify (~3x virtual size), center-anchor PanX/PanY > 0, and change SIXEL pixels.
+        vp.SetZoom(300);
+        var zoom300Rows = vp.RenderRegion(180, 50, isDark: true, bigCell, out _, out _, out _, out _);
+        Check(lazyLoadedCount == 1, "zooming reuses cached source bitmap without re-decoding");
+        Check(!vp.AutoFit && vp.ZoomPercent == 300, "zoom state tracks 300%");
+        Check(vp.LastVirtualWidthPx > 4000 && vp.LastVirtualHeightPx > 2000,
+            $"300% zoom expands virtual canvas (got {vp.LastVirtualWidthPx}x{vp.LastVirtualHeightPx})");
+        Check(vp.PanX > 0 && vp.PanY > 0,
+            $"300% zoom preserves viewport center (PanX={vp.PanX}, PanY={vp.PanY})");
+        var zoom300Strips = ExtractSixelStrips(zoom300Rows);
+        Check(!fitStrips.SequenceEqual(zoom300Strips),
+            "300% zoomed SIXEL output differs from AutoFit output");
+
+        // Pan by cells (simulating drag/arrow keys): must move exact cell*px and visibly shift pixels.
+        var panBeforeX = vp.PanX;
+        var panBeforeY = vp.PanY;
+        vp.PanBy(20, 8);
+        var pannedRows = vp.RenderRegion(180, 50, isDark: true, bigCell, out _, out _, out _, out _);
+        Check(vp.PanX == panBeforeX + 20 * 9 && vp.PanY == panBeforeY + 8 * 18,
+            $"cell-accurate pan shifts exact pixel delta (before=({panBeforeX},{panBeforeY}), after=({vp.PanX},{vp.PanY}))");
+        var pannedStrips = ExtractSixelStrips(pannedRows);
+        Check(!zoom300Strips.SequenceEqual(pannedStrips),
+            "panning shifts rendered SIXEL pixels");
+
+        // Zoom out to 50%: image shrinks AND centers horizontally (ImageStrip.Column > 0).
+        vp.SetZoom(50);
+        var zoom50Rows = vp.RenderRegion(180, 50, isDark: true, bigCell, out _, out _, out _, out _);
+        Check(vp.LastRenderedColumns < 110 && vp.LastRenderedColumns > 40,
+            $"50% zoom shrinks rendered width cleanly (got {vp.LastRenderedColumns} cols)");
+        var firstImgStrip = zoom50Rows.First(r => r.Images is { Count: > 0 }).Images![0];
+        Check(firstImgStrip.Column > 20,
+            $"zoomed-out fullscreen image centers horizontally (got Column={firstImgStrip.Column})");
+
+        // Half-block fullscreen mode breaks free of the 72-column inline cap and pans cleanly.
+        var vpHb = new FuiRichViewport(imgBlock, preferImage: true);
+        var hbFit = vpHb.RenderRegion(160, 44, isDark: true, cell: null, out _, out _, out _, out _);
+        Check(vpHb.LastRenderedColumns > 80,
+            $"half-block fullscreen mode exceeds old 72-col cap (got {vpHb.LastRenderedColumns} cols)");
+        vpHb.SetZoom(200);
+        var hb200 = vpHb.RenderRegion(160, 44, isDark: true, cell: null, out _, out _, out _, out _);
+        Check(!ExtractSixelStrips(hbFit).SequenceEqual(ExtractSixelStrips(hb200)),
+            "half-block 200% zoom changes rendered output");
+
+        // 2. Mermaid live vector slice zoom + CJK after non-ASCII symbol ('·') + same-band horizontal edge + self-loop + emoji wrap.
+        const string mermaidAudit = """
+            flowchart TD
+                subgraph S1[Labmem · 协作编排层与长标题验证]
+                    A[启动 · 节点🚀🔥✨超长标签测试] --> B[同层节点]
+                end
+                B --> B
+                B --> C[汇总输出]
+            """;
+        Check(MermaidSkiaRenderer.TryRenderViewportSlice(mermaidAudit, isDark: true, 100, autoFit: true, 0, 0, 1400, 760, 1200f,
+                out var merSliceFit, out _, out _, out var mVirtFitW, out _, out _, out _, out var mErr1) && merSliceFit is not null,
+            "Mermaid vector slice AutoFit succeeds: " + mErr1);
+        Check(MermaidSkiaRenderer.TryRenderViewportSlice(mermaidAudit, isDark: true, 250, autoFit: false, 300, 150, 1400, 760, 1200f,
+                out var merSlice250, out _, out _, out var mVirt250W, out _, out var mPanX, out var mPanY, out var mErr2) && merSlice250 is not null,
+            "Mermaid vector slice 250% zoom succeeds: " + mErr2);
+        Check(mVirt250W > mVirtFitW * 2 && mPanX == 300 && mPanY == 150 &&
+              !merSliceFit!.Rgba.SequenceEqual(merSlice250!.Rgba),
+            "Mermaid live vector zoom magnifies and pans cleanly");
+
+        // 3. Wide table preserves styled spans with Spans.Text == Text both initially and when horizontally panned.
+        var wideTableMd = """
+            | 列一 | 列二 | 列三 | 列四 | 列五 | 列六 | 列七 | 列八 |
+            | --- | --- | --- | --- | --- | --- | --- | --- |
+            | **重要A1** | 数据B1 | 数据C1 | 数据D1 | 数据E1 | 数据F1 | 数据G1 | 数据H1 |
+            """;
+        var layout = new TerminalLayout();
+        var view0 = new TuiView("", "s1", "m", "就绪", [new("assistant", wideTableMd)], "", 0, 0, null);
+        var frame0 = layout.Arrange(view0, 56, 20);
+        var tableHit = frame0.Mouse?.RichBlockHits?.FirstOrDefault(h => h.Block.Kind == FuiRichBlockKind.Table);
+        Check(tableHit is not null && tableHit.Block.UnclippedTextSpans is { Length: > 0 },
+            "wide table retains UnclippedTextSpans for styled panning");
+        foreach (var r in frame0.Rows)
+        {
+            if (r.Spans is { Count: > 0 } sp)
+                Check(string.Equals(sp.Text, r.Text, StringComparison.Ordinal),
+                    $"frame row Spans.Text must equal Text (text='{r.Text}', spans='{sp.Text}')");
+        }
+        var panMap = new Dictionary<string, int> { [tableHit!.Block.Key] = 18 };
+        var viewPan = view0 with { RichPanX = panMap };
+        var framePan = layout.Arrange(viewPan, 56, 20);
+        var pannedTableRows = framePan.Rows.Where(r => r.Rich?.Block.Key == tableHit.Block.Key && r.Rich.LineIndex == 1).ToArray();
+        Check(pannedTableRows.Length > 0 && pannedTableRows[0].Spans is { Count: > 0 } &&
+              string.Equals(pannedTableRows[0].Spans!.Text, pannedTableRows[0].Text, StringComparison.Ordinal),
+            "horizontally panned wide table row preserves aligned Spans");
+
+        // 4. SliceSpans CJK boundary safety.
+        var spanList = StyledSpanList.From([new("你好", Ink.Heading), new("世界AB", Ink.Assistant)]);
+        var slicedSp = TerminalText.SliceSpans(spanList, 1, 5, out var slicedSpText);
+        Check(slicedSp is not null && slicedSpText == " 好世" && slicedSp.Text == slicedSpText && slicedSp.Count == 2,
+            $"SliceSpans preserves span boundaries and CJK padding (got '{slicedSpText}', count={slicedSp?.Count})");
+
+        // 5. Lazy TuiImage.LoadBytes is NOT eagerly invoked during transcript projection.
+        var attachLoads = 0;
+        var lazyAttach = new TuiImage("sample.png", "image/png", Bytes: null,
+            LoadBytes: () => { attachLoads++; return samplePng; });
+        var attachView = new TuiView("", "s2", "m", "就绪", [new("assistant", "附图", Images: [lazyAttach])], "", 0, 0, null);
+        _ = layout.Arrange(attachView, 80, 28, bigCell);
+        Check(attachLoads == 1, $"TuiImage.LoadBytes is invoked only once for inline raster, not duplicated for FuiRichBlock (got {attachLoads})");
+    }
+
+    private static string[] ExtractSixelStrips(ScreenRow[] rows) =>
+        rows.Where(r => r.Images is { Count: > 0 })
+            .Select(r => r.Images![0].Sixel)
+            .ToArray();
+
+    private static byte[] BuildGradientGridPng(int width, int height)
+    {
+        using var bmp = new SkiaSharp.SKBitmap(new SkiaSharp.SKImageInfo(width, height, SkiaSharp.SKColorType.Rgba8888, SkiaSharp.SKAlphaType.Premul));
+        using (var canvas = new SkiaSharp.SKCanvas(bmp))
+        {
+            canvas.Clear(new SkiaSharp.SKColor(0xEE, 0xEE, 0xE8));
+            using var p1 = new SkiaSharp.SKPaint { Color = new SkiaSharp.SKColor(0x2B, 0x45, 0x62), Style = SkiaSharp.SKPaintStyle.Fill };
+            using var p2 = new SkiaSharp.SKPaint { Color = new SkiaSharp.SKColor(0xC9, 0x4A, 0x38), Style = SkiaSharp.SKPaintStyle.Fill };
+            using var p3 = new SkiaSharp.SKPaint { Color = new SkiaSharp.SKColor(0x2E, 0x7D, 0x5B), Style = SkiaSharp.SKPaintStyle.Fill };
+            canvas.DrawRect(40, 80, 460, 580, p1);
+            canvas.DrawRect(540, 80, 460, 580, p2);
+            canvas.DrawRect(1040, 80, 460, 580, p3);
+            using var grid = new SkiaSharp.SKPaint { Color = SkiaSharp.SKColors.White, StrokeWidth = 4f, Style = SkiaSharp.SKPaintStyle.Stroke };
+            for (var x = 0; x < width; x += 120) canvas.DrawLine(x, 0, x, height, grid);
+            for (var y = 0; y < height; y += 120) canvas.DrawLine(0, y, width, y, grid);
+        }
+        using var img = SkiaSharp.SKImage.FromBitmap(bmp);
+        using var encoded = img.Encode(SkiaSharp.SKEncodedImageFormat.Png, 90);
+        return encoded.ToArray();
     }
 }

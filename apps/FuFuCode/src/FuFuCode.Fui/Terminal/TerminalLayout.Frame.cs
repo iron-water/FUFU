@@ -16,7 +16,7 @@ internal sealed partial class TerminalLayout
         height = Math.Max(1, height);
         if (view.Labmem is { } labmem && view.Approval is null && view.Dialog is null)
             return ArrangeLabmemWorkspace(view, labmem, width, height);
-        if (view.RichViewport is { } richViewport && view.Approval is null && view.Dialog is null)
+        if (view.RichViewport is { } richViewport && view.Approval is null && view.Dialog is null && view.Overlay is null)
             return ArrangeRichViewportWorkspace(view, richViewport, width, height, cell);
         var totalColumns = width - 1; // leave the terminal's wrap-pending cell unused, even on the bottom line
         FuiSidePanelCatalog.ComputeWidths(totalColumns, view.SidePanel, view.RightPanel,
@@ -268,8 +268,12 @@ internal sealed partial class TerminalLayout
                     if (painted.Rich is { } rm)
                     {
                         var prefix = rm.BandPrefix ?? "";
+                        var suffix = rm.BandSuffix ?? "";
                         var prefixW = prefix.Length == 0 ? 0 : TerminalText.Width(prefix);
-                        var innerW = Math.Max(1, columns - (columns >= 24 ? 1 : 0) - prefixW);
+                        var suffixW = suffix.Length == 0 ? 0 : TerminalText.Width(suffix);
+                        var innerW = rm.FramedInnerWidth > 0
+                            ? rm.FramedInnerWidth
+                            : Math.Max(1, columns - (columns >= 24 ? 1 : 0) - prefixW - suffixW);
                         var panX = view.RichPanX is not null && view.RichPanX.TryGetValue(rm.Block.Key, out var px) ? px : 0;
                         if (rm.IsActionHeader)
                         {
@@ -278,12 +282,19 @@ internal sealed partial class TerminalLayout
                             var zones = prefixW == 0
                                 ? rawZones
                                 : rawZones.Select(z => new MouseZone(z.Start + prefixW, z.End + prefixW, z.Action)).ToArray();
-                            if (prefixW > 0)
+                            if (prefixW > 0 || suffixW > 0 || rm.FramedInnerWidth > 0)
                             {
-                                var combined = new List<StyledSpan>((headerRow.Spans?.Count ?? 1) + 1) { new(prefix, rm.BandPrefixInk) };
+                                var pad = rm.FramedInnerWidth > 0
+                                    ? Math.Max(0, rm.FramedInnerWidth - TerminalText.Width(headerRow.Text))
+                                    : 0;
+                                var combined = new List<StyledSpan>((headerRow.Spans?.Count ?? 1) + 3);
+                                if (prefix.Length > 0) combined.Add(new(prefix, rm.BandPrefixInk));
                                 if (headerRow.Spans is { Count: > 0 } hs) combined.AddRange(hs);
-                                else combined.Add(new(headerRow.Text, headerRow.Ink));
-                                headerRow = new(prefix + headerRow.Text, headerRow.Ink, Spans: StyledSpanList.From(combined), Rich: rm);
+                                else if (headerRow.Text.Length > 0) combined.Add(new(headerRow.Text, headerRow.Ink));
+                                if (pad > 0) combined.Add(new(new string(' ', pad), rm.BandPrefixInk));
+                                if (suffix.Length > 0) combined.Add(new(suffix, rm.BandPrefixInk));
+                                var fullText = prefix + headerRow.Text + (pad > 0 ? new string(' ', pad) : "") + suffix;
+                                headerRow = new(fullText, headerRow.Ink, Spans: StyledSpanList.From(combined), Rich: rm);
                             }
                             else
                             {
@@ -297,9 +308,9 @@ internal sealed partial class TerminalLayout
                         {
                             if (rm.LineIndex >= 0 && rm.Block.AllowInlinePan && rm.Block.NaturalTextWidth > innerW)
                             {
-                                painted = prefixW > 0
-                                    ? FuiRichBlock.SliceTextRowWithPrefix(painted, rm.Block, rm.LineIndex, panX,
-                                        innerW + prefixW, prefix, rm.BandPrefixInk)
+                                painted = prefixW > 0 || suffixW > 0 || rm.FramedInnerWidth > 0
+                                    ? FuiRichBlock.SliceTextRowWithFrame(painted, rm.Block, rm.LineIndex, panX,
+                                        innerW, prefix, rm.BandPrefixInk, suffix, rm.FramedInnerWidth)
                                     : FuiRichBlock.SliceTextRow(painted, rm.Block, rm.LineIndex, panX, innerW);
                             }
                             richBlockHits ??= [];

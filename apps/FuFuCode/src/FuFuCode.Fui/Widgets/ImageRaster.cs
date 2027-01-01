@@ -8,6 +8,10 @@ internal sealed class ImageRaster(string[] strips, int columns, int sourceWidth,
 {
     internal const int MaxDisplayWidth = 960;
     internal const int MaxDisplayHeight = 420;
+    internal const int MaxViewportWidth = 3840;
+    internal const int MaxViewportHeight = 2160;
+    internal const int DefaultHalfBlockMaxCols = 72;
+    internal const int MaxViewportHalfBlockCols = 512;
 
     internal int Columns => columns;
     internal int SourceWidth => sourceWidth;
@@ -16,11 +20,14 @@ internal sealed class ImageRaster(string[] strips, int columns, int sourceWidth,
     internal IReadOnlyList<string> Strips => strips;
 
     internal static ImageRaster? Create(ReadOnlySpan<byte> bytes, string? mimeHint, int availableColumns,
-        ImageCells cell, int maxRows = 16, DecodedImage? predecoded = null)
+        ImageCells cell, int maxRows = 16, DecodedImage? predecoded = null,
+        int maxDisplayWidth = MaxDisplayWidth, int maxDisplayHeight = MaxDisplayHeight)
     {
         if ((bytes.IsEmpty && predecoded is null) || availableColumns < 1 || maxRows < 1 || cell.Width < 2 || cell.Height < 4) return null;
-        var maxW = (int)Math.Min(MaxDisplayWidth, availableColumns * (long)cell.Width);
-        var maxH = (int)Math.Min(MaxDisplayHeight, maxRows * (long)cell.Height);
+        var capW = Math.Clamp(maxDisplayWidth, 16, MaxViewportWidth);
+        var capH = Math.Clamp(maxDisplayHeight, 16, MaxViewportHeight);
+        var maxW = (int)Math.Min(capW, availableColumns * (long)cell.Width);
+        var maxH = (int)Math.Min(capH, maxRows * (long)cell.Height);
         if (maxW < 1 || maxH < 1) return null;
 
         var decoded = predecoded ?? ImageDecoder.TryDecode(bytes, mimeHint, maxW, maxH);
@@ -49,10 +56,11 @@ internal sealed class ImageRaster(string[] strips, int columns, int sourceWidth,
     // TrueColor Unicode half-block ('▀') fallback when SIXEL is unavailable on the terminal.
     // Packs 2 vertical pixels per terminal row (foreground = upper pixel, background = lower pixel).
     internal static ImageRaster? CreateHalfBlock(ReadOnlySpan<byte> bytes, string? mimeHint, int availableColumns,
-        int maxRows = 14, int backgroundRgb = 0x12151C, DecodedImage? predecoded = null)
+        int maxRows = 14, int backgroundRgb = 0x12151C, DecodedImage? predecoded = null,
+        int maxColumns = DefaultHalfBlockMaxCols)
     {
         if ((bytes.IsEmpty && predecoded is null) || availableColumns < 2 || maxRows < 1) return null;
-        var maxCols = Math.Min(availableColumns, 72);
+        var maxCols = Math.Min(availableColumns, Math.Clamp(maxColumns, 2, MaxViewportHalfBlockCols));
         var maxPixH = Math.Max(2, maxRows * 2);
         var decoded = predecoded ?? ImageDecoder.TryDecode(bytes, mimeHint, maxCols * 4, maxPixH * 4);
         if (decoded is null || decoded.Width <= 0 || decoded.Height <= 0) return null;

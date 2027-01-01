@@ -371,4 +371,81 @@ internal static class TerminalText
         var body = sliceEndChar > sliceStartChar.Value ? text[sliceStartChar.Value..sliceEndChar] : "";
         return prefixPad > 0 ? new string(' ', prefixPad) + body : body;
     }
+
+    /// <summary>
+    /// Horizontally slices a <see cref="StyledSpanList"/> by display columns while preserving every span's
+    /// ink, link, and RGB color and never splitting wide CJK/emoji graphemes.
+    /// </summary>
+    internal static StyledSpanList? SliceSpans(StyledSpanList? spans, int startCol, int maxCols, out string text)
+    {
+        text = "";
+        if (spans is null || spans.Count == 0 || maxCols <= 0) return null;
+        startCol = Math.Max(0, startCol);
+        var endCol = startCol + maxCols;
+        var col = 0;
+        var outSpans = new List<StyledSpan>(spans.Count);
+        var sb = new StringBuilder(Math.Min(maxCols * 2, 256));
+
+        void AppendSpan(string chunk, StyledSpan proto)
+        {
+            if (chunk.Length == 0) return;
+            sb.Append(chunk);
+            if (outSpans.Count > 0 &&
+                outSpans[^1].Ink == proto.Ink &&
+                outSpans[^1].Link == proto.Link &&
+                outSpans[^1].FgRgb == proto.FgRgb &&
+                outSpans[^1].BgRgb == proto.BgRgb)
+            {
+                outSpans[^1] = outSpans[^1] with { Text = outSpans[^1].Text + chunk };
+            }
+            else
+            {
+                outSpans.Add(proto with { Text = chunk });
+            }
+        }
+
+        for (var i = 0; i < spans.Count && col < endCol; i++)
+        {
+            var sp = spans[i];
+            if (string.IsNullOrEmpty(sp.Text)) continue;
+            var spanChars = sp.Text.AsSpan();
+            var pos = 0;
+            int? chunkStart = null;
+            var chunkEnd = 0;
+            while (pos < spanChars.Length && col < endCol)
+            {
+                var len = NextGlyph(spanChars[pos..], out var gw);
+                var nextCol = col + gw;
+                if (nextCol <= startCol)
+                {
+                    col = nextCol;
+                    pos += len;
+                    continue;
+                }
+                if (col < startCol)
+                {
+                    // Wide glyph straddles left edge: pad with space(s) using this span's ink.
+                    var pad = Math.Min(nextCol - startCol, endCol - startCol);
+                    if (pad > 0) AppendSpan(new string(' ', pad), sp);
+                    col = nextCol;
+                    pos += len;
+                    continue;
+                }
+                if (nextCol > endCol)
+                {
+                    col = endCol;
+                    break;
+                }
+                chunkStart ??= pos;
+                chunkEnd = pos + len;
+                col = nextCol;
+                pos += len;
+            }
+            if (chunkStart is { } cs && chunkEnd > cs)
+                AppendSpan(sp.Text[cs..chunkEnd], sp);
+        }
+
+        text = sb.ToString();
+        return outSpans.Count == 0 ? null : StyledSpanList.From(outSpans);
+    }
 }
