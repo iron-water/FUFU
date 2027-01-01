@@ -27,6 +27,7 @@ internal sealed class WindowSidebarStateProvider(IMainWindowShell shell) : ISide
     private CancellationTokenSource? _lifetime;
     private Task<string>? _sampling;
     private long? _lastOutputTokens;
+    private long? _lastContextTokens;
     private long _lastDeltaUiTicks;
     private int _queued;
     private bool _disposed;
@@ -56,8 +57,14 @@ internal sealed class WindowSidebarStateProvider(IMainWindowShell shell) : ISide
                 session.Chat.Event += OnSessionEvent;
             }
         }
+        var liveContextTokens = session?.Remote.State.ContextTokens;
+        var clearedRound = !switched && liveContextTokens is null &&
+            (_lastContextTokens is not null || _inspection?.Round is not null);
+        if (clearedRound && _inspection is { Round: not null } staleInspection)
+            _inspection = staleInspection with { Round = null };
+        _lastContextTokens = liveContextTokens;
         Publish(host);
-        if ((switched || settled) && session is not null) _ = SampleAsync();
+        if ((switched || settled || clearedRound) && session is not null) _ = SampleAsync();
     }
 
     private static double NowSeconds() => Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
@@ -215,7 +222,11 @@ internal sealed class WindowSidebarStateProvider(IMainWindowShell shell) : ISide
                 using (var linked = CancellationTokenSource.CreateLinkedTokenSource(token, _lifetime.Token))
                 {
                     var result = await current.Remote.CompactAsync(false, linked.Token);
-                    if (ReferenceEquals(current, _session)) _ = SampleAsync();
+                    if (ReferenceEquals(current, _session))
+                    {
+                        if (_inspection is { Round: not null } prev) _inspection = prev with { Round = null };
+                        _ = SampleAsync();
+                    }
                     return result;
                 }
             case "update-check":
@@ -284,6 +295,7 @@ internal sealed class WindowSidebarStateProvider(IMainWindowShell shell) : ISide
         _session = null;
         _input = null;
         _inspection = null;
+        _lastContextTokens = null;
         _sampling = null;
     }
 

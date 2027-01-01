@@ -88,6 +88,7 @@ internal abstract record TuiEvent
     public sealed record QueueUpdated(IReadOnlyList<FuiQueueEntry> Entries) : TuiEvent;
     public sealed record BackgroundCommandsUpdated(IReadOnlyList<FuiBackgroundCommand> Commands, string? Notice) : TuiEvent;
     public sealed record TitleChanged(string? Title) : TuiEvent;
+    public sealed record SessionStateChanged(long? ContextTokens, long? ContextWindow) : TuiEvent;
     public sealed record DirectoriesChanged(IReadOnlyList<SessionDirectoryBinding> Directories) : TuiEvent;
     public sealed record ProjectChanged(string ProjectPath, IReadOnlyList<SessionDirectoryBinding> Directories) : TuiEvent;
     public sealed record HistorySynced(IReadOnlyList<TuiLine> Lines, IReadOnlyList<string?> Sources, string? Title) : TuiEvent;

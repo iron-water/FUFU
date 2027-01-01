@@ -40,6 +40,12 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     private string _lastProjectPath;
     private string? _lastTitle;
     private string? _blockedWaitingFor;
+    private long? _lastContextTokens;
+    private long? _lastContextWindow;
+    private double? _lastCompactionThreshold;
+    private string? _lastModel;
+    private string? _lastThinkingLevel;
+    private string? _lastExecutionMode;
     // 回合落定后等宿主宣布空闲再投影，期间的普通发送会被宿主当成后续消息。
     private SessionEvent.TurnSettled? _settled;
     // 本端已提交、宿主还没宣布空闲的回合（其他窗口发起的回合也算）。
@@ -1013,6 +1019,22 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
             _additionalDirectories = nextDirs;
             _events.Writer.TryWrite(new TuiEvent.DirectoriesChanged(nextDirs));
         }
+        var statusChanged = _lastContextTokens != state.ContextTokens ||
+            _lastContextWindow != state.ContextWindow ||
+            _lastCompactionThreshold != state.CompactionThreshold ||
+            !string.Equals(_lastModel, state.Model, StringComparison.Ordinal) ||
+            !string.Equals(_lastThinkingLevel, state.ThinkingLevel, StringComparison.Ordinal) ||
+            !string.Equals(_lastExecutionMode, state.ExecutionMode, StringComparison.Ordinal);
+        if (statusChanged)
+        {
+            _lastContextTokens = state.ContextTokens;
+            _lastContextWindow = state.ContextWindow;
+            _lastCompactionThreshold = state.CompactionThreshold;
+            _lastModel = state.Model;
+            _lastThinkingLevel = state.ThinkingLevel;
+            _lastExecutionMode = state.ExecutionMode;
+            _events.Writer.TryWrite(new TuiEvent.SessionStateChanged(state.ContextTokens, state.ContextWindow));
+        }
     }
 
     public async Task<IReadOnlyList<SessionDirectoryBinding>> AddDirectoryAsync(string path, SessionDirectoryAccess access,
@@ -1105,6 +1127,12 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     {
         var state = snapshot.State;
         _lastTitle = state.Title;
+        _lastContextTokens = state.ContextTokens;
+        _lastContextWindow = state.ContextWindow;
+        _lastCompactionThreshold = state.CompactionThreshold;
+        _lastModel = state.Model;
+        _lastThinkingLevel = state.ThinkingLevel;
+        _lastExecutionMode = state.ExecutionMode;
         var nextDirs = state.AdditionalDirectories ?? snapshot.Session.AdditionalDirectories ?? [];
         var projectChanged = !string.Equals(_lastProjectPath, snapshot.Session.ProjectPath, PlatformFs.PathComparison);
         if (projectChanged)

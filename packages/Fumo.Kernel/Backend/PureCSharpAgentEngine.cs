@@ -128,6 +128,7 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
             Payload = GenerationState?.Invoke(), Checkpoint = checkpoint, Rewind = rewind,
             Refs = rewind is null ? null : [rewind.TargetSequence]
         });
+        _lastPromptTokens = 0;
         if (!ReferenceEquals(chosen, view)) { _history.Clear(); _history.AddRange(chosen); }
         return entry;
     }

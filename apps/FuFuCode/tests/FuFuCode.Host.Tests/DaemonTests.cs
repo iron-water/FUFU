@@ -514,6 +514,45 @@ internal static class DaemonTests
             Assert(unknown, "未知内核指令被拒");
         });
 
+        await Case("context tokens: compaction and reload clear HostSessionState.ContextTokens instead of resurrecting Session.History", async () =>
+        {
+            await using var fixture = await Fixture.CreateAsync();
+            await using var a = await fixture.ConnectAsync("window-a");
+            var info = await fixture.CreateSessionAsync(a);
+            await Subscribe(a, info.Id);
+            for (var turn = 1; turn <= 5; turn++)
+            {
+                await a.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(info.Id, $"turn {turn}: " + new string('x', 80)));
+                await ReadUntilSettledAsync(a, info.Id);
+                await WaitIdleAsync(a, info.Id);
+            }
+
+            var live = fixture.Runtime.Hub.FindLive(info.Id)!;
+            await live.Session.RefreshHistoryAsync();
+            Assert(live.Session.History.CurrentBranchMessages.Any(m => m.Role == "assistant" && m.Usage?.Input is > 0),
+                "Session.History 已包含压缩前的助手用量记录");
+            Assert(live.State.ContextTokens == 12, $"压缩前状态持真实本轮输入用量（{live.State.ContextTokens}）");
+
+            var compactResult = await a.RequestAsync<HostTextResult>(HostProtocol.Ops.Compact, new HostCompactArgs(info.Id, Aggressive: true));
+            Assert(compactResult.Text.Contains("上下文已压缩", StringComparison.Ordinal), $"手动压缩应成功（{compactResult.Text}）");
+            var postCompactFrames = await ReadUntilAsync(a, info.Id, f => f.Type == HostProtocol.Frames.State &&
+                !HostProtocol.Read<HostSessionState>(f.Payload).Busy &&
+                HostProtocol.Read<HostSessionState>(f.Payload).ContextTokens is null);
+            var postCompactState = HostProtocol.Read<HostSessionState>(postCompactFrames[^1].Payload);
+            Assert(postCompactState.ContextTokens is null && live.State.ContextTokens is null,
+                $"压缩后 ContextTokens 应清空为 null，不得回退到旧历史（state={postCompactState.ContextTokens}, live={live.State.ContextTokens}）");
+
+            await a.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(info.Id, "post-compact turn"));
+            await ReadUntilSettledAsync(a, info.Id);
+            await WaitIdleAsync(a, info.Id);
+            Assert(live.State.ContextTokens == 12, $"压缩后新回合应恢复最新实测用量（{live.State.ContextTokens}）");
+
+            await a.RequestAsync(HostProtocol.Ops.Kernel, new HostKernelArgs(info.Id, "reload"));
+            await ReadUntilSettledAsync(a, info.Id);
+            await WaitIdleAsync(a, info.Id);
+            Assert(live.State.ContextTokens is null, $"换代（reload）后 ContextTokens 同样清空为 null（{live.State.ContextTokens}）");
+        });
+
         await Case("kernel timeline: generations and workspace checkpoints are listed; restore is undoable and tells the model", async () =>
         {
             await using var fixture = await Fixture.CreateAsync();

@@ -29,7 +29,7 @@ internal static class SidebarProjection
             ThinkingLevel = state.ThinkingLevel ?? inspection?.ThinkingLevel,
             ExecutionMode = state.ExecutionMode ?? window.ExecutionMode,
             IsBusy = state.Busy,
-            ContextTokens = state.ContextTokens ?? inspection?.Round?.PromptTokens,
+            ContextTokens = state.ContextTokens,
             ContextWindow = state.ContextWindow ?? inspection?.ContextWindow ?? inspection?.Round?.Request?.CapacityTokens,
             ContextWindowSource = inspection?.ContextWindowSource,
             ContextWindowUnknownReason = inspection?.ContextWindowUnknownReason,

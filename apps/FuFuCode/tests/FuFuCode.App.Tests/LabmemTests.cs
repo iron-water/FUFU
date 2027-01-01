@@ -488,6 +488,10 @@ internal static class LabmemTests
             { State: SidebarPlanItemState.Pending }] && view.PlanNotes == "review", "Live plan states and notes are preserved");
         var history = SidebarProjection.Project(SidebarSessionSnapshot.Empty, state with { PlanSnippet = null }, null, messages);
         checks.Check(history.PlanItems is [{ Title: "recovered", State: SidebarPlanItemState.Completed }], "Restored plan falls back to the tool receipt");
+        var staleRound = new ContextSnapshot(4, null, new PureUsage(438_528, 1_668, 440_196, 437_504, 0), ContextUsageState.Measured, 5278);
+        var postCompact = SidebarProjection.Project(SidebarSessionSnapshot.Empty, state with { ContextTokens = null },
+            inspection with { Round = staleRound }, messages);
+        checks.Check(postCompact.ContextTokens is null, "Post-compaction null ContextTokens never falls back to stale inspection round");
     }
 
     private static void CheckModelScope(Checks checks)

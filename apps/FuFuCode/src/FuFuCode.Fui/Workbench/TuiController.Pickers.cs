@@ -681,7 +681,7 @@ internal sealed partial class TuiController
     private void OpenToolsHub()
     {
         if (_active is IFuiDoctorSession) RefreshLatestVersion(force: false);
-        if (_sidebarContextInfo is null) RefreshSidebarContext(force: false);
+        if (_sidebarContextInfo is null || _sidebarContextDirty) RefreshSidebarContext(force: false);
         if (_sidebarChangesReport is null) RefreshSidebarChanges(force: false);
         OpenPicker("tools-hub", "工具", BuildToolsHubChoices(),
             options: new FuiPickerOptions(

@@ -480,7 +480,8 @@ internal sealed partial class HubSession : IAsyncDisposable, IBrowserSessionComm
             _usage = CountUsage();
             _services.Resources.RecordSessionUsage(Info.Id, _usage);
         }
-        var contextTokens = native?.LatestPromptTokens ?? LatestHistoryPromptTokens();
+        // 原生 FUMO 会话以内核当前代真实采样为唯一真相源；换代/压缩/重置后未采样返回 null，绝不回退到跨代旧历史。
+        var contextTokens = native is not null ? native.LatestPromptTokens : LatestHistoryPromptTokens();
         return new(
             chat.CurrentModel,
             chat.CanSend,

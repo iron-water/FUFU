@@ -109,6 +109,13 @@ internal sealed partial class TuiController
                     break;
                 case TuiEvent.TitleChanged:
                     break;
+                case TuiEvent.SessionStateChanged stateChanged:
+                    if (!_drainingBackgroundTab)
+                    {
+                        MarkSidebarContextDirty(clearRound: stateChanged.ContextTokens is null);
+                        RefreshToolsHubIfOpen();
+                    }
+                    break;
                 case TuiEvent.DirectoriesChanged:
                     SyncFilesAdditionalDirectories();
                     Dirty = true;

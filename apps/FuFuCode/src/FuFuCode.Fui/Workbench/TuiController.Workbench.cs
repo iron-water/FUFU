@@ -449,8 +449,11 @@ internal sealed partial class TuiController
                     if (_picker is not null && _pickerAction == "settings")
                         _picker.ReplaceChoices(CurrentSettingsChoices());
                 }
-                if (done.Id == "compact")
-                    MarkSidebarContextDirty();
+                if (done.Id is "compact" or "kernel")
+                {
+                    MarkSidebarContextDirty(clearRound: true);
+                    RefreshToolsHubIfOpen();
+                }
                 var infoSource = done.Id == "attach" && result.Images is [{ } previewImg, ..] &&
                     _attachments.Any(a => SamePath(a.Path, previewImg.Label))
                     ? DraftImagePreviewSourcePrefix + previewImg.Label

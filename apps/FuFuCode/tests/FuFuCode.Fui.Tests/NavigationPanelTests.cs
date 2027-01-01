@@ -24,6 +24,7 @@ internal static class NavigationPanelTests
         RealtimeTokenSpeedInComposerStatus();
         LeftSidebarMouseAndWheelIsolation();
         TimelinePreviewKeyboardAndToolsHubGroupSkip();
+        CompactionClearsStaleContextBadgeAndCache();
         SidePanelSettingsPersistence();
         SessionsSidebarTests.Run();
     }
@@ -875,6 +876,74 @@ internal static class NavigationPanelTests
             $"completed composer top-right status displays final turn tok/s: [{doneStatusRow}]");
     }
 
+    private static void CompactionClearsStaleContextBadgeAndCache()
+    {
+        var staleRound = new Fumo.Kernel.ContextSnapshot(
+            Generation: 4,
+            Request: new Fumo.Kernel.RequestContext("resp-old", "old", 272_000, []),
+            Usage: new Fumo.Kernel.PureUsage(
+                InputTokens: 438_528,
+                OutputTokens: 1_668,
+                TotalTokens: 440_196,
+                CacheReadTokens: 437_504,
+                CacheWriteTokens: 0),
+            State: Fumo.Kernel.ContextUsageState.Measured,
+            SampleSequence: 5278);
+        var staleInspect = new FuiSessionInfo(
+            Environment.CurrentDirectory,
+            "nav-session-0123456789",
+            "krill-codex/gpt-6.3-astra",
+            "max",
+            Messages: 880,
+            Tools: 200,
+            Errors: 0,
+            Attachments: 0,
+            QueueCount: 0,
+            Usage: null,
+            ContextWindow: 272_000,
+            ContextWindowSource: "端点模型目录",
+            ExecutionMode: FuiPermissionModes.FullAccess,
+            Round: staleRound,
+            CompactionThreshold: 0.85);
+        var session = new NavSession([new("user", "test")], inspectedInfo: staleInspect)
+        {
+            HasLiveContextTokensOverride = true,
+            LiveContextTokensOverride = 438_528
+        };
+        var ui = new TuiController(session, CancellationToken.None);
+
+        // Prime _sidebarContextInfo with the pre-compaction 438.5k round snapshot, then close sidebar.
+        Type(ui, "/panel l context");
+        ui.Key(new('\r', ConsoleKey.Enter, false, false, true), 20, 0);
+        for (var i = 0; i < 40; i++)
+        {
+            ui.Update();
+            if (ui.View().SidePanel?.Lines.Any(l => l.Text.Contains("438.5k", StringComparison.Ordinal)) == true)
+                break;
+            Thread.Sleep(15);
+        }
+        var beforeBadge = ui.View().ToolBadges!.First(b => b.ToolId == "context");
+        Eq("438.5k/231.2k", beforeBadge.Text, "pre-compaction badge shows 438.5k/231.2k");
+        Eq(Ink.Error, beforeBadge.Ink, "pre-compaction badge above compaction point is red Ink.Error");
+
+        // Close sidebar so MarkSidebarContextDirty cannot rely on an open context panel to refresh.
+        ui.Key(new('\x1b', ConsoleKey.Escape, false, false, false), 20, 0);
+        ui.Key(new('\u000c', ConsoleKey.L, false, false, true), 20, 0);
+        ui.Key(new('\u000c', ConsoleKey.L, false, false, true), 20, 0);
+        Require(!ui.SidePanelOpen, "context sidebar closed before compaction");
+
+        // Simulate compaction clearing host ContextTokens to null and notifying FUI via SessionStateChanged.
+        session.LiveContextTokensOverride = null;
+        session.Emit(new TuiEvent.SessionStateChanged(null, 272_000));
+        ui.Update();
+
+        var afterView = ui.View();
+        Eq((long?)null, afterView.ContextTokens, "post-compaction TuiView.ContextTokens clears to null instead of falling back to cached sidebar round");
+        var afterBadge = afterView.ToolBadges!.First(b => b.ToolId == "context");
+        Eq("-/231.2k", afterBadge.Text, "post-compaction badge clears from 438.5k/231.2k to -/231.2k");
+        Eq(Ink.Quiet, afterBadge.Ink, "post-compaction badge clears red Ink.Error back to Ink.Quiet");
+    }
+
     private static void SidePanelSettingsPersistence()
     {
         var root = Path.Combine(
@@ -939,7 +1008,9 @@ internal static class NavigationPanelTests
         public string? UsageSummary => "120/45";
         public string? ThinkingLevel => "medium";
         public long? ContextWindow => inspectedInfo?.ContextWindow ?? 128000;
-        public long? ContextTokens => inspectedInfo?.Round?.PromptTokens ?? 4200;
+        public bool HasLiveContextTokensOverride { get; set; }
+        public long? LiveContextTokensOverride { get; set; }
+        public long? ContextTokens => HasLiveContextTokensOverride ? LiveContextTokensOverride : (inspectedInfo?.Round?.PromptTokens ?? 4200);
         public FuiUsageInfo? LiveUsage => inspectedInfo?.Usage;
 
         public Task<FuiSessionInfo> InspectAsync(CancellationToken ct) =>

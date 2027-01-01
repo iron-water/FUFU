@@ -93,8 +93,12 @@ internal sealed partial class TuiController
         return _versionCheckTask is { IsCompleted: false } ? "检查中…" : "点击检查 (GitHub)";
     }
 
-    private long? CurrentContextTokens() =>
-        (_active as IFuiStatusProvider)?.ContextTokens ?? _sidebarContextInfo?.Round?.PromptTokens;
+    private long? CurrentContextTokens()
+    {
+        if (_active is IFuiStatusProvider statusProvider)
+            return statusProvider.ContextTokens;
+        return _sidebarContextDirty ? null : _sidebarContextInfo?.Round?.PromptTokens;
+    }
 
     private long? CurrentContextWindow() =>
         (_active as IFuiStatusProvider)?.ContextWindow ?? _sidebarContextInfo?.ContextWindow ?? _sidebarContextInfo?.Round?.Request?.CapacityTokens;
@@ -128,6 +132,8 @@ internal sealed partial class TuiController
     private ChangeRangeReport? _sidebarChangesReport;
     private string? _sidebarChangesProject;
     private Task<FuiSessionInfo?>? _sidebarContextTask;
+    private long _sidebarContextVersion;
+    private long _sidebarContextTaskVersion;
     private FuiSessionInfo? _sidebarContextInfo;
     private string? _sidebarContextSessionId;
     private bool _sidebarContextDirty = true;
@@ -371,15 +377,22 @@ internal sealed partial class TuiController
 
     private void ResetSidebarContextState()
     {
+        _sidebarContextVersion++;
         _sidebarContextTask = null;
         _sidebarContextInfo = null;
         _sidebarContextSessionId = null;
         _sidebarContextDirty = true;
     }
 
-    private void MarkSidebarContextDirty()
+    private void MarkSidebarContextDirty(bool clearRound = false)
     {
         _sidebarContextDirty = true;
+        if (clearRound)
+        {
+            _sidebarContextVersion++;
+            if (_sidebarContextInfo is { Round: not null } cached)
+                _sidebarContextInfo = cached with { Round = null };
+        }
         if ((_sidePanelOpen && _sidePanelId == "context") || (_rightPanelOpen && _rightPanelId == "context"))
             RefreshSidebarContext(force: true);
     }
@@ -387,13 +400,15 @@ internal sealed partial class TuiController
     private void RefreshSidebarContext(bool force)
     {
         if (_active is not IFuiSessionInspector inspector) return;
-        if (_sidebarContextTask is { IsCompleted: false }) return;
+        if (_sidebarContextTask is { IsCompleted: false } && _sidebarContextTaskVersion == _sidebarContextVersion) return;
         if (!force && !_sidebarContextDirty && _sidebarContextInfo is not null &&
             string.Equals(_sidebarContextSessionId, _active.Id, StringComparison.Ordinal))
             return;
         var sessionId = _active.Id;
+        var version = _sidebarContextVersion;
         _sidebarContextSessionId = sessionId;
         _sidebarContextDirty = false;
+        _sidebarContextTaskVersion = version;
         _sidebarContextTask = Task.Run(async () =>
         {
             try { return (FuiSessionInfo?)await inspector.InspectAsync(token).ConfigureAwait(false); }
@@ -444,15 +459,22 @@ internal sealed partial class TuiController
         }
         if (_sidebarContextTask is { IsCompleted: true } contextTask)
         {
+            var taskVersion = _sidebarContextTaskVersion;
             _sidebarContextTask = null;
             try
             {
                 var info = contextTask.GetAwaiter().GetResult();
-                if (info is not null && string.Equals(info.Id, _active.Id, StringComparison.Ordinal))
+                if (taskVersion == _sidebarContextVersion && info is not null &&
+                    string.Equals(info.Id, _active.Id, StringComparison.Ordinal))
                 {
                     _sidebarContextInfo = info;
                     RefreshToolsHubIfOpen();
                     Dirty = true;
+                }
+                else if (taskVersion != _sidebarContextVersion &&
+                    ((_sidePanelOpen && _sidePanelId == "context") || (_rightPanelOpen && _rightPanelId == "context")))
+                {
+                    RefreshSidebarContext(force: true);
                 }
             }
             catch
