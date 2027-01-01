@@ -151,14 +151,14 @@ public static class MemorySelector
 
         if (clampedLevel == 1)
         {
-            var shown = level1All.Take(5).ToArray();
+            var shown = level1All.Take(Math.Max(1, cfg.RememberLevel1Limit)).ToArray();
             var shownIds = shown.Select(s => s.Thing.Id).ToHashSet();
             var deeperCount = level2All.Count(s => !shownIds.Contains(s.Thing.Id));
             return new ThingSearchResult(1, shown, deeperCount, hasRaw);
         }
         else
         {
-            var shown = level2All.Take(10).ToArray();
+            var shown = level2All.Take(Math.Max(1, cfg.RememberLevel2Limit)).ToArray();
             return new ThingSearchResult(2, shown, 0, hasRaw);
         }
     }
@@ -169,11 +169,12 @@ public static class MemorySelector
         string generationTranscript,
         IReadOnlyCollection<long> surfacedIds,
         DateTimeOffset now,
-        int maxCount = 10,
+        int? maxCount = 10,
         MindTuning? tuning = null)
     {
         ArgumentNullException.ThrowIfNull(store);
         var cfg = tuning ?? MindTuning.Default;
+        var cap = MindTuning.NormalizeOptionalLimit(maxCount);
         var picked = new Dictionary<long, Thing>();
 
         foreach (var id in surfacedIds)
@@ -183,7 +184,7 @@ public static class MemorySelector
         }
 
         var queryTokens = BigramTokenizer.TokenizeForMemory(generationTranscript);
-        if (queryTokens.Count > 0 && picked.Count < maxCount)
+        if (queryTokens.Count > 0 && (cap is null || picked.Count < cap.Value))
         {
             var candidates = store.QueryThingCandidates(queryTokens);
             var scoredList = new List<ScoredThing>();
@@ -201,7 +202,7 @@ public static class MemorySelector
             scoredList.Sort(CompareScoredDescending);
             foreach (var item in scoredList)
             {
-                if (picked.Count >= maxCount) break;
+                if (cap is not null && picked.Count >= cap.Value) break;
                 picked[item.Thing.Id] = item.Thing;
             }
         }

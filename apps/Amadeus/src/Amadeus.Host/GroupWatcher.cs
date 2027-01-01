@@ -14,21 +14,27 @@ public sealed record GroupBatch(
     string FormattedBody);
 
 /// <summary>
-/// 群聊观察与调度器：
-/// - 有人叫她（@、回复、提到名字）：等 2 秒合并，立刻看；
-/// - 没人叫她：群里停下来 90 秒、攒了至少 5 句未读、离上次看超过 10 分钟，三条同时满足才看一眼；
-/// - 一次最多给 40 句，写成「HH:mm 名字：内容」，更早的只写「前面还有 N 句没看」；
-/// - 没人叫时 10 分钟内最多主动说 3 条，说满了先暂停旁观（被叫到时仍照常看）。
+/// 群聊观察与调度器（全部阈值由 MindTuning 驱动，上限设为 null / <= 0 表示不设限）：
+/// - 有人叫她（@、回复、提到名字）：按 GroupDirectMergeDebounce 合并后看；
+/// - 没人叫她：满足安静时长、未读门槛与冷却间隔后看一眼；
+/// - 支持自主拉黑发送者与静音群聊（被拉黑者不触发唤醒，被静音场合只归档不唤醒）。
 /// </summary>
 public sealed class GroupWatcher
 {
     private readonly MindTuning _tuning;
+    private readonly Func<string, bool>? _isSenderBlocked;
+    private readonly Func<string, bool>? _isPlaceMuted;
     private readonly Lock _gate = new();
     private readonly Dictionary<string, GroupState> _groups = new(StringComparer.Ordinal);
 
-    public GroupWatcher(MindTuning? tuning = null)
+    public GroupWatcher(
+        MindTuning? tuning = null,
+        Func<string, bool>? isSenderBlocked = null,
+        Func<string, bool>? isPlaceMuted = null)
     {
         _tuning = tuning ?? MindTuning.Default;
+        _isSenderBlocked = isSenderBlocked;
+        _isPlaceMuted = isPlaceMuted;
     }
 
     public bool HasPendingUnread
@@ -43,6 +49,8 @@ public sealed class GroupWatcher
     {
         ArgumentNullException.ThrowIfNull(line);
         if (line.Place.Kind != PlaceKind.Group) return;
+        // 被她自主拉黑的发送者不进待唤醒队列（原文仍由 archive.db 保留）
+        if (_isSenderBlocked?.Invoke(line.SenderId) == true) return;
 
         lock (_gate)
         {
@@ -94,29 +102,37 @@ public sealed class GroupWatcher
         lock (_gate)
         {
             DateTimeOffset? earliest = null;
+            var proactiveCap = MindTuning.NormalizeOptionalLimit(_tuning.GroupMaxProactiveSpeaks);
+            var minUnread = Math.Max(0, _tuning.GroupMinUnreadMessages);
+            var quietDuration = _tuning.GroupQuietDuration > TimeSpan.Zero ? _tuning.GroupQuietDuration : TimeSpan.Zero;
+            var minLookInterval = _tuning.GroupMinLookInterval > TimeSpan.Zero ? _tuning.GroupMinLookInterval : TimeSpan.Zero;
+            var directDebounce = _tuning.GroupDirectMergeDebounce > TimeSpan.Zero ? _tuning.GroupDirectMergeDebounce : TimeSpan.Zero;
+            var directMaxWait = _tuning.PrivateMergeMaxWait > TimeSpan.Zero ? _tuning.PrivateMergeMaxWait : TimeSpan.Zero;
+
             foreach (var state in _groups.Values)
             {
                 if (state.Unread.Count == 0) continue;
+                if (_isPlaceMuted?.Invoke(state.Place.Id) == true) continue;
 
                 DateTimeOffset? candidate = null;
                 if (state.HasDirectCall && state.LastDirectAt is { } lastDirect && state.FirstDirectAt is { } firstDirect)
                 {
-                    var byDebounce = lastDirect + _tuning.GroupDirectMergeDebounce;
-                    var byMaxWait = firstDirect + _tuning.PrivateMergeMaxWait;
+                    var byDebounce = lastDirect + directDebounce;
+                    var byMaxWait = firstDirect + directMaxWait;
                     candidate = byDebounce < byMaxWait ? byDebounce : byMaxWait;
                 }
-                else if (!suppressAmbient && state.Unread.Count >= _tuning.GroupMinUnreadMessages)
+                else if (!suppressAmbient && state.Unread.Count >= minUnread)
                 {
                     PruneProactiveLocked(state, now);
-                    if (state.ProactiveSpeaks.Count >= _tuning.GroupMaxProactiveSpeaks)
+                    if (proactiveCap is { } cap && state.ProactiveSpeaks.Count >= cap)
                     {
                         candidate = state.ProactiveSpeaks.Peek() + _tuning.GroupProactiveWindow;
                     }
                     else
                     {
-                        var quietReady = state.LastMessageAt + _tuning.GroupQuietDuration;
-                        var intervalReady = state.LastLookAt is { } lastLook
-                            ? lastLook + _tuning.GroupMinLookInterval
+                        var quietReady = state.LastMessageAt + quietDuration;
+                        var intervalReady = state.LastLookAt is { } lastLook && minLookInterval > TimeSpan.Zero
+                            ? lastLook + minLookInterval
                             : DateTimeOffset.MinValue;
                         candidate = quietReady > intervalReady ? quietReady : intervalReady;
                     }
@@ -139,14 +155,22 @@ public sealed class GroupWatcher
             GroupState? chosen = null;
             var chosenIsDirect = false;
 
+            var proactiveCap = MindTuning.NormalizeOptionalLimit(_tuning.GroupMaxProactiveSpeaks);
+            var minUnread = Math.Max(0, _tuning.GroupMinUnreadMessages);
+            var quietDuration = _tuning.GroupQuietDuration > TimeSpan.Zero ? _tuning.GroupQuietDuration : TimeSpan.Zero;
+            var minLookInterval = _tuning.GroupMinLookInterval > TimeSpan.Zero ? _tuning.GroupMinLookInterval : TimeSpan.Zero;
+            var directDebounce = _tuning.GroupDirectMergeDebounce > TimeSpan.Zero ? _tuning.GroupDirectMergeDebounce : TimeSpan.Zero;
+            var directMaxWait = _tuning.PrivateMergeMaxWait > TimeSpan.Zero ? _tuning.PrivateMergeMaxWait : TimeSpan.Zero;
+
             foreach (var state in _groups.Values)
             {
                 if (state.Unread.Count == 0) continue;
+                if (_isPlaceMuted?.Invoke(state.Place.Id) == true) continue;
 
                 if (state.HasDirectCall && state.LastDirectAt is { } lastDirect && state.FirstDirectAt is { } firstDirect)
                 {
-                    var byDebounce = lastDirect + _tuning.GroupDirectMergeDebounce;
-                    var byMaxWait = firstDirect + _tuning.PrivateMergeMaxWait;
+                    var byDebounce = lastDirect + directDebounce;
+                    var byMaxWait = firstDirect + directMaxWait;
                     var readyAt = byDebounce < byMaxWait ? byDebounce : byMaxWait;
                     if (now >= readyAt)
                     {
@@ -160,15 +184,15 @@ public sealed class GroupWatcher
                 }
 
                 if (suppressAmbient || chosenIsDirect) continue;
-                if (state.Unread.Count < _tuning.GroupMinUnreadMessages) continue;
+                if (state.Unread.Count < minUnread) continue;
 
                 PruneProactiveLocked(state, now);
-                if (state.ProactiveSpeaks.Count >= _tuning.GroupMaxProactiveSpeaks) continue;
+                if (proactiveCap is { } cap && state.ProactiveSpeaks.Count >= cap) continue;
 
                 var quietElapsed = now - state.LastMessageAt;
-                if (quietElapsed < _tuning.GroupQuietDuration) continue;
+                if (quietElapsed < quietDuration) continue;
 
-                if (state.LastLookAt is { } lastLook && now - lastLook < _tuning.GroupMinLookInterval)
+                if (minLookInterval > TimeSpan.Zero && state.LastLookAt is { } lastLook && now - lastLook < minLookInterval)
                     continue;
 
                 if (chosen is null || state.LastMessageAt < chosen.LastMessageAt)
@@ -202,6 +226,7 @@ public sealed class GroupWatcher
             foreach (var state in _groups.Values)
             {
                 if (state.Unread.Count == 0) continue;
+                if (_isPlaceMuted?.Invoke(state.Place.Id) == true) continue;
                 var all = state.Unread.ToArray();
                 var wasDirect = state.HasDirectCall;
                 state.Unread.Clear();
@@ -216,15 +241,15 @@ public sealed class GroupWatcher
         }
     }
 
-    public static GroupBatch BuildBatch(ChatPlace place, IReadOnlyList<ChatLine> allUnread, bool wasDirectCall, int maxMessages)
+    public static GroupBatch BuildBatch(ChatPlace place, IReadOnlyList<ChatLine> allUnread, bool wasDirectCall, int? maxMessages)
     {
-        var cap = Math.Max(1, maxMessages);
-        var omitted = Math.Max(0, allUnread.Count - cap);
+        var cap = MindTuning.NormalizeOptionalLimit(maxMessages);
+        var omitted = cap is { } limit ? Math.Max(0, allUnread.Count - limit) : 0;
         var shown = omitted > 0 ? allUnread.Skip(omitted).ToArray() : allUnread.ToArray();
 
         var sb = new StringBuilder();
         if (omitted > 0)
-            sb.Append("前面还有 ").Append(omitted).AppendLine(" 句没看");
+            sb.Append("前面还有 ").Append(omitted).AppendLine(" 句没看（需要时可用 read_archive 翻看）");
 
         for (var i = 0; i < shown.Length; i++)
         {

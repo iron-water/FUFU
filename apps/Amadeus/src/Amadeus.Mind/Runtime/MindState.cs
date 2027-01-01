@@ -18,7 +18,10 @@ public sealed record MindState(
     IReadOnlyList<OpenHand> Hands,
     string? LastPlaceId = null,
     IReadOnlyList<long>? SurfacedIds = null,
-    string? LastPersonaText = null)
+    string? LastPersonaText = null,
+    IReadOnlyList<SocialEntry>? BlockedUsers = null,
+    IReadOnlyList<SocialEntry>? MutedPlaces = null,
+    string? LastVoicesDigest = null)
 {
     private const string Marker = "amadeus-mind";
 

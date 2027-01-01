@@ -28,9 +28,13 @@ public static class PersonaPromptBuilder
         IReadOnlyList<Thing> pinnedThings,
         IReadOnlyList<Thing> dueSoonThings,
         IReadOnlyList<Thing> recentThings,
-        IReadOnlyList<ChatPlace>? places = null)
+        IReadOnlyList<ChatPlace>? places = null,
+        TimeSpan? dueSoonHorizon = null,
+        int? recentGenerations = null)
     {
         ArgumentNullException.ThrowIfNull(persona);
+        var horizon = dueSoonHorizon ?? MindTuning.Default.DueSoonHorizon;
+        var recentGenCount = recentGenerations ?? MindTuning.Default.PrefixRecentGenerations;
         var sections = new List<PromptSection>
         {
             new(SectionIdPersona, persona.PersonaText, PromptTrustRing.Kernel, PromptSectionPhase.Prefix, DisplayTitle: "人设"),
@@ -66,26 +70,38 @@ public static class PersonaPromptBuilder
 
         if (dueSoonThings.Count > 0)
         {
+            var dueLabel = FormatHorizonLabel(horizon);
             var sb = new StringBuilder();
-            sb.AppendLine("24 小时内到期的事：");
+            sb.AppendLine($"{dueLabel}内到期的事：");
             foreach (var thing in dueSoonThings)
                 sb.AppendLine(FormatThingLine(thing, showDue: true));
             sections.Add(new(SectionIdDueSoon, sb.ToString().TrimEnd(), PromptTrustRing.Workspace, PromptSectionPhase.Prefix, DisplayTitle: "即将到期"));
         }
 
-        // 去重：已在钉住清单里的事不重复放进最近三代
+        // 去重：已在钉住清单里的事不重复放进最近几代
         var pinnedIds = pinnedThings.Select(t => t.Id).ToHashSet();
         var filteredRecent = recentThings.Where(t => !pinnedIds.Contains(t.Id)).ToArray();
         if (filteredRecent.Length > 0)
         {
+            var recentLabel = recentGenCount > 0 ? $"最近 {recentGenCount} 代的事：" : "最近的事：";
             var sb = new StringBuilder();
-            sb.AppendLine("最近三代的事：");
+            sb.AppendLine(recentLabel);
             foreach (var thing in filteredRecent)
                 sb.AppendLine(FormatThingLine(thing, showDue: thing.Due is not null));
-            sections.Add(new(SectionIdRecentThings, sb.ToString().TrimEnd(), PromptTrustRing.Workspace, PromptSectionPhase.Prefix, DisplayTitle: "最近三代"));
+            sections.Add(new(SectionIdRecentThings, sb.ToString().TrimEnd(), PromptTrustRing.Workspace, PromptSectionPhase.Prefix, DisplayTitle: "最近的事"));
         }
 
         return PromptSectionEngine.BuildPrefixMessage(sections);
+    }
+
+    private static string FormatHorizonLabel(TimeSpan horizon)
+    {
+        if (horizon <= TimeSpan.Zero) return "已到期或此刻";
+        if (horizon.TotalHours >= 24 && Math.Abs(horizon.TotalHours % 24) < 1e-6)
+            return $"{(int)horizon.TotalDays} 天";
+        if (horizon.TotalHours >= 1 && Math.Abs(horizon.TotalMinutes % 60) < 1e-6)
+            return $"{(int)horizon.TotalHours} 小时";
+        return $"{Math.Max(1, (int)Math.Round(horizon.TotalMinutes))} 分钟";
     }
 
     private static string FormatThingLine(Thing thing, bool showDue)

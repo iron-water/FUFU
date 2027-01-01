@@ -176,7 +176,12 @@ public sealed class HandRunner : IDisposable
         "把要多步才能做完的活派给一只「手」。派出后立刻返回，它在后台做，做完会来告诉你；可以同时派好几只。",
         """{"type":"object","properties":{"task":{"type":"string","description":"清晰具体的任务说明与期望返回什么结果"},"max_iterations":{"type":"integer","description":"可选：最大工具轮数"}},"required":["task"]}""");
 
-    public Capability CreateCapability(KernelEventLog log, Action<HandTaskResult> returned, Func<bool>? canDispatch = null) =>
+    public Capability CreateCapability(
+        KernelEventLog log,
+        Action<HandTaskResult> returned,
+        Func<bool>? canDispatch = null,
+        Func<bool>? isAuthorizedByOwner = null,
+        Func<string>? refusalMessageProvider = null) =>
         new(
             new CapabilityDescriptor(ToolDefinition, ToolEffect.Execute)
             {
@@ -186,9 +191,15 @@ public sealed class HandRunner : IDisposable
             (call, ct) =>
             {
                 ct.ThrowIfCancellationRequested();
-                // 工具清单保持不变（保护前缀缓存），只按本轮来源判定是否放行
+                // 工具清单保持不变（保护前缀缓存），只按当前场合与策略判定是否放行
                 if (canDispatch is not null && !canDispatch())
-                    return Task.FromResult(new PureToolResult(call.Id, false, RefusedMessage));
+                {
+                    var reason = refusalMessageProvider?.Invoke();
+                    return Task.FromResult(new PureToolResult(
+                        call.Id,
+                        false,
+                        string.IsNullOrWhiteSpace(reason) ? RefusedMessage : reason));
+                }
 
                 using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(call.ArgumentsJson) ? "{}" : call.ArgumentsJson);
                 var args = doc.RootElement;
@@ -204,7 +215,8 @@ public sealed class HandRunner : IDisposable
                                mElem.ValueKind == JsonValueKind.Number && mElem.TryGetInt32(out var parsed) && parsed > 0
                     ? parsed : null;
 
-                var handId = Start(new HandTaskRequest(tElem.GetString()!, MaxIterations: maxIter), log, returned, authorizedByOwner: true);
+                var authorized = isAuthorizedByOwner?.Invoke() ?? true;
+                var handId = Start(new HandTaskRequest(tElem.GetString()!, MaxIterations: maxIter), log, returned, authorizedByOwner: authorized);
                 return Task.FromResult(new PureToolResult(call.Id, true, $"已派出 {handId}，做完会来告诉你。"));
             });
 

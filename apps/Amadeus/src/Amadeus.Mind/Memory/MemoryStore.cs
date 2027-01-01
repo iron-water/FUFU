@@ -240,7 +240,7 @@ public sealed class MemoryStore : IDisposable
 
                 if (weight == Weight.Pinned)
                 {
-                    if (pinned.Count >= _tuning.MaxPinnedThings)
+                    if (MindTuning.NormalizeOptionalLimit(_tuning.MaxPinnedThings) is { } pinCap && pinned.Count >= pinCap)
                     {
                         if (draft.InsteadOfPinId is { } candidateSwap)
                         {
@@ -395,7 +395,7 @@ public sealed class MemoryStore : IDisposable
             if (normalizedOp == "pin" && target.Weight != Weight.Pinned)
             {
                 var pinned = GetPinnedThingsLocked();
-                if (pinned.Count >= _tuning.MaxPinnedThings)
+                if (MindTuning.NormalizeOptionalLimit(_tuning.MaxPinnedThings) is { } pinCap && pinned.Count >= pinCap)
                 {
                     if (insteadOfPinId is { } swapId)
                     {
@@ -510,7 +510,7 @@ public sealed class MemoryStore : IDisposable
             ThrowIfDisposed();
             using var cmd = _connection.CreateCommand();
             cmd.CommandText = SelectThingSql + " ORDER BY id DESC LIMIT $lim";
-            cmd.Parameters.AddWithValue("$lim", Math.Clamp(limit, 1, 200));
+            cmd.Parameters.AddWithValue("$lim", Math.Max(1, limit));
             return ReadThings(cmd);
         }
     }
@@ -1434,10 +1434,10 @@ public sealed class MemoryStore : IDisposable
         }
     }
 
-    private static string FormatPinnedFullError(IEnumerable<Thing> pinned)
+    private string FormatPinnedFullError(IEnumerable<Thing> pinned)
     {
         var sb = new StringBuilder();
-        sb.AppendLine("钉住的事已经满了，不能自动挤掉。请指定 instead 换下其中一件：");
+        sb.AppendLine($"钉住的事已经满了（当前上限 {_tuning.MaxPinnedThings} 件），不能自动挤掉。请指定 instead 换下其中一件：");
         foreach (var t in pinned.OrderBy(x => x.Id))
         {
             var tag = t.ByOwner ? "（主人钉住，不可换下）" : string.Empty;

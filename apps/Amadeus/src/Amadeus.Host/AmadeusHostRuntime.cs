@@ -90,11 +90,14 @@ public sealed class AmadeusHostRuntime : IAsyncDisposable
         _inbox = inbox;
         _observer = observer ?? new HostObserver();
         _clock = clock ?? SystemMindClock.Instance;
-        _tuning = tuning ?? MindTuning.Default;
+        _tuning = tuning ?? config.Tuning ?? MindTuning.Default;
         _ownerPlace = config.BuildOwnerPlace();
         _usageDate = DateOnly.FromDateTime(_clock.Now.LocalDateTime);
         _lastDispatchClockAt = _clock.Now;
-        _groupWatcher = new GroupWatcher(_tuning);
+        _groupWatcher = new GroupWatcher(
+            _tuning,
+            isSenderBlocked: id => Mind?.Social.IsSenderBlocked(id) == true,
+            isPlaceMuted: id => Mind?.Social.IsPlaceMuted(id) == true);
 
         _outputSink = new HostOutputSink(
             channel,
@@ -130,6 +133,10 @@ public sealed class AmadeusHostRuntime : IAsyncDisposable
             IdleMaterialProvider = idleMaterialProvider,
             OutputSink = _outputSink,
             SuppressAutonomousWake = () => IsDailyLimitReached,
+            MaxConcurrentHands = Math.Max(1, config.Hands.MaxConcurrentHands),
+            HandDefaultMaxIterations = Math.Max(1, config.Hands.DefaultMaxIterations),
+            HandDispatchPolicy = EvaluateHostHandPolicy,
+            ExtraCapabilities = () => [CreateReadArchiveCapability()],
         });
     }
 
@@ -273,7 +280,25 @@ public sealed class AmadeusHostRuntime : IAsyncDisposable
             return;
         }
 
-        if (!line.IsOwner) return;
+        if (!line.IsOwner)
+        {
+            if (!_config.AllowNonOwnerPrivate || Mind.Social.IsSenderBlocked(line.SenderId) || Mind.Social.IsPlaceMuted(line.Place.Id))
+                return;
+
+            var externalDm = new IncomingMessage(
+                line.Id,
+                line.SenderName,
+                line.Text,
+                InboundAuthority.Human,
+                InboundDelivery.Wake,
+                IsOwner: false,
+                Timestamp: line.At,
+                External: true,
+                Place: line.Place);
+            Mind.EnqueueMessage(externalDm);
+            _inbox.MarkRead([line.Id], _clock.Now);
+            return;
+        }
 
         if (await TryHandleOwnerCommandAsync(line, ct).ConfigureAwait(false))
             return;
@@ -399,6 +424,7 @@ public sealed class AmadeusHostRuntime : IAsyncDisposable
             "/pin" => HandleOwnerPinCommand(args),
             "/unpin" => HandleOwnerUnpinCommand(args),
             "/forget" => HandleOwnerForgetCommand(args),
+            "/social" => Mind.Social.FormatSummary(),
             _ => ExtraCommandHandler is not null
                 ? await ExtraCommandHandler(cmd, args, ct).ConfigureAwait(false)
                 : null,
@@ -443,7 +469,7 @@ public sealed class AmadeusHostRuntime : IAsyncDisposable
             Text: batch.FormattedBody,
             Authority: InboundAuthority.Human,
             Delivery: InboundDelivery.Wake,
-            IsOwner: false, // 主人在群里说的话也按群聊算，手照样不动
+            IsOwner: last.IsOwner,
             Timestamp: last.At,
             External: true, // 群成员的话标 External，不能打断她
             Place: batch.Place);
@@ -461,7 +487,7 @@ public sealed class AmadeusHostRuntime : IAsyncDisposable
             _inFlightTurn = null;
         }
 
-        if (!batch.WasDirectCall)
+        if (!batch.WasDirectCall && MindTuning.NormalizeOptionalLimit(_tuning.GroupMaxProactiveSpeaks) is not null)
         {
             var groupSpokenCount = result.SpokenSegments.Count(s => string.Equals(s.Place.Id, batch.Place.Id, StringComparison.Ordinal));
             if (groupSpokenCount > 0)
@@ -515,7 +541,8 @@ public sealed class AmadeusHostRuntime : IAsyncDisposable
             var suppressAmbient = IsDailyLimitReached;
 
             // 检测电脑休眠睡醒引起的长时间跳变：把积压的私聊/群聊消息按场合一次性合批，而不是逐句补回
-            if (now - _lastDispatchClockAt >= TimeSpan.FromMinutes(15) &&
+            if (_tuning.WakeCoalesceGap > TimeSpan.Zero &&
+                now - _lastDispatchClockAt >= _tuning.WakeCoalesceGap &&
                 (HasBufferedPrivate() || _groupWatcher.HasPendingUnread))
             {
                 await CoalesceBacklogAfterWakeAsync(CancellationToken.None).ConfigureAwait(false);
@@ -701,6 +728,53 @@ public sealed class AmadeusHostRuntime : IAsyncDisposable
         var trimmed = (args ?? string.Empty).Trim();
         if (trimmed.StartsWith('#')) trimmed = trimmed[1..];
         return long.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out var id) && id > 0 ? id : null;
+    }
+
+    private (bool Allowed, bool AuthorizedByOwner, string? RefusalReason) EvaluateHostHandPolicy(
+        IncomingMessage? message,
+        ChatPlace turnPlace)
+    {
+        if (message is not null && message.IsOwnerPrivate(_ownerPlace))
+            return (true, true, null);
+        if (message is { Authority: InboundAuthority.Agent, FromAuthorizedHand: true })
+            return (true, true, null);
+        if (message is null || message is { Authority: InboundAuthority.Agent })
+            return _config.Hands.AllowInAutonomousWake
+                ? (true, false, null)
+                : (false, false, "配置已关闭自主醒来时的派手权限（hands.allowInAutonomousWake=false）。");
+        if (turnPlace.Kind == PlaceKind.Group)
+            return _config.Hands.AllowInGroups
+                ? (true, message.IsOwner, null)
+                : (false, false, "群聊默认未开放派手（如需放开，请在 amadeus.json 设置 hands.allowInGroups=true）。");
+        return _config.Hands.AllowFromNonOwnerPrivate
+            ? (true, false, null)
+            : (false, false, "非主人私聊默认未开放派手（如需放开，请在 amadeus.json 设置 hands.allowFromNonOwnerPrivate=true）。");
+    }
+
+    private Capability CreateReadArchiveCapability()
+    {
+        var def = new PureToolDefinition(
+            "read_archive",
+            "翻看 IM 归档消息（archive.db），包括此前跳过的群聊、静音或潜伏期间的消息。",
+            """{"type":"object","properties":{"place_id":{"type":"string","description":"可选：场合 ID（如 tg:-100...）"},"sender_id":{"type":"string","description":"可选：发送者 ID"},"limit":{"type":"integer","description":"可选：返回最近多少条（不传则按配置默认或全部）"}}}""");
+        return new Capability(
+            CapabilityDescriptor.Meta(def, ToolEffect.Read) with { MaxResultChars = 32 * 1024 },
+            (call, ct) =>
+            {
+                ct.ThrowIfCancellationRequested();
+                using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(call.ArgumentsJson) ? "{}" : call.ArgumentsJson);
+                var args = doc.RootElement;
+                var placeId = args.ValueKind == JsonValueKind.Object && args.TryGetProperty("place_id", out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
+                var senderId = args.ValueKind == JsonValueKind.Object && args.TryGetProperty("sender_id", out var s) && s.ValueKind == JsonValueKind.String ? s.GetString() : null;
+                int? limit = args.ValueKind == JsonValueKind.Object && args.TryGetProperty("limit", out var l) && l.ValueKind == JsonValueKind.Number && l.TryGetInt32(out var lv) && lv > 0 ? lv : _tuning.GroupMaxBatchMessages;
+                var lines = _inbox.QueryArchive(placeId, senderId, limit);
+                if (lines.Count == 0)
+                    return Task.FromResult(new PureToolResult(call.Id, true, "归档里没有找到符合条件的消息。"));
+
+                var text = string.Join("\n", lines.Select(line =>
+                    $"[{line.At.ToLocalTime():yyyy-MM-dd HH:mm}] [{line.Place.Name}/{line.Place.Id}] {line.SenderName}({line.SenderId})：{line.Text}"));
+                return Task.FromResult(new PureToolResult(call.Id, true, text));
+            });
     }
 
     private bool HasBufferedPrivate() { lock (_privateGate) return _privateBuffer.Count > 0; }
@@ -936,13 +1010,15 @@ public sealed class AmadeusHostRuntime : IAsyncDisposable
         private async Task RunTypingLoopAsync(ChatPlace place, CancellationToken ct)
         {
             var interval = _tuning.TypingRefreshInterval;
-            var maxDeadline = _clock.Now + TimeSpan.FromSeconds(60);
+            DateTimeOffset? maxDeadline = _tuning.TypingMaxDuration is { } cap && cap > TimeSpan.Zero
+                ? _clock.Now + cap
+                : null;
             try
             {
                 while (!ct.IsCancellationRequested)
                 {
                     await _channel.ShowTypingAsync(place, ct).ConfigureAwait(false);
-                    if (_clock.Now >= maxDeadline) break;
+                    if (maxDeadline is { } d && _clock.Now >= d) break;
                     await _clock.DelayAsync(interval, ct).ConfigureAwait(false);
                 }
             }

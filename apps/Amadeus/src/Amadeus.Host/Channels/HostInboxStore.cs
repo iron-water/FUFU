@@ -168,6 +168,39 @@ public sealed class HostInboxStore : IDisposable
         }
     }
 
+    /// <summary>按场合/发送者翻看历史归档消息（供 read_archive 工具读取漏看或潜伏期间的消息）。</summary>
+    public IReadOnlyList<ChatLine> QueryArchive(string? placeId = null, string? senderId = null, int? limit = null)
+    {
+        lock (_gate)
+        {
+            ThrowIfDisposed();
+            using var cmd = _db.CreateCommand();
+            var clauses = new List<string>();
+            if (!string.IsNullOrWhiteSpace(placeId))
+            {
+                clauses.Add("place_id = $pid");
+                cmd.Parameters.AddWithValue("$pid", placeId.Trim());
+            }
+            if (!string.IsNullOrWhiteSpace(senderId))
+            {
+                clauses.Add("sender_id = $sid");
+                cmd.Parameters.AddWithValue("$sid", senderId.Trim());
+            }
+            var where = clauses.Count > 0 ? "WHERE " + string.Join(" AND ", clauses) : string.Empty;
+            var cap = MindTuning.NormalizeOptionalLimit(limit);
+            if (cap is { } n)
+            {
+                cmd.CommandText = $"SELECT id, place_id, place_kind, place_name, member_count, sender_id, sender_name, is_owner, to_her, text, at_unix_ms, reply_to_id FROM (SELECT seq, id, place_id, place_kind, place_name, member_count, sender_id, sender_name, is_owner, to_her, text, at_unix_ms, reply_to_id FROM host_inbox {where} ORDER BY seq DESC LIMIT $lim) ORDER BY seq ASC";
+                cmd.Parameters.AddWithValue("$lim", n);
+            }
+            else
+            {
+                cmd.CommandText = $"{SelectColumnsSql} {where} ORDER BY seq ASC";
+            }
+            return ReadLines(cmd);
+        }
+    }
+
     public IReadOnlyList<ChatLine> GetByIds(IEnumerable<string> ids)
     {
         var list = ids.Where(static s => !string.IsNullOrWhiteSpace(s)).Distinct(StringComparer.Ordinal).ToArray();

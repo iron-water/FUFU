@@ -28,13 +28,17 @@ public sealed class HostHandToolkit : IPureToolDispatcher
         string workspaceDir,
         IReadOnlyDictionary<string, ProjectHandConfig>? projects = null,
         Func<string, IReadOnlyList<string>, CancellationToken, Task<FuFuCodeInvocationResult>>? runner = null,
-        string fufucodeExecutable = "fufucode")
+        string fufucodeExecutable = "fufucode",
+        bool allowWorkspaceShell = false,
+        Func<CodingCommand, CancellationToken, Task<PureToolResult>>? shellRunner = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(workspaceDir);
         Directory.CreateDirectory(workspaceDir);
 
-        // runCommand 故意不传（null），手在 workspace 里不能跑命令
-        _workspaceTools = new CodingToolDispatcher(workspaceDir, runCommand: null);
+        Func<CodingCommand, CancellationToken, Task<PureToolResult>>? effectiveShell = allowWorkspaceShell
+            ? (shellRunner ?? RunWorkspaceShellAsync)
+            : null;
+        _workspaceTools = new CodingToolDispatcher(workspaceDir, runCommand: effectiveShell);
         _projects = new Dictionary<string, ProjectHandConfig>(StringComparer.OrdinalIgnoreCase);
         if (projects is not null)
         {
@@ -160,5 +164,49 @@ public sealed class HostHandToolkit : IPureToolDispatcher
         var stderrTask = proc.StandardError.ReadToEndAsync(ct);
         await proc.WaitForExitAsync(ct).ConfigureAwait(false);
         return new FuFuCodeInvocationResult(proc.ExitCode, await stdoutTask.ConfigureAwait(false), await stderrTask.ConfigureAwait(false));
+    }
+
+    private static async Task<PureToolResult> RunWorkspaceShellAsync(CodingCommand cmd, CancellationToken ct)
+    {
+        var isWindows = OperatingSystem.IsWindows();
+        var shellExe = !string.IsNullOrWhiteSpace(cmd.Shell)
+            ? cmd.Shell.Trim()
+            : (isWindows ? "pwsh" : "/bin/sh");
+        var psi = new ProcessStartInfo(shellExe)
+        {
+            WorkingDirectory = string.IsNullOrWhiteSpace(cmd.Cwd) ? Environment.CurrentDirectory : cmd.Cwd,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+        };
+        if (shellExe.EndsWith("cmd", StringComparison.OrdinalIgnoreCase) || shellExe.EndsWith("cmd.exe", StringComparison.OrdinalIgnoreCase))
+        {
+            psi.ArgumentList.Add("/c");
+            psi.ArgumentList.Add(cmd.Command);
+        }
+        else if (shellExe.Contains("pwsh", StringComparison.OrdinalIgnoreCase) || shellExe.Contains("powershell", StringComparison.OrdinalIgnoreCase))
+        {
+            psi.ArgumentList.Add("-NoProfile");
+            psi.ArgumentList.Add("-Command");
+            psi.ArgumentList.Add(cmd.Command);
+        }
+        else
+        {
+            psi.ArgumentList.Add("-c");
+            psi.ArgumentList.Add(cmd.Command);
+        }
+
+        using var proc = Process.Start(psi)
+            ?? throw new InvalidOperationException($"无法启动 shell 进程：{shellExe}");
+        var stdoutTask = proc.StandardOutput.ReadToEndAsync(ct);
+        var stderrTask = proc.StandardError.ReadToEndAsync(ct);
+        await proc.WaitForExitAsync(ct).ConfigureAwait(false);
+        var stdout = await stdoutTask.ConfigureAwait(false);
+        var stderr = await stderrTask.ConfigureAwait(false);
+        var output = string.IsNullOrWhiteSpace(stderr) ? stdout.Trim() : $"{stdout}\n[stderr]\n{stderr}".Trim();
+        return new PureToolResult(cmd.Id, proc.ExitCode == 0, string.IsNullOrEmpty(output) ? "（无输出）" : output) { ExitCode = proc.ExitCode };
     }
 }

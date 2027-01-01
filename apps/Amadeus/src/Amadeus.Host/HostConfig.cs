@@ -37,6 +37,36 @@ public sealed record ProjectHandConfig
     public string PermissionMode { get; init; } = "plan";
 }
 
+/// <summary>手的自主权限配置（预填默认值 + 显式可放开，绝不写死不可改）。</summary>
+public sealed record HandsHostConfig
+{
+    /// <summary>自己醒来（无人说话）时是否允许派手（默认 true）。</summary>
+    public bool AllowInAutonomousWake { get; init; } = true;
+
+    /// <summary>群聊回合是否允许派手（默认 false，可在配置中放开）。</summary>
+    public bool AllowInGroups { get; init; } = false;
+
+    /// <summary>非主人私聊回合是否允许派手（默认 false，可在配置中放开）。</summary>
+    public bool AllowFromNonOwnerPrivate { get; init; } = false;
+
+    /// <summary>workspace 小事手是否允许执行命令行（默认 false，可在配置中放开）。</summary>
+    public bool AllowWorkspaceShell { get; init; } = false;
+
+    /// <summary>外部 fufucode 可执行文件名或绝对路径。</summary>
+    public string FuFuCodeExecutable { get; init; } = "fufucode";
+
+    public int MaxConcurrentHands { get; init; } = 4;
+    public int DefaultMaxIterations { get; init; } = 16;
+}
+
+/// <summary>宿主机环境感知配置（默认不采窗口标题，可显式开启）。</summary>
+public sealed record SensingHostConfig
+{
+    public bool IncludeWindowTitle { get; init; } = false;
+    public double AwayBrieflyMinutes { get; init; } = 5;
+    public double AwayLongMinutes { get; init; } = 60;
+}
+
 /// <summary>
 /// Amadeus.Host 配置文件（amadeus.json）。密钥绝不进配置，只保存环境变量名。
 /// </summary>
@@ -57,7 +87,12 @@ public sealed record HostConfig
     public TelegramHostConfig Telegram { get; init; } = new();
     public long DailyTokenLimit { get; init; }
     public string SelfName { get; init; } = "Amadeus";
+    /// <summary>是否允许非主人私聊送达给她自行决定回复/忽略/拉黑（默认 false，可配置放开）。</summary>
+    public bool AllowNonOwnerPrivate { get; init; } = false;
     public IReadOnlyDictionary<string, ProjectHandConfig>? Projects { get; init; }
+    public HandsHostConfig Hands { get; init; } = new();
+    public SensingHostConfig Sensing { get; init; } = new();
+    public MindTuning? Tuning { get; init; }
 
     public static HostConfig LoadOrCreateDefault(string configPath)
     {
@@ -86,6 +121,8 @@ public sealed record HostConfig
             Mind = config.Mind ?? new MindModelConfig(),
             Telegram = config.Telegram ?? new TelegramHostConfig(),
             SelfName = string.IsNullOrWhiteSpace(config.SelfName) ? "Amadeus" : config.SelfName.Trim(),
+            Hands = config.Hands ?? new HandsHostConfig(),
+            Sensing = config.Sensing ?? new SensingHostConfig(),
         };
     }
 

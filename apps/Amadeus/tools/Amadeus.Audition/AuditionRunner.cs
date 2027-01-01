@@ -236,7 +236,13 @@ public sealed class AuditionRunner
     /// <summary>
     /// 严格以只读方式解析日志并重建内存投影，绝不修改或回写原 events.jsonl 文件。
     /// </summary>
-    internal static AfterLogSnapshot LoadAfterLogReadOnly(string eventsLogPath, PersonaBundle persona, DateTimeOffset fallbackNow)
+    internal static AfterLogSnapshot LoadAfterLogReadOnly(
+        string eventsLogPath,
+        PersonaBundle persona,
+        DateTimeOffset fallbackNow,
+        MindTuning? tuning = null,
+        string? scene = null,
+        IReadOnlyList<ChatPlace>? places = null)
     {
         if (!File.Exists(eventsLogPath))
             throw new FileNotFoundException($"找不到 --after 指定的日志文件：{eventsLogPath}", eventsLogPath);
@@ -252,7 +258,8 @@ public sealed class AuditionRunner
         foreach (var e in allEvents)
             memLog.Append(e with { Sequence = 0 });
 
-        using var memStore = new MemoryStore(databasePath: null);
+        var cfg = tuning ?? MindTuning.Default;
+        using var memStore = new MemoryStore(databasePath: null, tuning: cfg);
         memStore.RebuildFromLog(memLog);
 
         // 提取最后一代的状态与对话历史
@@ -264,24 +271,29 @@ public sealed class AuditionRunner
             ?? allEvents.LastOrDefault()?.Timestamp
             ?? fallbackNow;
 
-        var alarm = new AlarmController(MindTuning.Default.ToAlarmBounds(), genStartedAt);
+        var alarm = new AlarmController(cfg.ToAlarmBounds(), genStartedAt);
         if (state is not null) alarm.Restore(state.AlarmMinutes);
         foreach (var e in lastGenEvents) alarm.Replay(e);
 
-        var tuning = MindTuning.Default;
+        var effectivePlaces = places is { Count: > 0 } ? places : [ChatPlaceRules.DefaultOwnerPlace];
         var prefix = PersonaPromptBuilder.BuildPrefix(
             persona,
             place: MindEnvironment.DescribeMachine(),
-            scene: null,
+            scene: scene,
             alarm: alarm,
             generationStartedAt: genStartedAt,
             pinnedThings: memStore.GetPinnedThings(),
-            dueSoonThings: memStore.GetDueThingsWithin(genStartedAt, tuning.DueSoonHorizon),
-            recentThings: memStore.GetThingsFromRecentGenerations(tuning.PrefixRecentGenerations),
-            places: [ChatPlaceRules.DefaultOwnerPlace]);
+            dueSoonThings: memStore.GetDueThingsWithin(genStartedAt, cfg.DueSoonHorizon),
+            recentThings: memStore.GetThingsFromRecentGenerations(cfg.PrefixRecentGenerations),
+            places: effectivePlaces,
+            dueSoonHorizon: cfg.DueSoonHorizon,
+            recentGenerations: cfg.PrefixRecentGenerations);
 
-        var renderer = new ContextRenderer();
-        var rendered = renderer.Render(lastGenEvents);
+        var baseRenderer = new ContextRenderer();
+        var rawRendered = baseRenderer.Render(lastGenEvents);
+        var mindRenderer = new MindContextRenderer(cfg.CarryRecentTurnsOnSwitch);
+        mindRenderer.PrepareNextSwitch(GenerationSwitchMode.RestoreCurrentGeneration);
+        var rendered = mindRenderer.Render(new RenderContext("restore", prefix, rawRendered, lastGenEvents));
         var historyWithoutSystem = rendered
             .Where(m => m.Role != PureAgentRole.System)
             .ToArray();

@@ -36,11 +36,24 @@ public static class Program
             var apiKey = config.ResolveModelApiKey();
             var modelClient = ModelApi.CreateClient(config.Mind.Api, config.Mind.BaseUrl, apiKey, config.Mind.Model);
 
-            var scene = new WindowsScene(config.Owner.Name);
-            var handToolkit = new HostHandToolkit(layout.WorkspaceDir, config.Projects);
+            var tuning = config.Tuning ?? MindTuning.Default;
+            var scene = new WindowsScene(
+                config.Owner.Name,
+                awayBrieflyThreshold: config.Sensing.AwayBrieflyMinutes > 0
+                    ? TimeSpan.FromMinutes(config.Sensing.AwayBrieflyMinutes)
+                    : tuning.SceneAwayBrieflyThreshold,
+                awayLongThreshold: config.Sensing.AwayLongMinutes > 0
+                    ? TimeSpan.FromMinutes(config.Sensing.AwayLongMinutes)
+                    : tuning.SceneAwayLongThreshold,
+                includeWindowTitle: config.Sensing.IncludeWindowTitle);
+            var handToolkit = new HostHandToolkit(
+                layout.WorkspaceDir,
+                config.Projects,
+                fufucodeExecutable: config.Hands.FuFuCodeExecutable,
+                allowWorkspaceShell: config.Hands.AllowWorkspaceShell);
 
             using var inbox = new HostInboxStore(layout.ArchiveDbPath);
-            await using var telegram = new TelegramChatChannel(config, inbox, observer);
+            await using var telegram = new TelegramChatChannel(config, inbox, observer, tuning: tuning);
             await using var runtime = new AmadeusHostRuntime(
                 layout,
                 config,
@@ -48,6 +61,7 @@ public static class Program
                 telegram,
                 inbox,
                 observer,
+                tuning: tuning,
                 sceneProvider: scene.GetSceneText,
                 handToolDispatcherFactory: () => handToolkit,
                 handToolDefinitionsProvider: handToolkit.GetToolDefinitions);

@@ -58,7 +58,7 @@ public sealed class TelegramChatChannel : IChatChannel
         _inbox = inbox;
         _observer = observer;
         _clock = clock ?? SystemMindClock.Instance;
-        _tuning = tuning ?? MindTuning.Default;
+        _tuning = tuning ?? config.Tuning ?? MindTuning.Default;
         _ownerPlace = config.BuildOwnerPlace();
         _pollTimeoutSeconds = Math.Clamp(pollTimeoutSeconds, 1, 50);
 
@@ -224,6 +224,29 @@ public sealed class TelegramChatChannel : IChatChannel
                                 ? ev.SenderDisplayName ?? "他"
                                 : _config.Owner.Name,
                             IsOwner: true,
+                            ToHer: true,
+                            Text: text,
+                            At: ev.DateUnix > 0 ? DateTimeOffset.FromUnixTimeSeconds(ev.DateUnix) : _clock.Now,
+                            ReplyToId: ev.Reply?.MessageId?.ToString(CultureInfo.InvariantCulture));
+                        isNew = _inbox.ArchiveIncoming(candidate, updateId);
+                        if (isNew) emitted = candidate;
+                    }
+                }
+                else if (_config.AllowNonOwnerPrivate && ev.SenderId is { } otherId && !ev.HasSenderChat)
+                {
+                    var text = FormatMessageText(ev);
+                    if (!string.IsNullOrWhiteSpace(text))
+                    {
+                        var senderName = string.IsNullOrWhiteSpace(ev.SenderDisplayName)
+                            ? otherId.ToString(CultureInfo.InvariantCulture)
+                            : ev.SenderDisplayName!;
+                        var otherPlace = new ChatPlace(GroupPlaceId(ev.ChatId), PlaceKind.Private, senderName);
+                        var candidate = new ChatLine(
+                            Id: $"tg:{ev.ChatId}:{ev.MessageId}",
+                            Place: otherPlace,
+                            SenderId: otherId.ToString(CultureInfo.InvariantCulture),
+                            SenderName: senderName,
+                            IsOwner: false,
                             ToHer: true,
                             Text: text,
                             At: ev.DateUnix > 0 ? DateTimeOffset.FromUnixTimeSeconds(ev.DateUnix) : _clock.Now,

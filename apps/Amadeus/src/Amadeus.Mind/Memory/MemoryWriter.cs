@@ -140,6 +140,7 @@ public static class MemoryWriter
         var items = new List<ParsedThingItem>();
         var sawExplicitNone = false;
 
+        var maxItems = MindTuning.NormalizeOptionalLimit(cfg.MaxThingsPerGeneration);
         foreach (var line in lines)
         {
             if (TryParseLine(line, cfg.MaxThingLength, out var isNone, out var item))
@@ -149,7 +150,7 @@ public static class MemoryWriter
                     sawExplicitNone = true;
                     continue;
                 }
-                if (item is not null && items.Count < cfg.MaxThingsPerGeneration)
+                if (item is not null && (maxItems is null || items.Count < maxItems.Value))
                     items.Add(item);
             }
         }
@@ -224,10 +225,12 @@ public static class MemoryWriter
                 .ToArray();
 
             var desiredWeight = item.Pin ? Weight.Pinned : Weight.Normal;
-            if (desiredWeight == Weight.Pinned && store.GetPinnedThings().Count >= cfg.MaxPinnedThings)
+            if (desiredWeight == Weight.Pinned &&
+                MindTuning.NormalizeOptionalLimit(cfg.MaxPinnedThings) is { } pinCap &&
+                store.GetPinnedThings().Count >= pinCap)
             {
                 desiredWeight = Weight.Normal;
-                notices.Add($"换代时你想钉住「{item.What}」，但钉住名额已满（{cfg.MaxPinnedThings} 件），已先按普通记下；若要钉住请用 mark 指定 instead 换下一件。");
+                notices.Add($"换代时你想钉住「{item.What}」，但钉住名额已满（{pinCap} 件），已先按普通记下；若要钉住请用 mark 指定 instead 换下一件。");
             }
 
             var res = store.WriteThing(log, new ThingDraft(
@@ -347,7 +350,7 @@ public static class MemoryWriter
     }
 
     /// <summary>比对上次与本次人设正文，输出“原来……现在……”改动说明；未改返回 null。</summary>
-    public static string? BuildPersonaChangeSummary(string? previousPersona, string currentPersona, int maxChars = 200)
+    public static string? BuildPersonaChangeSummary(string? previousPersona, string currentPersona, int? maxChars = null)
     {
         if (string.IsNullOrWhiteSpace(previousPersona)) return null;
         var prevNorm = NormalizeLines(previousPersona);
@@ -366,6 +369,8 @@ public static class MemoryWriter
             sb.Append("，");
         if (added.Length > 0)
             sb.Append("现在「").Append(string.Join(" / ", added)).Append("」");
+        if (removed.Length == 0 && added.Length == 0)
+            sb.Append("顺序或结构有调整");
         sb.Append('。');
         return Truncate(sb.ToString(), maxChars);
     }
@@ -375,7 +380,7 @@ public static class MemoryWriter
             .Replace('\r', '\n')
             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
-    private static bool TryParseLine(string line, int maxLen, out bool isNone, out ParsedThingItem? item)
+    private static bool TryParseLine(string line, int? maxLen, out bool isNone, out ParsedThingItem? item)
     {
         isNone = false;
         item = null;
@@ -448,8 +453,8 @@ public static class MemoryWriter
         return lastFence >= 0 ? inner[..lastFence].Trim() : inner.Trim();
     }
 
-    private static string Truncate(string text, int maxLen) =>
-        text.Length <= maxLen ? text : text[..maxLen];
+    private static string Truncate(string text, int? maxLen) =>
+        maxLen is > 0 and var cap && text.Length > cap ? text[..cap] : text;
 
     private static long? TryLong(JsonElement obj, string name) =>
         obj.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.Number && el.TryGetInt64(out var v) ? v : null;

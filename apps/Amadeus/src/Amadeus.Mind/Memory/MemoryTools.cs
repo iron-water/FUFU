@@ -15,15 +15,25 @@ public static class MemoryTools
     public const string RememberToolName = "remember";
     public const string MarkToolName = "mark";
 
-    public static PureToolDefinition RememberToolDefinition { get; } = new(
+    public static PureToolDefinition RememberToolDefinition { get; } = BuildRememberToolDefinition(MindTuning.Default);
+
+    public static PureToolDefinition MarkToolDefinition { get; } = BuildMarkToolDefinition(MindTuning.Default);
+
+    public static PureToolDefinition BuildRememberToolDefinition(MindTuning tuning) => new(
         RememberToolName,
-        "翻旧事或展开某处原话。传 query 时按层搜（level 1：普通和钉住的，最多 5 件；level 2：含久远、放下、过时的，最多 10 件；level 3：搜原话，带前后各两句）；传 around（事件序号）时展开那一处前后原话。",
+        $"翻旧事或展开某处原话。传 query 时按层搜（level 1：普通和钉住的，最多 {Math.Max(1, tuning.RememberLevel1Limit)} 件；level 2：含久远、放下、过时的，最多 {Math.Max(1, tuning.RememberLevel2Limit)} 件；level 3：搜原话，带前后各两句）；传 around（事件序号）时展开那一处前后原话。",
         """{"type":"object","properties":{"query":{"type":"string","description":"要回想的关键词或话题"},"level":{"type":"integer","minimum":1,"maximum":3,"description":"搜索深度（1–3，默认 1）"},"around":{"type":"integer","description":"事件序号：展开该序号前后的原话（取代独立 recall）"}}}""");
 
-    public static PureToolDefinition MarkToolDefinition { get; } = new(
-        MarkToolName,
-        "当场记下一件事或修改已有事的状态（钉住、放下、恢复普通、办完、改时间）。钉住上限 20 件，满时用 instead 指定换下哪一件。",
-        """{"type":"object","properties":{"id":{"type":"integer","description":"已有事的编号（修改已有事时填）"},"what":{"type":"string","description":"新写下一件事的内容（当场记下时填）"},"op":{"type":"string","enum":["note","pin","let_go","normal","done","due"],"description":"操作：note（普通记下）、pin（钉住）、let_go（放下）、normal（恢复普通）、done（办完清空到期）、due（设置到期时间）"},"due":{"type":["string","null"],"description":"可选：到期时间（ISO-8601）"},"instead":{"type":"integer","description":"可选：钉住名额满时，指定换下哪一件的编号"}},"required":["op"]}""");
+    public static PureToolDefinition BuildMarkToolDefinition(MindTuning tuning)
+    {
+        var pinText = MindTuning.NormalizeOptionalLimit(tuning.MaxPinnedThings) is { } cap
+            ? $"钉住上限 {cap} 件，满时用 instead 指定换下哪一件。"
+            : "钉住不设数量上限。";
+        return new(
+            MarkToolName,
+            $"当场记下一件事或修改已有事的状态（钉住、放下、恢复普通、办完、改时间）。{pinText}",
+            """{"type":"object","properties":{"id":{"type":"integer","description":"已有事的编号（修改已有事时填）"},"what":{"type":"string","description":"新写下一件事的内容（当场记下时填）"},"op":{"type":"string","enum":["note","pin","let_go","normal","done","due"],"description":"操作：note（普通记下）、pin（钉住）、let_go（放下）、normal（恢复普通）、done（办完清空到期）、due（设置到期时间）"},"due":{"type":["string","null"],"description":"可选：到期时间（ISO-8601）"},"instead":{"type":"integer","description":"可选：钉住名额满时，指定换下哪一件的编号"}},"required":["op"]}""");
+    }
 
     public static Capability CreateRememberCapability(
         MemoryStore store,
@@ -38,7 +48,7 @@ public static class MemoryTools
         var cfg = tuning ?? MindTuning.Default;
 
         return new Capability(
-            CapabilityDescriptor.Meta(RememberToolDefinition, ToolEffect.Read) with { MaxResultChars = 32 * 1024 },
+            CapabilityDescriptor.Meta(BuildRememberToolDefinition(cfg), ToolEffect.Read) with { MaxResultChars = 32 * 1024 },
             (call, ct) =>
             {
                 ct.ThrowIfCancellationRequested();
@@ -51,7 +61,7 @@ public static class MemoryTools
 
                 if (TryLong(args, "around") is > 0 and var aroundSeq)
                 {
-                    var text = FormatAround(log, aroundSeq, radius: 10);
+                    var text = FormatAround(log, aroundSeq, radius: Math.Max(1, cfg.RememberAroundRadius));
                     return Task.FromResult(new PureToolResult(call.Id, true, text));
                 }
 
@@ -64,7 +74,7 @@ public static class MemoryTools
 
                 if (level == 3)
                 {
-                    var rawResult = FormatLevel3(store, log, query.Trim());
+                    var rawResult = FormatLevel3(store, log, query.Trim(), Math.Max(1, cfg.RememberLevel3Limit));
                     return Task.FromResult(new PureToolResult(call.Id, true, rawResult));
                 }
 
@@ -80,15 +90,17 @@ public static class MemoryTools
         MemoryStore store,
         KernelEventLog log,
         IMindClock clock,
-        Func<ChatPlace> currentPlaceProvider)
+        Func<ChatPlace> currentPlaceProvider,
+        MindTuning? tuning = null)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(log);
         ArgumentNullException.ThrowIfNull(clock);
         ArgumentNullException.ThrowIfNull(currentPlaceProvider);
+        var cfg = tuning ?? MindTuning.Default;
 
         return new Capability(
-            new CapabilityDescriptor(MarkToolDefinition, ToolEffect.Session),
+            new CapabilityDescriptor(BuildMarkToolDefinition(cfg), ToolEffect.Session),
             (call, ct) =>
             {
                 ct.ThrowIfCancellationRequested();
@@ -234,9 +246,9 @@ public static class MemoryTools
         return sb.ToString().TrimEnd();
     }
 
-    private static string FormatLevel3(MemoryStore store, KernelEventLog log, string query)
+    private static string FormatLevel3(MemoryStore store, KernelEventLog log, string query, int limit = 5)
     {
-        var hits = store.SearchEntries(new MemorySearchQuery(Text: query, Limit: 5));
+        var hits = store.SearchEntries(new MemorySearchQuery(Text: query, Limit: Math.Max(1, limit)));
         if (hits.Count == 0)
             return "第 3 层原话里没有找到相关记录。";
 

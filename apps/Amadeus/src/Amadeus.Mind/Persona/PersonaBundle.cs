@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
@@ -62,6 +63,17 @@ public sealed class PersonaBundle
     public IReadOnlyList<VoiceExample> Voices { get; }
     public string? PersonaSourcePath { get; }
     public string? VoicesSourcePath { get; }
+
+    /// <summary>台词样例规范化内容摘要（用于启动时检测 voices.jsonl 是否被人类改过）。</summary>
+    public string VoicesDigest
+    {
+        get
+        {
+            if (Voices.Count == 0) return string.Empty;
+            var joined = string.Join("\n---\n", Voices.Select(v => v.FormatForPrompt()));
+            return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(joined)));
+        }
+    }
 
     private PersonaBundle(
         string personaText,

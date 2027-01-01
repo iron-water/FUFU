@@ -21,11 +21,11 @@ public sealed record IncomingMessage(
     internal bool IsSomeone => Authority is not (InboundAuthority.Agent or InboundAuthority.Host);
 
     /// <summary>是否由已授权（主人私聊发起）的手返回。</summary>
-    internal bool FromAuthorizedHand { get; init; }
+    public bool FromAuthorizedHand { get; init; }
 
     internal ChatPlace EffectivePlace(ChatPlace ownerPlace) => Place ?? ownerPlace;
 
-    internal bool IsOwnerPrivate(ChatPlace ownerPlace) =>
+    public bool IsOwnerPrivate(ChatPlace ownerPlace) =>
         IsOwner && Authority == InboundAuthority.Human && !External && EffectivePlace(ownerPlace).Kind == PlaceKind.Private;
 }
 
@@ -95,6 +95,13 @@ public sealed record MindOptions
     public IMindOutputSink? OutputSink { get; init; }
     public int MaxConcurrentHands { get; init; } = 4;
     public int HandDefaultMaxIterations { get; init; } = 16;
+    /// <summary>
+    /// 决定某一轮是否允许派手（以及是否视为“主人授权”）。
+    /// 未填时默认：主人私聊与已授权手回报放行（authorizedByOwner=true），独处醒来放行（authorizedByOwner=false），群聊与外部来信默认关闭（可配置解锁）。
+    /// </summary>
+    public Func<IncomingMessage?, ChatPlace, (bool Allowed, bool AuthorizedByOwner, string? RefusalReason)>? HandDispatchPolicy { get; init; }
+    /// <summary>宿主追加的能力工具（例如 read_archive）。</summary>
+    public Func<IReadOnlyList<Capability>>? ExtraCapabilities { get; init; }
     public bool AutoInterruptOnHumanMessage { get; init; } = true;
     public bool EnableSurfacing { get; init; } = true;
     public TimeSpan TimestampGapThreshold { get; init; } = MindTuning.Default.TimeMentionGap;
@@ -137,8 +144,11 @@ public sealed class AmadeusMind : IDisposable
     private DateTimeOffset? _lastTimeShown;
     private string? _lastPlaceId;
     private string? _lastPersonaText;
+    private string? _lastVoicesDigest;
     private ChatPlace? _activePlace;
     private bool _canDispatchHand;
+    private bool _handAuthorizedByOwner;
+    private string? _handRefusalReason;
     private int _turns;
     private bool _talked;
     private bool _awake;
@@ -154,6 +164,7 @@ public sealed class AmadeusMind : IDisposable
     public MemoryStore Memory { get; }
     public AlarmController Alarm { get; }
     public HandRunner Hands { get; }
+    public SocialPolicy Social { get; }
 
     public event Action<MindTurnResult>? TurnCompleted;
 
@@ -184,12 +195,14 @@ public sealed class AmadeusMind : IDisposable
         _plugins = options.Plugins is { Count: > 0 } p ? p.ToArray() : [];
         _generationStartedAt = _clock.Now;
         _lastPersonaText = Persona.PersonaText;
+        _lastVoicesDigest = Persona.VoicesDigest;
 
         Events = new KernelEventLog { CurrentGenerationOnly = true };
         if (!string.IsNullOrWhiteSpace(options.EventLogPath))
             Events.Bind(options.EventLogPath);
 
         Alarm = new AlarmController(options.AlarmBounds ?? _tuning.ToAlarmBounds(), _clock.Now);
+        Social = new SocialPolicy();
         Hands = new HandRunner(
             () => options.HandModelClient ?? options.ModelClient,
             options.HandToolDispatcherFactory,
@@ -218,13 +231,19 @@ public sealed class AmadeusMind : IDisposable
             RestoreState();
             Memory.SyncFromLog(Events);
 
-            // 检查人设是否被主人改动过：变了就写一条“原来……现在……”的记忆，并标记改人设序号
-            if (MemoryWriter.BuildPersonaChangeSummary(_lastPersonaText, Persona.PersonaText, _tuning.MaxThingLength) is { } diffSummary)
+            // 检查人设正文或台词样例（voices.jsonl）是否被主人改动过：变了就写一条记忆，并标记改人设序号
+            var personaDiff = MemoryWriter.BuildPersonaChangeSummary(_lastPersonaText, Persona.PersonaText, _tuning.PersonaChangeSummaryMaxChars);
+            var voicesChanged = _lastVoicesDigest is not null &&
+                                !string.Equals(_lastVoicesDigest, Persona.VoicesDigest, StringComparison.Ordinal);
+            if (personaDiff is not null || voicesChanged)
             {
-                Events.Append(new KernelEvent(MemoryStore.PersonaChangedEventKind, Detail: diffSummary) { Timestamp = _clock.Now });
+                var summary = personaDiff is not null && voicesChanged
+                    ? $"{personaDiff} 同时更新了台词样例（voices.jsonl）。"
+                    : personaDiff ?? "台词样例（voices.jsonl）被主人改过。";
+                Events.Append(new KernelEvent(MemoryStore.PersonaChangedEventKind, Detail: summary) { Timestamp = _clock.Now });
                 var seq = Math.Max(1, Events.Count);
                 Memory.WriteThing(Events, new ThingDraft(
-                    What: diffSummary,
+                    What: summary,
                     Weight: Weight.Normal,
                     From: seq,
                     To: seq,
@@ -234,6 +253,7 @@ public sealed class AmadeusMind : IDisposable
                 Memory.SyncFromLog(Events);
             }
             _lastPersonaText = Persona.PersonaText;
+            _lastVoicesDigest = Persona.VoicesDigest;
 
             // 检查崩溃前是否留下了未完成换代的 memory-draft：直接续写未落盘的事并完成换代，不重新问模型
             var (foundDraft, draftOutcome) = MemoryWriter.TryResumePendingDraft(
@@ -440,7 +460,7 @@ public sealed class AmadeusMind : IDisposable
         var someone = message?.IsSomeone == true;
         var turnPlace = message?.EffectivePlace(_options.OwnerPlace) ?? _options.OwnerPlace;
         var isOwnerPrivate = message is not null && message.IsOwnerPrivate(_options.OwnerPlace);
-        var canDispatch = isOwnerPrivate || (message is { Authority: InboundAuthority.Agent, FromAuthorizedHand: true });
+        var (canDispatch, handAuthorized, handRefusal) = EvaluateHandPolicy(message, turnPlace, isOwnerPrivate);
 
         if (someone && QuietSwitchAt is { } quietAt && now >= quietAt)
             await SwitchUnderLockAsync("quiet", false, cancellationToken).ConfigureAwait(false);
@@ -486,6 +506,8 @@ public sealed class AmadeusMind : IDisposable
             _cutIns.Clear();
             _activePlace = turnPlace;
             _canDispatchHand = canDispatch;
+            _handAuthorizedByOwner = handAuthorized;
+            _handRefusalReason = handRefusal;
             _awake = true;
             _genPlaceHistory.Add((seqBeforeTurn + 1, turnPlace));
         }
@@ -541,6 +563,8 @@ public sealed class AmadeusMind : IDisposable
                 _awake = false;
                 _activePlace = null;
                 _canDispatchHand = false;
+                _handAuthorizedByOwner = false;
+                _handRefusalReason = null;
             }
         }
 
@@ -593,7 +617,10 @@ public sealed class AmadeusMind : IDisposable
         var afterCtx = new AfterSpeakContext(result, Events, _clock.Now);
         await EachPluginAsync("OnAfterSpeak", plugin => plugin.OnAfterSpeakAsync(afterCtx, cancellationToken)).ConfigureAwait(false);
 
-        if (error is null && _turns >= _generationPolicy.MaxTurnsPerGeneration && !cancellationToken.IsCancellationRequested)
+        if (error is null &&
+            MindTuning.NormalizeOptionalLimit(_generationPolicy.MaxTurnsPerGeneration) is { } maxTurns &&
+            _turns >= maxTurns &&
+            !cancellationToken.IsCancellationRequested)
         {
             var midChat = QuietSwitchAt is { } quietAfter && _clock.Now < quietAfter;
             await SwitchUnderLockAsync("max-turns", midChat, cancellationToken).ConfigureAwait(false);
@@ -894,22 +921,56 @@ public sealed class AmadeusMind : IDisposable
             pinned,
             dueSoon,
             recent,
-            AllPlaces());
+            AllPlaces(),
+            dueSoonHorizon: _tuning.DueSoonHorizon,
+            recentGenerations: _tuning.PrefixRecentGenerations);
     }
 
-    private IEnumerable<Capability> BuildCapabilities() =>
-    [
-        MemoryTools.CreateRememberCapability(Memory, Events, _clock, _tuning, ids =>
+    private (bool Allowed, bool AuthorizedByOwner, string? RefusalReason) EvaluateHandPolicy(
+        IncomingMessage? message,
+        ChatPlace turnPlace,
+        bool isOwnerPrivate)
+    {
+        if (_options.HandDispatchPolicy is { } custom)
+            return custom(message, turnPlace);
+
+        if (isOwnerPrivate)
+            return (true, true, null);
+        if (message is { Authority: InboundAuthority.Agent, FromAuthorizedHand: true })
+            return (true, true, null);
+        if (message is null || message is { Authority: InboundAuthority.Agent })
+            return (true, false, null);
+
+        return (false, false, "当前场合默认未开放派手（可在 amadeus.json 的 hands 中放开）。");
+    }
+
+    private IEnumerable<Capability> BuildCapabilities()
+    {
+        var list = new List<Capability>
         {
-            lock (_stateGate) _turnRememberedIds.AddRange(ids);
-        }),
-        MemoryTools.CreateMarkCapability(Memory, Events, _clock, () =>
-        {
-            lock (_stateGate) return _activePlace ?? _options.OwnerPlace;
-        }),
-        Hands.CreateCapability(Events, OnHandReturned, () => { lock (_stateGate) return _canDispatchHand; }),
-        Alarm.CreateCapability(Events),
-    ];
+            MemoryTools.CreateRememberCapability(Memory, Events, _clock, _tuning, ids =>
+            {
+                lock (_stateGate) _turnRememberedIds.AddRange(ids);
+            }),
+            MemoryTools.CreateMarkCapability(Memory, Events, _clock, () =>
+            {
+                lock (_stateGate) return _activePlace ?? _options.OwnerPlace;
+            }, _tuning),
+            Hands.CreateCapability(
+                Events,
+                OnHandReturned,
+                () => { lock (_stateGate) return _canDispatchHand; },
+                () => { lock (_stateGate) return _handAuthorizedByOwner; },
+                () => { lock (_stateGate) return _handRefusalReason ?? HandRunner.RefusedMessage; }),
+            Alarm.CreateCapability(Events),
+            Social.CreateCapability(Events, _clock),
+        };
+
+        if (_options.ExtraCapabilities?.Invoke() is { Count: > 0 } extras)
+            list.AddRange(extras);
+
+        return list;
+    }
 
     private static KernelInbound ToInbound(IncomingMessage message, InboundDelivery delivery) =>
         new(message.Id, message.From, message.Text, message.Authority, delivery, External: message.External) { Images = message.Images };
@@ -933,7 +994,10 @@ public sealed class AmadeusMind : IDisposable
                 Hands.Open,
                 _lastPlaceId,
                 _surfacedThisGen.Order().ToArray(),
-                _lastPersonaText).ToPayload();
+                _lastPersonaText,
+                Social.BlockedUsers,
+                Social.MutedPlaces,
+                _lastVoicesDigest).ToPayload();
         }
     }
 
@@ -945,8 +1009,10 @@ public sealed class AmadeusMind : IDisposable
         {
             Alarm.Restore(state.AlarmMinutes);
             Hands.Restore(state.Hands);
-            (_generationStartedAt, _lastTalkAt, _turns, _talked, _lastPlaceId, _lastPersonaText) =
-                (state.GenerationStartedAt, state.LastTalkAt, state.Turns, state.Talked, state.LastPlaceId, state.LastPersonaText ?? _lastPersonaText);
+            Social.Restore(state.BlockedUsers, state.MutedPlaces);
+            (_generationStartedAt, _lastTalkAt, _turns, _talked, _lastPlaceId, _lastPersonaText, _lastVoicesDigest) =
+                (state.GenerationStartedAt, state.LastTalkAt, state.Turns, state.Talked, state.LastPlaceId,
+                 state.LastPersonaText ?? _lastPersonaText, state.LastVoicesDigest);
             _surfacedThisGen.Clear();
             if (state.SurfacedIds is not null)
                 _surfacedThisGen.UnionWith(state.SurfacedIds);
@@ -964,6 +1030,7 @@ public sealed class AmadeusMind : IDisposable
         {
             Alarm.Replay(e);
             Hands.Replay(e);
+            Social.Replay(e);
             if (e.Inbound is { } input) senders[input.Id] = input;
             switch (e.Kind)
             {

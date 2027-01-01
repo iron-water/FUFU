@@ -5,7 +5,7 @@ namespace Amadeus.Mind;
 /// <summary>换代时机策略（起步默认值可随真实对话调整）。</summary>
 public sealed record GenerationTriggerPolicy(
     TimeSpan QuietDuration,
-    int MaxTurnsPerGeneration,
+    int? MaxTurnsPerGeneration,
     int ForcedKeepRecentTurns = 3,
     int MaxPrefixHandovers = 3)
 {
