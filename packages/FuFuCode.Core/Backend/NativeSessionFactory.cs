@@ -433,6 +433,7 @@ public static class NativeSessionFactory
             Timeline = timeline,
             CommandExecutionRoute = executionRoute,
             CommandExecutionSessionId = effectiveSessionId,
+            CommandTarget = CommandTargetRoute.Load(settings.DataRoot),
             RequiresWriteIsolation = call => RequiredIsolation(call) is not null,
             CaptureExecutionPolicy = CaptureExecutionPolicy,
             SessionExecutionAudit = (call, entry) => log.Append(new(entry.State, Call: call,

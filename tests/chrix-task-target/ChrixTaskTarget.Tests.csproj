@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <AssemblyName>ChrixTaskTarget.Tests</AssemblyName>
+    <RootNamespace>ChrixTaskTarget.Tests</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\packages\Fumo\Workspace\CommandTargetRoute.cs" Link="CommandTargetRoute.cs" />
+  </ItemGroup>
+</Project>

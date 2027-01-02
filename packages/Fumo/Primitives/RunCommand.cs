@@ -65,6 +65,9 @@ public sealed partial class ProductionToolDispatcher
     {
         var (_, cmd, workingDirectory, timeoutSeconds, requestedShell) = request;
         var route = CommandExecutionRoute;
+        var commandTarget = CommandTarget;
+        if (commandTarget is { ConfigurationError: not null })
+            return ProviderFailure(call, "targetInvalid", commandTarget.ConfigurationError);
         // 面向人类的意图描述：审批弹窗与审计展示它，而不是原始命令。缺席不影响执行。
         string? description = null;
         if (arguments.TryGetProperty("description", out var descElem) && descElem.ValueKind == JsonValueKind.String)
@@ -79,12 +82,17 @@ public sealed partial class ProductionToolDispatcher
                               timeoutElem.ValueKind == JsonValueKind.Number;
         var configuredDefaultTimeout = Math.Clamp(fumo.CommandTimeoutSeconds, 1, FumoSettings.MaxCommandTimeoutSeconds);
 
+        if (route?.RequiresProvider == true && commandTarget?.IsChrixLinux == true)
+            return ProviderFailure(call, "targetConflict", "The bound provider and the host Linux target require different workspaces.");
         if (route?.RequiresProvider == true)
             return await RunSessionCommandAsync(route, call, cmd, requestedShell, relativeCwd, workingDirectory,
                 timeoutSeconds, explicitTimeout, configuredDefaultTimeout, ct).ConfigureAwait(false);
         try { route?.VerifyLocal(); }
         catch (SessionExecutionException error) { return ProviderFailure(call, error.Reason, error.Message); }
 
+        if (commandTarget?.IsChrixLinux == true)
+            return await RunChrixTaskCommandAsync(commandTarget, call, cmd, requestedShell, relativeCwd,
+                timeoutSeconds, ct).ConfigureAwait(false);
         var shell = CommandShells.Resolve(requestedShell ?? fumo.Shell, out var shellError, fumo.CustomShells);
         if (shell is null) return new PureToolResult(call.Id, false, $"无法启动命令解释器：{shellError}");
 
@@ -118,6 +126,8 @@ public sealed partial class ProductionToolDispatcher
     public Fumo.Kernel.Services.KernelServices? CommandServices { get; init; }
     public Func<PureToolCall, ISandboxExecutionService?>? WriteIsolation { get; init; }
     public WorkspaceService.WorkspaceExecutionRoute? CommandExecutionRoute { get; init; }
+    /// <summary>Host-owned explicit command target; null or host keeps the original host path unchanged.</summary>
+    public CommandTargetRoute? CommandTarget { get; init; }
     public string? CommandExecutionSessionId { get; init; }
     public Func<PureToolCall, bool>? RequiresWriteIsolation { get; init; }
     public Func<PureToolCall, Action>? CaptureExecutionPolicy { get; init; }
@@ -126,6 +136,46 @@ public sealed partial class ProductionToolDispatcher
     public string? CommandOutputSpillDirectory { get; init; }
     /// <summary>覆写单流溢出磁盘上限字节数；null 时使用默认 16 MiB。</summary>
     public long? CommandOutputMaxSpillBytes { get; init; }
+
+    private async Task<PureToolResult> RunChrixTaskCommandAsync(CommandTargetRoute target, PureToolCall call, string command,
+        string? requestedShell, string? relativeCwd, int timeoutSeconds, CancellationToken ct)
+    {
+        if (WorkspacePowerShellBatch.OwnsExecution(call, _workspaceRoot))
+            return ProviderFailure(call, "hostBatchUnsupported", "This batch requires a real host Windows Job.");
+        if (RequiresWriteIsolation?.Invoke(call) == true || RequiresWriteIsolation is null && WriteIsolation is not null)
+            return ProviderFailure(call, "isolationUnsupported", "This provider cannot attest host write isolation.");
+        Action? verifyPolicy = null;
+        try
+        {
+            verifyPolicy = CaptureExecutionPolicy?.Invoke(call);
+            verifyPolicy?.Invoke();
+        }
+        catch (SessionExecutionException error) { return ProviderFailure(call, error.Reason, error.Message); }
+        var invocation = new CommandTargetInvocation
+        {
+            WorkspaceRoot = _execution.Value?.Root ?? _workspaceRoot,
+            RelativeCwd = relativeCwd,
+            Command = command,
+            RequestedShell = requestedShell,
+            TimeoutSeconds = timeoutSeconds,
+            Environment = ProcessEnvironment,
+        };
+        CommandTargetOutcome outcome;
+        try { outcome = await target.ExecuteAsync(invocation, ct).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
+        { return ProviderFailure(call, "providerUnavailable", "The Chrix task target failed."); }
+        if (!outcome.Success)
+            return new PureToolResult(call.Id, false, $"[{outcome.ErrorCode ?? "taskFailed"}] {Head(outcome.ErrorMessage ?? "Chrix task execution failed.", 512)}");
+        try { verifyPolicy?.Invoke(); }
+        catch (SessionExecutionException error) { return ProviderFailure(call, error.Reason, error.Message); }
+        var content = new StringBuilder();
+        content.Append("ExitCode: ").Append(outcome.ExitCode).Append("\nSTDOUT:\n").Append(outcome.Output).Append("\nSTDERR:\n");
+        if (outcome.Truncated) content.Append("\n... [Chrix task.exec output truncated] ...\n");
+        content.Append("[chrix-linux executionId=").Append(outcome.ExecutionId).Append(" inputDigest=").Append(outcome.InputDigest)
+            .Append(" taskId=").Append(outcome.TaskId).Append(" runtime=").Append(outcome.Runtime).Append("]");
+        return new PureToolResult(call.Id, true, content.ToString()) { ExitCode = outcome.ExitCode };
+    }
 
     private Task<PureToolResult> RunShellProcessAsync(PureToolCall call, ProcessStartInfo psi, string cmd,
         ResolvedCommandShell shell, string workingDirectory, int timeoutSeconds,
