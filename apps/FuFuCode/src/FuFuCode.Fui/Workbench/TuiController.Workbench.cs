@@ -151,6 +151,8 @@ internal sealed partial class TuiController
             "ext-script-detail" => "脚本详情",
             "ext-project" => "当前项目配置",
             "ext-lock-detail" => "权限锁详情",
+            "dir-switch" => "热切换主工作区",
+            "dir-handover" => "跨项目留档交接",
             _ => "读取上下文"
         };
 
@@ -231,6 +233,7 @@ internal sealed partial class TuiController
                     return;
                 }
                 AddAndActivateTab(openedTab, result.NewTabId ?? NextControllerTabId());
+                if (!string.IsNullOrWhiteSpace(result.Message)) Info(result.Message);
                 return;
             }
             if (result.Relaunch is { } relaunch)

@@ -445,6 +445,11 @@ internal sealed partial class LabmemView
                 member.Workspace == "rw";
             _overrideButton.Content = widened ? "收紧权限" : "放开全权";
         }
+        var canDetach = member is { OperatorId: not null } &&
+            (string.IsNullOrWhiteSpace(member.Backend) ||
+             string.Equals(member.Backend, "fumo", StringComparison.OrdinalIgnoreCase));
+        _detachButton.IsEnabled = canDetach;
+        _detachButton.IsVisible = canDetach;
         var canRetire = member is { OperatorId: not null, State: not "ended" };
         _retireButton.IsEnabled = canRetire;
         _retireButton.IsVisible = canRetire;

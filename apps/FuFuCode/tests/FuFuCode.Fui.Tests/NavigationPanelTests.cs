@@ -451,7 +451,7 @@ internal static class NavigationPanelTests
         }, 110, 22);
         var scrolledText = string.Join('\n', frameScrolled.Rows.Select(r => r.Text));
         Require(scrolledText.Contains("示例", StringComparison.Ordinal) &&
-                scrolledText.Contains("/settings rendering", StringComparison.Ordinal),
+                scrolledText.Contains("/settings agent", StringComparison.Ordinal),
             "scrolling right pane reveals detailed examples and hints");
 
         // Switching selected command on the left resets right-pane scroll back to 0.

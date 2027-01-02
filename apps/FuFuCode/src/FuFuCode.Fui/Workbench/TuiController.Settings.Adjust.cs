@@ -258,20 +258,22 @@ internal sealed partial class TuiController
                 next = def.Apply(current, targetBool ? "true" : "false");
                 break;
 
-            case FuiSettingKind.Choice when def.Options.Count > 0:
+            case FuiSettingKind.Choice:
+                var options = def.OptionsFor(current);
+                if (options.Count == 0) return false;
                 var curVal = def.Read(current);
                 var idx = 0;
-                for (var i = 0; i < def.Options.Count; i++)
+                for (var i = 0; i < options.Count; i++)
                 {
-                    if (string.Equals(def.Options[i].Value, curVal, StringComparison.OrdinalIgnoreCase))
+                    if (string.Equals(options[i].Value, curVal, StringComparison.OrdinalIgnoreCase))
                     {
                         idx = i;
                         break;
                     }
                 }
                 var delta = direction == 0 ? 1 : Math.Sign(direction);
-                var nextIdx = (idx + delta + def.Options.Count) % def.Options.Count;
-                next = def.Apply(current, def.Options[nextIdx].Value);
+                var nextIdx = (idx + delta + options.Count) % options.Count;
+                next = def.Apply(current, options[nextIdx].Value);
                 break;
 
             case FuiSettingKind.Number when FuiFumoSettingsCatalog.BuildControl(current, def) is { Kind: FuiChoiceControlKind.Slider } slider:

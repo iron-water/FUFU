@@ -222,6 +222,30 @@ public sealed class RealSessionHost : IAsyncDisposable
         }
     }
 
+    /// <summary>原房间留档跨项目交接：原会话历史与检查点完整留在原项目，仅将便携思维上下文交接至目标项目会话。</summary>
+    public async Task<HostHandoverSessionResult> HandoverSessionAsync(
+        string targetProjectPath,
+        string? targetSessionId = null,
+        string? name = null,
+        string? goal = null,
+        bool trust = false,
+        CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var resolved = SessionPrimaryWorkspaceSwitch.ResolveTargetPath(
+            _manager.Metadata, _current.Session.Id, _project.Path, targetProjectPath);
+        try
+        {
+            return await _hostClient.HandoverSessionAsync(
+                new HostHandoverSessionArgs(_current.Session.Id, resolved, targetSessionId, name, goal, trust),
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (HostRequestException ex) when (ex.Error == "project-trust-required")
+        {
+            throw new ProjectTrustDecisionRequiredException(_manager.GetProjectTrustStatus(resolved));
+        }
+    }
+
     /// <summary>当跨端或 AI 工具触发了主工作区切换并经快照重同步回传时，刷新宿主镜像的主项目记录。</summary>
     public bool SyncProjectFromCurrent()
     {

@@ -70,11 +70,15 @@ internal static class LabmemTests
             [new("op", "root", "", "idle", null, "rw"), new TeamMember("fw", "worker", "", "idle", "op", "rw") { HasUnproposedChanges = true, TargetRef = "team/fk/main" }],
             [], [new("res", "fw", "op", "report-done", "result", now)], [],
             new(1, 1, 1, 10, 1, 0, 0, 0, 0));
-        var workerInspector = Text(new LabmemView([proposalTeam], "fk", "fw").OpenInspector().Render(116, 22));
-        Check(workerInspector.Contains("[P 提交提案]") && workerInspector.Contains("有未提交改动") && workerInspector.Contains("team/fk/main") && !workerInspector.Contains("[U 同步]") && workerInspector.Contains("[F 跟随]") && workerInspector.Contains("[T 插话]"),
-            "Writable worker exposes proposal + follow + steer actions in floating Inspector");
+        var workerInspectorFrame = new LabmemView([proposalTeam], "fk", "fw").OpenInspector().Render(116, 22);
+        var workerInspector = Text(workerInspectorFrame);
+        Check(workerInspector.Contains("[P 提交提案]") && workerInspector.Contains("[U 脱离]") && workerInspectorFrame.Mouse!.LabmemHits!.Any(h => h.Action == "cmd:detach") && workerInspector.Contains("有未提交改动") && workerInspector.Contains("team/fk/main") && !workerInspector.Contains("[U 同步]") && workerInspector.Contains("[F 跟随]") && workerInspector.Contains("[T 插话]"),
+            "Writable worker exposes proposal + detach + follow + steer actions in floating Inspector");
         var rootInspector = Text(new LabmemView([proposalTeam], "fk", "op").OpenInspector().Render(116, 22));
-        Check(!rootInspector.Contains("[P 提交提案]"), "Root member hides proposal action");
+        Check(!rootInspector.Contains("[P 提交提案]") && !rootInspector.Contains("[U 脱离]"), "Root member hides proposal and detach actions");
+        var extTeam = proposalTeam with { Members = [proposalTeam.Members[0], proposalTeam.Members[1] with { Backend = "codex" }] };
+        Check(!Text(new LabmemView([extTeam], "fk", "fw").OpenInspector().Render(116, 22)).Contains("[U 脱离]"),
+            "External ACP member hides detach action");
         var check = new TeamNotice("review", "host", "human", "核对验收与版本 g2", "proposal_check", now, Refs: ["branch", "g1", "g2", "fw"]);
         var review = proposalTeam with { Inbox = [check] };
         HashSet<(string Team, string Id)>? seen = null;

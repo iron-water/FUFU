@@ -126,6 +126,11 @@ internal sealed partial record LabmemView(
     internal bool CanAttach(string? conversationId) =>
         Team is not null && AttachProblem(Teams, conversationId, Member) is null;
 
+    internal static bool CanDetachMember(TeamMember? member) =>
+        member is { OperatorId: not null } &&
+        (string.IsNullOrWhiteSpace(member.Backend) ||
+         string.Equals(member.Backend, "fumo", StringComparison.OrdinalIgnoreCase));
+
     internal LabmemView WithCommandBar(LabmemCommandBarSettings settings) =>
         this with { BarPlacement = settings.Placement, BarHidden = settings.IsHidden, OpenMenu = null };
 

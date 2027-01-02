@@ -1093,6 +1093,36 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         }
     }
 
+    public async Task<HostHandoverSessionResult> HandoverSessionAsync(
+        string targetProjectPath,
+        string? targetSessionId,
+        string? name,
+        string? goal,
+        bool trust,
+        CancellationToken ct)
+    {
+        using var operation = BeginOperation(ct);
+        var resolved = SessionPrimaryWorkspaceSwitch.ResolveTargetPath(
+            _runtime.Metadata, Id, Project, targetProjectPath);
+        try
+        {
+            return await RemoteSession.QueryAsync<HostHandoverSessionResult>(
+                _runtime.Remote,
+                HostProtocol.Ops.Handover,
+                new HostHandoverSessionArgs(Id, resolved, targetSessionId, name, goal, trust),
+                operation.Token).ConfigureAwait(false);
+        }
+        catch (HostRequestException ex) when (ex.Error == "project-trust-required")
+        {
+            var status = ProjectTrustState.Inspect(_runtime.Metadata, _runtime.Layout.Root, resolved);
+            throw new ProjectTrustDecisionRequiredException(status);
+        }
+        catch (HostRequestException ex)
+        {
+            throw FuiHostCalls.Translate(ex);
+        }
+    }
+
     public async Task<ProjectTrustStatus> SaveProjectTrustAsync(string projectPath, ProjectTrustDecision decision, CancellationToken ct)
     {
         using var operation = BeginOperation(ct);

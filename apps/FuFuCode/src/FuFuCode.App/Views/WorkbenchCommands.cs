@@ -64,6 +64,7 @@ internal sealed class WorkbenchCommands(IMainWindowShell shell)
         Now("session.rename", "重命名", "会话", () => _shell.ChatPage.BeginRename(), () => _shell.ViewModel?.Conversation.CanRename == true ? null : "Mock 会话没有持久名称");
         Now("session.search", "会话内查找", "会话", _shell.ChatPage.FindConversation, _shell.Ready);
         Action("session.fork", "分叉", "会话", () => _shell.ChatPage.ChooseForkPointAsync(), _shell.IdleReal);
+        Action("session.handover", "跨项目留档交接…", "会话", _shell.HandoverSessionAsync, _shell.IdleReal);
         Action("session.kernel", "内核时间线", "会话", _shell.ShowKernelTimelineAsync, () => _shell.Host is null ? "Mock 会话没有内核事件日志" : null);
         Action("session.schedule", "添加计划任务", "会话", _shell.ShowSchedulesAsync, _shell.Ready);
         Action("session.export", "导出为 Markdown", "会话", ExportSessionAsync, _shell.Ready);
@@ -82,6 +83,7 @@ internal sealed class WorkbenchCommands(IMainWindowShell shell)
         Action("copy.deeplink", "复制深度链接", "会话", () => CopyAsync(SessionDeepLink.Create(_shell.CurrentSessionId!, _shell.Host!.ProjectPath)), () => _shell.Host is null ? "Mock 没有持久会话链接" : null);
         Now("project.explorer", "在资源管理器中打开", "项目", () => MainWindow.OpenExternal(_shell.Host?.ProjectPath ?? Environment.CurrentDirectory));
         Action("project.open", "打开文件夹", "项目", _shell.OpenProjectAsync);
+        Action("project.switchDir", "热切换当前会话主目录…", "项目", _shell.SwitchSessionPrimaryDirectoryAsync, _shell.Ready);
         Action("project.addDir", "添加会话附加目录…", "项目", _shell.AddDirectoryAsync, _shell.Ready);
         Action("project.openWith", "打开方式", "项目", ShowOpenWithAsync);
         Action("session.foreground", "前台运行", "会话", () => { _shell.Window.Activate(); return _shell.NavigateWorkspaceAsync(AppPage.Chat); }, _shell.Ready);

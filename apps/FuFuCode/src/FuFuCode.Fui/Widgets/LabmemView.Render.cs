@@ -513,6 +513,8 @@ internal sealed partial record LabmemView
             actions.Add((widened ? "[G 收紧]" : "[G 放开]", widened ? Ink.ToolWarn : Ink.Header, "cmd:override-toggle"));
         if (foldable)
             actions.Add((node!.Collapsed ? "[▸ 展开子队]" : "[▾ 收起子队]", Ink.Info, "fold:" + member.Id));
+        if (CanDetachMember(member))
+            actions.Add(("[U 脱离]", Ink.Info, "cmd:detach"));
         if (member.OperatorId != null && member.State != "ended")
             actions.Add(("[K 退役]", Ink.ToolWarn, "cmd:retire"));
         actions.Add((ConfirmStop ? "[X 确认停止]" : "[X 停止]", ConfirmStop ? Ink.Approval : Ink.Error, "cmd:stop"));

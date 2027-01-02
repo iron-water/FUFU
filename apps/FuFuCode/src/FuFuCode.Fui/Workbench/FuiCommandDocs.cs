@@ -32,19 +32,38 @@ internal static class FuiCommandDocs
             Tip: "平时直接输入 / 即可实时弹出带右侧说明屏的斜杠命令提示。"),
 
         ["dir"] = new(
-            "管理当前会话的主工作目录与附加目录（支持热切换主工作区、运行期热增删、rw/ro 切换与短别名）。",
-            "/dir [switch [--keep-old] [--trust] <路径或别名> | add [--ro|--rw] [--alias 名称] <路径> | rm <路径或别名> | toggle <路径或别名> | clear]",
+            "管理当前会话的主工作目录与附加目录（支持热切换主工作区、跨项目留档交接、运行期热增删、rw/ro 切换与短别名）。",
+            "/dir [switch [--keep-old] [--trust] <路径或别名> | handover [--goal 目标] <路径或别名> | add [--ro|--rw] [--alias 名称] <路径> | rm <路径或别名> | toggle <路径或别名> | clear]",
             [
-                "不带参数：打开目录管理面板，查看主目录与全部附加目录，支持设为主工作区、切换 rw/ro 或移除。",
+                "不带参数：打开目录管理面板，查看主目录与全部附加目录，支持设为主工作区、跨项目留档交接、切换 rw/ro 或移除。",
                 "switch <路径或别名>：保留当前会话 ID、完整上下文、历史与计费，热切换主工作目录并重载项目约定、权限与 Starry 检查点（原项目检查点独立保留可切回；--keep-old 将原主目录保留为附加目录）。",
+                "handover <路径或别名>：等价于 /handover；源会话完整留在原项目不动，仅把便携思维上下文交接至目标项目的新会话或指定空闲会话。",
                 "add <路径>：热绑定一个附加目录（默认 rw 可读写，支持 --ro 只读、--alias 短别名或 ro:alias=path 写法）。",
                 "rm <路径或别名>：从当前会话解绑指定附加目录（不会删除磁盘文件）。",
                 "toggle <路径或别名>：在 rw（可读写）与 ro（只读）之间切换指定附加目录。",
                 "变更会持久化并实时同步至 CLI / FUI / App / Web，无需重启 FUI 或宿主。"
             ],
-            ["/dir", "/dir switch C:\\Projects\\Fufu", "/dir switch --keep-old fufu", "/dir add --ro --alias specs C:\\docs\\specs", "/dir rm specs"],
+            ["/dir", "/dir switch C:\\Projects\\Fufu", "/dir handover --goal 联调接口 C:\\Projects\\RepoB", "/dir add --ro --alias specs C:\\docs\\specs", "/dir rm specs"],
             Aliases: "/add-dir、/dirs",
             Tip: "AI 也可在未锁定 session.workspace 时通过 workspace(action=\"switch\") 主动热切换主工作区。"),
+
+        ["handover"] = new(
+            "原房间留档跨项目交接：原会话历史、文件与检查点完整留在原项目，仅把便携思维上下文交接至目标项目会话。",
+            "/handover [--target <会话ID>] [--name <名称>] [--goal <交接目标>] [--stay] [--trust] <目标目录路径或别名>",
+            [
+                "与 /dir switch 不同：源会话不会被搬走，原项目的聊天记录、文件工作区与检查点完整留档。",
+                "默认在目标项目新建一条独立原生会话接纳思维上下文，并在新标签页中打开（原标签页保留不动）。",
+                "--target <会话ID>：改为向目标项目中指定的空闲原生会话交接，而非新建会话。",
+                "--name <名称> / --goal <目标>：自定义目标会话名称，或在交接摘要中附带本次跨项目协作目标。",
+                "--stay：仅完成交接，不自动新开标签页切到目标会话。",
+                "安全边界：目标会话按目标项目的 locks.json 重新计算权限，绝不继承源会话的临时提权；若当前会话属于 Labmem 团队，需先执行 team detach 脱离。"
+            ],
+            [
+                "/handover C:\\Projects\\RepoB",
+                "/handover --goal 继续排查网关超时 --name 网关排查 C:\\Projects\\Gateway",
+                "/handover --target sess_abc123 --stay C:\\Projects\\RepoB"
+            ],
+            Tip: "已通过 /dir add 绑定的附加目录可直接写短别名（如 /handover specs），或在 /dir 面板中一键选择「跨项目留档交接」。"),
 
         ["projects"] = new(
             "查看本机已登记项目，或在项目目录改名/挪盘后一键无损重定位全部老会话、附加目录引用与检查点。",
@@ -115,22 +134,22 @@ internal static class FuiCommandDocs
             Shortcut: "空输入框按 Ctrl+C 或 Ctrl+D"),
 
         ["settings"] = new(
-            "打开分组设置中心，或用命令行快速查询、修改、导出与重载配置。",
-            "/settings [分类|关键词|render <预设>|show|path|set <键> <值>|reload|export|reset [confirm]|...]",
+            "打开 12 分区统一设置中心，或用命令行快速查询、修改、锁定、导出与重载配置。",
+            "/settings [分区|关键词|render <预设>|show|path|set <键> <值> [--project]|reload|export|reset [confirm]|...]",
             [
-                "不带参数：打开分级设置菜单（外观与主题、渲染与能力、阅读与侧栏、编辑与输入、通知与提示音、终端与状态栏、快捷键）。",
-                "分类或关键词：直接进入对应二级菜单或筛选设置项（如 /settings rendering、/settings notifications）。",
+                "不带参数：打开与桌面端同构的 12 分区设置中心（基础：外观、键盘快捷键、安全防护、智能体、团队；大功能：扩展总览、浏览器、终端；其他：通知、后台与托盘、配置文件、会话与消息）；直接打字即跨区全局搜索。",
+                "权限锁热键：选中可锁定项按 Ctrl+L 切换全局人工锁、Alt+L 切换当前项目锁、Ctrl+B 设置范围/枚举边界锁。",
                 "render [max|balanced|minimal]：一键切换渲染能力预设（全部解锁 / 平衡推荐 / 纯文本轻量）。",
-                "set <键> <值>：直接写入单项设置（支持 FUI 设置、FUMO 安全策略与引擎配置）。",
-                "show / path / reload / export / reset confirm：查看生效配置、配置文件路径、热重载、导出或重置默认值。",
-                "快捷子命令：theme、border-color、keys、title-model、vim、thoughts、math-syntax、math-size。"
+                "set <键> <值> [--project]：直接写入单项设置或权限锁（支持 FUI、FUMO、团队汇报、安全防护、浏览器、动态界面与权限锁键）。",
+                "show / path / reload / export / reset confirm：查看生效配置、路径、热重载、导出注释模板或重置 FUI 前端默认项。",
+                "快捷子命令：theme、border-color、keys、title-model、vim、thoughts、math-syntax、math-size、checkpoints。"
             ],
             [
                 "/settings",
-                "/settings rendering",
+                "/settings agent",
                 "/settings render max",
                 "/settings set border-color yellow",
-                "/settings keys"
+                "/settings set session.workspace.locked true --project"
             ],
             Aliases: "/config",
             Shortcut: "Ctrl+Alt+S"),
@@ -218,16 +237,16 @@ internal static class FuiCommandDocs
 
         ["team"] = new(
             "在工作区中央打开 Labmem 协作拓扑（同构复用顶栏与左右侧栏，收件箱与通知独立在右侧栏「收件箱」面板）。",
-            "/team [summon 目标]",
+            "/team [summon 目标 | detach [团队ID] [成员ID]]",
             ["F6 随时在对话与拓扑间切换；Ctrl+F1 隐藏或恢复拓扑命令栏（支持置顶 / 置底并持久保存）。",
              "↑↓←→ 在 2D 拓扑中按行列移动节点焦点（→ 可自动展开折叠子团队），Shift+方向键或空白画布拖拽 2D 平移画布；触控板/滚轮支持上下与左右 2D 滑动（或 Alt+滚轮横向滑动）。",
              "[ / ] 或 Alt+←/→ 切换团队，Enter 打开/跟随成员浮动详情卡，Space 折叠或展开子团队，E/C 全部展开/收起。",
              "-/+ 缩放画布（50%–150%），0 适应视口，点击小地图定位，按住拖动预览节点；B 浮动查看统计与验收。",
              "I 或 Tab 打开右侧栏「收件箱」处理提问回复、权限审批、提案审批与冲突提示，并可一键回到拓扑高亮对应成员。",
-             "N 调集，F 跟随，S 发送，T 插话，P 提交提案，X 再按一次确认停止，R 刷新，F2 新对话。",
+             "N 调集，F 跟随，S 发送，T 插话，P 提交提案，G 放开/收紧权限，U 脱离为普通独立会话（不杀下属并向上改挂），K 退役，X 再按一次确认停止，R 刷新，F2 新对话。",
              "L 选择整队存活策略，A 接入当前普通会话，D 删除整队；高风险操作均需在浮动确认卡复核后按 Y 确认。",
              "Esc 按层级依次关闭：确认卡 → 存活选择 → 折叠菜单 → 统计卡 → 成员详情卡 → 返回对话。"],
-            ["/team", "/team summon 检查本项目的测试覆盖"],
+            ["/team", "/team summon 检查本项目的测试覆盖", "/team detach"],
             Shortcut: "F6（切换拓扑）· Ctrl+F1（命令栏显隐）"),
 
         ["resume"] = new(
@@ -247,8 +266,7 @@ internal static class FuiCommandDocs
             [
                 "不带参数：打开消息节点选择器，选定任意历史消息作为分叉起点。",
                 "节点：按节点 ID 直接分叉。",
-                "分叉后原分支保持不变，可随时用 /resume 在分支之间来回切换。",
-                "workspace try 用 tasks 并行探索，用 id 和 winner 选定结果。workspace rewind 用 sequence 和 reason 回退模型视图和文件状态，保留历史记录并列出外部影响。"
+                "分叉后原分支保持不变，可随时用 /resume 在分支之间来回切换。"
             ],
             ["/fork"]),
 
@@ -403,7 +421,10 @@ internal static class FuiCommandDocs
         ["jobs"] = new(
             "查看当前会话中正在运行的后台 Shell 命令。",
             "/jobs [命令 ID]",
-            ["输入关键词搜索，按 Enter 查看命令和已运行时间。"],
+            [
+                "输入关键词搜索，按 Enter 查看命令详情与已运行时间。",
+                "当当前会话没有阻塞中的 Labmem 协作等待时，执行 /bg 也会直接打开本后台作业面板。"
+            ],
             ["/jobs", "/jobs bg-1"]),
 
         ["plan"] = new(

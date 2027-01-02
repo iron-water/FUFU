@@ -7,6 +7,7 @@ namespace FuFuCode.Fui;
 internal sealed partial class TuiController
 {
     private (string TargetPath, bool KeepOld)? _pendingDirSwitchTrust;
+    private (string TargetPath, string? TargetSessionId, string? Name, string? Goal, bool Stay)? _pendingHandoverTrust;
 
     private IReadOnlyList<SessionDirectoryBinding> CurrentAdditionalDirectories =>
         (_active as IFuiDirectoriesSession)?.AdditionalDirectories ?? [];
@@ -67,6 +68,13 @@ internal sealed partial class TuiController
                 return;
             }
             ExecuteDirSwitch(dirs, target, keepOld, trust);
+            return;
+        }
+
+        if (verb == "handover")
+        {
+            var rest = trimmed.Length > verb.Length ? trimmed[verb.Length..].Trim() : "";
+            RunHandoverCommand(rest);
             return;
         }
 
@@ -220,6 +228,155 @@ internal sealed partial class TuiController
         });
     }
 
+    private void RunHandoverCommand(string argument)
+    {
+        if (_active is not IFuiDirectoriesSession dirs)
+        {
+            Error("当前会话不支持跨项目留档交接。");
+            return;
+        }
+        var trimmed = argument.Trim();
+        if (trimmed.Length == 0)
+        {
+            Error("用法：/handover [--target <会话ID>] [--name <名称>] [--goal <目标>] [--stay] [--trust] <目标目录路径或别名>");
+            return;
+        }
+
+        var tokens = SplitDirTokens(trimmed);
+        string? targetSessionId = null;
+        string? name = null;
+        string? goal = null;
+        var stay = false;
+        var trust = false;
+        var pathTokens = new List<string>();
+        for (var i = 0; i < tokens.Count; i++)
+        {
+            var t = tokens[i];
+            if ((t.Equals("--target", StringComparison.OrdinalIgnoreCase) || t.Equals("--to", StringComparison.OrdinalIgnoreCase)) && i + 1 < tokens.Count)
+                targetSessionId = tokens[++i];
+            else if (t.StartsWith("--target=", StringComparison.OrdinalIgnoreCase))
+                targetSessionId = t["--target=".Length..];
+            else if (t.Equals("--name", StringComparison.OrdinalIgnoreCase) && i + 1 < tokens.Count)
+                name = tokens[++i];
+            else if (t.StartsWith("--name=", StringComparison.OrdinalIgnoreCase))
+                name = t["--name=".Length..];
+            else if (t.Equals("--goal", StringComparison.OrdinalIgnoreCase) && i + 1 < tokens.Count)
+                goal = tokens[++i];
+            else if (t.StartsWith("--goal=", StringComparison.OrdinalIgnoreCase))
+                goal = t["--goal=".Length..];
+            else if (t.Equals("--stay", StringComparison.OrdinalIgnoreCase) || t.Equals("--no-open", StringComparison.OrdinalIgnoreCase))
+                stay = true;
+            else if (t.Equals("--trust", StringComparison.OrdinalIgnoreCase))
+                trust = true;
+            else
+                pathTokens.Add(t);
+        }
+
+        var target = string.Join(' ', pathTokens).Trim().Trim('"', '\'');
+        if (target.Length == 0)
+        {
+            Error("用法：/handover [--target <会话ID>] [--name <名称>] [--goal <目标>] [--stay] [--trust] <目标目录路径或别名>");
+            return;
+        }
+        if (FindBoundDirectory(dirs.AdditionalDirectories, target) is { } bound)
+            target = bound.Path;
+
+        ExecuteHandover(dirs, target, targetSessionId, name, goal, stay, trust);
+    }
+
+    private void ExecuteHandover(
+        IFuiDirectoriesSession dirs,
+        string target,
+        string? targetSessionId,
+        string? name,
+        string? goal,
+        bool stay,
+        bool trust)
+    {
+        var openTabOwner = !stay ? _active as IFuiTabSession : null;
+        var tabId = openTabOwner is not null ? NextControllerTabId() : null;
+        Begin("dir-handover", async ct =>
+        {
+            try
+            {
+                var result = await dirs.HandoverSessionAsync(target, targetSessionId, name, goal, trust, ct).ConfigureAwait(false);
+                return await CompleteHandoverResultAsync(result, openTabOwner, tabId, ct).ConfigureAwait(false);
+            }
+            catch (ProjectTrustDecisionRequiredException ex)
+            {
+                _pendingHandoverTrust = (ex.Status.ProjectPath, targetSessionId, name, goal, stay);
+                var resources = ex.Status.ProtectedResources.Count == 0
+                    ? "项目受保护配置"
+                    : string.Join("、", ex.Status.ProtectedResources.Select(Path.GetFileName).Distinct(StringComparer.OrdinalIgnoreCase).Take(6));
+                return new Result(
+                    Title: $"目标项目信任确认：{TerminalText.ProjectLabel(ex.Status.ProjectPath)}",
+                    Choices:
+                    [
+                        new("trust", "信任该项目并执行留档交接", $"启用项目级规则/MCP/技能（检测到：{resources}）"),
+                        new("deny", "不信任（禁用项目受保护配置）并执行交接", $"完成跨项目交接，但禁用 {resources}"),
+                        new("cancel", "取消交接", "不创建或修改目标项目会话")
+                    ],
+                    Footer: "Enter 确认 · Esc 取消");
+            }
+        });
+    }
+
+    private void AcceptHandoverTrustChoice(FuiChoice choice)
+    {
+        var pending = _pendingHandoverTrust;
+        _pendingHandoverTrust = null;
+        if (pending is null || choice.Value == "cancel" || _active is not IFuiDirectoriesSession dirs)
+        {
+            _status = "已取消跨项目留档交接";
+            return;
+        }
+        var decision = choice.Value == "trust" ? ProjectTrustDecision.Trust : ProjectTrustDecision.DoNotTrust;
+        var openTabOwner = !pending.Value.Stay ? _active as IFuiTabSession : null;
+        var tabId = openTabOwner is not null ? NextControllerTabId() : null;
+        Begin("dir-handover", async ct =>
+        {
+            await dirs.SaveProjectTrustAsync(pending.Value.TargetPath, decision, ct).ConfigureAwait(false);
+            var result = await dirs.HandoverSessionAsync(
+                pending.Value.TargetPath,
+                pending.Value.TargetSessionId,
+                pending.Value.Name,
+                pending.Value.Goal,
+                trust: false,
+                ct).ConfigureAwait(false);
+            var trustLabel = decision == ProjectTrustDecision.Trust ? "已信任" : "不信任模式";
+            return await CompleteHandoverResultAsync(result, openTabOwner, tabId, ct, trustLabel).ConfigureAwait(false);
+        });
+    }
+
+    private static async Task<Result> CompleteHandoverResultAsync(
+        HostHandoverSessionResult result,
+        IFuiTabSession? openTabOwner,
+        string? tabId,
+        CancellationToken ct,
+        string? trustLabel = null)
+    {
+        var targetKind = result.CreatedTargetSession ? "新会话" : "既有会话";
+        var shortTarget = ShortSessionId(result.TargetSession.Id);
+        var targetIdLabel = shortTarget.Length > 0 ? "#" + shortTarget : result.TargetSession.Id;
+        var lockSuffix = result.TargetApprovalLocked ? "，已锁定" : "";
+        var trustPrefix = string.IsNullOrWhiteSpace(trustLabel) ? "" : $"（{trustLabel}）";
+        var summary = $"已跨项目留档交接{trustPrefix}：{result.SourceProjectPath} → {result.TargetSession.ProjectPath} · 目标{targetKind} {targetIdLabel}（审批：{result.EffectiveTargetApproval}{lockSuffix}；原会话保留在原项目不动）";
+
+        if (openTabOwner is not null && tabId is not null)
+        {
+            try
+            {
+                var openedTab = await openTabOwner.OpenTabAsync(tabId, result.TargetSession.Id, ct).ConfigureAwait(false);
+                return new Result(NewTab: openedTab, NewTabId: tabId, Message: summary);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                return new Result(Message: $"{summary}（自动新开标签失败：{ex.GetBaseException().Message}；可用 /tab open {result.TargetSession.Id} 打开）");
+            }
+        }
+        return new Result(Message: $"{summary} · 可用 /tab open {result.TargetSession.Id} 或 /resume {result.TargetSession.Id} 打开目标会话");
+    }
+
     private void OpenDirPicker()
     {
         if (_active is not IFuiDirectoriesSession dirs)
@@ -229,11 +386,12 @@ internal sealed partial class TuiController
         }
 
         var current = dirs.AdditionalDirectories;
-        var choices = new List<FuiChoice>(current.Count + 6)
+        var choices = new List<FuiChoice>(current.Count + 7)
         {
             FuiChoiceGroups.Header("主目录（默认 cwd、项目约定与 Starry 检查点锚点）"),
             new("primary", $"★ {TerminalText.ProjectLabel(_active.Project)}", _active.Project),
             new("switch", "⇄ 热切换主工作目录…", "输入 /dir switch [--keep-old] <路径或别名>（保留当前对话、历史与计费）"),
+            new("handover", "↗ 跨项目留档交接…", "输入 /handover [--goal 目标] <路径或别名>（原会话留在原项目不动，仅交接思维上下文）"),
             FuiChoiceGroups.Header($"附加目录（{current.Count}/{SessionDirectorySet.MaxAdditionalDirectories}）"),
         };
 
@@ -277,6 +435,13 @@ internal sealed partial class TuiController
             Dirty = true;
             return;
         }
+        if (choice.Value == "handover")
+        {
+            _composer.Replace("/handover ");
+            _status = "请输入目标项目目录路径或附加目录别名（可选 --goal 目标 / --name 名称 / --stay），Enter 跨项目留档交接";
+            Dirty = true;
+            return;
+        }
         if (choice.Value == "add")
         {
             _composer.Replace("/dir add ");
@@ -299,6 +464,7 @@ internal sealed partial class TuiController
             [
                 new("promote:" + target.Path, "★ 设为主工作区", "热切换为主目录并重载项目约定与 Starry 检查点（保留当前对话）"),
                 new("promote-keep:" + target.Path, "★ 设为主工作区（保留原主目录为附加目录）", "切为主目录，同时将原主目录保留为附加目录"),
+                new("handover:" + target.Path, "↗ 跨项目留档交接至此目录", "原会话完整留在原项目，仅将思维上下文交接至该目录的新会话"),
                 new("toggle:" + target.Path, toggleLabel, target.Path),
                 new("remove:" + target.Path, "移除此附加目录", "仅解绑会话引用，不删除磁盘文件"),
                 new("back", "← 返回目录列表", "")
@@ -325,6 +491,12 @@ internal sealed partial class TuiController
         {
             var path = choice.Value["promote-keep:".Length..];
             RunDirCommand("switch --keep-old \"" + path + "\"");
+            return;
+        }
+        if (choice.Value.StartsWith("handover:", StringComparison.Ordinal))
+        {
+            var path = choice.Value["handover:".Length..];
+            RunHandoverCommand("\"" + path + "\"");
             return;
         }
         if (choice.Value.StartsWith("toggle:", StringComparison.Ordinal))

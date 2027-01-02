@@ -579,6 +579,9 @@ internal sealed partial class TuiController
             case "dir-switch":
                 AcceptDirSwitchTrustChoice(choice);
                 return;
+            case "dir-handover":
+                AcceptHandoverTrustChoice(choice);
+                return;
             case "panel":
                 ApplyPanelPickerChoice(choice.Value);
                 return;

@@ -50,10 +50,39 @@ internal sealed partial class TuiController
 
     private void OpenLabmem(string argument)
     {
-        if (argument.Length == 0) RequestLabmem(new("list"), openView: true);
-        else if (argument.StartsWith("summon ", StringComparison.OrdinalIgnoreCase) && argument[7..].Trim().Length > 0)
-            RequestLabmem(new("summon", MemberId: _active.Id, Goal: argument[7..].Trim()), openView: true);
-        else Error("用法 /team 或 /team summon 目标");
+        var trimmed = argument.Trim();
+        if (trimmed.Length == 0)
+        {
+            RequestLabmem(new("list"), openView: true);
+            return;
+        }
+        if (trimmed.StartsWith("summon ", StringComparison.OrdinalIgnoreCase) && trimmed[7..].Trim().Length > 0)
+        {
+            RequestLabmem(new("summon", MemberId: _active.Id, Goal: trimmed[7..].Trim()), openView: true);
+            return;
+        }
+        if (trimmed.Equals("detach", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("detach ", StringComparison.OrdinalIgnoreCase))
+        {
+            var rest = trimmed.Length > 6 ? trimmed[6..].Trim() : "";
+            var parts = rest.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length >= 2)
+            {
+                RequestLabmem(new("detach", parts[0], parts[1]), openView: _labmem is not null);
+                return;
+            }
+            var targetMemberId = parts.Length == 1 ? parts[0] : _active.Id;
+            var ownerTeam = LabmemView.FindTeamForConversation(_labmemTeams, targetMemberId)
+                ?? (_labmem?.Team is { } open && open.Members.Any(m => m.Id == targetMemberId) ? open : null);
+            if (ownerTeam is null)
+            {
+                Error("未在已知团队中找到该成员；请先打开 /team 拓扑按 U 脱离，或执行 /team detach <团队ID> <成员ID>。");
+                return;
+            }
+            RequestLabmem(new("detach", ownerTeam.Id, targetMemberId), openView: _labmem is not null);
+            return;
+        }
+        Error("用法：/team、/team summon <目标> 或 /team detach [团队ID] [成员ID]");
     }
 
     private void RequestLabmem(TeamCommand command, bool openView = true)
@@ -435,6 +464,9 @@ internal sealed partial class TuiController
             case "cmd:override-toggle":
                 LabmemKey(new('\0', ConsoleKey.G, false, false, false));
                 return;
+            case "cmd:detach":
+                LabmemKey(new('\0', ConsoleKey.U, false, false, false));
+                return;
             case "cmd:retire":
                 LabmemKey(new('\0', ConsoleKey.K, false, false, false));
                 return;
@@ -625,6 +657,9 @@ internal sealed partial class TuiController
                 break;
             case ConsoleKey.G when team != null && member is { State: not "ended" }:
                 RequestLabmem(BuildHumanOverrideToggle(team.Id, member));
+                break;
+            case ConsoleKey.U when team != null && LabmemView.CanDetachMember(member):
+                RequestLabmem(new("detach", team.Id, member!.Id));
                 break;
             case ConsoleKey.K when team != null && member is { OperatorId: not null, State: not "ended" }:
                 RequestLabmem(new("retire", team.Id, member.Id));

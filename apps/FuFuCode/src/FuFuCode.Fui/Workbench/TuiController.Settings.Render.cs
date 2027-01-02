@@ -27,11 +27,11 @@ internal sealed partial class TuiController
         [
             new(RenderPresetPrefix + "max",
                 maxLabel,
-                "同步开启：Sixel/自动图形 + 行内高清公式 + 语义彩色公式 + TikZ 自动回退本机 TeX + 印刷标点 + 标题自动编号 + 代码行号 + OSC 8 超链接，并尝试启用已安装的图表扩展。",
+                "同步开启：Sixel/自动图形 + 行内高清公式 + 语义彩色公式 + TikZ 自动回退本机 TeX + 印刷标点 + 标题自动编号 + OSC 8 超链接，并尝试启用已安装的图表扩展。",
                 SearchText: "render max 解锁全部 渲染能力 sixel tikz typst diagram 图表 扩展"),
             new(RenderPresetPrefix + "balanced",
                 "◐ 平衡推荐模式",
-                "日常混排推荐：自动 Sixel + 简单行内公式走 Unicode/复杂公式走图形 + 显式颜色 + TikZ 自动回退 + 代码行号。",
+                "日常混排推荐：自动 Sixel + 简单行内公式走 Unicode/复杂公式走图形 + 显式颜色 + TikZ 自动回退。",
                 SearchText: "render balanced 平衡 默认 渲染"),
             new(RenderPresetPrefix + "minimal",
                 "○ 纯文本轻量模式",
@@ -176,7 +176,7 @@ internal sealed partial class TuiController
 
         var presetLabel = preset.Trim().ToLowerInvariant() switch
         {
-            "max" or "full" or "all" => "已一键解锁全部渲染能力（Sixel/自动图形 · 高清行内公式 · 语义配色 · TikZ TeX 回退 · 标点/编号/行号 · OSC 8 超链接）",
+            "max" or "full" or "all" => "已一键解锁全部渲染能力（Sixel/自动图形 · 高清行内公式 · 语义配色 · TikZ TeX 回退 · 标点/编号 · OSC 8 超链接）",
             "balanced" or "default" => "已切换为平衡推荐渲染模式",
             "minimal" or "text" or "lite" => "已切换为纯文本轻量模式",
             _ => "已应用渲染预设"

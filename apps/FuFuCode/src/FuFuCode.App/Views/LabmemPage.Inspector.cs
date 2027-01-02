@@ -28,6 +28,7 @@ internal sealed partial class LabmemView
     private readonly TextBlock _inspectorInboxHintText = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap };
     private readonly Button _proposeButton;
     private readonly Button _overrideButton;
+    private readonly Button _detachButton;
     private readonly Button _retireButton;
     private readonly Button _summonConfirm;
     private readonly Button _emptySummonButton;
@@ -96,6 +97,7 @@ internal sealed partial class LabmemView
 
         ToolTip.SetTip(_proposeButton, "提交所选成员的当前状态，由宿主验证并推进目标 Ref。");
         ToolTip.SetTip(_overrideButton, "以人类权限直接放开或收紧所选成员（热生效，不破坏树状隶属）。");
+        ToolTip.SetTip(_detachButton, "将空闲且工作区已结清的非根成员脱离为普通独立会话（不杀下属并向上改挂）。");
         ToolTip.SetTip(_retireButton, "退役空闲的非根成员，保留账单与事实板引用。");
         var stop = CompactActionButton("停止", () => ActAsync("stop"), "labmem-member-stop");
 
@@ -104,6 +106,7 @@ internal sealed partial class LabmemView
         actionRow.Children.Add(_proposeButton);
         actionRow.Children.Add(_overrideButton);
         actionRow.Children.Add(_inspectorToggleSubteam);
+        actionRow.Children.Add(_detachButton);
         actionRow.Children.Add(_retireButton);
         actionRow.Children.Add(stop);
 

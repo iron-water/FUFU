@@ -211,6 +211,78 @@ internal static class SessionDirectoriesFuiTests
             Expect(string.Equals(ui.View().Project, gated, PlatformFs.PathComparison) &&
                    session.SavedTrustDecision == ProjectTrustDecision.Trust,
                 "confirming trust picker saves trust decision and completes /dir switch");
+
+            // /handover command registration, docs, picker item, flag parsing, trust gate, and leave-archive semantics
+            var handoverCmd = FuiCommands.Get("handover");
+            Expect(handoverCmd is not null &&
+                   FuiCommandDocs.BuildDetail(handoverCmd!).Contains("留档交接", StringComparison.Ordinal),
+                "/handover is registered in FuiCommands with full FuiCommandDocs documentation");
+
+            Type("/dir");
+            Submit();
+            ui.Update();
+            Expect(ui.View().Overlay is { Title: "会话绑定目录" } ov3 &&
+                   ov3.Items.Any(i => i.Value == "handover"),
+                "/dir picker exposes cross-project handover entry");
+            ui.Key(new('\0', ConsoleKey.Escape, false, false, false), 10, 40);
+
+            var handoverTarget = Directory.CreateDirectory(Path.Combine(root, "handover-dst")).FullName;
+            var projectBeforeHandover = ui.View().Project;
+            Type($"/handover --goal 联调测试 --name 交接测试 --stay {handoverTarget}");
+            Submit();
+            for (var i = 0; i < 80 && session.HandoverCalls.Count == 0; i++)
+            {
+                await Task.Delay(15);
+                ui.Update();
+            }
+            Expect(session.HandoverCalls.Count == 1 &&
+                   string.Equals(session.HandoverCalls[0].TargetPath, handoverTarget, PlatformFs.PathComparison) &&
+                   session.HandoverCalls[0].Goal == "联调测试" &&
+                   session.HandoverCalls[0].Name == "交接测试" &&
+                   string.Equals(ui.View().Project, projectBeforeHandover, PlatformFs.PathComparison),
+                "/handover parses flags, dispatches HandoverSessionAsync, and leaves source project untouched");
+
+            // /dir handover alias + trust gate picker
+            var gatedHandover = Directory.CreateDirectory(Path.Combine(root, "gated-handover")).FullName;
+            session.RequireTrustFor = gatedHandover;
+            session.ResetSavedTrust();
+            Type($"/dir handover --stay {gatedHandover}");
+            Submit();
+            for (var i = 0; i < 80 && ui.View().Overlay is null; i++)
+            {
+                await Task.Delay(15);
+                ui.Update();
+            }
+            Expect(ui.View().Overlay is { } handoverTrustOv &&
+                   handoverTrustOv.Title.Contains("信任确认", StringComparison.Ordinal) &&
+                   handoverTrustOv.Items.Any(i => i.Value == "trust"),
+                "/dir handover opens interactive trust confirmation picker when target requires decision");
+            ui.Key(new('\r', ConsoleKey.Enter, false, false, false), 10, 40);
+            for (var i = 0; i < 80 && session.HandoverCalls.Count < 2; i++)
+            {
+                await Task.Delay(15);
+                ui.Update();
+            }
+            Expect(session.HandoverCalls.Count == 2 &&
+                   string.Equals(session.HandoverCalls[1].TargetPath, gatedHandover, PlatformFs.PathComparison) &&
+                   session.SavedTrustDecision == ProjectTrustDecision.Trust,
+                "confirming trust picker saves trust decision and completes /dir handover");
+
+            // Auto-open target session in a new tab when IFuiTabSession is supported and --stay is omitted
+            var tabSession = new FakeHandoverTabSession(primary);
+            var tabUi = new TuiController(tabSession, CancellationToken.None);
+            foreach (var c in $"/handover {handoverTarget}") tabUi.Key(new(c, (ConsoleKey)0, false, false, false), 10, 40);
+            tabUi.Key(new('\0', ConsoleKey.Enter, false, false, true), 10, 40);
+            for (var i = 0; i < 80 && tabUi.TabCount < 2; i++)
+            {
+                await Task.Delay(15);
+                tabUi.Update();
+            }
+            Expect(tabUi.TabCount == 2 &&
+                   tabUi.ActiveTabIndex == 1 &&
+                   string.Equals(tabUi.View().Project, handoverTarget, PlatformFs.PathComparison) &&
+                   tabSession.OpenedTargetSessionId == "handover-target-1",
+                "/handover opens handed-over target session in a new tab while preserving source tab");
         }
         finally
         {
@@ -218,12 +290,16 @@ internal static class SessionDirectoriesFuiTests
         }
     }
 
-    private sealed class FakeDirSession(string project) : ITuiSession, IFuiDirectoriesSession
+    private sealed record HandoverCall(string TargetPath, string? TargetSessionId, string? Name, string? Goal, bool Trust);
+
+    private class FakeDirSession(string project) : ITuiSession, IFuiDirectoriesSession
     {
         private string _project = project;
         private SessionDirectorySet _dirs = new(project);
         public string? RequireTrustFor { get; set; }
         public ProjectTrustDecision? SavedTrustDecision { get; private set; }
+        public List<HandoverCall> HandoverCalls { get; } = [];
+        public void ResetSavedTrust() => SavedTrustDecision = null;
         public string Project => _project;
         public string Id => "fui-sdir-session";
         public string Model => "loopback";
@@ -294,6 +370,37 @@ internal static class SessionDirectoriesFuiTests
             return Task.FromResult(new ProjectTrustStatus(projectPath, decision, []));
         }
 
+        public Task<FuFuCode.Core.Hosting.HostHandoverSessionResult> HandoverSessionAsync(
+            string targetProjectPath, string? targetSessionId, string? name, string? goal, bool trust, CancellationToken ct)
+        {
+            var target = Path.GetFullPath(targetProjectPath);
+            if (!trust && RequireTrustFor is not null &&
+                string.Equals(target, RequireTrustFor, PlatformFs.PathComparison) &&
+                SavedTrustDecision is null)
+            {
+                throw new ProjectTrustDecisionRequiredException(
+                    new ProjectTrustStatus(target, null, [Path.Combine(target, ".fumo", "mcp.json")]));
+            }
+            HandoverCalls.Add(new(target, targetSessionId, name, goal, trust));
+            var targetId = targetSessionId ?? $"handover-target-{HandoverCalls.Count}";
+            var info = new FuFuCode.Core.Hosting.HostSessionInfo(targetId, "p-dst", target, name, "fumo");
+            return Task.FromResult(new FuFuCode.Core.Hosting.HostHandoverSessionResult(
+                Id, _project, info, ApprovalLevel.Rules, false, targetSessionId is null));
+        }
+
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class FakeHandoverTabSession(string project) : FakeDirSession(project), IFuiTabSession
+    {
+        public string? OpenedTargetSessionId { get; private set; }
+        public Task<ITuiSession> CloneTabAsync(string tabId, CancellationToken ct) =>
+            Task.FromResult<ITuiSession>(new FakeDirSession(Project));
+        public Task<ITuiSession> OpenTabAsync(string tabId, string? sessionId, CancellationToken ct)
+        {
+            OpenedTargetSessionId = sessionId;
+            var targetProject = HandoverCalls.LastOrDefault()?.TargetPath ?? Project;
+            return Task.FromResult<ITuiSession>(new FakeDirSession(targetProject));
+        }
     }
 }

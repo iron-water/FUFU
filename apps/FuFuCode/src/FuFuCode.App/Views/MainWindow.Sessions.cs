@@ -373,6 +373,58 @@ public partial class MainWindow
         }
     }
 
+    /// <summary>原房间留档跨项目交接：原会话历史与检查点完整保留在原项目，仅把便携思维上下文交接至目标项目的新会话并打开。</summary>
+    private async Task HandoverSessionAsync(string? explicitPath = null)
+    {
+        if (_switching || _restarting || _closed || _host is null || _vm is null) return;
+        string? targetPath = explicitPath;
+        if (string.IsNullOrWhiteSpace(targetPath))
+        {
+            var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+            {
+                Title = "跨项目留档交接（选择目标项目文件夹）",
+                AllowMultiple = false,
+            });
+            targetPath = folders.Count > 0 ? folders[0].TryGetLocalPath() : null;
+            if (string.IsNullOrWhiteSpace(targetPath)) return;
+        }
+
+        FuFuCode.Core.Hosting.HostHandoverSessionResult? result = null;
+        _switching = true;
+        try
+        {
+            result = await ProjectTrustFlow.RunAsync(
+                () => _host.HandoverSessionAsync(targetPath, trust: false, cancellationToken: _bootstrapCts.Token),
+                AskTrustAsync,
+                (status, decision) => RealSessionHost.SaveTrustDecision(_options, status, decision));
+        }
+        catch (ProjectTrustDeclinedException)
+        {
+            _vm.Timeline.AddNotification("未执行跨项目留档交接：未作出目标项目信任决定。");
+            return;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _vm.Timeline.AddNotification($"跨项目留档交接失败：{ex.GetBaseException().Message}");
+            return;
+        }
+        finally
+        {
+            _switching = false;
+        }
+
+        if (_closed || result is null || _host is null) return;
+        var lockSuffix = result.TargetApprovalLocked ? "，已锁定" : "";
+        var targetKind = result.CreatedTargetSession ? "新会话" : "既有会话";
+        var summary = $"已跨项目留档交接：{result.SourceProjectPath} → {result.TargetSession.ProjectPath} · 目标{targetKind} {result.TargetSession.Id}（审批：{result.EffectiveTargetApproval}{lockSuffix}；原会话 {result.SourceSessionId} 完整保留在原项目）";
+        if (RealSessionHost.PathEquals(_host.ProjectPath, result.TargetSession.ProjectPath))
+            await SwitchSessionAsync(result.TargetSession.Id);
+        else
+            await SwitchProjectAsync(result.TargetSession.ProjectPath, result.TargetSession.Id);
+        if (!_closed && _vm is not null)
+            _vm.Timeline.AddNotification(summary);
+    }
+
     private void ApplyLivePrimaryDirectoryChange()
     {
         if (_closed || _host is null || _vm is null) return;

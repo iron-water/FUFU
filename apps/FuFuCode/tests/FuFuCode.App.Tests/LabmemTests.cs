@@ -113,6 +113,18 @@ internal static class LabmemTests
             Find<SelectableTextBlock>().Any(t => t.Text == writable.TargetRef), "Writable member shows unsubmitted changes and target ref");
         LabmemTests.Click(ById("labmem-member-propose"));
         checks.Check(commands[^2] is { Action: "propose", TeamId: "one", MemberId: "child" }, "Inspector submits the selected member's state");
+        checks.Check(ById("labmem-member-detach").IsVisible && ById("labmem-member-detach").IsEnabled,
+            "Native non-root member exposes Detach button in inspector");
+        LabmemTests.Click(ById("labmem-member-detach"));
+        checks.Check(commands[^2] is { Action: "detach", TeamId: "one", MemberId: "child", Body: null },
+            "Clicking Detach dispatches team detach command without requiring message text");
+        view.ReceiveSnapshot([snapshot with { Members = [root, writable with { Backend = "codex" }] }]);
+        view.FocusTeam(snapshot.Id, child.Id);
+        checks.Check(!ById("labmem-member-detach").IsVisible, "External ACP member hides Detach button");
+        view.ReceiveSnapshot([snapshot with { Members = [root, writable] }]);
+        view.FocusTeam(snapshot.Id, root.Id);
+        checks.Check(!ById("labmem-member-detach").IsVisible, "Root member hides Detach button");
+        view.FocusTeam(snapshot.Id, child.Id);
         LabmemTests.Click(ById("labmem-inspector-close"));
         checks.Check(!view.IsInspectorOpenForTesting, "Close button dismisses inspector card");
 

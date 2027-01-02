@@ -156,7 +156,7 @@ internal sealed partial class TuiController
         }
 
         Add(new(""));
-        var locks = new PermissionLockStore(_settingsStore.DataRoot, _active.Project);
+        var locks = TryGetPermissionLockStore() ?? new PermissionLockStore(_settingsStore.DataRoot, _active.Project);
         var lockRes = locks.Resolve("ui.surface." + spec.Id.ToLowerInvariant());
         var lockLabel = lockRes.IsLocked ? "已锁 (Enter 解锁)" : lockRes.IsBounded ? "受限 (Enter 锁定)" : "未锁 (Enter 锁定)";
         Add(new($"▸ 权限锁：{lockLabel}", Ink.Quiet), $"{SurfaceLockPrefix}{spec.Id}");
@@ -370,7 +370,7 @@ internal sealed partial class TuiController
         if (action.StartsWith(SurfaceLockPrefix, StringComparison.Ordinal))
         {
             var surfaceId = action[SurfaceLockPrefix.Length..].Trim().ToLowerInvariant();
-            var locks = new PermissionLockStore(_settingsStore.DataRoot, _active.Project);
+            var locks = TryGetPermissionLockStore() ?? new PermissionLockStore(_settingsStore.DataRoot, _active.Project);
             var key = "ui.surface." + surfaceId;
             var current = locks.Resolve(key);
             if (current.IsLocked)

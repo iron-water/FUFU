@@ -56,6 +56,7 @@ public partial class ChatPage : UserControl
 
     internal Func<Task>? ChangeProjectRequested { get; set; }
     internal Func<string?, bool, Task>? SwitchSessionPrimaryDirectoryRequested { get; set; }
+    internal Func<string?, Task>? HandoverSessionRequested { get; set; }
     internal Func<Task>? AddDirectoryRequested { get; set; }
     internal Func<Fumo.Kernel.SessionDirectoryBinding, Task>? ToggleDirectoryAccessRequested { get; set; }
     internal Func<string, Task>? RemoveDirectoryRequested { get; set; }
@@ -134,6 +135,17 @@ public partial class ChatPage : UserControl
                     dirItem.Items.Add(promoteItem);
                     dirItem.Items.Add(promoteKeepItem);
                 }
+                if (HandoverSessionRequested is not null)
+                {
+                    var handoverDirItem = new MenuItem { Header = "↗ 跨项目留档交接至此目录" };
+                    handoverDirItem.Classes.Add("pickerItem");
+                    handoverDirItem.Click += async (_, _) =>
+                    {
+                        if (HandoverSessionRequested is { } handover)
+                            await handover(captured.Path);
+                    };
+                    dirItem.Items.Add(handoverDirItem);
+                }
 
                 dirItem.Items.Add(toggleItem);
                 dirItem.Items.Add(openItem);
@@ -165,6 +177,18 @@ public partial class ChatPage : UserControl
                     await switchPrimary(null, false);
             };
             menu.Items.Add(switchPrimaryItem);
+        }
+
+        if (HandoverSessionRequested is not null)
+        {
+            var handoverItem = new MenuItem { Header = "↗ 跨项目留档交接…" };
+            handoverItem.Classes.Add("pickerItem");
+            handoverItem.Click += async (_, _) =>
+            {
+                if (HandoverSessionRequested is { } handover)
+                    await handover(null);
+            };
+            menu.Items.Add(handoverItem);
         }
 
         var switchItem = new MenuItem { Header = "切换主项目文件夹…" };

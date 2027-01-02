@@ -85,7 +85,7 @@ internal sealed partial class TuiController
                 new("reload", "从磁盘热重载 fui/settings.json", "外部编辑器改完后立即生效，无需重启"),
                 new("path", "显示并复制配置文件路径", _settingsStore.Path),
                 new("settings", "打开交互式设置中心 (/settings)", "分类浏览、切换与直接输入修改"),
-                new("reset", "恢复全部默认配置", "将所有 FUI 配置项和快捷键恢复默认")
+                new("reset", "恢复 FUI 前端默认配置", "仅重置 fui/settings.json 与快捷键（不影响 FUMO、安全、浏览器与权限锁）")
             ], options: new(PreserveOrder: true, Detail: choice => choice.Detail));
             return;
         }
@@ -117,7 +117,7 @@ internal sealed partial class TuiController
             case "reset":
                 if (parts.Length >= 2 && parts[1].Equals("confirm", StringComparison.OrdinalIgnoreCase))
                 {
-                    ApplySettings(FuiSettings.Default, "已将全部 FUI 配置恢复为默认值。");
+                    ApplySettings(FuiSettings.Default, "已将 FUI 前端设置与快捷键恢复默认（FUMO、安全防护、浏览器与权限锁保持不变）。");
                     return;
                 }
                 OpenConfigResetConfirmDialog();

@@ -86,6 +86,7 @@ internal static class FuiSettingsSections
                     .Append(new FuiSectionItem(FuiSectionItemKind.Lock, FuFuCode.Core.Backend.CapabilityRegistry.SessionApproval))
                     .Append(new FuiSectionItem(FuiSectionItemKind.Lock, FuFuCode.Core.Backend.CapabilityRegistry.SessionPlan))
                     .Append(new FuiSectionItem(FuiSectionItemKind.Lock, FuFuCode.Core.Backend.CapabilityRegistry.SessionDirectories))
+                    .Append(new FuiSectionItem(FuiSectionItemKind.Lock, FuFuCode.Core.Backend.CapabilityRegistry.SessionWorkspace))
                     .Concat(FuiSecuritySettingsCatalog.AgentGrantDefinitions.Select(d => new FuiSectionItem(FuiSectionItemKind.Security, d.Key)))
                     .ToArray()),
             Section(SettingsSections.Team,

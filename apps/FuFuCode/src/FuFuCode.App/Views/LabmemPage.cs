@@ -80,6 +80,7 @@ internal sealed partial class LabmemView : Grid
         _overview = new Overview(this);
         _proposeButton = CompactActionButton("提交提案", () => ActAsync("propose"), "labmem-member-propose");
         _overrideButton = CompactActionButton("放开全权", ToggleMemberOverrideAsync, "labmem-member-override");
+        _detachButton = CompactActionButton("脱离", () => ActAsync("detach"), "labmem-member-detach");
         _retireButton = CompactActionButton("退役", () => ActAsync("retire"), "labmem-member-retire");
         _inspectorToggleSubteam = CompactActionButton("展开子团队", () => { ToggleSelectedSubteam(); return Task.CompletedTask; }, "labmem-inspector-toggle-subteam");
         _summonConfirm = CompactActionButton("确认调集", SummonAsync, "labmem-summon-confirm");
@@ -300,10 +301,12 @@ internal sealed partial class LabmemView : Grid
         var token = lifetime?.Token ?? CancellationToken.None;
         try
         {
+            string? actionMessage = null;
             if (command.Action != "list")
             {
                 var result = await _query(command, token);
                 token.ThrowIfCancellationRequested();
+                actionMessage = result.Message;
                 if (command.Action == "summon")
                     _requestedTeam = SummonedTeamId(command, result) ?? throw new InvalidOperationException("无法定位调集的团队，请刷新核对。");
             }
@@ -316,6 +319,8 @@ internal sealed partial class LabmemView : Grid
             var teams = revision != _revision && _deferred is not null ? _deferred : response.Teams;
             _accept?.Invoke(teams);
             ApplySnapshot(teams);
+            if (command.Action == "detach" && !string.IsNullOrWhiteSpace(actionMessage))
+                _status.Text = actionMessage;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception error) { if (!token.IsCancellationRequested) _status.Text = error.Message; }
@@ -347,8 +352,8 @@ internal sealed partial class LabmemView : Grid
     {
         if (_member is null || _team is null) return Task.CompletedTask;
         if (action == "propose") return ExecuteAsync(new("propose", _team.Id, _member.Id));
-        var body = action is "stop" or "retire" ? null : _text.Text;
-        if (action is not ("stop" or "retire") && string.IsNullOrWhiteSpace(body)) { _status.Text = "请先填写消息。"; return Task.CompletedTask; }
+        var body = action is "stop" or "retire" or "detach" ? null : _text.Text;
+        if (action is not ("stop" or "retire" or "detach") && string.IsNullOrWhiteSpace(body)) { _status.Text = "请先填写消息。"; return Task.CompletedTask; }
         return ExecuteAsync(new(action, _team.Id, _member.Id, Body: body), () => { if (_text.Text == body) _text.Text = ""; });
     }
 

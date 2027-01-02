@@ -238,6 +238,8 @@ public partial class MainWindow : IMainWindowShell
     Task IMainWindowShell.OpenExtensionMarketAsync() => OpenExtensionMarketAsync();
     Task IMainWindowShell.OpenProjectAsync() => OpenProjectAsync();
     Task IMainWindowShell.AddDirectoryAsync() => AddDirectoryAsync();
+    Task IMainWindowShell.SwitchSessionPrimaryDirectoryAsync() => SwitchSessionPrimaryDirectoryAsync();
+    Task IMainWindowShell.HandoverSessionAsync() => HandoverSessionAsync();
     AppOptions IMainWindowShell.Options { get => _options; set => _options = value; }
     GlobalOverlays IMainWindowShell.Overlays => Overlays;
     MainWindow IMainWindowShell.Owner => this;

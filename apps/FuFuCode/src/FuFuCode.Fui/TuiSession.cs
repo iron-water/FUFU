@@ -285,6 +285,9 @@ internal interface IFuiDirectoriesSession
     Task<FuFuCode.Core.Hosting.HostSwitchDirectoryResult> SwitchDirectoryAsync(
         string pathOrAlias, bool keepOldAsAdditional, bool trust, CancellationToken ct) =>
         Task.FromException<FuFuCode.Core.Hosting.HostSwitchDirectoryResult>(new NotSupportedException("当前会话不支持热切换主工作区。"));
+    Task<FuFuCode.Core.Hosting.HostHandoverSessionResult> HandoverSessionAsync(
+        string targetProjectPath, string? targetSessionId, string? name, string? goal, bool trust, CancellationToken ct) =>
+        Task.FromException<FuFuCode.Core.Hosting.HostHandoverSessionResult>(new NotSupportedException("当前会话不支持跨项目留档交接。"));
     Task<ProjectTrustStatus> SaveProjectTrustAsync(string projectPath, ProjectTrustDecision decision, CancellationToken ct) =>
         Task.FromException<ProjectTrustStatus>(new NotSupportedException("当前会话不支持保存项目信任决定。"));
 }

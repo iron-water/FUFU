@@ -199,7 +199,7 @@ internal sealed partial class TuiController
                     new(SettingsMetaPrefix + "show", "查看全部生效配置", $"配置文件：{_settingsStore.Path}"),
                     new(SettingsMetaPrefix + "reload", "从磁盘热重载配置", "外部编辑 fui/settings.json 与 settings.json 后立即热加载"),
                     new(SettingsMetaPrefix + "export", "导出带注释的配置模板", "写出 settings.example.jsonc 并复制路径"),
-                    new(SettingsMetaPrefix + "reset", "恢复全部默认配置", "打开确认对话框，将全部设置与快捷键恢复默认"),
+                    new(SettingsMetaPrefix + "reset", "恢复 FUI 前端默认配置", "打开确认对话框，仅重置 fui/settings.json 与快捷键（不影响 FUMO/安全/浏览器/权限锁）"),
                 ];
             case FuiSettingsSections.BlockExtensionsInstalled:
             {

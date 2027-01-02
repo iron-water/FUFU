@@ -28,6 +28,7 @@ internal static class FuiConfigGuide
         sb.AppendLine($"  \"compactCards\": {Bool(current.CompactCards)}, // true=角色边框卡片, false=极简紧凑行");
         sb.AppendLine($"  \"showThinking\": {Bool(current.ShowThinking)}, // 正文是否显示思考内容");
         sb.AppendLine($"  \"toolDetail\": \"{current.ToolDetail}\", // collapsed(折叠分组) | compact(紧凑预览) | detailed(圆角详细盒框)");
+        sb.AppendLine($"  \"fileLinkClick\": \"{current.FileLinkClick}\", // click(直接左键打开) | ctrl-click(Ctrl+左键) | off");
         sb.AppendLine($"  \"planDockMode\": \"{current.PlanDockMode}\", // compact(紧凑) | expanded(展开) | hide(隐藏)");
         sb.AppendLine($"  \"timelinePageSize\": {current.TimelinePageSize}, // 侧栏会话刻度每页条数：6..40（默认 16）");
         sb.AppendLine();
@@ -51,33 +52,43 @@ internal static class FuiConfigGuide
         sb.AppendLine($"  \"maxDraftRows\": {current.MaxDraftRows}, // 输入框自动增高最大行数：2..16（默认 6）");
         sb.AppendLine();
         sb.AppendLine("  // === 左右双侧栏 ===");
-        sb.AppendLine($"  \"sidePanelOpen\": {Bool(current.SidePanelOpen)}, // 左侧栏默认开关（默认快捷键 Ctrl+Alt+L）");
-        sb.AppendLine($"  \"sidePanelId\": \"{current.SidePanelId}\", // 已启用侧栏扩展面板 ID，如 info 或 context");
-        sb.AppendLine($"  \"sidePanelRatio\": {Math.Round(current.SidePanelRatio, 3).ToString("0.###", CultureInfo.InvariantCulture)}, // 左侧栏宽度比例：0.16..0.55");
+        sb.AppendLine($"  \"sidePanelOpen\": {Bool(current.SidePanelOpen)}, // 左侧栏默认开关（默认快捷键 Ctrl+Alt+L / Linux Alt+L）");
+        sb.AppendLine($"  \"sidePanelId\": \"{current.SidePanelId}\", // 已启用侧栏扩展面板 ID（默认 sessions）");
+        sb.AppendLine($"  \"sidePanelRatio\": {Math.Round(current.SidePanelRatio, 3).ToString("0.###", CultureInfo.InvariantCulture)}, // 左侧栏宽度比例：0.16..0.55（默认 0.28）");
         sb.AppendLine($"  \"sidePanelTimeline\": {Bool(current.SidePanelTimeline)}, // 左侧栏内贴边会话刻度条");
-        sb.AppendLine($"  \"rightPanelOpen\": {Bool(current.RightPanelOpen)}, // 右侧栏默认开关（默认快捷键 Ctrl+Alt+R）");
-        sb.AppendLine($"  \"rightPanelId\": \"{current.RightPanelId}\", // 已启用侧栏扩展面板 ID，如 info 或 context");
-        sb.AppendLine($"  \"rightPanelRatio\": {Math.Round(current.RightPanelRatio, 3).ToString("0.###", CultureInfo.InvariantCulture)}, // 右侧栏宽度比例：0.16..0.55");
+        sb.AppendLine($"  \"rightPanelOpen\": {Bool(current.RightPanelOpen)}, // 右侧栏默认开关（默认快捷键 Ctrl+Alt+R / Linux Alt+R）");
+        sb.AppendLine($"  \"rightPanelId\": \"{current.RightPanelId}\", // 已启用侧栏扩展面板 ID（默认 context）");
+        sb.AppendLine($"  \"rightPanelRatio\": {Math.Round(current.RightPanelRatio, 3).ToString("0.###", CultureInfo.InvariantCulture)}, // 右侧栏宽度比例：0.16..0.55（默认 0.26）");
         sb.AppendLine($"  \"rightPanelTimeline\": {Bool(current.RightPanelTimeline)}, // 右侧栏内贴边会话刻度条");
         sb.Append("  \"hiddenSidePanelTabs\": [");
         sb.Append(string.Join(", ", current.HiddenSidePanelTabs.Select(t => $"\"{t}\"")));
         sb.AppendLine("], // 隐藏不显示的侧栏面板 ID 列表（默认空：显示全部已启用面板）");
+        sb.AppendLine($"  \"labmemCommandBar\": \"{Escape(current.LabmemCommandBar)}\", // Labmem 拓扑命令栏：top | bottom | top-hidden | bottom-hidden");
         sb.AppendLine();
-        sb.AppendLine("  // === 终端与会话 ===");
+        sb.AppendLine("  // === 终端、通知与会话 ===");
         sb.AppendLine($"  \"mouseWheel\": {Bool(current.MouseWheel)}, // 鼠标滚轮滚动对话与侧栏");
         sb.AppendLine($"  \"wheelLines\": {current.WheelLines}, // 0=自动加速(Windows 跟随系统滚轮行数 3..12行), 1..20=固定行数（Alt+滚轮始终 ×5）");
         sb.AppendLine($"  \"hyperlinks\": \"{current.Hyperlinks}\", // auto | on | off（OSC 8 超链接）");
         sb.AppendLine($"  \"terminalProgress\": \"{current.TerminalProgress}\", // auto | on | off（WT/ConPTY OSC 9;4 标签页与任务栏进度环）");
         sb.AppendLine($"  \"keyboardProtocol\": \"{current.KeyboardProtocol}\", // auto | win32 | kitty | modifyOtherKeys（增强修饰键协议）");
         sb.AppendLine($"  \"desktopNotifications\": \"{current.DesktopNotifications}\", // auto | off | on（回合完成通知）");
+        sb.AppendLine($"  \"notificationSound\": {Bool(current.NotificationSound)}, // 通知提示音总开关");
+        sb.AppendLine($"  \"soundOnComplete\": \"{Escape(current.SoundOnComplete)}\", // 回合完成提示音预设或自定义音效名");
+        sb.AppendLine($"  \"soundOnAttention\": \"{Escape(current.SoundOnAttention)}\", // 问答与审批提示音预设或自定义音效名");
+        sb.AppendLine($"  \"soundOnError\": \"{Escape(current.SoundOnError)}\", // 报错提示音预设或自定义音效名");
+        sb.AppendLine($"  \"soundOnBackground\": \"{Escape(current.SoundOnBackground)}\", // 后台任务提示音预设或自定义音效名");
+        sb.AppendLine($"  \"exitWhileRunning\": \"{current.ExitWhileRunning}\", // ask(首次询问) | background(后台继续) | stop(停止任务)");
         sb.AppendLine($"  \"autoTitleMode\": \"{current.AutoTitleMode}\", // first(混合·默认) | every(全自动) | semi(半自动) | off(全人工)");
         sb.AppendLine($"  \"autoTitleInterval\": {current.AutoTitleInterval}, // 全自动模式下每 X 回合重命名一次（1..20）");
         sb.AppendLine($"  \"titleModel\": \"{Escape(current.TitleModel)}\", // 留空则跟随当前主对话模型");
         sb.AppendLine();
-        sb.AppendLine("  // === 状态栏分段（可增删重排） ===");
+        sb.AppendLine("  // === 状态栏分段与工具徽章 ===");
         sb.Append("  \"statusSegments\": [");
         sb.Append(string.Join(", ", current.StatusSegments.Select(s => $"\"{s}\"")));
         sb.AppendLine("], // 可选: model, project, runtime, queue");
+        sb.Append("  \"statusTools\": [");
+        sb.Append(string.Join(", ", current.StatusTools.Select(s => $"\"{s}\"")));
+        sb.AppendLine("], // 输入框底栏右侧常驻工具徽章: context, info, plan, jobs, changes, doctor");
         sb.AppendLine();
         sb.AppendLine("  // === 自定义安全快捷键（支持 ctrl+ / alt+ / shift+ / ctrl+alt+ / ctrl+shift+ / f4..f12） ===");
         sb.AppendLine("  \"keybindings\": {");
@@ -100,10 +111,15 @@ internal static class FuiConfigGuide
         FuFuCode.Core.TeamReportSettings? teamReports = null)
     {
         var sb = new StringBuilder(1024);
-        sb.AppendLine($"配置文件：{configPath}");
+        sb.AppendLine($"FUI 前端配置：{configPath}");
         if (!string.IsNullOrWhiteSpace(appSettingsPath))
-            sb.AppendLine($"全局配置：{appSettingsPath}（FUMO 内核与团队项与桌面端/CLI 共享）");
-        sb.AppendLine("快捷用法：/settings set <键> <值> · /settings reload · /settings export · /settings reset confirm");
+        {
+            var dataRoot = Path.GetDirectoryName(appSettingsPath) ?? "";
+            sb.AppendLine($"全局共享配置：{appSettingsPath}（FUMO 内核与团队项，与桌面端/CLI 共享）");
+            if (dataRoot.Length > 0)
+                sb.AppendLine($"同目录联动存储：security.json（安全防护）· browser-settings.json（浏览器）· surfaces.json（动态界面）· locks.json（权限锁）；当前会话临时覆写请用 /perms");
+        }
+        sb.AppendLine("快捷用法：/settings set <键> <值> [--project] · /settings reload · /settings export · /settings reset confirm（仅重置 FUI 前端项）");
         sb.AppendLine();
         foreach (var group in FuiSettingCatalog.Groups)
         {
