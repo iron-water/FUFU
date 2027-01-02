@@ -17,7 +17,8 @@ param(
     [switch]$PixelOnly,
     [switch]$Uninstall,
     [switch]$Plain,
-    [switch]$NoBuild
+    [switch]$NoBuild,
+    [switch]$Wait
 )
 $ErrorActionPreference = 'Stop'
 
@@ -75,10 +76,15 @@ if (-not $PixelOnly) {
     }
 }
 
-if (Test-Path -LiteralPath $setupExe -PathType Leaf) {
-    Start-Process -FilePath $setupExe -ArgumentList $launchArgs -WorkingDirectory $stageDir
+$quotedArgs = @($launchArgs | ForEach-Object {
+    if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ }
+})
+
+$targetExe = if (Test-Path -LiteralPath $setupExe -PathType Leaf) { $setupExe } else { (Get-Command dotnet -ErrorAction Stop).Source }
+if ($Wait) {
+    Write-Host 'Running FuFuCode.Setup in MOCK preview mode (zero disk/registry modifications; close window to exit)...'
+    Start-Process -FilePath $targetExe -ArgumentList $quotedArgs -WorkingDirectory $stageDir -Wait
 } else {
-    $dotnetExe = (Get-Command dotnet -ErrorAction Stop).Source
-    Start-Process -FilePath $dotnetExe -ArgumentList $launchArgs -WorkingDirectory $stageDir
+    Start-Process -FilePath $targetExe -ArgumentList $quotedArgs -WorkingDirectory $stageDir
+    Write-Host 'Launched FuFuCode.Setup in MOCK preview mode (zero disk/registry modifications).'
 }
-Write-Host 'Launched FuFuCode.Setup in MOCK preview mode (zero disk/registry modifications).'
