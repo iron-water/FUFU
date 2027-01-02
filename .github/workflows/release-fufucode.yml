@@ -158,20 +158,6 @@ jobs:
           key: nuget-win-${{ hashFiles('global.json', 'Directory.Packages.props', 'Directory.Build.props', 'build/*.props', '**/*.csproj') }}
           restore-keys: nuget-win-
 
-      - name: Ensure Inno Setup 6
-        shell: pwsh
-        run: |
-          . eng/packaging/resolve-iscc.ps1
-          try {
-            $iscc = Resolve-InnoCompiler
-            Write-Host "Using preinstalled ISCC: $iscc"
-          } catch {
-            Write-Host "Installing Inno Setup 6 via Chocolatey..."
-            choco install innosetup --no-progress -y
-            $iscc = Resolve-InnoCompiler
-            Write-Host "Installed ISCC: $iscc"
-          }
-
       - name: Ensure native C toolchain
         shell: pwsh
         run: |

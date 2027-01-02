@@ -31,6 +31,7 @@
     # Single source of truth for monorepo .NET test projects (consumed by eng/test.ps1 & eng/test-offline.ps1).
     TestProjects = @{
         'FuFuCode.Rendering.Tests' = @{ Path = 'apps/FuFuCode/tests/FuFuCode.Rendering.Tests/FuFuCode.Rendering.Tests.csproj'; Runner = 'console'; Priority = 3 }
+        'FuFuCode.Setup.Tests'     = @{ Path = 'apps/FuFuCode/tests/FuFuCode.Setup.Tests/FuFuCode.Setup.Tests.csproj'; Runner = 'console'; Priority = 3 }
         'FuFuCode.Fumo.Tests'       = @{ Path = 'apps/FuFuCode/tests/FuFuCode.Fumo.Tests/FuFuCode.Fumo.Tests.csproj'; Runner = 'console'; AllArgs = @('--all'); Priority = 1 }
         'FuFuCode.Host.Tests'       = @{ Path = 'apps/FuFuCode/tests/FuFuCode.Host.Tests/FuFuCode.Host.Tests.csproj'; Runner = 'console'; HasWorkspace = $true; Priority = 5 }
         'FuFuCode.App.Tests'        = @{ Path = 'apps/FuFuCode/tests/FuFuCode.App.Tests/FuFuCode.App.Tests.csproj'; Runner = 'console'; Priority = 3 }
@@ -267,7 +268,7 @@
         }
         @{
             Name = 'external-agent'
-            Globs = @('packages/Fumo.Acp/**', 'extensions/fufucode/backend-antigravity/**')
+            Globs = @('packages/Fumo.Acp/**', 'extensions/fufucode/backend-acp/**', 'extensions/fufucode/backend-antigravity/**')
             Suites = @(
                 @{ Project = 'FuFuCode.Host.Tests'; FastCases = @('external-agent'); ImpactCases = @('external-agent') }
             )
@@ -302,6 +303,13 @@
             Globs = @('extensions/fufucode/**')
             Suites = @(
                 @{ Project = 'FuFuCode.Extensions.Tests'; FastCases = @('capabilities', 'browser-use', 'antifufu', 'sidebar', 'sound'); ImpactTags = @('fast', 'heavy') }
+            )
+        }
+        @{
+            Name = 'setup-installer'
+            Globs = @('apps/FuFuCode/src/FuFuCode.Setup/**', 'apps/FuFuCode/src/FuFuCode.Setup.Fancy/**', 'apps/FuFuCode/tests/FuFuCode.Setup.Tests/**', 'apps/FuFuCode/tools/fufucode-setup-stub/**', 'third_party/FuFuVrm/**', 'third_party/FuFuVrm.lock.json', 'eng/sync-fufuvrm.ps1')
+            Suites = @(
+                @{ Project = 'FuFuCode.Setup.Tests'; FastTags = @('fast'); ImpactTags = @('fast', 'heavy') }
             )
         }
         @{

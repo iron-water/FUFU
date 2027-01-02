@@ -22,12 +22,15 @@
     <Project Path="apps/FuFuCode/src/FuFuCode.Cli/FuFuCode.Cli.csproj" />
     <Project Path="apps/FuFuCode/src/FuFuCode.Daemon/FuFuCode.Daemon.csproj" />
     <Project Path="apps/FuFuCode/src/FuFuCode.Fui/FuFuCode.Fui.csproj" />
+    <Project Path="apps/FuFuCode/src/FuFuCode.Setup/FuFuCode.Setup.csproj" />
+    <Project Path="apps/FuFuCode/src/FuFuCode.Setup.Fancy/FuFuCode.Setup.Fancy.csproj" />
     <Project Path="apps/FuFuCode/tests/FuFuCode.App.Tests/FuFuCode.App.Tests.csproj" />
     <Project Path="apps/FuFuCode/tests/FuFuCode.Extensions.Tests/FuFuCode.Extensions.Tests.csproj" />
     <Project Path="apps/FuFuCode/tests/FuFuCode.Fui.Tests/FuFuCode.Fui.Tests.csproj" />
     <Project Path="apps/FuFuCode/tests/FuFuCode.Fumo.Tests/FuFuCode.Fumo.Tests.csproj" />
     <Project Path="apps/FuFuCode/tests/FuFuCode.Host.Tests/FuFuCode.Host.Tests.csproj" />
     <Project Path="apps/FuFuCode/tests/FuFuCode.Rendering.Tests/FuFuCode.Rendering.Tests.csproj" />
+    <Project Path="apps/FuFuCode/tests/FuFuCode.Setup.Tests/FuFuCode.Setup.Tests.csproj" />
   </Folder>
   <Folder Name="/apps/Amadeus/">
     <Project Path="apps/Amadeus/src/Amadeus.Host/Amadeus.Host.csproj" />
@@ -45,6 +48,7 @@
   </Folder>
   <Folder Name="/extensions/fufucode/">
     <Project Path="extensions/fufucode/antifufu/FuFuCode.Extensions.AntiFuFu.csproj" />
+    <Project Path="extensions/fufucode/backend-acp/FuFuCode.Extensions.Acp.csproj" />
     <Project Path="extensions/fufucode/backend-antigravity/FuFuCode.Extensions.Antigravity.csproj" />
     <Project Path="extensions/fufucode/browser-use/FuFuCode.Extensions.BrowserUse.csproj" />
     <Project Path="extensions/fufucode/diagram-drawio/FuFuCode.Extensions.DiagramDrawio.csproj" />
@@ -63,5 +67,8 @@
     <Project Path="third_party/Starry/src/Starry.Store/Starry.Store.csproj" />
     <Project Path="third_party/Starry/src/Starry.Client/Starry.Client.csproj" />
     <Project Path="third_party/Starry/src/Starry.Daemon/Starry.Daemon.csproj" />
+    <Project Path="third_party/FuFuVrm/src/FuFuVrm/FuFuVrm.csproj" />
+    <Project Path="third_party/FuFuVrm/src/FuFuVrm.Avalonia/FuFuVrm.Avalonia.csproj" />
+    <Project Path="third_party/FuFuVrm/src/FuFuVrm.Stage/FuFuVrm.Stage.csproj" />
   </Folder>
 </Solution>

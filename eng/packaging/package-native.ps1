@@ -17,7 +17,9 @@ param(
     [string]$ArtifactsPath,
     # 框架依赖瘦身版：不携带 .NET 运行时，要求目标机已安装 .NET 11 Runtime。
     # 用户已有运行时（开发者/已装 .NET）时优先发这个版本；否则用默认自包含版。
-    [switch]$FrameworkDependent
+    [switch]$FrameworkDependent,
+    # 可选：为本机自用安装包注入一个 VRM 角色文件（不入库，公开 CI 发版默认为空，使用内置像素初音舞台）
+    [string]$SetupAvatarPath = ''
 )
 $ErrorActionPreference = 'Stop'
 
@@ -60,7 +62,11 @@ Write-Host "Running unified restore + parallel build graph ($RuntimeIdentifier, 
 . (Join-Path $PSScriptRoot 'build-graph.ps1')
 $buildProjects = [Collections.Generic.List[string]]::new()
 $buildProjects.Add('../apps/FuFuCode/src/FuFuCode.Cli/FuFuCode.Cli.csproj')
-if ($isWindowsTarget) { $buildProjects.Add('../apps/FuFuCode/src/FuFuCode.App/FuFuCode.App.csproj') }
+if ($isWindowsTarget) {
+    $buildProjects.Add('../apps/FuFuCode/src/FuFuCode.App/FuFuCode.App.csproj')
+    $buildProjects.Add('../apps/FuFuCode/src/FuFuCode.Setup/FuFuCode.Setup.csproj')
+    $buildProjects.Add('../apps/FuFuCode/src/FuFuCode.Setup.Fancy/FuFuCode.Setup.Fancy.csproj')
+}
 $buildProjects.Add('../apps/FuFuCode/src/FuFuCode.Fui/FuFuCode.Fui.csproj')
 $buildProjects.Add('../apps/FuFuCode/src/FuFuCode.Daemon/FuFuCode.Daemon.csproj')
 $buildProjects.Add('../build/Plugins.Build.csproj')
@@ -557,13 +563,15 @@ Get-ChildItem -Directory $packageRoot | ForEach-Object {
     Write-Host ('  {0}: {1:N1} MB' -f $_.Name, ($size / 1MB))
 }
 
-# --- 6. Inno Setup 编译（仅 Windows；其它 RID 只产出 zip） ---
+# --- 6. 自研原生 SFX 安装包组装（仅 Windows；其它 RID 只产出 tar.gz） ---
 if ($RuntimeIdentifier -like 'win-*') {
-    & (Join-Path $PSScriptRoot 'build-installer-version.ps1') -AppVersion $AppVersion -OutName $OutName `
-        -IssName 'FuFuCode-Native.iss' -PackageRoot $packageRoot -PayloadRoot $packageName -NoManifest
-    if ($LASTEXITCODE -ne 0) { throw 'Native installer build failed.' }
+    $setupExePath = Join-Path $root "out/$OutName.exe"
+    & (Join-Path $PSScriptRoot 'build-setup-package.ps1') -AppVersion $AppVersion -PayloadZip $zipPath `
+        -Destination $setupExePath -RuntimeIdentifier $RuntimeIdentifier -ArtifactsPath $ArtifactsPath `
+        -FrameworkDependent:$FrameworkDependent -NoRestore -NoBuild -SetupAvatarPath $SetupAvatarPath
+    if ($LASTEXITCODE -ne 0) { throw 'Native SFX installer build failed.' }
 } else {
-    Write-Host "Skipping Inno Setup installer for $RuntimeIdentifier (zip only)."
+    Write-Host "Skipping Windows SFX installer for $RuntimeIdentifier (archive only)."
 }
 
 # --- 7. 独立发布可选插件分发包（out/ext，由 plugins-catalog.psd1 统一驱动） ---

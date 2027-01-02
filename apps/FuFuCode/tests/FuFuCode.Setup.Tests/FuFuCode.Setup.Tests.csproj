@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>$(FuFuCodeTargetFramework)</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AssemblyName>FuFuCode.Setup.Tests</AssemblyName>
+    <RootNamespace>FuFuCode.Setup.Tests</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\FuFuCode.Setup\FuFuCode.Setup.csproj" />
+    <ProjectReference Include="..\..\src\FuFuCode.Setup.Fancy\FuFuCode.Setup.Fancy.csproj" />
+    <ProjectReference Include="..\..\..\..\packages\FuFuCode.Core\FuFuCode.Core.csproj" />
+    <ProjectReference Include="..\..\..\..\packages\Fumo\Fumo.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" />
+  </ItemGroup>
+</Project>

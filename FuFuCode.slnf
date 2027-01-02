@@ -22,13 +22,17 @@
       "apps/FuFuCode/src/FuFuCode.Cli/FuFuCode.Cli.csproj",
       "apps/FuFuCode/src/FuFuCode.Daemon/FuFuCode.Daemon.csproj",
       "apps/FuFuCode/src/FuFuCode.Fui/FuFuCode.Fui.csproj",
+      "apps/FuFuCode/src/FuFuCode.Setup/FuFuCode.Setup.csproj",
+      "apps/FuFuCode/src/FuFuCode.Setup.Fancy/FuFuCode.Setup.Fancy.csproj",
       "apps/FuFuCode/tests/FuFuCode.App.Tests/FuFuCode.App.Tests.csproj",
       "apps/FuFuCode/tests/FuFuCode.Extensions.Tests/FuFuCode.Extensions.Tests.csproj",
       "apps/FuFuCode/tests/FuFuCode.Fui.Tests/FuFuCode.Fui.Tests.csproj",
       "apps/FuFuCode/tests/FuFuCode.Fumo.Tests/FuFuCode.Fumo.Tests.csproj",
       "apps/FuFuCode/tests/FuFuCode.Host.Tests/FuFuCode.Host.Tests.csproj",
       "apps/FuFuCode/tests/FuFuCode.Rendering.Tests/FuFuCode.Rendering.Tests.csproj",
+      "apps/FuFuCode/tests/FuFuCode.Setup.Tests/FuFuCode.Setup.Tests.csproj",
       "extensions/fufucode/antifufu/FuFuCode.Extensions.AntiFuFu.csproj",
+      "extensions/fufucode/backend-acp/FuFuCode.Extensions.Acp.csproj",
       "extensions/fufucode/backend-antigravity/FuFuCode.Extensions.Antigravity.csproj",
       "extensions/fufucode/browser-use/FuFuCode.Extensions.BrowserUse.csproj",
       "extensions/fufucode/diagram-drawio/FuFuCode.Extensions.DiagramDrawio.csproj",
@@ -44,7 +48,10 @@
       "third_party/Starry/src/Starry/Starry.csproj",
       "third_party/Starry/src/Starry.Store/Starry.Store.csproj",
       "third_party/Starry/src/Starry.Client/Starry.Client.csproj",
-      "third_party/Starry/src/Starry.Daemon/Starry.Daemon.csproj"
+      "third_party/Starry/src/Starry.Daemon/Starry.Daemon.csproj",
+      "third_party/FuFuVrm/src/FuFuVrm/FuFuVrm.csproj",
+      "third_party/FuFuVrm/src/FuFuVrm.Avalonia/FuFuVrm.Avalonia.csproj",
+      "third_party/FuFuVrm/src/FuFuVrm.Stage/FuFuVrm.Stage.csproj"
     ]
   }
 }

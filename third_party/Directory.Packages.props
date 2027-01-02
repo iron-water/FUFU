@@ -1,0 +1,6 @@
+<Project>
+  <!-- Third-party vendored repositories manage their own package versions independently of root CPM. -->
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+</Project>
