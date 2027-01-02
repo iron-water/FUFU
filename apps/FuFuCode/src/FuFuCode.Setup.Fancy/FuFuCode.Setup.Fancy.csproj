@@ -21,6 +21,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="Assets\pixel-miku-welcome.png" LogicalName="FuFuCode.Setup.Fancy.Assets.pixel-miku-welcome.png" />
+    <EmbeddedResource Include="Assets\pixel-miku-encore.png" LogicalName="FuFuCode.Setup.Fancy.Assets.pixel-miku-encore.png" />
+    <EmbeddedResource Include="Assets\pixel-miku-farewell.png" LogicalName="FuFuCode.Setup.Fancy.Assets.pixel-miku-farewell.png" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Avalonia" />
     <PackageReference Include="Avalonia.Skia" />
     <PackageReference Include="SkiaSharp" />

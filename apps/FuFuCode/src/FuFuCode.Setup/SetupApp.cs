@@ -32,7 +32,9 @@ public sealed class SetupApp : Application
             if (args.Uninstall)
             {
                 var installDir = ResolveUninstallTargetDir(args);
-                var inventory = UninstallExecutor.ScanInventory(installDir);
+                var inventory = args.PreviewMode
+                    ? CreateMockUninstallInventory(installDir)
+                    : UninstallExecutor.ScanInventory(installDir);
                 desktop.MainWindow = fancyHost is not null
                     ? fancyHost.CreateUninstallWindow(args, inventory)
                     : new PlainUninstallWindow(args, inventory);
@@ -73,6 +75,28 @@ public sealed class SetupApp : Application
         }
 
         return SetupConfiguration.ResolveDefaultInstallDirectory();
+    }
+
+    public static UninstallInventory CreateMockUninstallInventory(string installDir)
+    {
+        var dataRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FuFuCode");
+        return new UninstallInventory(
+            InstallDirectory: installDir,
+            DataRoot: dataRoot,
+            InstallDirBytes: 295L * 1024 * 1024,
+            DataRootBytes: 142L * 1024 * 1024,
+            UserInstalledExtensions: ["backend.acp", "tool.headless-ui"],
+            UserExtensionsBytes: 4L * 1024 * 1024,
+            SavedCredentialTargets: ["FuFuCode.CompatibleEndpoint.OPENAI_API_KEY"],
+            GlobalFumoDir: Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".fumo"),
+            GlobalFumoBytes: 8L * 1024 * 1024,
+            WorkspacePoolDirs: [@"C:\Users\Public\Documents\Fumo"],
+            WorkspacePoolBytes: 680L * 1024 * 1024,
+            HasDevDriveTaskOrVhdx: false,
+            DevDriveVhdxPath: string.Empty,
+            DevDriveBytes: 0,
+            HasFancyGuidePack: true,
+            RunningProcessIds: []);
     }
 
     public static WindowIcon? TryLoadWindowIcon()

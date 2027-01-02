@@ -66,7 +66,15 @@ public sealed class FancyInstallWindow : Window
     private readonly Button _backBtn;
     private readonly Button _nextBtn;
     private readonly Button _muteBtn;
+    private readonly Button? _modeSwitchBtn;
     private readonly Button? _shaderBtn;
+    private readonly TextBlock _footerModeLabel = new()
+    {
+        FontSize = 11,
+        Foreground = MutedBrush,
+        VerticalAlignment = VerticalAlignment.Center
+    };
+    private bool _mockInjectIncompatible;
 
     // Act 1 safe zero-risk highlight card auto-assist state.
     private readonly Button[] _introCardButtons = new Button[3];
@@ -129,10 +137,13 @@ public sealed class FancyInstallWindow : Window
         _guide.SetReducedMotion(reducedMotion);
 
         _muteBtn = MakeChromePillButton("🔊 SFX", OnToggleMute);
-        if (_guide.IsUsingVrmModel)
+        if (_guide.HasVrmLoaded)
         {
-            _shaderBtn = MakeChromePillButton($"Shader: {_guide.ActiveShaderName}", OnCycleShader);
+            _modeSwitchBtn = MakeChromePillButton("切像素立绘", OnToggleAvatarMode);
+            _shaderBtn = MakeChromePillButton(_guide.ActiveShaderName, OnCycleShader);
         }
+        _guide.PresentationModeChanged += RefreshPresenterButtons;
+        RefreshPresenterButtons();
 
         _backBtn = MakeNeonButton("上一步", primary: false);
         _backBtn.Click += (_, _) => GoBack();
@@ -146,10 +157,10 @@ public sealed class FancyInstallWindow : Window
         // Left overflowing Miku character container.
         var guideContainer = new Grid
         {
-            Width = 430,
+            Width = 420,
             HorizontalAlignment = HorizontalAlignment.Left,
             VerticalAlignment = VerticalAlignment.Stretch,
-            Margin = new Thickness(-8, 4, 0, 4),
+            Margin = new Thickness(4, 18, 0, 26),
             ClipToBounds = false,
             Children = { _guide }
         };
@@ -158,7 +169,7 @@ public sealed class FancyInstallWindow : Window
         // Right interactive HUD inside chamfered frame.
         var hud = new DockPanel
         {
-            Margin = new Thickness(378, 52, 56, 52)
+            Margin = new Thickness(408, 50, 54, 48)
         };
 
         var topBar = BuildTopBar();
@@ -224,19 +235,22 @@ public sealed class FancyInstallWindow : Window
         };
         DockPanel.SetDock(rightControls, Dock.Right);
 
+        if (_modeSwitchBtn is not null) rightControls.Children.Add(_modeSwitchBtn);
         if (_shaderBtn is not null) rightControls.Children.Add(_shaderBtn);
         rightControls.Children.Add(_muteBtn);
         rightControls.Children.Add(MakeChromePillButton("─", () => WindowState = WindowState.Minimized));
         rightControls.Children.Add(MakeChromePillButton("✕", () => { if (!_installing) Close(); }, isClose: true));
         bar.Children.Add(rightControls);
 
-        var brandStack = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
+        var brandStack = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        brandStack.Children.Add(MakeEqualizerBrandMark());
         brandStack.Children.Add(new TextBlock
         {
-            Text = "▌▍▎ FuFuCode",
+            Text = "FuFuCode",
             FontSize = 22,
             FontWeight = FontWeight.Bold,
-            Foreground = Brushes.White
+            Foreground = Brushes.White,
+            VerticalAlignment = VerticalAlignment.Center
         });
         brandStack.Children.Add(new Border
         {
@@ -248,8 +262,8 @@ public sealed class FancyInstallWindow : Window
             VerticalAlignment = VerticalAlignment.Center,
             Child = new TextBlock
             {
-                Text = _args.PreviewMode ? "PREVIEW" : "SETUP",
-                FontSize = 11,
+                Text = _args.PreviewMode ? "MOCK" : "SETUP",
+                FontSize = 10,
                 FontWeight = FontWeight.Bold,
                 Foreground = Brushes.White
             }
@@ -263,6 +277,7 @@ public sealed class FancyInstallWindow : Window
         var grid = new UniformGrid { Columns = 6, Margin = new Thickness(0, 0, 0, 10) };
         for (var i = 0; i < 6; i++)
         {
+            var stepIdx = i;
             var tb = new TextBlock
             {
                 Text = StepLabels[i],
@@ -277,10 +292,35 @@ public sealed class FancyInstallWindow : Window
                 BorderBrush = SubtleBorderBrush,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(3),
-                Padding = new Thickness(4, 4),
+                Padding = new Thickness(4, 5),
                 Margin = new Thickness(i == 0 ? 0 : 4, 0, 0, 0),
+                Cursor = _args.PreviewMode ? new Cursor(StandardCursorType.Hand) : Cursor.Default,
                 Child = tb
             };
+            if (_args.PreviewMode)
+            {
+                pill.PointerPressed += async (_, _) =>
+                {
+                    if (_installing) return;
+                    _audio.Play(SynthCue.TabSwitch);
+                    if (stepIdx == 4)
+                    {
+                        EnterAct(4);
+                        await RunInstallAsync();
+                    }
+                    else if (stepIdx == 5)
+                    {
+                        _installResult ??= new InstallExecutionResult(
+                            true, _config.InstallDirectory, _config.ResolveEffectiveDataRoot(),
+                            _args.AppVersionOverride ?? "3.2.0", 511, 184_000_000, null, null);
+                        EnterAct(5);
+                    }
+                    else
+                    {
+                        EnterAct(stepIdx);
+                    }
+                };
+            }
             _stepPills[i] = pill;
             _stepPillTexts[i] = tb;
             grid.Children.Add(pill);
@@ -297,14 +337,93 @@ public sealed class FancyInstallWindow : Window
         right.Children.Add(_nextBtn);
         bar.Children.Add(right);
 
-        bar.Children.Add(new TextBlock
+        var left = new StackPanel
         {
-            Text = _guide.IsUsingVrmModel ? $"3D 模型：{_guide.LoadedAvatarLabel}" : "像素初音舞台 · 可放入 .vrm 自动切换 3D",
-            FontSize = 11,
-            Foreground = MutedBrush,
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
             VerticalAlignment = VerticalAlignment.Center
-        });
+        };
+        if (_args.PreviewMode)
+        {
+            left.Children.Add(MakeChromePillButton("卸载预览", OpenUninstallPreview));
+            left.Children.Add(MakeChromePillButton("普通版", OpenPlainPreview));
+        }
+        left.Children.Add(_footerModeLabel);
+        bar.Children.Add(left);
         return bar;
+    }
+
+    private void OnToggleAvatarMode()
+    {
+        _guide.ToggleVrmVsPixelMode();
+        _audio.Play(SynthCue.TabSwitch);
+        _stageCanvas.ExternalPulse = 0.7f;
+        RefreshPresenterButtons();
+    }
+
+    private void RefreshPresenterButtons()
+    {
+        var isVrm = _guide.IsUsingVrmModel;
+        if (_modeSwitchBtn is not null)
+            _modeSwitchBtn.Content = isVrm ? "切像素立绘" : "切 3D 初音";
+        if (_shaderBtn is not null)
+            _shaderBtn.IsVisible = isVrm;
+        _footerModeLabel.Text = isVrm
+            ? $"3D · {_guide.LoadedAvatarLabel}"
+            : _guide.HasVrmLoaded
+                ? "GitHub 默认 · 高精像素初音"
+                : "GitHub 默认 · 高精像素初音（放 .vrm 解锁 3D）";
+    }
+
+    private void OpenUninstallPreview()
+    {
+        _audio.Play(SynthCue.TabSwitch);
+        var inv = CreateMockUninstallInventory();
+        var win = new FancyUninstallWindow(_args with { Uninstall = true, PreviewMode = true }, inv);
+        win.Show();
+    }
+
+    private void OpenPlainPreview()
+    {
+        _audio.Play(SynthCue.TabSwitch);
+        var win = new FuFuCode.Setup.UI.PlainInstallWindow(_args with { PlainUi = true, PreviewMode = true }, _config);
+        win.Show();
+    }
+
+    private UninstallInventory CreateMockUninstallInventory() => new(
+        InstallDirectory: _config.InstallDirectory,
+        DataRoot: _config.ResolveEffectiveDataRoot(),
+        InstallDirBytes: 295L * 1024 * 1024,
+        DataRootBytes: 142L * 1024 * 1024,
+        UserInstalledExtensions: ["backend.acp", "tool.headless-ui"],
+        UserExtensionsBytes: 4L * 1024 * 1024,
+        SavedCredentialTargets: ["FuFuCode.CompatibleEndpoint.OPENAI_API_KEY"],
+        GlobalFumoDir: Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".fumo"),
+        GlobalFumoBytes: 8L * 1024 * 1024,
+        WorkspacePoolDirs: [@"C:\Users\Public\Documents\Fumo"],
+        WorkspacePoolBytes: 680L * 1024 * 1024,
+        HasDevDriveTaskOrVhdx: false,
+        DevDriveVhdxPath: string.Empty,
+        DevDriveBytes: 0,
+        HasFancyGuidePack: true,
+        RunningProcessIds: []);
+
+    private static Control MakeEqualizerBrandMark()
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
+        var heights = new[] { 10.0, 18.0, 13.0, 20.0, 12.0 };
+        for (var i = 0; i < heights.Length; i++)
+        {
+            row.Children.Add(new Border
+            {
+                Width = 3.5,
+                Height = heights[i],
+                CornerRadius = new CornerRadius(1.5),
+                Background = i >= 3 ? MagentaBrush : CyanBrush,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+        }
+        return row;
     }
 
     private void OnToggleMute()
@@ -317,7 +436,7 @@ public sealed class FancyInstallWindow : Window
     private void OnCycleShader()
     {
         var next = _guide.CycleShaderPreset();
-        if (_shaderBtn is not null) _shaderBtn.Content = $"Shader: {next}";
+        if (_shaderBtn is not null) _shaderBtn.Content = next;
         _audio.Play(SynthCue.TabSwitch);
         _stageCanvas.ExternalPulse = 0.6f;
     }
@@ -682,6 +801,27 @@ public sealed class FancyInstallWindow : Window
         }
 
         var dock = new DockPanel();
+        if (_args.PreviewMode)
+        {
+            var mockBar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 0, 0, 8) };
+            var toggleIncompat = MakeChromePillButton(_mockInjectIncompatible ? "关闭 E6 不兼容模拟" : "模拟 E6 兼容警报", () =>
+            {
+                _mockInjectIncompatible = !_mockInjectIncompatible;
+                _audit = _audit is null ? null : _audit with
+                {
+                    HasHardIncompatibilities = _mockInjectIncompatible,
+                    IncompatibilityReasons = _mockInjectIncompatible
+                        ? ["[Mock] 检测到 FUMO 1.x 旧版 .json 会话快照与旧版 Starry v3 目录。"]
+                        : []
+                };
+                if (_mockInjectIncompatible) _config.UpgradePlan = UpgradePlanMode.BackupAndUpgrade;
+                _actHost.Content = BuildAct3Audit();
+            });
+            mockBar.Children.Add(toggleIncompat);
+            mockBar.Children.Add(new TextBlock { Text = "（Mock 预览：点顶部步骤胶囊可任意跳幕）", FontSize = 11, Foreground = MutedBrush, VerticalAlignment = VerticalAlignment.Center });
+            DockPanel.SetDock(mockBar, Dock.Top);
+            dock.Children.Add(mockBar);
+        }
         if (_audit.HasHardIncompatibilities)
         {
             var planCard = new Border

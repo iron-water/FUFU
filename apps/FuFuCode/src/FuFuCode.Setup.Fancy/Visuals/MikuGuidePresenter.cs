@@ -2,7 +2,6 @@ using System.Numerics;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
-using FuFuCode.Setup.Engine;
 using FuFuCode.Setup.Hosting;
 using FuFuVrm;
 using FuFuVrm.Avalonia;
@@ -12,18 +11,17 @@ namespace FuFuCode.Setup.Fancy.Visuals;
 
 /// <summary>
 /// Unified dual-mode Miku guide presenter:
-/// - Drop-in VRM 3D slot: automatically loads a user-provided VRM/GLB/manifest from
-///   --avatar, FUFUCODE_SETUP_AVATAR, or setup/fancy/avatar/ and renders it via FuFuVrm's
-///   VrmCharacterView (defaulting to faithful MToon shading + shader preset switcher +
-///   CharacterActionPlayer + 2-Bone IK ReachControl + LookAt + SpringBone).
-/// - Clean default: when no external VRM file is bundled (respecting non-redistributable
-///   third-party model licenses), renders the pure-code animated PixelMikuGuideControl.
+/// - Default (GitHub-safe): crisp embedded hi-bit pixel-art sprites (PixelMikuGuideControl).
+/// - Local drop-in VRM 3D slot: automatically loads a local VRM/GLB/manifest from
+///   --avatar, FUFUCODE_SETUP_AVATAR, or setup/fancy/avatar/ and renders via FuFuVrm's
+///   VrmCharacterView with faithful balanced MToon lighting, open expressive eyes, and live
+///   switching between 3D VRM and Hi-Bit Pixel Miku in the same window!
 /// </summary>
 public sealed class MikuGuidePresenter : Panel
 {
     private static readonly (string Name, Func<ToonShaderStyle> Factory)[] ShaderPresets =
     [
-        ("MToon", ToonShaderStyle.CreateMToon),
+        ("MToon", CreateBalancedMToon),
         ("PopArt", ToonShaderStyle.CreatePopArtAnime),
         ("Cel", ToonShaderStyle.CreateClassicCel),
         ("Cyber", ToonShaderStyle.CreateHologramCyber)
@@ -33,6 +31,7 @@ public sealed class MikuGuidePresenter : Panel
     private VrmCharacterView? _vrmView;
     private int _shaderPresetIndex;
     private bool _reducedMotion;
+    private bool _preferVrmModel = true;
 
     public MikuGuidePresenter(string? explicitAvatarPath = null)
     {
@@ -47,9 +46,22 @@ public sealed class MikuGuidePresenter : Panel
             TryAttachVrmAvatar(discovered);
     }
 
-    public bool IsUsingVrmModel => _vrmView is not null;
-    public string LoadedAvatarLabel { get; private set; } = "像素初音（内置默认）";
+    public bool HasVrmLoaded => _vrmView is not null;
+    public bool IsUsingVrmModel => _vrmView is not null && _preferVrmModel;
+    public string LoadedAvatarLabel { get; private set; } = "高精像素初音";
     public string ActiveShaderName => ShaderPresets[_shaderPresetIndex].Name;
+
+    public event Action? PresentationModeChanged;
+
+    private static ToonShaderStyle CreateBalancedMToon()
+    {
+        var style = ToonShaderStyle.CreateMToon();
+        // Keep ambient + direct sum <= 0.94 so pale anime skin, blush, and white blouses retain soft cel shading without clipping white.
+        style.LightColor = new Vector3(0.76f, 0.77f, 0.80f);
+        style.AmbientColor = new Vector3(0.14f, 0.15f, 0.18f);
+        style.LightDirection = Vector3.Normalize(new Vector3(0.32f, 0.48f, 0.82f));
+        return style;
+    }
 
     public static string? ResolveDropInAvatarPath(string? explicitPath)
     {
@@ -93,7 +105,7 @@ public sealed class MikuGuidePresenter : Panel
         {
             var view = new VrmCharacterView
             {
-                ShaderStyle = ToonShaderStyle.CreateMToon(),
+                ShaderStyle = CreateBalancedMToon(),
                 TrackPointerWithLookAt = true,
                 CameraInteractionEnabled = false,
                 Force2DFallback = _reducedMotion,
@@ -101,11 +113,16 @@ public sealed class MikuGuidePresenter : Panel
             };
 
             if (path.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+            {
                 view.LoadFromManifest(path);
+            }
             else
-                view.LoadAvatarFromFile(path);
+            {
+                var doc = KeepGuideEyesOpen(VrmLoader.LoadFromFile(path));
+                view.LoadAvatar(doc);
+            }
 
-            view.AutoFrame(AvatarFramingMode.UpperBody, horizontalOffset: -0.02f);
+            ApplyStageFraming(view);
             var framedAfterLayout = false;
             view.PropertyChanged += (_, ev) =>
             {
@@ -113,27 +130,168 @@ public sealed class MikuGuidePresenter : Panel
                     view.Bounds.Width > 20 && view.Bounds.Height > 20)
                 {
                     framedAfterLayout = true;
-                    view.AutoFrame(AvatarFramingMode.UpperBody, horizontalOffset: -0.02f);
+                    ApplyStageFraming(view);
                 }
             };
-            view.Controller.SetBaseMood(CharacterMood.Happy);
+
+            // Keep base mood Neutral so VRM 0.x models (e.g. HatsuneMikuNT) keep wide open sparkling eyes!
+            view.Controller.SetBaseMood(CharacterMood.Neutral);
             view.Controller.Actions.TryPlay(CharacterAction.Wave, fadeSeconds: 0.25f);
 
             if (_vrmView is not null)
                 Children.Remove(_vrmView);
 
             _vrmView = view;
-            _pixelGuide.IsVisible = false;
             Children.Add(view);
-            LoadedAvatarLabel = Path.GetFileNameWithoutExtension(path);
+            _preferVrmModel = true;
+            SyncActivePresenterVisibility();
+            var title = view.Runtime.Document.Metadata.Title;
+            LoadedAvatarLabel = !string.IsNullOrWhiteSpace(title) ? title : Path.GetFileNameWithoutExtension(path);
+            PresentationModeChanged?.Invoke();
             return true;
         }
         catch
         {
-            // Any corrupt/invalid VRM transparently falls back to PixelMikuGuideControl.
-            _pixelGuide.IsVisible = true;
+            _preferVrmModel = false;
+            SyncActivePresenterVisibility();
             return false;
         }
+    }
+
+    /// <summary>Live toggle between local 3D VRM model and embedded Hi-Bit Pixel Miku.</summary>
+    public bool ToggleVrmVsPixelMode()
+    {
+        if (_vrmView is null) return false;
+        _preferVrmModel = !_preferVrmModel;
+        SyncActivePresenterVisibility();
+        PresentationModeChanged?.Invoke();
+        return _preferVrmModel;
+    }
+
+    private void SyncActivePresenterVisibility()
+    {
+        var showVrm = _vrmView is not null && _preferVrmModel;
+        if (_vrmView is not null)
+            _vrmView.IsVisible = showVrm;
+        _pixelGuide.IsVisible = !showVrm;
+    }
+
+    private static void ApplyStageFraming(VrmCharacterView view)
+    {
+        view.AutoFrame(AvatarFramingMode.UpperBody, horizontalOffset: -0.02f);
+        view.ZoomCamera(0.83f);
+        view.Camera.Pan(0f, -0.015f);
+        view.RequestRedraw();
+    }
+
+    /// <summary>
+    /// Many VRM 0.x / MMD models bind eye-squishing morphs (e.g. はぅ / 笑い) inside the "happy" and "relaxed"
+    /// presets, which causes procedural Wave/Cheer actions to squeeze the guide's eyes into thick dark bars.
+    /// Filtering out eye-closing bindings from happy/relaxed keeps wide sparkling eyes while preserving the smile
+    /// and leaving natural periodic blink untouched.
+    /// </summary>
+    private static VrmDocument KeepGuideEyesOpen(VrmDocument doc)
+    {
+        if (doc.Expressions.Count == 0) return doc;
+
+        var changed = false;
+        var updated = new Dictionary<string, VrmExpression>(doc.Expressions.Count, StringComparer.OrdinalIgnoreCase);
+
+        foreach (var (key, expr) in doc.Expressions)
+        {
+            if ((key.Equals("happy", StringComparison.OrdinalIgnoreCase) ||
+                 key.Equals("relaxed", StringComparison.OrdinalIgnoreCase)) &&
+                expr.MorphBindings.Count > 0)
+            {
+                var kept = new List<VrmMorphBinding>(expr.MorphBindings.Count);
+                foreach (var bind in expr.MorphBindings)
+                {
+                    var targetName = ResolveMorphTargetName(doc, bind.MeshIndex, bind.MorphTargetIndex);
+                    if (IsEyeClosingMorphName(targetName))
+                    {
+                        changed = true;
+                        continue;
+                    }
+
+                    // Gently soften mouth-wide smile on "happy" so Wave/Cheer stay bright & expressive.
+                    var w = key.Equals("happy", StringComparison.OrdinalIgnoreCase)
+                        ? MathF.Min(bind.Weight, 0.65f)
+                        : bind.Weight;
+                    if (MathF.Abs(w - bind.Weight) > 1e-4f) changed = true;
+                    kept.Add(bind with { Weight = w });
+                }
+
+                updated[key] = new VrmExpression
+                {
+                    Name = expr.Name,
+                    IsBinary = expr.IsBinary,
+                    OverrideBlink = expr.OverrideBlink,
+                    OverrideLookAt = expr.OverrideLookAt,
+                    OverrideMouth = expr.OverrideMouth,
+                    MorphBindings = kept,
+                    MaterialBindings = expr.MaterialBindings
+                };
+            }
+            else
+            {
+                updated[key] = expr;
+            }
+        }
+
+        if (!changed) return doc;
+
+        return new VrmDocument
+        {
+            Metadata = doc.Metadata,
+            Nodes = doc.Nodes,
+            RootNodeIndices = doc.RootNodeIndices,
+            Meshes = doc.Meshes,
+            Skins = doc.Skins,
+            Materials = doc.Materials,
+            Textures = doc.Textures,
+            HumanoidBones = doc.HumanoidBones,
+            Expressions = updated,
+            Colliders = doc.Colliders,
+            SpringBoneChains = doc.SpringBoneChains,
+            LookAt = doc.LookAt,
+            Animations = doc.Animations,
+            NodeConstraints = doc.NodeConstraints,
+            FirstPersonMeshAnnotations = doc.FirstPersonMeshAnnotations,
+            FirstPersonBoneIndex = doc.FirstPersonBoneIndex,
+            FirstPersonBoneOffset = doc.FirstPersonBoneOffset,
+            Diagnostics = doc.Diagnostics,
+            VrmaLookAtNodeIndex = doc.VrmaLookAtNodeIndex,
+            VrmaLookAtOffsetFromHeadBone = doc.VrmaLookAtOffsetFromHeadBone
+        };
+    }
+
+    private static string ResolveMorphTargetName(VrmDocument doc, int meshIndex, int targetIndex)
+    {
+        if ((uint)meshIndex >= (uint)doc.Meshes.Count) return string.Empty;
+        var mesh = doc.Meshes[meshIndex];
+        foreach (var prim in mesh.Primitives)
+        {
+            if ((uint)targetIndex < (uint)prim.MorphTargets.Count)
+                return prim.MorphTargets[targetIndex].Name ?? string.Empty;
+        }
+        return string.Empty;
+    }
+
+    private static bool IsEyeClosingMorphName(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return false;
+        return name.Contains("はぅ", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("笑い", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("まばたき", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("ウィンク", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("ｳｨﾝｸ", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("wink", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("blink", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("eye_close", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("eyeclose", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("eye_joy", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("fcl_eye_joy", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("fcl_eye_close", StringComparison.OrdinalIgnoreCase);
     }
 
     public string CycleShaderPreset()
@@ -163,27 +321,26 @@ public sealed class MikuGuidePresenter : Panel
         _pixelGuide.Mood = mood;
         _pixelGuide.Pose = pose;
         if (!string.IsNullOrWhiteSpace(speechLine))
-            _pixelGuide.TriggerSpeech(Math.Clamp(speechLine.Length * 0.065f, 0.8f, 2.8f));
+            _pixelGuide.TriggerSpeech(Math.Clamp(speechLine.Length * 0.055f, 0.7f, 2.4f));
 
         if (_vrmView is null) return;
 
-        var (action, charMood, yaw) = pose switch
+        // Keep Neutral base mood on install acts so VRM 0.x `joy` never squishes eyes shut permanently.
+        var (action, baseMood, yaw) = pose switch
         {
-            GuideActPose.WelcomeWave => (CharacterAction.Wave, CharacterMood.Happy, 8f),
-            GuideActPose.DisclaimerAttention => (CharacterAction.Listen, CharacterMood.Focused, 12f),
-            GuideActPose.AuditScan => (CharacterAction.Think, CharacterMood.Focused, 10f),
-            GuideActPose.ConfigPoint => (CharacterAction.Present, CharacterMood.Happy, 14f),
-            GuideActPose.InstallEncore => (CharacterAction.Cheer, CharacterMood.Happy, 4f),
-            GuideActPose.CompleteCheer => (CharacterAction.Cheer, CharacterMood.Happy, 0f),
-            GuideActPose.TwilightFarewell => (CharacterAction.Bow, CharacterMood.Sad, 0f),
+            GuideActPose.WelcomeWave => (CharacterAction.Wave, CharacterMood.Neutral, 10f),
+            GuideActPose.DisclaimerAttention => (CharacterAction.Listen, CharacterMood.Neutral, 12f),
+            GuideActPose.AuditScan => (CharacterAction.Think, CharacterMood.Neutral, 10f),
+            GuideActPose.ConfigPoint => (CharacterAction.Present, CharacterMood.Neutral, 14f),
+            GuideActPose.InstallEncore => (CharacterAction.Cheer, CharacterMood.Neutral, 5f),
+            GuideActPose.CompleteCheer => (CharacterAction.Cheer, CharacterMood.Neutral, 0f),
+            GuideActPose.TwilightFarewell => (CharacterAction.Bow, CharacterMood.Neutral, 0f),
             _ => (CharacterAction.Idle, CharacterMood.Neutral, 0f)
         };
 
         _vrmView.Controller.SetFacingYawDegrees(yaw);
-        _vrmView.Controller.SetBaseMood(charMood);
+        _vrmView.Controller.SetBaseMood(baseMood);
         _vrmView.Controller.Actions.TryPlay(action, fadeSeconds: 0.25f, repeat: pose == GuideActPose.InstallEncore);
-        if (!string.IsNullOrWhiteSpace(speechLine))
-            _vrmView.Controller.FeedSpeechText(speechLine);
     }
 
     public void PulseReaction(bool positive = true)
@@ -191,8 +348,7 @@ public sealed class MikuGuidePresenter : Panel
         _pixelGuide.InjectImpulse(positive ? 1.0f : 0.7f);
         if (_vrmView is null) return;
 
-        _vrmView.Controller.ApplyPhysicsImpulse(new Vector3(0f, positive ? 1.2f : -0.6f, 0.4f));
-        _vrmView.Controller.TriggerMoodReaction(positive ? CharacterMood.Happy : CharacterMood.Surprised, 1.2f);
+        _vrmView.Controller.ApplyPhysicsImpulse(new Vector3(0f, positive ? 1.1f : -0.5f, 0.35f));
         if (positive)
             _vrmView.Controller.Actions.TryPlay(CharacterAction.Nod, fadeSeconds: 0.18f);
     }
@@ -200,8 +356,7 @@ public sealed class MikuGuidePresenter : Panel
     public void SpeakCue(string text)
     {
         if (string.IsNullOrWhiteSpace(text)) return;
-        _pixelGuide.TriggerSpeech(Math.Clamp(text.Length * 0.06f, 0.7f, 2.4f));
-        _vrmView?.Controller.FeedSpeechText(text);
+        _pixelGuide.TriggerSpeech(Math.Clamp(text.Length * 0.055f, 0.7f, 2.2f));
     }
 
     public void PointAtControl(Control? target)
@@ -212,9 +367,9 @@ public sealed class MikuGuidePresenter : Panel
             return;
         }
 
-        if (_vrmView is not null)
+        if (IsUsingVrmModel && _vrmView is not null)
         {
-            _vrmView.ReachControl(ArmSide.Right, target, weight: 0.88f, planeZOffset: 0.28f);
+            _vrmView.ReachControl(ArmSide.Right, target, weight: 0.85f, planeZOffset: 0.28f);
             if (_vrmView.TryProjectControlToWorld(target, out var worldPt, 0.5f))
                 _vrmView.Controller.LookAtWorld(worldPt);
             return;
@@ -237,7 +392,8 @@ public sealed class MikuGuidePresenter : Panel
         var nx = (float)((windowPoint.X / windowSize.Width) * 2.0 - 1.0);
         var ny = (float)(1.0 - (windowPoint.Y / windowSize.Height) * 2.0);
         _pixelGuide.SetGazeNormalized(nx, ny);
-        _vrmView?.Controller.LookAtNormalized(nx, ny);
+        if (IsUsingVrmModel)
+            _vrmView?.Controller.LookAtNormalized(nx, ny);
     }
 
     public void ClearGaze()

@@ -37,6 +37,8 @@ public sealed class FancyUninstallWindow : Window
     private readonly Button _actionBtn;
     private readonly Button _cancelBtn;
     private readonly Button _muteBtn;
+    private readonly Button? _modeSwitchBtn;
+    private readonly Button? _shaderBtn;
 
     private bool _u1DoubleConfirmed;
     private bool _running;
@@ -76,6 +78,12 @@ public sealed class FancyUninstallWindow : Window
         _guide.SetAct(GuideActPose.TwilightFarewell, StageMood.TwilightFarewell, "感谢一路相伴，卸载会帮你把系统清理得干干净净。");
 
         _muteBtn = MakeSmallBtn("🔊 SFX", OnToggleMute);
+        if (_guide.HasVrmLoaded)
+        {
+            _modeSwitchBtn = MakeSmallBtn("切像素立绘", OnToggleAvatarMode);
+            _shaderBtn = MakeSmallBtn(_guide.ActiveShaderName, OnCycleShader);
+        }
+        RefreshPresenterButtons();
 
         _cancelBtn = MakeSmallBtn("取消", () => { if (!_running) Close(); });
         _actionBtn = new Button
@@ -98,12 +106,12 @@ public sealed class FancyUninstallWindow : Window
         {
             Width = 390,
             HorizontalAlignment = HorizontalAlignment.Left,
-            Margin = new Thickness(-8, 6, 0, 6),
+            Margin = new Thickness(6, 18, 0, 26),
             ClipToBounds = false,
             Children = { _guide }
         });
 
-        var hud = new DockPanel { Margin = new Thickness(346, 48, 52, 48) };
+        var hud = new DockPanel { Margin = new Thickness(378, 48, 52, 48) };
 
         var topBar = new DockPanel { Margin = new Thickness(0, 0, 0, 10), Background = Brushes.Transparent };
         topBar.PointerPressed += (_, e) =>
@@ -112,17 +120,36 @@ public sealed class FancyUninstallWindow : Window
         };
         var topRight = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, HorizontalAlignment = HorizontalAlignment.Right };
         DockPanel.SetDock(topRight, Dock.Right);
+        if (_modeSwitchBtn is not null) topRight.Children.Add(_modeSwitchBtn);
+        if (_shaderBtn is not null) topRight.Children.Add(_shaderBtn);
         topRight.Children.Add(_muteBtn);
         topRight.Children.Add(MakeSmallBtn("─", () => WindowState = WindowState.Minimized));
         topRight.Children.Add(MakeSmallBtn("✕", () => { if (!_running) Close(); }));
         topBar.Children.Add(topRight);
-        topBar.Children.Add(new TextBlock
+
+        var titleStack = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        titleStack.Children.Add(new TextBlock
         {
-            Text = "▌▍▎ FuFuCode · 告别卸载",
-            FontSize = 20,
+            Text = "FuFuCode · 告别卸载",
+            FontSize = 19,
             FontWeight = FontWeight.Bold,
-            Foreground = Brushes.White
+            Foreground = Brushes.White,
+            VerticalAlignment = VerticalAlignment.Center
         });
+        if (_args.PreviewMode)
+        {
+            titleStack.Children.Add(new Border
+            {
+                Background = new SolidColorBrush(Color.Parse("#44B95BD8")),
+                BorderBrush = VioletBrush,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(3),
+                Padding = new Thickness(6, 2),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock { Text = "MOCK", FontSize = 10, FontWeight = FontWeight.Bold, Foreground = Brushes.White }
+            });
+        }
+        topBar.Children.Add(titleStack);
         DockPanel.SetDock(topBar, Dock.Top);
         hud.Children.Add(topBar);
 
@@ -144,7 +171,11 @@ public sealed class FancyUninstallWindow : Window
         DockPanel.SetDock(footer, Dock.Bottom);
         DockPanel.SetDock(_actionBtn, Dock.Right);
         footer.Children.Add(_actionBtn);
-        footer.Children.Add(_cancelBtn);
+        var footerLeft = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        footerLeft.Children.Add(_cancelBtn);
+        if (_args.PreviewMode)
+            footerLeft.Children.Add(MakeSmallBtn("普通卸载预览", () => new FuFuCode.Setup.UI.PlainUninstallWindow(_args with { PlainUi = true, PreviewMode = true }, _inventory).Show()));
+        footer.Children.Add(footerLeft);
         hud.Children.Add(footer);
 
         hud.Children.Add(new Border
@@ -408,6 +439,27 @@ public sealed class FancyUninstallWindow : Window
     {
         _audio.IsMuted = !_audio.IsMuted;
         _muteBtn.Content = _audio.IsMuted ? "🔇 静音" : "🔊 SFX";
+    }
+
+    private void OnToggleAvatarMode()
+    {
+        _guide.ToggleVrmVsPixelMode();
+        _audio.Play(SynthCue.TabSwitch);
+        RefreshPresenterButtons();
+    }
+
+    private void OnCycleShader()
+    {
+        var next = _guide.CycleShaderPreset();
+        if (_shaderBtn is not null) _shaderBtn.Content = next;
+        _audio.Play(SynthCue.TabSwitch);
+    }
+
+    private void RefreshPresenterButtons()
+    {
+        var isVrm = _guide.IsUsingVrmModel;
+        if (_modeSwitchBtn is not null) _modeSwitchBtn.Content = isVrm ? "切像素立绘" : "切 3D 初音";
+        if (_shaderBtn is not null) _shaderBtn.IsVisible = isVrm;
     }
 
     private static Button MakeSmallBtn(string text, Action onClick)
