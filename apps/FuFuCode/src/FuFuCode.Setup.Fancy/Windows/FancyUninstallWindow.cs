@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -28,9 +29,13 @@ public sealed class FancyUninstallWindow : Window
     private readonly SetupArguments _args;
     private readonly UninstallInventory _inventory;
     private readonly UninstallSelection _selection = new();
-    private readonly PixelNeonStageCanvas _stageCanvas;
+    private readonly FastPixelStageCanvas _stageCanvas;
     private readonly MikuGuidePresenter _guide;
     private readonly ElectroSynthAudio _audio = new();
+    private readonly Stopwatch _frameClock = Stopwatch.StartNew();
+    private readonly DispatcherTimer _frameTimer;
+    private double _lastFrameSeconds;
+    private double _lastActivitySeconds;
 
     private readonly ContentControl _stageHost = new();
     private readonly TextBlock _speechLine = new() { FontSize = 13, Foreground = TwilightAccent, TextWrapping = TextWrapping.Wrap };
@@ -64,7 +69,7 @@ public sealed class FancyUninstallWindow : Window
         Icon = SetupApp.TryLoadWindowIcon();
 
         var reducedMotion = OperatingSystem.IsWindows() && RegistrySetupHelper.IsSystemReducedMotionEnabled();
-        _stageCanvas = new PixelNeonStageCanvas
+        _stageCanvas = new FastPixelStageCanvas
         {
             FrameInset = 30f,
             SpectrumAnchorX = 0.23f,
@@ -82,6 +87,28 @@ public sealed class FancyUninstallWindow : Window
             _audio.Play(ev.Cue);
             _stageCanvas.ExternalPulse = MathF.Max(_stageCanvas.ExternalPulse, ev.StagePulse);
         };
+
+        _frameTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
+        _frameTimer.Tick += (_, _) =>
+        {
+            if (WindowState == WindowState.Minimized || !IsVisible) return;
+            var now = _frameClock.Elapsed.TotalSeconds;
+            int targetMs;
+            if (_guide.IsUsingVrmModel)
+                targetMs = 33;
+            else
+                targetMs = (_guide.HasActivePixelMotion || (now - _lastActivitySeconds) < 0.75) ? 25 : 55;
+            if ((int)_frameTimer.Interval.TotalMilliseconds != targetMs)
+                _frameTimer.Interval = TimeSpan.FromMilliseconds(targetMs);
+            var dt = Math.Clamp((float)(now - _lastFrameSeconds), 0.001f, 0.06f);
+            _lastFrameSeconds = now;
+            _guide.AdvanceFrame(dt);
+        };
+        if (!reducedMotion)
+        {
+            _lastFrameSeconds = _frameClock.Elapsed.TotalSeconds;
+            _frameTimer.Start();
+        }
 
         _muteBtn = MakeSmallBtn("🔊 SFX", OnToggleMute);
         if (_guide.HasVrmLoaded)
@@ -105,6 +132,7 @@ public sealed class FancyUninstallWindow : Window
             Cursor = new Cursor(StandardCursorType.Hand)
         };
         _actionBtn.Click += async (_, _) => await OnActionAsync();
+        BindOptionHover(_actionBtn, PixelOptionIcon.CleanShield, OptionReactionTone.Focused, isPrimaryCta: true);
 
         var root = new Grid { ClipToBounds = false };
         root.Children.Add(_stageCanvas);
@@ -197,15 +225,30 @@ public sealed class FancyUninstallWindow : Window
         root.Children.Add(hud);
         Content = root;
 
-        PointerMoved += (_, e) => _guide.UpdatePointerInWindow(e.GetPosition(this), Bounds.Size);
+        PointerMoved += (_, e) =>
+        {
+            _lastActivitySeconds = _frameClock.Elapsed.TotalSeconds;
+            _guide.UpdatePointerInWindow(this, e.GetPosition(this), Bounds.Size);
+        };
         PointerExited += (_, _) => _guide.ClearGaze();
         Closing += (_, e) =>
         {
             if (_running) { e.Cancel = true; return; }
+            _frameTimer.Stop();
             _audio.Dispose();
         };
 
         _stageHost.Content = BuildSelectionView();
+    }
+
+    private void BindOptionHover(Control ctrl, PixelOptionIcon icon, OptionReactionTone tone, bool isPrimaryCta = false)
+    {
+        ctrl.PointerEntered += (_, _) =>
+        {
+            _lastActivitySeconds = _frameClock.Elapsed.TotalSeconds;
+            _guide.OnOptionHovered(ctrl, icon, tone, isPrimaryCta);
+        };
+        ctrl.PointerExited += (_, _) => _guide.ClearOptionHover();
     }
 
     private Control BuildSelectionView()
@@ -241,9 +284,17 @@ public sealed class FancyUninstallWindow : Window
             IsVisible = false,
             Margin = new Thickness(22, 0, 0, 0)
         };
+        BindOptionHover(u1Confirm, PixelOptionIcon.AlertWarn, OptionReactionTone.Caution);
         u1Confirm.IsCheckedChanged += (_, _) =>
         {
             _u1DoubleConfirmed = u1Confirm.IsChecked == true;
+            _audio.Play(SynthCue.Click);
+            if (_u1DoubleConfirmed)
+            {
+                _guide.OnOptionSelected(u1Confirm, PixelOptionIcon.CleanShield, OptionReactionTone.Focused);
+                _speechLine.Text = "♪ 明白，二次确认已生效，卸载时会一并彻底清净用户数据。";
+                _guide.SpeakCue(_speechLine.Text);
+            }
             UpdateActionEnabled();
         };
 
@@ -252,6 +303,7 @@ public sealed class FancyUninstallWindow : Window
             Content = $"[U1] 删除用户数据目录：{_inventory.DataRoot}（{UninstallExecutor.FormatBytes(_inventory.DataRootBytes)}）",
             Foreground = Brushes.White
         };
+        BindOptionHover(u1, PixelOptionIcon.AlertWarn, OptionReactionTone.Caution);
         u1.IsCheckedChanged += (_, _) =>
         {
             _selection.RemoveUserDataRoot = u1.IsChecked == true;
@@ -261,6 +313,7 @@ public sealed class FancyUninstallWindow : Window
             {
                 u1Confirm.IsChecked = false;
                 _u1DoubleConfirmed = false;
+                _guide.OnOptionSelected(u1, PixelOptionIcon.BackupSafe, OptionReactionTone.Happy);
                 _speechLine.Text = "♪ 好的，已改为安全保留你的会话记录与本地配置。";
                 _guide.SpeakCue(_speechLine.Text);
             }
@@ -282,7 +335,17 @@ public sealed class FancyUninstallWindow : Window
                 Content = $"[U2] 删除用户自装扩展（{_inventory.UserInstalledExtensions.Count} 个，{UninstallExecutor.FormatBytes(_inventory.UserExtensionsBytes)}；不勾选则自动保留）",
                 Foreground = Brushes.White
             };
-            u2.IsCheckedChanged += (_, _) => _selection.RemoveUserExtensions = u2.IsChecked == true;
+            BindOptionHover(u2, PixelOptionIcon.FolderPath, OptionReactionTone.Focused);
+            u2.IsCheckedChanged += (_, _) =>
+            {
+                _selection.RemoveUserExtensions = u2.IsChecked == true;
+                _audio.Play(SynthCue.Click);
+                _guide.OnOptionSelected(u2, PixelOptionIcon.FolderPath, OptionReactionTone.Focused);
+                _speechLine.Text = _selection.RemoveUserExtensions
+                    ? "♪ 将一并移除用户自装扩展。"
+                    : "♪ 不勾选则自动为你备份用户扩展至 preserved-ext。";
+                _guide.SpeakCue(_speechLine.Text);
+            };
             stack.Children.Add(u2);
         }
 
@@ -293,7 +356,17 @@ public sealed class FancyUninstallWindow : Window
                 Content = $"[U3] 清理 Windows 凭据管理器中的 API Key（{_inventory.SavedCredentialTargets.Count} 项）",
                 Foreground = Brushes.White
             };
-            u3.IsCheckedChanged += (_, _) => _selection.RemoveCredentials = u3.IsChecked == true;
+            BindOptionHover(u3, PixelOptionIcon.SecurityGuard, OptionReactionTone.Guard);
+            u3.IsCheckedChanged += (_, _) =>
+            {
+                _selection.RemoveCredentials = u3.IsChecked == true;
+                _audio.Play(SynthCue.Click);
+                _guide.OnOptionSelected(u3, PixelOptionIcon.SecurityGuard, OptionReactionTone.Guard);
+                _speechLine.Text = _selection.RemoveCredentials
+                    ? "♪ 将清空 Windows 凭据管理器中保存的模型 API Key。"
+                    : "♪ 继续安全保留已保存的模型密钥。";
+                _guide.SpeakCue(_speechLine.Text);
+            };
             stack.Children.Add(u3);
         }
 
@@ -304,7 +377,17 @@ public sealed class FancyUninstallWindow : Window
                 Content = $"[U4] 清理全局 {_inventory.GlobalFumoDir}（{UninstallExecutor.FormatBytes(_inventory.GlobalFumoBytes)}）",
                 Foreground = Brushes.White
             };
-            u4.IsCheckedChanged += (_, _) => _selection.RemoveGlobalFumoDir = u4.IsChecked == true;
+            BindOptionHover(u4, PixelOptionIcon.KernelChip, OptionReactionTone.Focused);
+            u4.IsCheckedChanged += (_, _) =>
+            {
+                _selection.RemoveGlobalFumoDir = u4.IsChecked == true;
+                _audio.Play(SynthCue.Click);
+                _guide.OnOptionSelected(u4, PixelOptionIcon.KernelChip, OptionReactionTone.Focused);
+                _speechLine.Text = _selection.RemoveGlobalFumoDir
+                    ? "♪ 将一并移除全局 .fumo 配置目录。"
+                    : "♪ 保留全局 .fumo 配置目录。";
+                _guide.SpeakCue(_speechLine.Text);
+            };
             stack.Children.Add(u4);
         }
 
@@ -315,7 +398,17 @@ public sealed class FancyUninstallWindow : Window
                 Content = $"[U5] 清理工作区缓存池（{_inventory.WorkspacePoolDirs.Count} 处，{UninstallExecutor.FormatBytes(_inventory.WorkspacePoolBytes)}）",
                 Foreground = Brushes.White
             };
-            u5.IsCheckedChanged += (_, _) => _selection.RemoveWorkspacePools = u5.IsChecked == true;
+            BindOptionHover(u5, PixelOptionIcon.PerfMeter, OptionReactionTone.Focused);
+            u5.IsCheckedChanged += (_, _) =>
+            {
+                _selection.RemoveWorkspacePools = u5.IsChecked == true;
+                _audio.Play(SynthCue.Click);
+                _guide.OnOptionSelected(u5, PixelOptionIcon.PerfMeter, OptionReactionTone.Focused);
+                _speechLine.Text = _selection.RemoveWorkspacePools
+                    ? "♪ 将释放工作区缓存池占用的磁盘空间。"
+                    : "♪ 保留工作区缓存池，下次重装免重建。";
+                _guide.SpeakCue(_speechLine.Text);
+            };
             stack.Children.Add(u5);
         }
 
@@ -326,7 +419,13 @@ public sealed class FancyUninstallWindow : Window
                 Content = $"[U6] 移除 FuFuCode Dev Drive 计划任务与虚拟磁盘（{UninstallExecutor.FormatBytes(_inventory.DevDriveBytes)}）",
                 Foreground = Brushes.White
             };
-            u6.IsCheckedChanged += (_, _) => _selection.RemoveDevDrive = u6.IsChecked == true;
+            BindOptionHover(u6, PixelOptionIcon.CleanShield, OptionReactionTone.Focused);
+            u6.IsCheckedChanged += (_, _) =>
+            {
+                _selection.RemoveDevDrive = u6.IsChecked == true;
+                _audio.Play(SynthCue.Click);
+                _guide.OnOptionSelected(u6, PixelOptionIcon.CleanShield, OptionReactionTone.Focused);
+            };
             stack.Children.Add(u6);
         }
 

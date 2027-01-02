@@ -22,6 +22,26 @@ public enum PixelExpression
     Flustered = 8
 }
 
+public enum PixelGazeBucket
+{
+    Center = 0,
+    Left = 1,
+    Right = 2,
+    UpRight = 3,
+    DownRight = 4,
+    UpLeft = 5,
+    DownLeft = 6
+}
+
+public enum PixelOutlineTone
+{
+    Cyan = 0,
+    Pink = 1,
+    BrightAqua = 2,
+    AlertRed = 3,
+    TwilightViolet = 4
+}
+
 public enum PixelHitZone
 {
     None = 0,
@@ -34,9 +54,11 @@ public enum PixelHitZone
 }
 
 /// <summary>
-/// Loads embedded hi-bit pixel Miku sprites once and pre-bakes pixel-grid-accurate facial expression
-/// variants, 1px dilated silhouette outline masks, and exact per-sprite hitboxes/anchors.
-/// Every generated pixel matches the native sprite resolution so nearest-neighbor rendering stays 100% crisp.
+/// Loads embedded hi-bit pixel Miku sprites once and pre-bakes:
+/// - 9 pixel-grid-accurate facial expressions + 7 real pupil eye-gaze buckets (for live mouse eye tracking!),
+/// - 5 pre-tinted 1px crisp neon silhouette outlines (zero per-frame SKColorFilter allocation),
+/// - Pre-baked soft radial stage halo SKImages (zero per-frame SKMaskFilter.CreateBlur!),
+/// - Flat O(1) byte[] opacity mask (zero SKBitmap.GetPixel on pointer move!).
 /// </summary>
 internal static class PixelMikuSpriteBank
 {
@@ -64,6 +86,7 @@ internal static class PixelMikuSpriteBank
         IntRect[] HandZones,
         IntRect LeftTailZone,
         IntRect RightTailZone,
+        SKPoint EyesCenter,
         SKPoint HandCenter,
         SKPoint HeadsetCenter,
         SKPoint HeadTop,
@@ -72,27 +95,41 @@ internal static class PixelMikuSpriteBank
 
     internal sealed class SpritePack
     {
-        public required SKBitmap SourceBitmap { get; init; }
-        public required SKImage SilhouetteMask { get; init; }
         public required IReadOnlyDictionary<PixelExpression, SKImage> Expressions { get; init; }
+        public required IReadOnlyDictionary<PixelGazeBucket, SKImage> NormalGaze { get; init; }
+        public required IReadOnlyDictionary<PixelGazeBucket, SKImage> CalmGaze { get; init; }
+        public required IReadOnlyDictionary<PixelOutlineTone, SKImage> Outlines { get; init; }
         public required int Width { get; init; }
         public required int Height { get; init; }
+        public required SKPoint EyesCenter { get; init; }
         public required SKPoint HandCenter { get; init; }
         public required SKPoint HeadsetCenter { get; init; }
         public required SKPoint HeadTop { get; init; }
         public required SKPoint EmoteAnchor { get; init; }
         public required SKPoint PropAnchor { get; init; }
         private readonly SpriteSpec _spec;
+        private readonly byte[] _opaqueMask;
 
-        internal SpritePack(SpriteSpec spec) => _spec = spec;
+        internal SpritePack(SpriteSpec spec, byte[] opaqueMask)
+        {
+            _spec = spec;
+            _opaqueMask = opaqueMask;
+        }
 
-        public SKImage GetExpression(PixelExpression expr) =>
-            Expressions.TryGetValue(expr, out var img) ? img : Expressions[PixelExpression.Normal];
+        public SKImage GetFrame(PixelExpression expr, PixelGazeBucket gaze)
+        {
+            if (expr == PixelExpression.Normal && NormalGaze.TryGetValue(gaze, out var ng)) return ng;
+            if (expr == PixelExpression.Calm && CalmGaze.TryGetValue(gaze, out var cg)) return cg;
+            return Expressions.TryGetValue(expr, out var img) ? img : Expressions[PixelExpression.Normal];
+        }
+
+        public SKImage GetOutline(PixelOutlineTone tone) =>
+            Outlines.TryGetValue(tone, out var img) ? img : Outlines[PixelOutlineTone.Cyan];
 
         public bool IsOpaqueAt(int x, int y)
         {
             if ((uint)x >= (uint)Width || (uint)y >= (uint)Height) return false;
-            return SourceBitmap.GetPixel(x, y).Alpha > 40;
+            return _opaqueMask[y * Width + x] != 0;
         }
 
         public PixelHitZone HitTestZone(int x, int y)
@@ -109,6 +146,47 @@ internal static class PixelMikuSpriteBank
             if (_spec.RightTailZone.Contains(x, y))
                 return PixelHitZone.TwintailRight;
             return PixelHitZone.Body;
+        }
+    }
+
+    private static readonly Dictionary<PixelOutlineTone, SKColor> OutlineColors = new()
+    {
+        [PixelOutlineTone.Cyan] = new SKColor(0x39, 0xC5, 0xBB, 175),
+        [PixelOutlineTone.Pink] = new SKColor(0xFF, 0x5C, 0xAA, 210),
+        [PixelOutlineTone.BrightAqua] = new SKColor(0x78, 0xFF, 0xF5, 215),
+        [PixelOutlineTone.AlertRed] = new SKColor(0xFF, 0x4F, 0x6D, 235),
+        [PixelOutlineTone.TwilightViolet] = new SKColor(0xA8, 0x7A, 0xFF, 185)
+    };
+
+    private static readonly Lazy<IReadOnlyDictionary<PixelOutlineTone, SKImage>> HaloImages = new(BakeHalos);
+    private static readonly object GpuCacheLock = new();
+    private static IntPtr _gpuCacheContextHandle;
+    private static readonly Dictionary<SKImage, SKImage> GpuTextureCache = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>
+    /// Promotes a CPU-backed SKImage to a VRAM-resident GPU texture once per GRContext so per-frame
+    /// blits perform zero PCIe texture uploads. Falls back cleanly to the CPU image in headless mode.
+    /// </summary>
+    public static SKImage ResolveForCanvas(SKImage cpuImage, GRContext? grContext)
+    {
+        if (grContext is null) return cpuImage;
+        var handle = grContext.Handle;
+        lock (GpuCacheLock)
+        {
+            if (_gpuCacheContextHandle != handle)
+            {
+                foreach (var old in GpuTextureCache.Values)
+                    old.Dispose();
+                GpuTextureCache.Clear();
+                _gpuCacheContextHandle = handle;
+            }
+            if (GpuTextureCache.TryGetValue(cpuImage, out var cached))
+                return cached;
+
+            var tex = cpuImage.ToTextureImage(grContext);
+            if (tex is null) return cpuImage;
+            GpuTextureCache[cpuImage] = tex;
+            return tex;
         }
     }
 
@@ -131,6 +209,7 @@ internal static class PixelMikuSpriteBank
             HandZones: [new IntRect(28, 78, 72, 130)],
             LeftTailZone: new IntRect(0, 18, 68, 255),
             RightTailZone: new IntRect(156, 20, 216, 248),
+            EyesCenter: new SKPoint(119f, 60f),
             HandCenter: new SKPoint(51f, 108f),
             HeadsetCenter: new SKPoint(79f, 62f),
             HeadTop: new SKPoint(116f, 18f),
@@ -154,6 +233,7 @@ internal static class PixelMikuSpriteBank
             HandZones: [new IntRect(6, 0, 50, 54), new IntRect(172, 94, 215, 150)],
             LeftTailZone: new IntRect(0, 58, 66, 275),
             RightTailZone: new IntRect(156, 38, 216, 275),
+            EyesCenter: new SKPoint(119f, 78f),
             HandCenter: new SKPoint(191f, 122f),
             HeadsetCenter: new SKPoint(79f, 79f),
             HeadTop: new SKPoint(116f, 34f),
@@ -177,6 +257,7 @@ internal static class PixelMikuSpriteBank
             HandZones: [new IntRect(34, 46, 62, 84)],
             LeftTailZone: new IntRect(0, 48, 56, 208),
             RightTailZone: new IntRect(112, 8, 181, 218),
+            EyesCenter: new SKPoint(88f, 40f),
             HandCenter: new SKPoint(48f, 65f),
             HeadsetCenter: new SKPoint(109f, 40f),
             HeadTop: new SKPoint(88f, 12f),
@@ -195,6 +276,31 @@ internal static class PixelMikuSpriteBank
         _ => WelcomePack.Value
     };
 
+    public static SKImage GetHalo(PixelOutlineTone tone) =>
+        HaloImages.Value.TryGetValue(tone, out var img) ? img : HaloImages.Value[PixelOutlineTone.Cyan];
+
+    private static IReadOnlyDictionary<PixelOutlineTone, SKImage> BakeHalos()
+    {
+        var map = new Dictionary<PixelOutlineTone, SKImage>(OutlineColors.Count);
+        const int sz = 128;
+        foreach (var (tone, col) in OutlineColors)
+        {
+            using var surface = SKSurface.Create(new SKImageInfo(sz, sz, SKColorType.Rgba8888, SKAlphaType.Premul));
+            var c = surface.Canvas;
+            c.Clear(SKColors.Transparent);
+            using var paint = new SKPaint
+            {
+                Shader = SKShader.CreateRadialGradient(
+                    new SKPoint(sz * 0.5f, sz * 0.5f), sz * 0.48f,
+                    [col.WithAlpha(92), col.WithAlpha(30), SKColors.Transparent],
+                    [0f, 0.55f, 1f], SKShaderTileMode.Clamp)
+            };
+            c.DrawRect(0, 0, sz, sz, paint);
+            map[tone] = surface.Snapshot();
+        }
+        return map;
+    }
+
     private static SpritePack? BuildPack(PixelSpriteKind kind)
     {
         var spec = Specs[kind];
@@ -202,26 +308,72 @@ internal static class PixelMikuSpriteBank
         using var stream = asm.GetManifestResourceStream($"FuFuCode.Setup.Fancy.Assets.{spec.FileName}");
         if (stream is null) return null;
 
-        var src = SKBitmap.Decode(stream);
+        using var src = SKBitmap.Decode(stream);
         if (src is null) return null;
 
+        var w = src.Width;
+        var h = src.Height;
+        var opaqueMask = new byte[w * h];
+        var srcPixels = src.Pixels;
+        for (var i = 0; i < srcPixels.Length; i++)
+            opaqueMask[i] = srcPixels[i].Alpha > 40 ? (byte)1 : (byte)0;
+
+        // 1. Pre-bake all 9 facial expressions.
         var exprs = new Dictionary<PixelExpression, SKImage>(9);
+        using var calmBmp = BakeExpression(src, spec, PixelExpression.Calm);
         foreach (var expr in Enum.GetValues<PixelExpression>())
         {
+            if (expr == PixelExpression.Calm)
+            {
+                exprs[expr] = SKImage.FromBitmap(calmBmp);
+                continue;
+            }
             using var variant = expr == PixelExpression.Normal ? src.Copy() : BakeExpression(src, spec, expr);
             exprs[expr] = SKImage.FromBitmap(variant);
         }
 
-        using var maskBmp = BakeOutlineMask(src);
-        var maskImg = SKImage.FromBitmap(maskBmp);
-
-        return new SpritePack(spec)
+        // 2. Pre-bake 7 real pixel eye-gaze variants for BOTH Normal and Calm expressions!
+        var normalGaze = new Dictionary<PixelGazeBucket, SKImage>(7);
+        var calmGaze = new Dictionary<PixelGazeBucket, SKImage>(7);
+        var maxShiftX = spec.LeftEye.Rx >= 7 ? 2 : 1;
+        (PixelGazeBucket Bucket, int Dx, int Dy)[] gazeOffsets =
+        [
+            (PixelGazeBucket.Center, 0, 0),
+            (PixelGazeBucket.Left, -Math.Min(1, maxShiftX), 0),
+            (PixelGazeBucket.Right, maxShiftX, 0),
+            (PixelGazeBucket.UpRight, maxShiftX, -1),
+            (PixelGazeBucket.DownRight, maxShiftX, 1),
+            (PixelGazeBucket.UpLeft, -1, -1),
+            (PixelGazeBucket.DownLeft, -1, 1)
+        ];
+        foreach (var (bucket, dx, dy) in gazeOffsets)
         {
-            SourceBitmap = src,
-            SilhouetteMask = maskImg,
+            if (bucket == PixelGazeBucket.Center)
+            {
+                normalGaze[bucket] = exprs[PixelExpression.Normal];
+                calmGaze[bucket] = exprs[PixelExpression.Calm];
+            }
+            else
+            {
+                using var ng = ShiftEyes(src, spec.LeftEye, spec.RightEye, dx, dy);
+                normalGaze[bucket] = SKImage.FromBitmap(ng);
+                using var cg = ShiftEyes(calmBmp, spec.LeftEye, spec.RightEye, dx, dy);
+                calmGaze[bucket] = SKImage.FromBitmap(cg);
+            }
+        }
+
+        // 3. Pre-bake 5 pre-tinted 1px pixel silhouette outlines (zero per-frame SKColorFilter!).
+        var outlines = BakeTintedOutlines(srcPixels, w, h);
+
+        return new SpritePack(spec, opaqueMask)
+        {
             Expressions = exprs,
-            Width = src.Width,
-            Height = src.Height,
+            NormalGaze = normalGaze,
+            CalmGaze = calmGaze,
+            Outlines = outlines,
+            Width = w,
+            Height = h,
+            EyesCenter = spec.EyesCenter,
             HandCenter = spec.HandCenter,
             HeadsetCenter = spec.HeadsetCenter,
             HeadTop = spec.HeadTop,
@@ -230,30 +382,120 @@ internal static class PixelMikuSpriteBank
         };
     }
 
-    private static SKBitmap BakeOutlineMask(SKBitmap src)
+    private static IReadOnlyDictionary<PixelOutlineTone, SKImage> BakeTintedOutlines(SKColor[] srcPixels, int w, int h)
+    {
+        var borderIndices = new List<int>(w * 4);
+        for (var y = 0; y < h; y++)
+        {
+            var row = y * w;
+            for (var x = 0; x < w; x++)
+            {
+                if (srcPixels[row + x].Alpha > 60) continue;
+                var touchesOpaque =
+                    (x > 0 && srcPixels[row + x - 1].Alpha > 90) ||
+                    (x + 1 < w && srcPixels[row + x + 1].Alpha > 90) ||
+                    (y > 0 && srcPixels[row - w + x].Alpha > 90) ||
+                    (y + 1 < h && srcPixels[row + w + x].Alpha > 90);
+                if (touchesOpaque)
+                    borderIndices.Add(row + x);
+            }
+        }
+
+        var map = new Dictionary<PixelOutlineTone, SKImage>(OutlineColors.Count);
+        foreach (var (tone, col) in OutlineColors)
+        {
+            using var bmp = new SKBitmap(w, h, SKColorType.Rgba8888, SKAlphaType.Premul);
+            bmp.Erase(SKColors.Transparent);
+            var px = new SKColor[w * h];
+            foreach (var idx in borderIndices)
+                px[idx] = col;
+            bmp.Pixels = px;
+            map[tone] = SKImage.FromBitmap(bmp);
+        }
+        return map;
+    }
+
+    private static bool IsIrisOrPupil(SKColor c)
+    {
+        if (c.Alpha < 180) return false;
+        if (c.Red > 210 && c.Green > 165 && c.Red - c.Blue > 28) return false;
+        if (c.Red > 225 && c.Green > 225 && c.Blue > 220) return false;
+        return (c.Blue + c.Green) > c.Red * 1.45f || (c.Red < 120 && c.Green < 140 && c.Blue < 150);
+    }
+
+    private static SKBitmap ShiftEyes(SKBitmap src, EyeBox left, EyeBox right, int dx, int dy)
     {
         var w = src.Width;
         var h = src.Height;
-        var mask = new SKBitmap(w, h, SKColorType.Rgba8888, SKAlphaType.Premul);
-        mask.Erase(SKColors.Transparent);
-
-        // Build crisp 1px dilated silhouette border (only exterior 4-connected neighbors of opaque pixels).
-        var white = new SKColor(255, 255, 255, 255);
-        for (var y = 0; y < h; y++)
+        var srcPx = src.Pixels;
+        var dstPx = (SKColor[])srcPx.Clone();
+        if (dx != 0 || dy != 0)
         {
-            for (var x = 0; x < w; x++)
+            var sclera = new SKColor(0xEE, 0xF4, 0xFA);
+            var scleraShade = new SKColor(0xCE, 0xDB, 0xE8);
+
+            foreach (var eye in new[] { left, right })
             {
-                if (src.GetPixel(x, y).Alpha > 60) continue;
-                var touchesOpaque =
-                    (x > 0 && src.GetPixel(x - 1, y).Alpha > 90) ||
-                    (x + 1 < w && src.GetPixel(x + 1, y).Alpha > 90) ||
-                    (y > 0 && src.GetPixel(x, y - 1).Alpha > 90) ||
-                    (y + 1 < h && src.GetPixel(x, y + 1).Alpha > 90);
-                if (touchesOpaque)
-                    mask.SetPixel(x, y, white);
+                var x0 = Math.Max(1, eye.Cx - eye.Rx + 1);
+                var x1 = Math.Min(w - 2, eye.Cx + eye.Rx - 1);
+                var y0 = Math.Max(1, eye.Cy - eye.Ry + (eye.Ry >= 6 ? 3 : 2));
+                var y1 = Math.Min(h - 2, eye.Cy + eye.Ry - 1);
+                if (x1 <= x0 || y1 <= y0) continue;
+
+                var irisMask = new bool[x1 - x0 + 1, y1 - y0 + 1];
+
+                for (var y = y0; y <= y1; y++)
+                {
+                    var row = y * w;
+                    for (var x = x0; x <= x1; x++)
+                    {
+                        var nx = (x - eye.Cx) / (float)Math.Max(1f, eye.Rx - 0.5f);
+                        var ny = (y - (eye.Cy + 1)) / (float)Math.Max(1f, eye.Ry - 1.1f);
+                        if (nx * nx + ny * ny > 1.0f) continue;
+
+                        var c = srcPx[row + x];
+                        var isIris = IsIrisOrPupil(c);
+                        if (!isIris && c.Red > 210 && c.Green > 210 && c.Blue > 210)
+                        {
+                            var nearIris = 0;
+                            if (IsIrisOrPupil(srcPx[row + x - 1])) nearIris++;
+                            if (IsIrisOrPupil(srcPx[row + x + 1])) nearIris++;
+                            if (IsIrisOrPupil(srcPx[row - w + x])) nearIris++;
+                            if (IsIrisOrPupil(srcPx[row + w + x])) nearIris++;
+                            if (nearIris >= 2) isIris = true;
+                        }
+
+                        if (isIris)
+                        {
+                            irisMask[x - x0, y - y0] = true;
+                            dstPx[row + x] = y <= y0 + 2 ? scleraShade : sclera;
+                        }
+                    }
+                }
+
+                for (var y = y0; y <= y1; y++)
+                {
+                    var row = y * w;
+                    for (var x = x0; x <= x1; x++)
+                    {
+                        if (!irisMask[x - x0, y - y0]) continue;
+                        var tx = x + dx;
+                        var ty = y + dy;
+                        if (tx < x0 || tx > x1 || ty < y0 || ty > y1) continue;
+                        var nx = (tx - eye.Cx) / (float)Math.Max(1f, eye.Rx - 0.3f);
+                        var ny = (ty - (eye.Cy + 1)) / (float)Math.Max(1f, eye.Ry - 0.9f);
+                        if (nx * nx + ny * ny > 1.05f) continue;
+                        var orig = srcPx[ty * w + tx];
+                        if (orig.Red < 75 && orig.Green < 60 && orig.Blue < 75 && ty <= y0 + 1) continue;
+                        dstPx[ty * w + tx] = srcPx[row + x];
+                    }
+                }
             }
         }
-        return mask;
+
+        var dst = new SKBitmap(w, h, SKColorType.Rgba8888, SKAlphaType.Premul);
+        dst.Pixels = dstPx;
+        return dst;
     }
 
     private static SKBitmap BakeExpression(SKBitmap src, SpriteSpec spec, PixelExpression expr)

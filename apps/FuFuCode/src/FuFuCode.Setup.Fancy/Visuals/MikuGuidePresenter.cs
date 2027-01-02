@@ -1,8 +1,6 @@
 using System.Numerics;
 using Avalonia;
 using Avalonia.Controls;
-using Avalonia.Input;
-using Avalonia.Layout;
 using Avalonia.Media;
 using FuFuCode.Setup.Hosting;
 using FuFuVrm;
@@ -13,11 +11,10 @@ namespace FuFuCode.Setup.Fancy.Visuals;
 
 /// <summary>
 /// Unified dual-mode Miku guide presenter:
-/// - Default (GitHub-safe): crisp embedded hi-bit pixel-art sprites (PixelMikuGuideControl).
-/// - Local drop-in VRM 3D slot: automatically loads a local VRM/GLB/manifest from
-///   --avatar, FUFUCODE_SETUP_AVATAR, or setup/fancy/avatar/ and renders via FuFuVrm's
-///   VrmCharacterView with faithful balanced MToon lighting, open expressive eyes, and live
-///   switching between 3D VRM and Hi-Bit Pixel Miku in the same window!
+/// - GitHub default: zero-lag hi-bit pixel Miku with live 7-direction mouse eye tracking and rich
+///   option-hover / option-selection reactivity across all acts.
+/// - Local drop-in 3D VRM slot: auto-loads local VRM with balanced MToon lighting & wide open eyes.
+/// - Strictly pauses whichever renderer is hidden (0% background 3D CPU/GPU when in Pixel Mode!).
 /// </summary>
 public sealed class MikuGuidePresenter : Panel
 {
@@ -30,10 +27,6 @@ public sealed class MikuGuidePresenter : Panel
     ];
 
     private readonly PixelMikuGuideControl _pixelGuide;
-    private readonly Border _pixelDock;
-    private readonly TextBlock _pixelStateLabel;
-    private readonly Button _bpmBtn;
-    private readonly Button _stanceBtn;
     private VrmCharacterView? _vrmView;
     private int _shaderPresetIndex;
     private bool _reducedMotion;
@@ -45,61 +38,8 @@ public sealed class MikuGuidePresenter : Panel
         Background = Brushes.Transparent;
 
         _pixelGuide = new PixelMikuGuideControl();
+        _pixelGuide.CharacterInteracted += ev => CharacterInteracted?.Invoke(ev);
         Children.Add(_pixelGuide);
-
-        _pixelStateLabel = new TextBlock
-        {
-            Text = _pixelGuide.ActiveStateBadge,
-            FontSize = 10,
-            FontWeight = FontWeight.Bold,
-            Foreground = new SolidColorBrush(Color.Parse("#78FFF5")),
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(2, 0, 4, 0)
-        };
-        _bpmBtn = MakePixelMiniBtn("♫ 128", () => _pixelGuide.TriggerQuickAction(PixelQuickAction.CycleBeat));
-        _stanceBtn = MakePixelMiniBtn("✦ 随幕", () => _pixelGuide.TriggerQuickAction(PixelQuickAction.CycleStance));
-
-        var dockRow = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 4,
-            VerticalAlignment = VerticalAlignment.Center,
-            Children =
-            {
-                _pixelStateLabel,
-                MakePixelMiniBtn("🖐 击掌", () => _pixelGuide.TriggerQuickAction(PixelQuickAction.HighFive)),
-                MakePixelMiniBtn("♥ 摸头", () => _pixelGuide.TriggerQuickAction(PixelQuickAction.HeadPat)),
-                _bpmBtn,
-                _stanceBtn
-            }
-        };
-        _pixelDock = new Border
-        {
-            Background = new SolidColorBrush(Color.Parse("#CC091426")),
-            BorderBrush = new SolidColorBrush(Color.Parse("#8839C5BB")),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(4),
-            Padding = new Thickness(7, 4),
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Bottom,
-            Margin = new Thickness(0, 0, 0, 12),
-            Child = dockRow
-        };
-        Children.Add(_pixelDock);
-
-        _pixelGuide.StateBadgeChanged += badge =>
-        {
-            _pixelStateLabel.Text = badge;
-            _bpmBtn.Content = $"♫ {_pixelGuide.ActiveBpm}";
-            _stanceBtn.Content = $"✦ {_pixelGuide.ActiveStanceLabel}";
-        };
-        _pixelGuide.CharacterInteracted += ev =>
-        {
-            _pixelStateLabel.Text = ev.StateBadgeText;
-            _bpmBtn.Content = $"♫ {_pixelGuide.ActiveBpm}";
-            _stanceBtn.Content = $"✦ {_pixelGuide.ActiveStanceLabel}";
-            CharacterInteracted?.Invoke(ev);
-        };
 
         var discovered = ResolveDropInAvatarPath(explicitAvatarPath);
         if (!string.IsNullOrWhiteSpace(discovered))
@@ -114,28 +54,9 @@ public sealed class MikuGuidePresenter : Panel
     public event Action? PresentationModeChanged;
     public event Action<PixelInteractionEvent>? CharacterInteracted;
 
-    private static Button MakePixelMiniBtn(string text, Action onClick)
-    {
-        var btn = new Button
-        {
-            Content = text,
-            FontSize = 10,
-            Padding = new Thickness(6, 2),
-            CornerRadius = new CornerRadius(3),
-            Background = new SolidColorBrush(Color.Parse("#9910203A")),
-            BorderBrush = new SolidColorBrush(Color.Parse("#6639C5BB")),
-            BorderThickness = new Thickness(1),
-            Foreground = Brushes.White,
-            Cursor = new Cursor(StandardCursorType.Hand)
-        };
-        btn.Click += (_, _) => onClick();
-        return btn;
-    }
-
     private static ToonShaderStyle CreateBalancedMToon()
     {
         var style = ToonShaderStyle.CreateMToon();
-        // Keep ambient + direct sum <= 0.94 so pale anime skin, blush, and white blouses retain soft cel shading without clipping white.
         style.LightColor = new Vector3(0.76f, 0.77f, 0.80f);
         style.AmbientColor = new Vector3(0.14f, 0.15f, 0.18f);
         style.LightDirection = Vector3.Normalize(new Vector3(0.32f, 0.48f, 0.82f));
@@ -188,7 +109,9 @@ public sealed class MikuGuidePresenter : Panel
                 TrackPointerWithLookAt = true,
                 CameraInteractionEnabled = false,
                 Force2DFallback = _reducedMotion,
-                TargetFps = _reducedMotion ? 24 : 60
+                // Drive 3D stepping externally from the window's unified 30fps timer instead of unconstrained 144/240Hz vsync spin!
+                AutoSimulationStepping = false,
+                TargetFps = _reducedMotion ? 18 : 30
             };
 
             if (path.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
@@ -213,7 +136,6 @@ public sealed class MikuGuidePresenter : Panel
                 }
             };
 
-            // Keep base mood Neutral so VRM 0.x models (e.g. HatsuneMikuNT) keep wide open sparkling eyes!
             view.Controller.SetBaseMood(CharacterMood.Neutral);
             view.Controller.Actions.TryPlay(CharacterAction.Wave, fadeSeconds: 0.25f);
 
@@ -237,7 +159,6 @@ public sealed class MikuGuidePresenter : Panel
         }
     }
 
-    /// <summary>Live toggle between local 3D VRM model and embedded Hi-Bit Pixel Miku.</summary>
     public bool ToggleVrmVsPixelMode()
     {
         if (_vrmView is null) return false;
@@ -251,9 +172,27 @@ public sealed class MikuGuidePresenter : Panel
     {
         var showVrm = _vrmView is not null && _preferVrmModel;
         if (_vrmView is not null)
+        {
             _vrmView.IsVisible = showVrm;
+            // CRITICAL for zero stutter: completely pause 3D VRM physics & GL loop when Pixel Mode is active!
+            _vrmView.IsPaused = !showVrm;
+        }
         _pixelGuide.IsVisible = !showVrm;
-        _pixelDock.IsVisible = !showVrm;
+    }
+
+    public bool HasActivePixelMotion => !IsUsingVrmModel && _pixelGuide.HasActiveMotion;
+
+    public void AdvanceFrame(float dt)
+    {
+        if (IsUsingVrmModel)
+        {
+            if (_vrmView is not null && !_vrmView.IsPaused)
+                _vrmView.AdvanceSimulation(dt);
+        }
+        else
+        {
+            _pixelGuide.AdvanceFrame(dt);
+        }
     }
 
     private static void ApplyStageFraming(VrmCharacterView view)
@@ -264,12 +203,6 @@ public sealed class MikuGuidePresenter : Panel
         view.RequestRedraw();
     }
 
-    /// <summary>
-    /// Many VRM 0.x / MMD models bind eye-squishing morphs (e.g. はぅ / 笑い) inside the "happy" and "relaxed"
-    /// presets, which causes procedural Wave/Cheer actions to squeeze the guide's eyes into thick dark bars.
-    /// Filtering out eye-closing bindings from happy/relaxed keeps wide sparkling eyes while preserving the smile
-    /// and leaving natural periodic blink untouched.
-    /// </summary>
     private static VrmDocument KeepGuideEyesOpen(VrmDocument doc)
     {
         if (doc.Expressions.Count == 0) return doc;
@@ -292,8 +225,6 @@ public sealed class MikuGuidePresenter : Panel
                         changed = true;
                         continue;
                     }
-
-                    // Gently soften mouth-wide smile on "happy" so Wave/Cheer stay bright & expressive.
                     var w = key.Equals("happy", StringComparison.OrdinalIgnoreCase)
                         ? MathF.Min(bind.Weight, 0.65f)
                         : bind.Weight;
@@ -348,12 +279,9 @@ public sealed class MikuGuidePresenter : Panel
     private static string ResolveMorphTargetName(VrmDocument doc, int meshIndex, int targetIndex)
     {
         if ((uint)meshIndex >= (uint)doc.Meshes.Count) return string.Empty;
-        var mesh = doc.Meshes[meshIndex];
-        foreach (var prim in mesh.Primitives)
-        {
+        foreach (var prim in doc.Meshes[meshIndex].Primitives)
             if ((uint)targetIndex < (uint)prim.MorphTargets.Count)
                 return prim.MorphTargets[targetIndex].Name ?? string.Empty;
-        }
         return string.Empty;
     }
 
@@ -392,7 +320,7 @@ public sealed class MikuGuidePresenter : Panel
         if (_vrmView is not null)
         {
             _vrmView.Force2DFallback = reduced;
-            _vrmView.TargetFps = reduced ? 24 : 60;
+            _vrmView.TargetFps = reduced ? 20 : 30;
         }
     }
 
@@ -405,7 +333,6 @@ public sealed class MikuGuidePresenter : Panel
 
         if (_vrmView is null) return;
 
-        // Keep Neutral base mood on install acts so VRM 0.x `joy` never squishes eyes shut permanently.
         var (action, baseMood, yaw) = pose switch
         {
             GuideActPose.WelcomeWave => (CharacterAction.Wave, CharacterMood.Neutral, 10f),
@@ -426,7 +353,7 @@ public sealed class MikuGuidePresenter : Panel
     public void PulseReaction(bool positive = true)
     {
         _pixelGuide.InjectImpulse(positive ? 1.0f : 0.7f);
-        if (_vrmView is null) return;
+        if (_vrmView is null || !IsUsingVrmModel) return;
 
         _vrmView.Controller.ApplyPhysicsImpulse(new Vector3(0f, positive ? 1.1f : -0.5f, 0.35f));
         if (positive)
@@ -439,10 +366,37 @@ public sealed class MikuGuidePresenter : Panel
         _pixelGuide.TriggerSpeech(Math.Clamp(text.Length * 0.055f, 0.7f, 2.2f));
     }
 
+    public void OnOptionHovered(Control? target, PixelOptionIcon icon, OptionReactionTone tone, bool isPrimaryCta = false)
+    {
+        var mapped = MapControlCenter(target);
+        _pixelGuide.SetOptionHover(mapped, icon, tone, isPrimaryCta);
+        if (IsUsingVrmModel && _vrmView is not null && target is not null &&
+            _vrmView.TryProjectControlToWorld(target, out var worldPt, 0.5f))
+        {
+            _vrmView.Controller.LookAtWorld(worldPt);
+        }
+    }
+
+    public void ClearOptionHover() => _pixelGuide.ClearOptionHover();
+
+    public void OnOptionSelected(Control? target, PixelOptionIcon icon, OptionReactionTone tone)
+    {
+        var mapped = MapControlCenter(target);
+        _pixelGuide.ReactToOptionSelection(mapped, icon, tone);
+        if (IsUsingVrmModel && _vrmView is not null)
+        {
+            if (target is not null && _vrmView.TryProjectControlToWorld(target, out var worldPt, 0.5f))
+                _vrmView.Controller.LookAtWorld(worldPt);
+            _vrmView.Controller.Actions.TryPlay(
+                tone == OptionReactionTone.Caution ? CharacterAction.ShakeHead : CharacterAction.Nod,
+                fadeSeconds: 0.2f);
+        }
+    }
+
     public void SetDisclaimerAccepted(bool accepted)
     {
         _pixelGuide.SetSubState(accepted ? PixelSubState.DisclaimerAccepted : PixelSubState.Default);
-        if (accepted && _vrmView is not null)
+        if (accepted && IsUsingVrmModel && _vrmView is not null)
             _vrmView.Controller.Actions.TryPlay(CharacterAction.Nod, fadeSeconds: 0.2f);
     }
 
@@ -452,46 +406,33 @@ public sealed class MikuGuidePresenter : Panel
             ? PixelSubState.AuditScanning
             : hasAlert ? PixelSubState.AuditAlert : PixelSubState.AuditPassed;
         _pixelGuide.SetSubState(state);
-        if (_vrmView is not null && !scanning)
-        {
-            _vrmView.Controller.Actions.TryPlay(
-                hasAlert ? CharacterAction.ShakeHead : CharacterAction.Nod,
-                fadeSeconds: 0.22f);
-        }
+        if (IsUsingVrmModel && _vrmView is not null && !scanning)
+            _vrmView.Controller.Actions.TryPlay(hasAlert ? CharacterAction.ShakeHead : CharacterAction.Nod, fadeSeconds: 0.22f);
     }
 
     public void SetConfigTab(int tabIndex)
     {
         _pixelGuide.SetConfigTab(tabIndex);
-        if (_vrmView is not null)
+        if (IsUsingVrmModel && _vrmView is not null)
             _vrmView.Controller.Actions.TryPlay(CharacterAction.Present, fadeSeconds: 0.22f);
     }
 
-    public void SetInstallProgress(double fraction, bool moduleCompleted)
-    {
+    public void SetInstallProgress(double fraction, bool moduleCompleted) =>
         _pixelGuide.SetInstallProgress(fraction, moduleCompleted);
-    }
 
-    public void SetKeepFancyChoice(bool keepFancy)
-    {
+    public void SetKeepFancyChoice(bool keepFancy) =>
         _pixelGuide.SetSubState(keepFancy ? PixelSubState.KeepFancyLoved : PixelSubState.AutoCleanupSalute);
-    }
 
     public void SetUninstallDangerWarning(bool active)
     {
         _pixelGuide.SetSubState(active ? PixelSubState.UninstallDangerWarn : PixelSubState.Default);
-        if (_vrmView is not null && active)
+        if (IsUsingVrmModel && _vrmView is not null && active)
             _vrmView.Controller.Actions.TryPlay(CharacterAction.ShakeHead, fadeSeconds: 0.22f);
     }
 
     public void PointAtControl(Control? target)
     {
-        if (target is null)
-        {
-            ClearPoint();
-            return;
-        }
-
+        if (target is null) { ClearPoint(); return; }
         if (IsUsingVrmModel && _vrmView is not null)
         {
             _vrmView.ReachControl(ArmSide.Right, target, weight: 0.85f, planeZOffset: 0.28f);
@@ -499,10 +440,7 @@ public sealed class MikuGuidePresenter : Panel
                 _vrmView.Controller.LookAtWorld(worldPt);
             return;
         }
-
-        var center = new Point(target.Bounds.Width * 0.5, target.Bounds.Height * 0.5);
-        var mapped = target.TranslatePoint(center, _pixelGuide);
-        _pixelGuide.SetReachTarget(mapped);
+        _pixelGuide.SetReachTarget(MapControlCenter(target));
     }
 
     public void ClearPoint()
@@ -511,12 +449,15 @@ public sealed class MikuGuidePresenter : Panel
         _vrmView?.ReleaseArm(ArmSide.Right);
     }
 
-    public void UpdatePointerInWindow(Point windowPoint, Size windowSize)
+    public void UpdatePointerInWindow(Visual windowVisual, Point windowPoint, Size windowSize)
     {
         if (windowSize.Width <= 1 || windowSize.Height <= 1) return;
         var nx = (float)((windowPoint.X / windowSize.Width) * 2.0 - 1.0);
         var ny = (float)(1.0 - (windowPoint.Y / windowSize.Height) * 2.0);
         _pixelGuide.SetGazeNormalized(nx, ny);
+        if (windowVisual.TranslatePoint(windowPoint, _pixelGuide) is { } localPt)
+            _pixelGuide.UpdatePointerLocal(localPt);
+
         if (IsUsingVrmModel)
             _vrmView?.Controller.LookAtNormalized(nx, ny);
     }
@@ -525,5 +466,11 @@ public sealed class MikuGuidePresenter : Panel
     {
         _pixelGuide.ClearGaze();
         _vrmView?.Controller.ClearLookAt();
+    }
+
+    private Point? MapControlCenter(Control? target)
+    {
+        if (target is null || target.Bounds.Width <= 0 || target.Bounds.Height <= 0) return null;
+        return target.TranslatePoint(new Point(target.Bounds.Width * 0.5, target.Bounds.Height * 0.5), _pixelGuide);
     }
 }

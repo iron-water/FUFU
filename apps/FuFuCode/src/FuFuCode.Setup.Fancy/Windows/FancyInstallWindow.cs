@@ -50,9 +50,13 @@ public sealed class FancyInstallWindow : Window
 
     private readonly SetupArguments _args;
     private readonly SetupConfiguration _config;
-    private readonly PixelNeonStageCanvas _stageCanvas;
+    private readonly FastPixelStageCanvas _stageCanvas;
     private readonly MikuGuidePresenter _guide;
     private readonly ElectroSynthAudio _audio = new();
+    private readonly Stopwatch _frameClock = Stopwatch.StartNew();
+    private readonly DispatcherTimer _frameTimer;
+    private double _lastFrameSeconds;
+    private double _lastActivitySeconds;
 
     private readonly Border[] _stepPills = new Border[6];
     private readonly TextBlock[] _stepPillTexts = new TextBlock[6];
@@ -124,7 +128,7 @@ public sealed class FancyInstallWindow : Window
 
         var reducedMotion = OperatingSystem.IsWindows() && RegistrySetupHelper.IsSystemReducedMotionEnabled();
 
-        _stageCanvas = new PixelNeonStageCanvas
+        _stageCanvas = new FastPixelStageCanvas
         {
             FrameInset = 32f,
             SpectrumAnchorX = 0.24f,
@@ -136,6 +140,14 @@ public sealed class FancyInstallWindow : Window
         _guide = new MikuGuidePresenter(args.AvatarPath);
         _guide.SetReducedMotion(reducedMotion);
         _guide.CharacterInteracted += OnGuideInteracted;
+
+        _frameTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
+        _frameTimer.Tick += OnUnifiedFrameTick;
+        if (!reducedMotion)
+        {
+            _lastFrameSeconds = _frameClock.Elapsed.TotalSeconds;
+            _frameTimer.Start();
+        }
 
         _muteBtn = MakeChromePillButton("🔊 SFX", OnToggleMute);
         if (_guide.HasVrmLoaded)
@@ -151,6 +163,7 @@ public sealed class FancyInstallWindow : Window
 
         _nextBtn = MakeNeonButton("开始导览", primary: true);
         _nextBtn.Click += async (_, _) => await GoNextAsync();
+        BindOptionHover(_nextBtn, PixelOptionIcon.CheckOk, OptionReactionTone.Excited, isPrimaryCta: true);
 
         var root = new Grid { ClipToBounds = false };
         root.Children.Add(_stageCanvas);
@@ -217,6 +230,39 @@ public sealed class FancyInstallWindow : Window
         Closing += OnWindowClosing;
 
         EnterAct(0);
+    }
+
+    private void OnUnifiedFrameTick(object? sender, EventArgs e)
+    {
+        if (WindowState == WindowState.Minimized || !IsVisible) return;
+        var now = _frameClock.Elapsed.TotalSeconds;
+        int targetIntervalMs;
+        if (_guide.IsUsingVrmModel)
+        {
+            // Clean 30fps external stepping for 3D VRM (prevents 165Hz laptop vsync CPU saturation!).
+            targetIntervalMs = 33;
+        }
+        else
+        {
+            var active = _guide.HasActivePixelMotion || (now - _lastActivitySeconds) < 0.75;
+            targetIntervalMs = active ? 25 : 55;
+        }
+        if ((int)_frameTimer.Interval.TotalMilliseconds != targetIntervalMs)
+            _frameTimer.Interval = TimeSpan.FromMilliseconds(targetIntervalMs);
+
+        var dt = Math.Clamp((float)(now - _lastFrameSeconds), 0.001f, 0.06f);
+        _lastFrameSeconds = now;
+        _guide.AdvanceFrame(dt);
+    }
+
+    private void BindOptionHover(Control ctrl, PixelOptionIcon icon, OptionReactionTone tone, bool isPrimaryCta = false)
+    {
+        ctrl.PointerEntered += (_, _) =>
+        {
+            _lastActivitySeconds = _frameClock.Elapsed.TotalSeconds;
+            _guide.OnOptionHovered(ctrl, icon, tone, isPrimaryCta);
+        };
+        ctrl.PointerExited += (_, _) => _guide.ClearOptionHover();
     }
 
     private Control BuildTopBar()
@@ -444,8 +490,9 @@ public sealed class FancyInstallWindow : Window
 
     private void OnWindowPointerMoved(object? sender, PointerEventArgs e)
     {
+        _lastActivitySeconds = _frameClock.Elapsed.TotalSeconds;
         var pos = e.GetPosition(this);
-        _guide.UpdatePointerInWindow(pos, Bounds.Size);
+        _guide.UpdatePointerInWindow(this, pos, Bounds.Size);
 
         // Moving pointer during Act-1 auto-assist countdown cancels auto-click immediately.
         if (_actIndex == 0 && _autoAssistTicks > 0 && !_autoAssistCancelled)
@@ -459,6 +506,7 @@ public sealed class FancyInstallWindow : Window
             e.Cancel = true;
             return;
         }
+        _frameTimer.Stop();
         StopAutoAssistTimer();
         FinalizePostInstallChoiceIfNeeded();
         _cts?.Cancel();
@@ -611,6 +659,14 @@ public sealed class FancyInstallWindow : Window
             ("03 · ZERO LEFTOVER", "免 UAC 用户级部署与零残留卸载", "安装不碰系统目录；自带卸载器一键清净快捷方式、PATH、协议与全部运行期注册表项。")
         };
 
+        var cardIcons = new[] { PixelOptionIcon.FullStack, PixelOptionIcon.KernelChip, PixelOptionIcon.CleanShield };
+        var cardLines = new[]
+        {
+            "全栈离线包：一次安装齐备桌面端、FUI 全屏终端、CLI 与后台常驻内核！",
+            "纯 C# 原生 FUMO 内核 + Starry v4 检查点，零 Node 依赖且支持多代理协作！",
+            "免 UAC 用户级部署，卸载时可一键把 PATH、快捷方式与注册表清得干干净净！"
+        };
+
         var stack = new StackPanel { Spacing = 10 };
         for (var i = 0; i < 3; i++)
         {
@@ -634,10 +690,14 @@ public sealed class FancyInstallWindow : Window
                     }
                 }
             };
+            BindOptionHover(btn, cardIcons[idx], idx == 1 ? OptionReactionTone.Excited : OptionReactionTone.Friendly);
             btn.Click += (_, _) =>
             {
                 CancelAutoAssist();
                 SelectIntroCard(idx, fromUser: true);
+                _guide.OnOptionSelected(btn, cardIcons[idx], idx == 1 ? OptionReactionTone.Excited : OptionReactionTone.Friendly);
+                SetSpeech(cardLines[idx]);
+                _guide.SpeakCue(cardLines[idx]);
             };
             _introCardButtons[i] = btn;
             stack.Children.Add(btn);
@@ -756,6 +816,7 @@ public sealed class FancyInstallWindow : Window
             Foreground = Brushes.White,
             Margin = new Thickness(0, 12, 0, 0)
         };
+        BindOptionHover(consent, _disclaimerAccepted ? PixelOptionIcon.CheckOk : PixelOptionIcon.ContractLock, OptionReactionTone.Focused);
         consent.IsCheckedChanged += (_, _) =>
         {
             _disclaimerAccepted = consent.IsChecked == true;
@@ -764,8 +825,13 @@ public sealed class FancyInstallWindow : Window
             _guide.SetDisclaimerAccepted(_disclaimerAccepted);
             if (_disclaimerAccepted)
             {
-                _guide.PulseReaction(true);
+                _guide.OnOptionSelected(_nextBtn, PixelOptionIcon.CheckOk, OptionReactionTone.Happy);
                 SetSpeech("收到！点击“同意并体检”开始扫描本机环境。");
+                _guide.SpeakCue(_speechLine.Text ?? string.Empty);
+            }
+            else
+            {
+                SetSpeech("还没勾选条款哦，阅读确认后再继续下一步。");
                 _guide.SpeakCue(_speechLine.Text ?? string.Empty);
             }
         };
@@ -862,9 +928,36 @@ public sealed class FancyInstallWindow : Window
             var r1 = new RadioButton { GroupName = "FancyCompatPlan", Content = "备份旧数据后就地升级（推荐，原数据完整备份至 .backup-时间戳）", IsChecked = _config.UpgradePlan == UpgradePlanMode.BackupAndUpgrade };
             var r2 = new RadioButton { GroupName = "FancyCompatPlan", Content = "并存隔离安装（新安装目录 + 独立数据目录）", IsChecked = _config.UpgradePlan == UpgradePlanMode.SideBySideIsolate };
             var r3 = new RadioButton { GroupName = "FancyCompatPlan", Content = "导出 JSON 兼容性报告到桌面并中止安装", IsChecked = _config.UpgradePlan == UpgradePlanMode.ExportReportAndAbort };
-            r1.IsCheckedChanged += (_, _) => { if (r1.IsChecked == true) _config.UpgradePlan = UpgradePlanMode.BackupAndUpgrade; };
-            r2.IsCheckedChanged += (_, _) => { if (r2.IsChecked == true) _config.UpgradePlan = UpgradePlanMode.SideBySideIsolate; };
-            r3.IsCheckedChanged += (_, _) => { if (r3.IsChecked == true) _config.UpgradePlan = UpgradePlanMode.ExportReportAndAbort; };
+            BindOptionHover(r1, PixelOptionIcon.BackupSafe, OptionReactionTone.Happy);
+            BindOptionHover(r2, PixelOptionIcon.DualIsolate, OptionReactionTone.Friendly);
+            BindOptionHover(r3, PixelOptionIcon.ReportDoc, OptionReactionTone.Focused);
+            r1.IsCheckedChanged += (_, _) =>
+            {
+                if (r1.IsChecked != true) return;
+                _config.UpgradePlan = UpgradePlanMode.BackupAndUpgrade;
+                _audio.Play(SynthCue.Click);
+                _guide.OnOptionSelected(r1, PixelOptionIcon.BackupSafe, OptionReactionTone.Happy);
+                SetSpeech("最稳妥的选择！原数据会完整备份到时间戳目录，再安全升级。");
+                _guide.SpeakCue(_speechLine.Text ?? string.Empty);
+            };
+            r2.IsCheckedChanged += (_, _) =>
+            {
+                if (r2.IsChecked != true) return;
+                _config.UpgradePlan = UpgradePlanMode.SideBySideIsolate;
+                _audio.Play(SynthCue.Click);
+                _guide.OnOptionSelected(r2, PixelOptionIcon.DualIsolate, OptionReactionTone.Friendly);
+                SetSpeech("并存隔离模式！新旧版本各自独立目录与数据根，完全互不干扰。");
+                _guide.SpeakCue(_speechLine.Text ?? string.Empty);
+            };
+            r3.IsCheckedChanged += (_, _) =>
+            {
+                if (r3.IsChecked != true) return;
+                _config.UpgradePlan = UpgradePlanMode.ExportReportAndAbort;
+                _audio.Play(SynthCue.Click);
+                _guide.OnOptionSelected(r3, PixelOptionIcon.ReportDoc, OptionReactionTone.Focused);
+                SetSpeech("了解！将把详细 JSON 兼容性体检报告导出到桌面并安全中止。");
+                _guide.SpeakCue(_speechLine.Text ?? string.Empty);
+            };
             ps.Children.Add(r1);
             ps.Children.Add(r2);
             ps.Children.Add(r3);
@@ -901,6 +994,11 @@ public sealed class FancyInstallWindow : Window
                     }
                 }
             };
+            BindOptionHover(
+                row,
+                item.Severity == AuditSeverity.Incompatible ? PixelOptionIcon.AlertWarn : PixelOptionIcon.CheckOk,
+                item.Severity == AuditSeverity.Incompatible ? OptionReactionTone.Caution
+                    : item.Severity == AuditSeverity.Warn ? OptionReactionTone.Focused : OptionReactionTone.Friendly);
             list.Children.Add(row);
         }
 
@@ -915,6 +1013,7 @@ public sealed class FancyInstallWindow : Window
         var dock = new DockPanel();
         var tabBar = new UniformGrid { Columns = 4, Margin = new Thickness(0, 0, 0, 10) };
         var headers = new[] { "C1 安装集成", "C2 模型网络", "C4 性能池", "C5 FUMO内核" };
+        var tabIcons = new[] { PixelOptionIcon.FolderPath, PixelOptionIcon.NetworkAi, PixelOptionIcon.PerfMeter, PixelOptionIcon.SecurityGuard };
         for (var i = 0; i < 4; i++)
         {
             var idx = i;
@@ -929,6 +1028,7 @@ public sealed class FancyInstallWindow : Window
                 Margin = new Thickness(i == 0 ? 0 : 6, 0, 0, 0),
                 CornerRadius = new CornerRadius(4)
             };
+            BindOptionHover(btn, tabIcons[idx], idx == 3 ? OptionReactionTone.Guard : OptionReactionTone.Friendly);
             btn.Click += (_, _) =>
             {
                 _audio.Play(SynthCue.TabSwitch);
@@ -1007,20 +1107,23 @@ public sealed class FancyInstallWindow : Window
 
         var customDataChk = new CheckBox { Content = "使用独立数据目录（写入 data-root.txt）", IsChecked = _config.UseCustomDataRoot };
         var customDataBox = new TextBox { Text = _config.CustomDataRoot, IsEnabled = _config.UseCustomDataRoot, PlaceholderText = _config.ResolveEffectiveDataRoot() };
+        BindOptionHover(customDataChk, PixelOptionIcon.FolderPath, OptionReactionTone.Focused);
         customDataChk.IsCheckedChanged += (_, _) =>
         {
             _config.UseCustomDataRoot = customDataChk.IsChecked == true;
             customDataBox.IsEnabled = _config.UseCustomDataRoot;
+            ReactOptionToggle(customDataChk, _config.UseCustomDataRoot, PixelOptionIcon.FolderPath, OptionReactionTone.Focused,
+                "已启用独立数据目录，便携隔离更省心！", "已恢复默认 LocalAppData 数据目录。");
         };
         customDataBox.TextChanged += (_, _) => _config.CustomDataRoot = customDataBox.Text ?? string.Empty;
         s.Children.Add(customDataChk);
         s.Children.Add(customDataBox);
 
-        s.Children.Add(MakeCheck("创建桌面快捷方式", _config.CreateDesktopShortcut, v => _config.CreateDesktopShortcut = v));
-        s.Children.Add(MakeCheck("创建开始菜单快捷方式", _config.CreateStartMenuShortcut, v => _config.CreateStartMenuShortcut = v));
-        s.Children.Add(MakeCheck("添加至用户 PATH（注册 fufucode / fui 命令）", _config.AddToUserPath, v => _config.AddToUserPath = v));
-        s.Children.Add(MakeCheck("注册 fufucode:// 协议", _config.RegisterUrlProtocol, v => _config.RegisterUrlProtocol = v));
-        s.Children.Add(MakeCheck("开机自启 FumoHost 后台内核", _config.EnableFumoHostAutostart, v => _config.EnableFumoHostAutostart = v));
+        s.Children.Add(MakeOptionCheck("创建桌面快捷方式", _config.CreateDesktopShortcut, v => _config.CreateDesktopShortcut = v, PixelOptionIcon.FullStack, OptionReactionTone.Friendly, "桌面快捷方式已就绪，双击即可呼出工作台。", "已取消创建桌面快捷方式。"));
+        s.Children.Add(MakeOptionCheck("创建开始菜单快捷方式", _config.CreateStartMenuShortcut, v => _config.CreateStartMenuShortcut = v, PixelOptionIcon.FullStack, OptionReactionTone.Friendly, "开始菜单快捷方式已开启。", "已取消创建开始菜单快捷方式。"));
+        s.Children.Add(MakeOptionCheck("添加至用户 PATH（注册 fufucode / fui 命令）", _config.AddToUserPath, v => _config.AddToUserPath = v, PixelOptionIcon.KernelChip, OptionReactionTone.Excited, "装完后在任意终端输 fufucode 或 fui 就能秒启！", "已关闭 PATH 注册，不改动用户环境变量。"));
+        s.Children.Add(MakeOptionCheck("注册 fufucode:// 协议", _config.RegisterUrlProtocol, v => _config.RegisterUrlProtocol = v, PixelOptionIcon.NetworkAi, OptionReactionTone.Friendly, "已开启 fufucode:// 深度链接协议。", "已关闭 URL 协议注册。"));
+        s.Children.Add(MakeOptionCheck("开机自启 FumoHost 后台内核", _config.EnableFumoHostAutostart, v => _config.EnableFumoHostAutostart = v, PixelOptionIcon.KernelChip, OptionReactionTone.Excited, "开启常驻后台内核后，桌面端与终端都能毫秒热连！", "已关闭开机自启，按需启动内核。"));
         return new ScrollViewer { Content = s };
     }
 
@@ -1028,7 +1131,7 @@ public sealed class FancyInstallWindow : Window
     {
         var s = new StackPanel { Spacing = 8 };
         s.Children.Add(MakeTextField("HTTP/SOCKS 代理（留空直连）", _config.ProxyUrl, v => _config.ProxyUrl = v, "http://127.0.0.1:7890"));
-        s.Children.Add(MakeCheck("预配置模型端点（也可装完在 App 内随时添加）", _config.ConfigureEndpoint, v => _config.ConfigureEndpoint = v));
+        s.Children.Add(MakeOptionCheck("预配置模型端点（也可装完在 App 内随时添加）", _config.ConfigureEndpoint, v => _config.ConfigureEndpoint = v, PixelOptionIcon.NetworkAi, OptionReactionTone.Excited, "预配置好端点后，首次打开 FuFuCode 就能直接开聊！", "跳过预配置，装完在设置页随时添加端点。"));
         s.Children.Add(MakeTextField("端点 Base URL", _config.EndpointBaseUrl, v => _config.EndpointBaseUrl = v, "https://api.openai.com/v1"));
         s.Children.Add(MakeTextField("默认模型 ID", _config.EndpointModelId, v => _config.EndpointModelId = v, "gpt-5 / claude-sonnet-4-6"));
         s.Children.Add(MakeTextField("API Key 环境变量名", _config.EndpointApiKeyEnvVar, v => _config.EndpointApiKeyEnvVar = v, "OPENAI_API_KEY"));
@@ -1042,14 +1145,19 @@ public sealed class FancyInstallWindow : Window
         var testBtn = MakeChromePillButton("测试 /models 连通性", async () =>
         {
             testStatus.Text = "检测中...";
+            _guide.OnOptionSelected(testStatus, PixelOptionIcon.RadarScan, OptionReactionTone.Focused);
             var (ok, msg) = await ConfigWriter.TestEndpointConnectivityAsync(_config);
             testStatus.Foreground = ok ? CyanBrightBrush : WarnBrush;
             testStatus.Text = msg;
             _audio.Play(ok ? SynthCue.ModulePulse : SynthCue.Warning);
-            _guide.PulseReaction(ok);
+            _guide.OnOptionSelected(testStatus, ok ? PixelOptionIcon.CheckOk : PixelOptionIcon.AlertWarn,
+                ok ? OptionReactionTone.Excited : OptionReactionTone.Caution);
+            SetSpeech(ok ? "端点连通测试通过，随时可以开跑！" : "端点暂时连不通，请检查 Base URL 或代理地址。");
+            _guide.SpeakCue(_speechLine.Text ?? string.Empty);
         });
+        BindOptionHover(testBtn, PixelOptionIcon.RadarScan, OptionReactionTone.Focused);
         s.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = { testBtn, testStatus } });
-        s.Children.Add(MakeCheck("启动时自动检查版本更新", _config.AutoCheckUpdates, v => _config.AutoCheckUpdates = v));
+        s.Children.Add(MakeOptionCheck("启动时自动检查版本更新", _config.AutoCheckUpdates, v => _config.AutoCheckUpdates = v, PixelOptionIcon.NetworkAi, OptionReactionTone.Friendly, "有新版本时自动提醒升级。", "已关闭自动更新检查。"));
         return new ScrollViewer { Content = s };
     }
 
@@ -1066,10 +1174,10 @@ public sealed class FancyInstallWindow : Window
                 Foreground = CyanBrush
             });
         }
-        s.Children.Add(MakeCheck("强制软件渲染（核显/远程桌面兼容）", _config.SoftwareRendering, v => _config.SoftwareRendering = v));
-        s.Children.Add(MakeCheck("关闭窗口模糊等视觉特效", _config.DisableVisualEffects, v => _config.DisableVisualEffects = v));
-        s.Children.Add(MakeCheck("缩减终端滚动缓冲区", _config.ReduceTerminalScrollback, v => _config.ReduceTerminalScrollback = v));
-        s.Children.Add(MakeCheck("降低后台浏览器扩展内存占用", _config.ReduceBackgroundBrowserMemory, v => _config.ReduceBackgroundBrowserMemory = v));
+        s.Children.Add(MakeOptionCheck("强制软件渲染（核显/远程桌面兼容）", _config.SoftwareRendering, v => _config.SoftwareRendering = v, PixelOptionIcon.PerfMeter, OptionReactionTone.Focused, "已开启软件渲染兼容模式，老显卡或远程桌面更稳！", "已切回 GPU 硬件加速渲染。"));
+        s.Children.Add(MakeOptionCheck("关闭窗口模糊等视觉特效", _config.DisableVisualEffects, v => _config.DisableVisualEffects = v, PixelOptionIcon.PerfMeter, OptionReactionTone.Focused, "关闭透明模糊特效，界面更轻量省电。", "保留默认视觉特效。"));
+        s.Children.Add(MakeOptionCheck("缩减终端滚动缓冲区", _config.ReduceTerminalScrollback, v => _config.ReduceTerminalScrollback = v, PixelOptionIcon.PerfMeter, OptionReactionTone.Focused, "已缩减滚动缓冲，多终端并行更省内存。", "恢复完整终端滚动缓冲。"));
+        s.Children.Add(MakeOptionCheck("降低后台浏览器扩展内存占用", _config.ReduceBackgroundBrowserMemory, v => _config.ReduceBackgroundBrowserMemory = v, PixelOptionIcon.PerfMeter, OptionReactionTone.Focused, "已开启后台浏览器省内存策略。", "恢复标准浏览器内存策略。"));
         s.Children.Add(MakeTextField("工作区缓存池目录（可选）", _config.WorkspacePoolRoot, v => _config.WorkspacePoolRoot = v, "留空使用默认目录"));
         s.Children.Add(MakeTextField("缓存池空间预算 GB（可选）", _config.WorkspacePoolBudgetGb?.ToString() ?? string.Empty, v =>
         {
@@ -1082,25 +1190,55 @@ public sealed class FancyInstallWindow : Window
     {
         var s = new StackPanel { Spacing = 8 };
         var shellCombo = new ComboBox { ItemsSource = new[] { "auto", "pwsh", "powershell", "cmd", "git-bash" }, SelectedItem = _config.PreferredShell, MinWidth = 170 };
-        shellCombo.SelectionChanged += (_, _) => _config.PreferredShell = shellCombo.SelectedItem?.ToString() ?? "auto";
+        BindOptionHover(shellCombo, PixelOptionIcon.KernelChip, OptionReactionTone.Friendly);
+        shellCombo.SelectionChanged += (_, _) =>
+        {
+            _config.PreferredShell = shellCombo.SelectedItem?.ToString() ?? "auto";
+            _audio.Play(SynthCue.Click);
+            _guide.OnOptionSelected(shellCombo, PixelOptionIcon.KernelChip, OptionReactionTone.Friendly);
+            SetSpeech($"首选命令 Shell 已切换为 {_config.PreferredShell}。");
+            _guide.SpeakCue(_speechLine.Text ?? string.Empty);
+        };
         s.Children.Add(MakeInline("首选命令 Shell", shellCombo));
 
         var cpCombo = new ComboBox { ItemsSource = new[] { "auto", "on", "off" }, SelectedItem = _config.StarryCheckpointsMode, MinWidth = 170 };
-        cpCombo.SelectionChanged += (_, _) => _config.StarryCheckpointsMode = cpCombo.SelectedItem?.ToString() ?? "auto";
+        BindOptionHover(cpCombo, PixelOptionIcon.BackupSafe, OptionReactionTone.Excited);
+        cpCombo.SelectionChanged += (_, _) =>
+        {
+            _config.StarryCheckpointsMode = cpCombo.SelectedItem?.ToString() ?? "auto";
+            _audio.Play(SynthCue.Click);
+            _guide.OnOptionSelected(cpCombo, PixelOptionIcon.BackupSafe, _config.StarryCheckpointsMode == "off" ? OptionReactionTone.Focused : OptionReactionTone.Excited);
+            SetSpeech(_config.StarryCheckpointsMode == "off"
+                ? "已关闭 Starry v4 检查点快照。"
+                : $"Starry v4 检查点设为 {_config.StarryCheckpointsMode}，随时安心回滚代码！");
+            _guide.SpeakCue(_speechLine.Text ?? string.Empty);
+        };
         s.Children.Add(MakeInline("Starry v4 检查点", cpCombo));
 
         var apprCombo = new ComboBox { ItemsSource = new[] { "Full", "Automatic", "Rules", "Human" }, SelectedItem = _config.DefaultApprovalLevel, MinWidth = 170 };
-        apprCombo.SelectionChanged += (_, _) => _config.DefaultApprovalLevel = apprCombo.SelectedItem?.ToString() ?? "Full";
+        BindOptionHover(apprCombo, PixelOptionIcon.SecurityGuard, OptionReactionTone.Guard);
+        apprCombo.SelectionChanged += (_, _) =>
+        {
+            _config.DefaultApprovalLevel = apprCombo.SelectedItem?.ToString() ?? "Full";
+            _audio.Play(SynthCue.Click);
+            var excited = _config.DefaultApprovalLevel == "Full";
+            _guide.OnOptionSelected(apprCombo, excited ? PixelOptionIcon.KernelChip : PixelOptionIcon.SecurityGuard,
+                excited ? OptionReactionTone.Excited : OptionReactionTone.Guard);
+            SetSpeech(excited
+                ? "全速极客 Full 档位！AI 自主执行零打扰。"
+                : $"默认审批设为 {_config.DefaultApprovalLevel}，敏感操作会先征求你的许可。");
+            _guide.SpeakCue(_speechLine.Text ?? string.Empty);
+        };
         s.Children.Add(MakeInline("默认审批级别", apprCombo));
 
-        s.Children.Add(MakeCheck("启用 FUMO 原生联网搜索", _config.NativeWebSearch, v => _config.NativeWebSearch = v));
-        s.Children.Add(MakeCheck("启用安全策略（默认关闭以保持极客无感体验）", _config.EnableSecurityPolicy, v => _config.EnableSecurityPolicy = v));
-        s.Children.Add(MakeCheck("预置敏感文件保护（.ssh / .env / credentials）", _config.LoadSensitiveFilePresets, v => _config.LoadSensitiveFilePresets = v));
+        s.Children.Add(MakeOptionCheck("启用 FUMO 原生联网搜索", _config.NativeWebSearch, v => _config.NativeWebSearch = v, PixelOptionIcon.NetworkAi, OptionReactionTone.Excited, "原生联网搜索已开启，查资料更快！", "已关闭原生联网搜索。"));
+        s.Children.Add(MakeOptionCheck("启用安全策略（默认关闭以保持极客无感体验）", _config.EnableSecurityPolicy, v => _config.EnableSecurityPolicy = v, PixelOptionIcon.SecurityGuard, OptionReactionTone.Guard, "安全策略护盾已启动，将按规则把关命令与文件！", "已关闭安全策略，保持极客无感体验。"));
+        s.Children.Add(MakeOptionCheck("预置敏感文件保护（.ssh / .env / credentials）", _config.LoadSensitiveFilePresets, v => _config.LoadSensitiveFilePresets = v, PixelOptionIcon.SecurityGuard, OptionReactionTone.Guard, "敏感密钥目录保护已预置就位！", "已取消预置敏感文件规则。"));
 
         var adv = new StackPanel { Spacing = 6 };
-        adv.Children.Add(MakeCheck("启用写隔离（WriteIsolation）", _config.EnableWriteIsolation, v => _config.EnableWriteIsolation = v));
+        adv.Children.Add(MakeOptionCheck("启用写隔离（WriteIsolation）", _config.EnableWriteIsolation, v => _config.EnableWriteIsolation = v, PixelOptionIcon.SecurityGuard, OptionReactionTone.Guard, "写隔离已开启，写入操作严格限制在授权根目录内！", "已关闭写隔离。"));
         adv.Children.Add(MakeTextField("额外可写根目录（分号分隔）", _config.WritableRootsSemicolon, v => _config.WritableRootsSemicolon = v, "C:\\Projects;D:\\Work"));
-        adv.Children.Add(MakeCheck("信任项目内 MCP 配置（~/.fumo/mcp.json）", _config.TrustProjectMcpConfig, v => _config.TrustProjectMcpConfig = v));
+        adv.Children.Add(MakeOptionCheck("信任项目内 MCP 配置（~/.fumo/mcp.json）", _config.TrustProjectMcpConfig, v => _config.TrustProjectMcpConfig = v, PixelOptionIcon.KernelChip, OptionReactionTone.Focused, "将自动加载受信任项目内的 MCP 配置。", "已取消自动信任项目内 MCP 配置。"));
         adv.Children.Add(MakeTextField("自定义 Shell ID（CustomShellSpec）", _config.CustomShellId, v => _config.CustomShellId = v, "例如 nushell"));
         adv.Children.Add(MakeTextField("自定义 Shell 可执行路径", _config.CustomShellExecutable, v => _config.CustomShellExecutable = v, "C:\\Tools\\nu.exe"));
         s.Children.Add(new Expander { Header = "高级安全与自定义 Shell", Content = adv });
@@ -1188,7 +1326,13 @@ public sealed class FancyInstallWindow : Window
             stack.Children.Add(cmdCard);
 
             var launchChk = new CheckBox { Content = "关闭后立即启动 FuFuCode 桌面端", IsChecked = _launchOnFinish, Foreground = Brushes.White };
-            launchChk.IsCheckedChanged += (_, _) => _launchOnFinish = launchChk.IsChecked == true;
+            BindOptionHover(launchChk, PixelOptionIcon.FullStack, OptionReactionTone.Excited);
+            launchChk.IsCheckedChanged += (_, _) =>
+            {
+                _launchOnFinish = launchChk.IsChecked == true;
+                ReactOptionToggle(launchChk, _launchOnFinish, PixelOptionIcon.FullStack, OptionReactionTone.Excited,
+                    "关掉安装器立刻为你拉起 FuFuCode 桌面工作台！", "好的，安装完成后暂不自动启动。");
+            };
             stack.Children.Add(launchChk);
 
             // Default CHECKED self-destruct option for optional setup/fancy/ guide assets.
@@ -1204,6 +1348,7 @@ public sealed class FancyInstallWindow : Window
                 IsChecked = _config.CleanupFancyGuideOnExit,
                 Foreground = Brushes.White
             };
+            BindOptionHover(cleanupChk, PixelOptionIcon.HeartLove, OptionReactionTone.Happy);
             cleanupChk.IsCheckedChanged += (_, _) =>
             {
                 _config.CleanupFancyGuideOnExit = cleanupChk.IsChecked == true;
@@ -1437,11 +1582,40 @@ public sealed class FancyInstallWindow : Window
         Cursor = new Cursor(StandardCursorType.Hand)
     };
 
-    private static CheckBox MakeCheck(string label, bool initial, Action<bool> setter)
+    private CheckBox MakeOptionCheck(
+        string label,
+        bool initial,
+        Action<bool> setter,
+        PixelOptionIcon icon,
+        OptionReactionTone onTone,
+        string onLine,
+        string offLine)
     {
         var c = new CheckBox { Content = label, IsChecked = initial, Foreground = Brushes.White };
-        c.IsCheckedChanged += (_, _) => setter(c.IsChecked == true);
+        BindOptionHover(c, icon, onTone);
+        c.IsCheckedChanged += (_, _) =>
+        {
+            var on = c.IsChecked == true;
+            setter(on);
+            ReactOptionToggle(c, on, icon, onTone, onLine, offLine);
+        };
         return c;
+    }
+
+    private void ReactOptionToggle(
+        Control ctrl,
+        bool enabled,
+        PixelOptionIcon icon,
+        OptionReactionTone onTone,
+        string onLine,
+        string offLine)
+    {
+        _audio.Play(SynthCue.Click);
+        _stageCanvas.ExternalPulse = 0.45f;
+        _guide.OnOptionSelected(ctrl, icon, enabled ? onTone : OptionReactionTone.Focused);
+        var line = enabled ? onLine : offLine;
+        SetSpeech(line);
+        _guide.SpeakCue(line);
     }
 
     private static Control MakeTextField(string label, string initial, Action<string> setter, string placeholder)
