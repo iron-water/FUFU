@@ -196,7 +196,7 @@ internal static class PixelMikuSpriteBank
             FileName: "pixel-miku-welcome.png",
             LeftEye: new EyeBox(105, 59, 8, 7),
             RightEye: new EyeBox(133, 61, 7, 7),
-            Mouth: new MouthBox(118, 80, 6, 4, NativeOpen: true),
+            Mouth: new MouthBox(118, 80, 7, 5, NativeOpen: true),
             LeftCheek: (104, 69),
             RightCheek: (134, 71),
             SweatPos: (142, 47),
@@ -220,7 +220,7 @@ internal static class PixelMikuSpriteBank
             FileName: "pixel-miku-encore.png",
             LeftEye: new EyeBox(104, 77, 8, 7),
             RightEye: new EyeBox(133, 79, 7, 7),
-            Mouth: new MouthBox(117, 97, 6, 4, NativeOpen: true),
+            Mouth: new MouthBox(117, 97, 7, 5, NativeOpen: true),
             LeftCheek: (104, 87),
             RightCheek: (134, 89),
             SweatPos: (142, 65),
@@ -505,32 +505,33 @@ internal static class PixelMikuSpriteBank
         {
             case PixelExpression.Calm:
                 if (spec.Mouth.NativeOpen)
-                    DrawMouth(b, spec.Mouth, spec, MouthMode.Closed);
+                    DrawMouth(b, src, spec.Mouth, MouthMode.Closed);
                 break;
 
             case PixelExpression.Blink:
                 DrawClosedBlinkEye(b, spec.LeftEye, spec);
                 DrawClosedBlinkEye(b, spec.RightEye, spec);
                 if (spec.Mouth.NativeOpen)
-                    DrawMouth(b, spec.Mouth, spec, MouthMode.Closed);
+                    DrawMouth(b, src, spec.Mouth, MouthMode.Closed);
                 break;
 
             case PixelExpression.BlinkOpen:
                 DrawClosedBlinkEye(b, spec.LeftEye, spec);
                 DrawClosedBlinkEye(b, spec.RightEye, spec);
                 if (!spec.Mouth.NativeOpen)
-                    DrawMouth(b, spec.Mouth, spec, MouthMode.MidOpen);
+                    DrawMouth(b, src, spec.Mouth, MouthMode.HalfOpen);
                 break;
 
             case PixelExpression.TalkMid:
-                DrawMouth(b, spec.Mouth, spec, MouthMode.MidOpen);
+                DrawMouth(b, src, spec.Mouth, MouthMode.HalfOpen);
                 break;
 
             case PixelExpression.Wink:
                 DrawHappyArcEye(b, spec.LeftEye, spec);
                 DrawBlush(b, spec.LeftCheek, spec.BlushHalfWidth);
                 DrawBlush(b, spec.RightCheek, spec.BlushHalfWidth);
-                DrawMouth(b, spec.Mouth, spec, MouthMode.MidOpen);
+                // Keep a natural cheerful smile on Wink (half-open on Welcome/Encore, dainty smile on Farewell).
+                DrawMouth(b, src, spec.Mouth, MouthMode.HalfOpen);
                 break;
 
             case PixelExpression.HappyBlush:
@@ -539,7 +540,7 @@ internal static class PixelMikuSpriteBank
                 DrawBlush(b, spec.LeftCheek, spec.BlushHalfWidth + 1);
                 DrawBlush(b, spec.RightCheek, spec.BlushHalfWidth + 1);
                 if (!spec.Mouth.NativeOpen)
-                    DrawMouth(b, spec.Mouth, spec, MouthMode.SmileOpen);
+                    DrawMouth(b, src, spec.Mouth, MouthMode.SmileOpen);
                 break;
 
             case PixelExpression.Starry:
@@ -548,7 +549,7 @@ internal static class PixelMikuSpriteBank
                 DrawBlush(b, spec.LeftCheek, spec.BlushHalfWidth);
                 DrawBlush(b, spec.RightCheek, spec.BlushHalfWidth);
                 if (!spec.Mouth.NativeOpen)
-                    DrawMouth(b, spec.Mouth, spec, MouthMode.SmileOpen);
+                    DrawMouth(b, src, spec.Mouth, MouthMode.SmileOpen);
                 break;
 
             case PixelExpression.Flustered:
@@ -556,14 +557,38 @@ internal static class PixelMikuSpriteBank
                 DrawFlusteredEye(b, spec.RightEye, isLeft: false, spec);
                 DrawBlush(b, spec.LeftCheek, spec.BlushHalfWidth + 1);
                 DrawBlush(b, spec.RightCheek, spec.BlushHalfWidth + 1);
-                DrawMouth(b, spec.Mouth, spec, MouthMode.WavyCat);
+                DrawMouth(b, src, spec.Mouth, MouthMode.WavyCat);
                 DrawSweatdrop(b, spec.SweatPos);
                 break;
         }
         return b;
     }
 
-    private enum MouthMode { Closed, MidOpen, SmileOpen, WavyCat }
+    private enum MouthMode { Closed, HalfOpen, SmileOpen, WavyCat }
+
+    private static bool IsCleanSkinPixel(SKColor c) =>
+        c.Alpha > 200 && c.Red > 210 && c.Green > 165 && c.Blue > 130 && (c.Red - c.Blue) >= 12;
+
+    private static SKColor LerpColor(SKColor a, SKColor b, float t) => new(
+        (byte)Math.Clamp(a.Red + (b.Red - a.Red) * t, 0, 255),
+        (byte)Math.Clamp(a.Green + (b.Green - a.Green) * t, 0, 255),
+        (byte)Math.Clamp(a.Blue + (b.Blue - a.Blue) * t, 0, 255),
+        255);
+
+    private static SKColor AverageSkinRow(SKBitmap src, int cx, int y, int halfSpan, SKColor fallback)
+    {
+        int r = 0, g = 0, b = 0, n = 0;
+        if ((uint)y < (uint)src.Height)
+        {
+            for (var x = Math.Max(0, cx - halfSpan); x <= Math.Min(src.Width - 1, cx + halfSpan); x++)
+            {
+                var c = src.GetPixel(x, y);
+                if (!IsCleanSkinPixel(c)) continue;
+                r += c.Red; g += c.Green; b += c.Blue; n++;
+            }
+        }
+        return n > 0 ? new SKColor((byte)(r / n), (byte)(g / n), (byte)(b / n), 255) : fallback;
+    }
 
     private static bool IsHairCyan(SKColor c) =>
         c.Alpha > 200 && c.Green > c.Red + 18 && c.Blue > c.Red + 15 && c.Green > 125;
@@ -689,71 +714,128 @@ internal static class PixelMikuSpriteBank
         }
     }
 
-    private static void DrawMouth(SKBitmap bmp, MouthBox m, SpriteSpec f, MouthMode mode)
+    private static void DrawMouth(SKBitmap bmp, SKBitmap src, MouthBox m, MouthMode mode)
     {
-        for (var y = m.Cy - m.Ry - 1; y <= m.Cy + m.Ry + 1; y++)
+        if (mode == MouthMode.Closed && !m.NativeOpen) return;
+        if (mode == MouthMode.SmileOpen && m.NativeOpen) return;
+
+        // 1. Seamless skin inpainting: blend horizontal neighbor skin with smooth top-to-bottom skin gradient
+        //    (eliminates both flat color patches and vertical cheek streaks while keeping boom mic intact).
+        var x0 = m.Cx - m.Rx - 1;
+        var x1 = m.Cx + m.Rx + 1;
+        var y0 = m.Cy - m.Ry - 1;
+        var y1 = m.Cy + m.Ry + 1;
+        var fallback = new SKColor(0xFF, 0xE6, 0xD1);
+        var topAvg = AverageSkinRow(src, m.Cx, y0 - 1, m.Rx, fallback);
+        var botAvg = AverageSkinRow(src, m.Cx, y1 + 1, Math.Max(2, m.Rx - 2), topAvg);
+
+        for (var y = y0; y <= y1; y++)
         {
-            for (var x = m.Cx - m.Rx - 1; x <= m.Cx + m.Rx + 1; x++)
+            if ((uint)y >= (uint)bmp.Height) continue;
+            var ty = Math.Clamp((y - y0) / (float)Math.Max(1, y1 - y0), 0f, 1f);
+            var rowGrad = LerpColor(topAvg, botAvg, ty);
+
+            var leftEdge = rowGrad;
+            for (var sx = x0 - 1; sx >= Math.Max(0, x0 - 4); sx--)
             {
-                var nx = (x - m.Cx) / (float)(m.Rx + 1.0f);
-                var ny = (y - m.Cy) / (float)(m.Ry + 1.0f);
-                if (nx * nx + ny * ny <= 1.0f) SetPx(bmp, x, y, f.Skin);
+                var c = src.GetPixel(sx, y);
+                if (IsCleanSkinPixel(c)) { leftEdge = c; break; }
+            }
+            var rightEdge = rowGrad;
+            for (var sx = x1 + 1; sx <= Math.Min(src.Width - 1, x1 + 4); sx++)
+            {
+                var c = src.GetPixel(sx, y);
+                if (IsCleanSkinPixel(c)) { rightEdge = c; break; }
+            }
+
+            for (var x = x0; x <= x1; x++)
+            {
+                if ((uint)x >= (uint)bmp.Width) continue;
+                var nx = (x - m.Cx) / (float)(m.Rx + 1.15f);
+                var ny = (y - m.Cy) / (float)(m.Ry + 1.15f);
+                if (nx * nx + ny * ny > 1.0f) continue;
+
+                var cur = src.GetPixel(x, y);
+                if (cur.Alpha < 120) continue;
+                // Preserve dark bluish-gray headset boom mic on the left corner of mouth box.
+                if (cur.Red < 95 && cur.Green < 105 && cur.Blue < 125 && cur.Blue >= cur.Red - 5 && x < m.Cx - m.Rx + 2)
+                    continue;
+
+                var tx = Math.Clamp((x - x0) / (float)Math.Max(1, x1 - x0), 0f, 1f);
+                var horiz = LerpColor(leftEdge, rightEdge, tx);
+                bmp.SetPixel(x, y, LerpColor(rowGrad, horiz, 0.45f));
             }
         }
 
-        var lip = new SKColor(0xA6, 0x52, 0x60);
-        var inside = new SKColor(0xEC, 0x82, 0x8E);
-        var tongue = new SKColor(0xFF, 0xA8, 0xB0);
+        // 2. Paint natural anime pixel mouth matching the exact palette & curve of the native sprites.
+        var lipDark = new SKColor(0x9A, 0x52, 0x58);
+        var lipSoft = new SKColor(0xC8, 0x84, 0x84);
+        var innerTop = new SKColor(0xC8, 0x67, 0x6C);
+        var innerMid = new SKColor(0xE8, 0x8B, 0x89);
+        var innerLight = new SKColor(0xF6, 0xA8, 0x9E);
+        var big = m.Rx >= 6;
 
         switch (mode)
         {
             case MouthMode.Closed:
             {
-                var hw = Math.Max(2, m.Rx - 2);
+                var hw = big ? 4 : 3;
+                var my = m.Cy - 1;
                 for (var dx = -hw; dx <= hw; dx++)
                 {
-                    var dy = Math.Abs(dx) == hw ? -1 : 0;
-                    SetPx(bmp, m.Cx + dx, m.Cy + dy, lip);
+                    var t = MathF.Abs(dx) / (float)hw;
+                    var dy = t > 0.72f ? 0 : 1;
+                    BlendPx(bmp, m.Cx + dx, my + dy, t > 0.85f ? lipSoft : lipDark, t > 0.85f ? 0.72f : 0.92f);
                 }
+                BlendPx(bmp, m.Cx - 1, my + 2, lipSoft, 0.28f);
+                BlendPx(bmp, m.Cx, my + 2, lipSoft, 0.34f);
+                BlendPx(bmp, m.Cx + 1, my + 2, lipSoft, 0.28f);
                 break;
             }
-            case MouthMode.MidOpen:
+            case MouthMode.HalfOpen:
             {
-                var rx = Math.Max(2, m.Rx / 2);
-                var ry = Math.Max(2, m.Ry - 1);
-                for (var y = -ry; y <= ry; y++)
+                // Wide, gentle half-open anime smile (never a tiny red dot!).
+                var hw = big ? 5 : 2;
+                var topY = big ? m.Cy - 2 : m.Cy - 1;
+                var maxDepth = big ? 3 : 2;
+                for (var dx = -hw; dx <= hw; dx++)
                 {
-                    for (var x = -rx; x <= rx; x++)
+                    var t = MathF.Abs(dx) / (float)Math.Max(1, hw);
+                    BlendPx(bmp, m.Cx + dx, topY, t > 0.82f ? lipSoft : lipDark, t > 0.82f ? 0.78f : 0.94f);
+                    var depth = t < 0.55f ? maxDepth : (t < 0.85f ? Math.Max(1, maxDepth - 1) : 0);
+                    for (var row = 1; row <= depth; row++)
                     {
-                        var d = (x * x) / (float)(rx * rx + 0.5f) + (y * y) / (float)(ry * ry + 0.5f);
-                        if (d <= 0.55f) SetPx(bmp, m.Cx + x, m.Cy + y, y > 0 ? tongue : inside);
-                        else if (d <= 1.05f) SetPx(bmp, m.Cx + x, m.Cy + y, lip);
+                        var col = row == 1 ? innerTop : (row == depth ? innerLight : innerMid);
+                        BlendPx(bmp, m.Cx + dx, topY + row, col, row == depth ? 0.88f : 0.96f);
                     }
+                    if (depth > 0 && t < 0.65f)
+                        BlendPx(bmp, m.Cx + dx, topY + depth + 1, lipSoft, 0.36f);
                 }
                 break;
             }
             case MouthMode.SmileOpen:
             {
-                var rx = Math.Max(3, m.Rx);
-                var ry = Math.Max(2, m.Ry + 1);
-                for (var y = -1; y <= ry; y++)
+                // Dainty open happy smile for Farewell when cheering/happy.
+                var hw = 3;
+                var topY = m.Cy - 1;
+                for (var dx = -hw; dx <= hw; dx++)
                 {
-                    for (var x = -rx; x <= rx; x++)
-                    {
-                        var nx = x / (float)(rx + 0.3f);
-                        var ny = (y + 0.5f) / (float)(ry + 0.8f);
-                        if (nx * nx + ny * ny <= 1.0f)
-                            SetPx(bmp, m.Cx + x, m.Cy + y, y == -1 ? lip : (y >= ry - 1 ? tongue : inside));
-                    }
+                    var t = MathF.Abs(dx) / (float)hw;
+                    BlendPx(bmp, m.Cx + dx, topY, t > 0.8f ? lipSoft : lipDark, 0.92f);
+                    var depth = t < 0.5f ? 3 : (t < 0.82f ? 2 : 0);
+                    for (var row = 1; row <= depth; row++)
+                        BlendPx(bmp, m.Cx + dx, topY + row, row == 1 ? innerTop : (row == depth ? innerLight : innerMid), 0.95f);
                 }
                 break;
             }
             case MouthMode.WavyCat:
             {
-                ReadOnlySpan<int> xs = [-3, -2, -1, 0, 1, 2, 3];
-                ReadOnlySpan<int> ys = [0, 1, 1, 0, 1, 1, 0];
-                for (var i = 0; i < xs.Length; i++)
-                    SetPx(bmp, m.Cx + xs[i], m.Cy + ys[i], lip);
+                var my = m.Cy;
+                ReadOnlySpan<(int Dx, int Dy)> pts = big
+                    ? [(-4, 0), (-3, 1), (-2, 1), (-1, 0), (0, 0), (1, 1), (2, 1), (3, 0)]
+                    : [(-2, 0), (-1, 1), (0, 0), (1, 1), (2, 0)];
+                foreach (var (dx, dy) in pts)
+                    BlendPx(bmp, m.Cx + dx, my + dy, lipDark, 0.92f);
                 break;
             }
         }

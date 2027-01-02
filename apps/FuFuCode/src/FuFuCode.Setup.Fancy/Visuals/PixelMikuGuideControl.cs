@@ -711,13 +711,14 @@ public sealed class PixelMikuGuideControl : Control
 
         if (speaking)
         {
-            var phase = (int)(_elapsed * 10f) % 4;
+            // Natural anime syllable cadence (~5.5 Hz): wide smile -> half-open smile -> closed smile -> half-open smile.
+            var phase = (int)(_elapsed * 5.5f) % 4;
             return phase switch
             {
                 0 => PixelExpression.Normal,
                 1 => PixelExpression.TalkMid,
-                2 => PixelExpression.Normal,
-                _ => PixelExpression.Calm
+                2 => PixelExpression.Calm,
+                _ => PixelExpression.TalkMid
             };
         }
 
