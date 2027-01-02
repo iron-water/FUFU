@@ -55,6 +55,39 @@ public sealed class SetupGuideFactory : ISetupGuideHost
             }
             details.Add("PixelMikuGuideControl rendered all 7 act poses cleanly offscreen");
 
+            // 3b. Verify all 9 pre-baked pixel expressions, sub-state props, hit zones, and quick actions.
+            foreach (var expr in Enum.GetValues<PixelExpression>())
+            {
+                using var eb = PixelMikuGuideControl.RenderPoseToBitmap(
+                    GuideActPose.AuditScan, StageMood.TechBlue, 320, 440,
+                    expressionOverride: expr,
+                    subState: expr == PixelExpression.Flustered ? PixelSubState.AuditAlert : PixelSubState.AuditScanning);
+                var op = 0;
+                foreach (var px in eb.Pixels)
+                    if (px.Alpha > 32) op++;
+                if (op / (double)eb.Pixels.Length < 0.05)
+                    return new SetupSelfTestResult(false, $"PixelMikuGuideControl expression {expr} rendered empty", details);
+            }
+            var welcomePack = PixelMikuSpriteBank.Get(PixelSpriteKind.Welcome);
+            if (welcomePack is null ||
+                welcomePack.HitTestZone(0, 0) != PixelHitZone.None ||
+                welcomePack.HitTestZone((int)welcomePack.HeadTop.X, (int)welcomePack.HeadTop.Y + 8) != PixelHitZone.Head ||
+                welcomePack.HitTestZone((int)welcomePack.HandCenter.X, (int)welcomePack.HandCenter.Y) != PixelHitZone.HighFiveHand ||
+                welcomePack.HitTestZone((int)welcomePack.HeadsetCenter.X, (int)welcomePack.HeadsetCenter.Y) != PixelHitZone.Headset)
+                return new SetupSelfTestResult(false, "PixelMikuSpriteBank hit-zone classification failed", details);
+
+            var interactiveEvents = 0;
+            var ctrl = new PixelMikuGuideControl();
+            ctrl.CharacterInteracted += _ => interactiveEvents++;
+            ctrl.TriggerQuickAction(PixelQuickAction.HighFive);
+            ctrl.TriggerQuickAction(PixelQuickAction.HeadPat);
+            ctrl.TriggerQuickAction(PixelQuickAction.CycleBeat);
+            ctrl.TriggerQuickAction(PixelQuickAction.CycleStance);
+            ctrl.StepSimulation(0.05f);
+            if (interactiveEvents < 4)
+                return new SetupSelfTestResult(false, $"Expected >=4 interactive pixel events, got {interactiveEvents}", details);
+            details.Add($"PixelMikuSpriteBank validated 9 expressions, 5 hit zones, and {interactiveEvents} quick actions");
+
             // 4. Verify FuFuVrm procedural controller + MToon default style + ActionPlayer stepping.
             var procDoc = ProceduralAvatarBuilder.CreateCyberIdolTestAvatar();
             var controller = new CharacterController(procDoc);

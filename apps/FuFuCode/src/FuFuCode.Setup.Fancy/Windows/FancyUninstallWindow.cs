@@ -76,6 +76,12 @@ public sealed class FancyUninstallWindow : Window
         _guide = new MikuGuidePresenter(args.AvatarPath);
         _guide.SetReducedMotion(reducedMotion);
         _guide.SetAct(GuideActPose.TwilightFarewell, StageMood.TwilightFarewell, "感谢一路相伴，卸载会帮你把系统清理得干干净净。");
+        _guide.CharacterInteracted += ev =>
+        {
+            _speechLine.Text = $"♪ {ev.SpeechLine}";
+            _audio.Play(ev.Cue);
+            _stageCanvas.ExternalPulse = MathF.Max(_stageCanvas.ExternalPulse, ev.StagePulse);
+        };
 
         _muteBtn = MakeSmallBtn("🔊 SFX", OnToggleMute);
         if (_guide.HasVrmLoaded)
@@ -250,15 +256,19 @@ public sealed class FancyUninstallWindow : Window
         {
             _selection.RemoveUserDataRoot = u1.IsChecked == true;
             u1Confirm.IsVisible = _selection.RemoveUserDataRoot;
+            _guide.SetUninstallDangerWarning(_selection.RemoveUserDataRoot);
             if (!_selection.RemoveUserDataRoot)
             {
                 u1Confirm.IsChecked = false;
                 _u1DoubleConfirmed = false;
+                _speechLine.Text = "♪ 好的，已改为安全保留你的会话记录与本地配置。";
+                _guide.SpeakCue(_speechLine.Text);
             }
             else
             {
                 _audio.Play(SynthCue.Warning);
                 _speechLine.Text = "♪ 注意：删除用户数据不可恢复，请再勾选一次下方确认框。";
+                _guide.SpeakCue(_speechLine.Text);
             }
             UpdateActionEnabled();
         };

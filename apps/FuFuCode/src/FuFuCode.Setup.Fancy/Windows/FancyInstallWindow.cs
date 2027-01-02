@@ -135,6 +135,7 @@ public sealed class FancyInstallWindow : Window
 
         _guide = new MikuGuidePresenter(args.AvatarPath);
         _guide.SetReducedMotion(reducedMotion);
+        _guide.CharacterInteracted += OnGuideInteracted;
 
         _muteBtn = MakeChromePillButton("🔊 SFX", OnToggleMute);
         if (_guide.HasVrmLoaded)
@@ -591,6 +592,14 @@ public sealed class FancyInstallWindow : Window
 
     private void SetSpeech(string line) => _speechLine.Text = $"♪ {line}";
 
+    private void OnGuideInteracted(PixelInteractionEvent ev)
+    {
+        CancelAutoAssist();
+        SetSpeech(ev.SpeechLine);
+        _audio.Play(ev.Cue);
+        _stageCanvas.ExternalPulse = MathF.Max(_stageCanvas.ExternalPulse, ev.StagePulse);
+    }
+
     // ==================== Act 1: Intro + Safe Auto-Assist ====================
 
     private Control BuildAct1Intro()
@@ -752,10 +761,12 @@ public sealed class FancyInstallWindow : Window
             _disclaimerAccepted = consent.IsChecked == true;
             _nextBtn.IsEnabled = _disclaimerAccepted;
             _audio.Play(SynthCue.Click);
+            _guide.SetDisclaimerAccepted(_disclaimerAccepted);
             if (_disclaimerAccepted)
             {
                 _guide.PulseReaction(true);
                 SetSpeech("收到！点击“同意并体检”开始扫描本机环境。");
+                _guide.SpeakCue(_speechLine.Text ?? string.Empty);
             }
         };
         DockPanel.SetDock(consent, Dock.Bottom);
@@ -815,6 +826,13 @@ public sealed class FancyInstallWindow : Window
                         : []
                 };
                 if (_mockInjectIncompatible) _config.UpgradePlan = UpgradePlanMode.BackupAndUpgrade;
+                _audio.Play(_mockInjectIncompatible ? SynthCue.Warning : SynthCue.ModulePulse);
+                _stageCanvas.ExternalPulse = 0.9f;
+                _guide.SetAuditState(scanning: false, hasAlert: _mockInjectIncompatible);
+                SetSpeech(_mockInjectIncompatible
+                    ? "警报！模拟检测到旧版 FUMO 1.x 不兼容快照，请在下方选择备份升级或隔离方案！"
+                    : "警报解除！体检全部绿灯通过，可以安心进入配置。");
+                _guide.SpeakCue(_speechLine.Text ?? string.Empty);
                 _actHost.Content = BuildAct3Audit();
             });
             mockBar.Children.Add(toggleIncompat);
@@ -915,7 +933,7 @@ public sealed class FancyInstallWindow : Window
             {
                 _audio.Play(SynthCue.TabSwitch);
                 _stageCanvas.ExternalPulse = 0.45f;
-                SelectConfigTab(idx);
+                SelectConfigTab(idx, fromUser: true);
             };
             _configTabBtns[i] = btn;
             tabBar.Children.Add(btn);
@@ -926,11 +944,11 @@ public sealed class FancyInstallWindow : Window
 
         _configTabHost = new ContentControl();
         dock.Children.Add(_configTabHost);
-        SelectConfigTab(_activeConfigTab);
+        SelectConfigTab(_activeConfigTab, fromUser: false);
         return dock;
     }
 
-    private void SelectConfigTab(int idx)
+    private void SelectConfigTab(int idx, bool fromUser = false)
     {
         _activeConfigTab = Math.Clamp(idx, 0, 3);
         for (var i = 0; i < 4; i++)
@@ -939,6 +957,20 @@ public sealed class FancyInstallWindow : Window
             _configTabBtns[i].Background = new SolidColorBrush(Color.Parse(active ? "#CC1B5360" : "#880D162A"));
             _configTabBtns[i].BorderBrush = active ? CyanBrightBrush : SubtleBorderBrush;
             _configTabBtns[i].Foreground = active ? Brushes.White : MutedBrush;
+        }
+
+        _guide.SetConfigTab(_activeConfigTab);
+        if (fromUser)
+        {
+            var cue = _activeConfigTab switch
+            {
+                0 => "安装集成：默认用户级免 UAC 安装，也可以自定义目录与快捷方式。",
+                1 => "模型与网络：API Key 会安全写入 Windows 凭据管理器，绝不存明文。",
+                2 => "性能与工作区池：可根据核显或内存预算微调渲染和缓存策略。",
+                _ => "FUMO 内核：支持切换首选 Shell、Starry v4 检查点与默认审批档位。"
+            };
+            SetSpeech(cue);
+            _guide.SpeakCue(cue);
         }
 
         if (_configTabHost is null) return;
@@ -1180,6 +1212,8 @@ public sealed class FancyInstallWindow : Window
                 SetSpeech(_config.CleanupFancyGuideOnExit
                     ? "好的！退出后会自动清理舞台资源，干干净净不占空间。"
                     : "太好啦！那我就先留在这里，等哪天告别时再为你演奏最后一曲。");
+                _guide.SpeakCue(_speechLine.Text ?? string.Empty);
+                _guide.SetKeepFancyChoice(!_config.CleanupFancyGuideOnExit);
                 _guide.PulseReaction(true);
             };
             stack.Children.Add(new Border
@@ -1238,10 +1272,12 @@ public sealed class FancyInstallWindow : Window
             Dispatcher.UIThread.Post(() =>
             {
                 _audio.Play(report.HasHardIncompatibilities ? SynthCue.Warning : SynthCue.ModulePulse);
+                _guide.SetAuditState(scanning: false, hasAlert: report.HasHardIncompatibilities);
                 _guide.PulseReaction(!report.HasHardIncompatibilities);
                 SetSpeech(report.HasHardIncompatibilities
                     ? "体检发现旧版数据不兼容项，请先在下方选择升级或并存隔离方案。"
                     : $"体检全部通过！推荐性能档位：{report.RecommendedPerformancePreset}。");
+                _guide.SpeakCue(_speechLine.Text ?? string.Empty);
             });
         }
         catch { }
@@ -1287,6 +1323,7 @@ public sealed class FancyInstallWindow : Window
                 }
             }
 
+            _guide.SetInstallProgress(u.Fraction, u.ModuleCompleted);
             if (u.ModuleCompleted)
             {
                 var noteIdx = InstallModules.FirstOrDefault(m => m.Key.Equals(u.ModuleKey, StringComparison.OrdinalIgnoreCase)).NoteIndex;

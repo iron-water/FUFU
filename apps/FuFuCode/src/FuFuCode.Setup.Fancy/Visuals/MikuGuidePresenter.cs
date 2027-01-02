@@ -1,6 +1,8 @@
 using System.Numerics;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Layout;
 using Avalonia.Media;
 using FuFuCode.Setup.Hosting;
 using FuFuVrm;
@@ -28,6 +30,10 @@ public sealed class MikuGuidePresenter : Panel
     ];
 
     private readonly PixelMikuGuideControl _pixelGuide;
+    private readonly Border _pixelDock;
+    private readonly TextBlock _pixelStateLabel;
+    private readonly Button _bpmBtn;
+    private readonly Button _stanceBtn;
     private VrmCharacterView? _vrmView;
     private int _shaderPresetIndex;
     private bool _reducedMotion;
@@ -41,6 +47,60 @@ public sealed class MikuGuidePresenter : Panel
         _pixelGuide = new PixelMikuGuideControl();
         Children.Add(_pixelGuide);
 
+        _pixelStateLabel = new TextBlock
+        {
+            Text = _pixelGuide.ActiveStateBadge,
+            FontSize = 10,
+            FontWeight = FontWeight.Bold,
+            Foreground = new SolidColorBrush(Color.Parse("#78FFF5")),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(2, 0, 4, 0)
+        };
+        _bpmBtn = MakePixelMiniBtn("♫ 128", () => _pixelGuide.TriggerQuickAction(PixelQuickAction.CycleBeat));
+        _stanceBtn = MakePixelMiniBtn("✦ 随幕", () => _pixelGuide.TriggerQuickAction(PixelQuickAction.CycleStance));
+
+        var dockRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 4,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                _pixelStateLabel,
+                MakePixelMiniBtn("🖐 击掌", () => _pixelGuide.TriggerQuickAction(PixelQuickAction.HighFive)),
+                MakePixelMiniBtn("♥ 摸头", () => _pixelGuide.TriggerQuickAction(PixelQuickAction.HeadPat)),
+                _bpmBtn,
+                _stanceBtn
+            }
+        };
+        _pixelDock = new Border
+        {
+            Background = new SolidColorBrush(Color.Parse("#CC091426")),
+            BorderBrush = new SolidColorBrush(Color.Parse("#8839C5BB")),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(4),
+            Padding = new Thickness(7, 4),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(0, 0, 0, 12),
+            Child = dockRow
+        };
+        Children.Add(_pixelDock);
+
+        _pixelGuide.StateBadgeChanged += badge =>
+        {
+            _pixelStateLabel.Text = badge;
+            _bpmBtn.Content = $"♫ {_pixelGuide.ActiveBpm}";
+            _stanceBtn.Content = $"✦ {_pixelGuide.ActiveStanceLabel}";
+        };
+        _pixelGuide.CharacterInteracted += ev =>
+        {
+            _pixelStateLabel.Text = ev.StateBadgeText;
+            _bpmBtn.Content = $"♫ {_pixelGuide.ActiveBpm}";
+            _stanceBtn.Content = $"✦ {_pixelGuide.ActiveStanceLabel}";
+            CharacterInteracted?.Invoke(ev);
+        };
+
         var discovered = ResolveDropInAvatarPath(explicitAvatarPath);
         if (!string.IsNullOrWhiteSpace(discovered))
             TryAttachVrmAvatar(discovered);
@@ -52,6 +112,25 @@ public sealed class MikuGuidePresenter : Panel
     public string ActiveShaderName => ShaderPresets[_shaderPresetIndex].Name;
 
     public event Action? PresentationModeChanged;
+    public event Action<PixelInteractionEvent>? CharacterInteracted;
+
+    private static Button MakePixelMiniBtn(string text, Action onClick)
+    {
+        var btn = new Button
+        {
+            Content = text,
+            FontSize = 10,
+            Padding = new Thickness(6, 2),
+            CornerRadius = new CornerRadius(3),
+            Background = new SolidColorBrush(Color.Parse("#9910203A")),
+            BorderBrush = new SolidColorBrush(Color.Parse("#6639C5BB")),
+            BorderThickness = new Thickness(1),
+            Foreground = Brushes.White,
+            Cursor = new Cursor(StandardCursorType.Hand)
+        };
+        btn.Click += (_, _) => onClick();
+        return btn;
+    }
 
     private static ToonShaderStyle CreateBalancedMToon()
     {
@@ -174,6 +253,7 @@ public sealed class MikuGuidePresenter : Panel
         if (_vrmView is not null)
             _vrmView.IsVisible = showVrm;
         _pixelGuide.IsVisible = !showVrm;
+        _pixelDock.IsVisible = !showVrm;
     }
 
     private static void ApplyStageFraming(VrmCharacterView view)
@@ -357,6 +437,51 @@ public sealed class MikuGuidePresenter : Panel
     {
         if (string.IsNullOrWhiteSpace(text)) return;
         _pixelGuide.TriggerSpeech(Math.Clamp(text.Length * 0.055f, 0.7f, 2.2f));
+    }
+
+    public void SetDisclaimerAccepted(bool accepted)
+    {
+        _pixelGuide.SetSubState(accepted ? PixelSubState.DisclaimerAccepted : PixelSubState.Default);
+        if (accepted && _vrmView is not null)
+            _vrmView.Controller.Actions.TryPlay(CharacterAction.Nod, fadeSeconds: 0.2f);
+    }
+
+    public void SetAuditState(bool scanning, bool hasAlert)
+    {
+        var state = scanning
+            ? PixelSubState.AuditScanning
+            : hasAlert ? PixelSubState.AuditAlert : PixelSubState.AuditPassed;
+        _pixelGuide.SetSubState(state);
+        if (_vrmView is not null && !scanning)
+        {
+            _vrmView.Controller.Actions.TryPlay(
+                hasAlert ? CharacterAction.ShakeHead : CharacterAction.Nod,
+                fadeSeconds: 0.22f);
+        }
+    }
+
+    public void SetConfigTab(int tabIndex)
+    {
+        _pixelGuide.SetConfigTab(tabIndex);
+        if (_vrmView is not null)
+            _vrmView.Controller.Actions.TryPlay(CharacterAction.Present, fadeSeconds: 0.22f);
+    }
+
+    public void SetInstallProgress(double fraction, bool moduleCompleted)
+    {
+        _pixelGuide.SetInstallProgress(fraction, moduleCompleted);
+    }
+
+    public void SetKeepFancyChoice(bool keepFancy)
+    {
+        _pixelGuide.SetSubState(keepFancy ? PixelSubState.KeepFancyLoved : PixelSubState.AutoCleanupSalute);
+    }
+
+    public void SetUninstallDangerWarning(bool active)
+    {
+        _pixelGuide.SetSubState(active ? PixelSubState.UninstallDangerWarn : PixelSubState.Default);
+        if (_vrmView is not null && active)
+            _vrmView.Controller.Actions.TryPlay(CharacterAction.ShakeHead, fadeSeconds: 0.22f);
     }
 
     public void PointAtControl(Control? target)

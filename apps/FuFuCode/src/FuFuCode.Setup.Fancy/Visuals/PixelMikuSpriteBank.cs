@@ -1,0 +1,548 @@
+using SkiaSharp;
+
+namespace FuFuCode.Setup.Fancy.Visuals;
+
+public enum PixelSpriteKind
+{
+    Welcome = 0,
+    Encore = 1,
+    Farewell = 2
+}
+
+public enum PixelExpression
+{
+    Normal = 0,
+    Calm = 1,
+    Blink = 2,
+    BlinkOpen = 3,
+    TalkMid = 4,
+    Wink = 5,
+    HappyBlush = 6,
+    Starry = 7,
+    Flustered = 8
+}
+
+public enum PixelHitZone
+{
+    None = 0,
+    Head = 1,
+    Headset = 2,
+    HighFiveHand = 3,
+    TwintailLeft = 4,
+    TwintailRight = 5,
+    Body = 6
+}
+
+/// <summary>
+/// Loads embedded hi-bit pixel Miku sprites once and pre-bakes pixel-grid-accurate facial expression
+/// variants, 1px dilated silhouette outline masks, and exact per-sprite hitboxes/anchors.
+/// Every generated pixel matches the native sprite resolution so nearest-neighbor rendering stays 100% crisp.
+/// </summary>
+internal static class PixelMikuSpriteBank
+{
+    internal readonly record struct EyeBox(int Cx, int Cy, int Rx, int Ry);
+    internal readonly record struct MouthBox(int Cx, int Cy, int Rx, int Ry, bool NativeOpen);
+    internal readonly record struct IntRect(int X0, int Y0, int X1, int Y1)
+    {
+        public bool Contains(int x, int y) => x >= X0 && x <= X1 && y >= Y0 && y <= Y1;
+    }
+
+    internal sealed record SpriteSpec(
+        string FileName,
+        EyeBox LeftEye,
+        EyeBox RightEye,
+        MouthBox Mouth,
+        (int X, int Y) LeftCheek,
+        (int X, int Y) RightCheek,
+        (int X, int Y) SweatPos,
+        SKColor Skin,
+        SKColor SkinShadow,
+        SKColor Lash,
+        int BlushHalfWidth,
+        IntRect HeadZone,
+        IntRect[] HeadsetZones,
+        IntRect[] HandZones,
+        IntRect LeftTailZone,
+        IntRect RightTailZone,
+        SKPoint HandCenter,
+        SKPoint HeadsetCenter,
+        SKPoint HeadTop,
+        SKPoint EmoteAnchor,
+        SKPoint PropAnchor);
+
+    internal sealed class SpritePack
+    {
+        public required SKBitmap SourceBitmap { get; init; }
+        public required SKImage SilhouetteMask { get; init; }
+        public required IReadOnlyDictionary<PixelExpression, SKImage> Expressions { get; init; }
+        public required int Width { get; init; }
+        public required int Height { get; init; }
+        public required SKPoint HandCenter { get; init; }
+        public required SKPoint HeadsetCenter { get; init; }
+        public required SKPoint HeadTop { get; init; }
+        public required SKPoint EmoteAnchor { get; init; }
+        public required SKPoint PropAnchor { get; init; }
+        private readonly SpriteSpec _spec;
+
+        internal SpritePack(SpriteSpec spec) => _spec = spec;
+
+        public SKImage GetExpression(PixelExpression expr) =>
+            Expressions.TryGetValue(expr, out var img) ? img : Expressions[PixelExpression.Normal];
+
+        public bool IsOpaqueAt(int x, int y)
+        {
+            if ((uint)x >= (uint)Width || (uint)y >= (uint)Height) return false;
+            return SourceBitmap.GetPixel(x, y).Alpha > 40;
+        }
+
+        public PixelHitZone HitTestZone(int x, int y)
+        {
+            if (!IsOpaqueAt(x, y)) return PixelHitZone.None;
+            foreach (var r in _spec.HandZones)
+                if (r.Contains(x, y)) return PixelHitZone.HighFiveHand;
+            foreach (var r in _spec.HeadsetZones)
+                if (r.Contains(x, y)) return PixelHitZone.Headset;
+            if (_spec.HeadZone.Contains(x, y))
+                return PixelHitZone.Head;
+            if (_spec.LeftTailZone.Contains(x, y))
+                return PixelHitZone.TwintailLeft;
+            if (_spec.RightTailZone.Contains(x, y))
+                return PixelHitZone.TwintailRight;
+            return PixelHitZone.Body;
+        }
+    }
+
+    private static readonly Dictionary<PixelSpriteKind, SpriteSpec> Specs = new()
+    {
+        [PixelSpriteKind.Welcome] = new SpriteSpec(
+            FileName: "pixel-miku-welcome.png",
+            LeftEye: new EyeBox(105, 59, 8, 7),
+            RightEye: new EyeBox(133, 61, 7, 7),
+            Mouth: new MouthBox(118, 80, 6, 4, NativeOpen: true),
+            LeftCheek: (104, 69),
+            RightCheek: (134, 71),
+            SweatPos: (142, 47),
+            Skin: new SKColor(0xFF, 0xE6, 0xD1),
+            SkinShadow: new SKColor(0xEA, 0xBF, 0xAA),
+            Lash: new SKColor(0x36, 0x24, 0x38),
+            BlushHalfWidth: 5,
+            HeadZone: new IntRect(82, 4, 152, 50),
+            HeadsetZones: [new IntRect(70, 46, 88, 78), new IntRect(138, 58, 162, 92)],
+            HandZones: [new IntRect(28, 78, 72, 130)],
+            LeftTailZone: new IntRect(0, 18, 68, 255),
+            RightTailZone: new IntRect(156, 20, 216, 248),
+            HandCenter: new SKPoint(51f, 108f),
+            HeadsetCenter: new SKPoint(79f, 62f),
+            HeadTop: new SKPoint(116f, 18f),
+            EmoteAnchor: new SKPoint(168f, 34f),
+            PropAnchor: new SKPoint(186f, 128f)),
+
+        [PixelSpriteKind.Encore] = new SpriteSpec(
+            FileName: "pixel-miku-encore.png",
+            LeftEye: new EyeBox(104, 77, 8, 7),
+            RightEye: new EyeBox(133, 79, 7, 7),
+            Mouth: new MouthBox(117, 97, 6, 4, NativeOpen: true),
+            LeftCheek: (104, 87),
+            RightCheek: (134, 89),
+            SweatPos: (142, 65),
+            Skin: new SKColor(0xFF, 0xE6, 0xD1),
+            SkinShadow: new SKColor(0xEA, 0xBF, 0xAA),
+            Lash: new SKColor(0x36, 0x24, 0x38),
+            BlushHalfWidth: 5,
+            HeadZone: new IntRect(82, 20, 152, 68),
+            HeadsetZones: [new IntRect(70, 62, 88, 96)],
+            HandZones: [new IntRect(6, 0, 50, 54), new IntRect(172, 94, 215, 150)],
+            LeftTailZone: new IntRect(0, 58, 66, 275),
+            RightTailZone: new IntRect(156, 38, 216, 275),
+            HandCenter: new SKPoint(191f, 122f),
+            HeadsetCenter: new SKPoint(79f, 79f),
+            HeadTop: new SKPoint(116f, 34f),
+            EmoteAnchor: new SKPoint(170f, 52f),
+            PropAnchor: new SKPoint(186f, 165f)),
+
+        [PixelSpriteKind.Farewell] = new SpriteSpec(
+            FileName: "pixel-miku-farewell.png",
+            LeftEye: new EyeBox(79, 41, 5, 4),
+            RightEye: new EyeBox(96, 39, 5, 4),
+            Mouth: new MouthBox(88, 50, 4, 2, NativeOpen: false),
+            LeftCheek: (78, 47),
+            RightCheek: (97, 45),
+            SweatPos: (103, 31),
+            Skin: new SKColor(0xFF, 0xEE, 0xDC),
+            SkinShadow: new SKColor(0xEE, 0xCA, 0xB8),
+            Lash: new SKColor(0x3A, 0x27, 0x3D),
+            BlushHalfWidth: 3,
+            HeadZone: new IntRect(64, 2, 112, 35),
+            HeadsetZones: [new IntRect(102, 26, 118, 52)],
+            HandZones: [new IntRect(34, 46, 62, 84)],
+            LeftTailZone: new IntRect(0, 48, 56, 208),
+            RightTailZone: new IntRect(112, 8, 181, 218),
+            HandCenter: new SKPoint(48f, 65f),
+            HeadsetCenter: new SKPoint(109f, 40f),
+            HeadTop: new SKPoint(88f, 12f),
+            EmoteAnchor: new SKPoint(132f, 22f),
+            PropAnchor: new SKPoint(144f, 112f))
+    };
+
+    private static readonly Lazy<SpritePack?> WelcomePack = new(() => BuildPack(PixelSpriteKind.Welcome));
+    private static readonly Lazy<SpritePack?> EncorePack = new(() => BuildPack(PixelSpriteKind.Encore));
+    private static readonly Lazy<SpritePack?> FarewellPack = new(() => BuildPack(PixelSpriteKind.Farewell));
+
+    public static SpritePack? Get(PixelSpriteKind kind) => kind switch
+    {
+        PixelSpriteKind.Encore => EncorePack.Value ?? WelcomePack.Value,
+        PixelSpriteKind.Farewell => FarewellPack.Value ?? WelcomePack.Value,
+        _ => WelcomePack.Value
+    };
+
+    private static SpritePack? BuildPack(PixelSpriteKind kind)
+    {
+        var spec = Specs[kind];
+        var asm = typeof(PixelMikuSpriteBank).Assembly;
+        using var stream = asm.GetManifestResourceStream($"FuFuCode.Setup.Fancy.Assets.{spec.FileName}");
+        if (stream is null) return null;
+
+        var src = SKBitmap.Decode(stream);
+        if (src is null) return null;
+
+        var exprs = new Dictionary<PixelExpression, SKImage>(9);
+        foreach (var expr in Enum.GetValues<PixelExpression>())
+        {
+            using var variant = expr == PixelExpression.Normal ? src.Copy() : BakeExpression(src, spec, expr);
+            exprs[expr] = SKImage.FromBitmap(variant);
+        }
+
+        using var maskBmp = BakeOutlineMask(src);
+        var maskImg = SKImage.FromBitmap(maskBmp);
+
+        return new SpritePack(spec)
+        {
+            SourceBitmap = src,
+            SilhouetteMask = maskImg,
+            Expressions = exprs,
+            Width = src.Width,
+            Height = src.Height,
+            HandCenter = spec.HandCenter,
+            HeadsetCenter = spec.HeadsetCenter,
+            HeadTop = spec.HeadTop,
+            EmoteAnchor = spec.EmoteAnchor,
+            PropAnchor = spec.PropAnchor
+        };
+    }
+
+    private static SKBitmap BakeOutlineMask(SKBitmap src)
+    {
+        var w = src.Width;
+        var h = src.Height;
+        var mask = new SKBitmap(w, h, SKColorType.Rgba8888, SKAlphaType.Premul);
+        mask.Erase(SKColors.Transparent);
+
+        // Build crisp 1px dilated silhouette border (only exterior 4-connected neighbors of opaque pixels).
+        var white = new SKColor(255, 255, 255, 255);
+        for (var y = 0; y < h; y++)
+        {
+            for (var x = 0; x < w; x++)
+            {
+                if (src.GetPixel(x, y).Alpha > 60) continue;
+                var touchesOpaque =
+                    (x > 0 && src.GetPixel(x - 1, y).Alpha > 90) ||
+                    (x + 1 < w && src.GetPixel(x + 1, y).Alpha > 90) ||
+                    (y > 0 && src.GetPixel(x, y - 1).Alpha > 90) ||
+                    (y + 1 < h && src.GetPixel(x, y + 1).Alpha > 90);
+                if (touchesOpaque)
+                    mask.SetPixel(x, y, white);
+            }
+        }
+        return mask;
+    }
+
+    private static SKBitmap BakeExpression(SKBitmap src, SpriteSpec spec, PixelExpression expr)
+    {
+        var b = src.Copy();
+        switch (expr)
+        {
+            case PixelExpression.Calm:
+                if (spec.Mouth.NativeOpen)
+                    DrawMouth(b, spec.Mouth, spec, MouthMode.Closed);
+                break;
+
+            case PixelExpression.Blink:
+                DrawClosedBlinkEye(b, spec.LeftEye, spec);
+                DrawClosedBlinkEye(b, spec.RightEye, spec);
+                if (spec.Mouth.NativeOpen)
+                    DrawMouth(b, spec.Mouth, spec, MouthMode.Closed);
+                break;
+
+            case PixelExpression.BlinkOpen:
+                DrawClosedBlinkEye(b, spec.LeftEye, spec);
+                DrawClosedBlinkEye(b, spec.RightEye, spec);
+                if (!spec.Mouth.NativeOpen)
+                    DrawMouth(b, spec.Mouth, spec, MouthMode.MidOpen);
+                break;
+
+            case PixelExpression.TalkMid:
+                DrawMouth(b, spec.Mouth, spec, MouthMode.MidOpen);
+                break;
+
+            case PixelExpression.Wink:
+                DrawHappyArcEye(b, spec.LeftEye, spec);
+                DrawBlush(b, spec.LeftCheek, spec.BlushHalfWidth);
+                DrawBlush(b, spec.RightCheek, spec.BlushHalfWidth);
+                DrawMouth(b, spec.Mouth, spec, MouthMode.MidOpen);
+                break;
+
+            case PixelExpression.HappyBlush:
+                DrawHappyArcEye(b, spec.LeftEye, spec);
+                DrawHappyArcEye(b, spec.RightEye, spec);
+                DrawBlush(b, spec.LeftCheek, spec.BlushHalfWidth + 1);
+                DrawBlush(b, spec.RightCheek, spec.BlushHalfWidth + 1);
+                if (!spec.Mouth.NativeOpen)
+                    DrawMouth(b, spec.Mouth, spec, MouthMode.SmileOpen);
+                break;
+
+            case PixelExpression.Starry:
+                DrawStarCatchlight(b, spec.LeftEye);
+                DrawStarCatchlight(b, spec.RightEye);
+                DrawBlush(b, spec.LeftCheek, spec.BlushHalfWidth);
+                DrawBlush(b, spec.RightCheek, spec.BlushHalfWidth);
+                if (!spec.Mouth.NativeOpen)
+                    DrawMouth(b, spec.Mouth, spec, MouthMode.SmileOpen);
+                break;
+
+            case PixelExpression.Flustered:
+                DrawFlusteredEye(b, spec.LeftEye, isLeft: true, spec);
+                DrawFlusteredEye(b, spec.RightEye, isLeft: false, spec);
+                DrawBlush(b, spec.LeftCheek, spec.BlushHalfWidth + 1);
+                DrawBlush(b, spec.RightCheek, spec.BlushHalfWidth + 1);
+                DrawMouth(b, spec.Mouth, spec, MouthMode.WavyCat);
+                DrawSweatdrop(b, spec.SweatPos);
+                break;
+        }
+        return b;
+    }
+
+    private enum MouthMode { Closed, MidOpen, SmileOpen, WavyCat }
+
+    private static bool IsHairCyan(SKColor c) =>
+        c.Alpha > 200 && c.Green > c.Red + 18 && c.Blue > c.Red + 15 && c.Green > 125;
+
+    private static void ClearEyeToSkin(SKBitmap bmp, EyeBox eye, SKColor skin, SKColor shadow)
+    {
+        var topExtend = eye.Ry >= 6 ? 1 : 0;
+        for (var y = eye.Cy - eye.Ry - topExtend; y <= eye.Cy + eye.Ry; y++)
+        {
+            for (var x = eye.Cx - eye.Rx; x <= eye.Cx + eye.Rx; x++)
+            {
+                if ((uint)x >= (uint)bmp.Width || (uint)y >= (uint)bmp.Height) continue;
+                var nx = (x - eye.Cx) / (float)(eye.Rx + 0.55f);
+                var ny = (y - eye.Cy) / (float)(eye.Ry + 0.55f + topExtend * 0.45f);
+                if (nx * nx + ny * ny > 1.0f) continue;
+                var cur = bmp.GetPixel(x, y);
+                if (cur.Alpha < 128) continue;
+                if (ny < -0.28f && IsHairCyan(cur)) continue;
+                bmp.SetPixel(x, y, ny < -0.38f ? shadow : skin);
+            }
+        }
+    }
+
+    private static void SetPx(SKBitmap bmp, int x, int y, SKColor c)
+    {
+        if ((uint)x < (uint)bmp.Width && (uint)y < (uint)bmp.Height && bmp.GetPixel(x, y).Alpha > 120)
+            bmp.SetPixel(x, y, c);
+    }
+
+    private static void BlendPx(SKBitmap bmp, int x, int y, SKColor c, float a)
+    {
+        if ((uint)x >= (uint)bmp.Width || (uint)y >= (uint)bmp.Height) return;
+        var dst = bmp.GetPixel(x, y);
+        if (dst.Alpha < 120) return;
+        var r = (byte)Math.Clamp(dst.Red + (c.Red - dst.Red) * a, 0, 255);
+        var g = (byte)Math.Clamp(dst.Green + (c.Green - dst.Green) * a, 0, 255);
+        var b = (byte)Math.Clamp(dst.Blue + (c.Blue - dst.Blue) * a, 0, 255);
+        bmp.SetPixel(x, y, new SKColor(r, g, b, dst.Alpha));
+    }
+
+    private static void DrawClosedBlinkEye(SKBitmap bmp, EyeBox eye, SpriteSpec f)
+    {
+        ClearEyeToSkin(bmp, eye, f.Skin, f.SkinShadow);
+        var yMid = eye.Cy + 1;
+        var halfW = Math.Max(3, eye.Rx - 1);
+        for (var dx = -halfW; dx <= halfW; dx++)
+        {
+            var t = dx / (float)halfW;
+            var dy = (int)MathF.Round(t * t * 1.5f);
+            SetPx(bmp, eye.Cx + dx, yMid + dy, f.Lash);
+            if (Math.Abs(dx) < halfW)
+                SetPx(bmp, eye.Cx + dx, yMid + dy + 1, new SKColor(0x6E, 0x4A, 0x5E));
+        }
+    }
+
+    private static void DrawHappyArcEye(SKBitmap bmp, EyeBox eye, SpriteSpec f)
+    {
+        ClearEyeToSkin(bmp, eye, f.Skin, f.SkinShadow);
+        var yBase = eye.Cy + 2;
+        var halfW = Math.Max(3, eye.Rx - 1);
+        var archH = Math.Max(2, eye.Ry / 2);
+        for (var dx = -halfW; dx <= halfW; dx++)
+        {
+            var t = dx / (float)halfW;
+            var dy = -(int)MathF.Round((1f - t * t) * archH);
+            SetPx(bmp, eye.Cx + dx, yBase + dy, f.Lash);
+            SetPx(bmp, eye.Cx + dx, yBase + dy - 1, f.Lash);
+            if (Math.Abs(dx) < halfW - 1)
+                BlendPx(bmp, eye.Cx + dx, yBase + dy + 1, f.SkinShadow, 0.45f);
+        }
+    }
+
+    private static void DrawFlusteredEye(SKBitmap bmp, EyeBox eye, bool isLeft, SpriteSpec f)
+    {
+        ClearEyeToSkin(bmp, eye, f.Skin, f.SkinShadow);
+        var halfW = Math.Max(3, eye.Rx - 2);
+        var halfH = Math.Max(2, eye.Ry / 2);
+        for (var step = 0; step <= halfW; step++)
+        {
+            var frac = step / (float)halfW;
+            var dy = (int)MathF.Round(frac * halfH);
+            var px = isLeft ? (eye.Cx + halfW / 2 - step) : (eye.Cx - halfW / 2 + step);
+            SetPx(bmp, px, eye.Cy - dy, f.Lash);
+            SetPx(bmp, px, eye.Cy - dy + 1, f.Lash);
+            SetPx(bmp, px, eye.Cy + dy, f.Lash);
+            SetPx(bmp, px, eye.Cy + dy - 1, f.Lash);
+        }
+    }
+
+    private static void DrawStarCatchlight(SKBitmap bmp, EyeBox eye)
+    {
+        var star = new SKColor(0xFF, 0xFF, 0xEA);
+        var glow = new SKColor(0x7A, 0xFF, 0xF8);
+        var sx = eye.Cx;
+        var sy = eye.Cy;
+        SetPx(bmp, sx, sy, star);
+        SetPx(bmp, sx - 1, sy, star);
+        SetPx(bmp, sx + 1, sy, star);
+        SetPx(bmp, sx, sy - 1, star);
+        SetPx(bmp, sx, sy + 1, star);
+        BlendPx(bmp, sx - 2, sy, glow, 0.85f);
+        BlendPx(bmp, sx + 2, sy, glow, 0.85f);
+        BlendPx(bmp, sx, sy - 2, glow, 0.85f);
+        BlendPx(bmp, sx, sy + 2, glow, 0.85f);
+    }
+
+    private static void DrawBlush(SKBitmap bmp, (int X, int Y) c, int w)
+    {
+        var pink = new SKColor(0xFF, 0x5D, 0x98);
+        var soft = new SKColor(0xFF, 0x8F, 0xB8);
+        for (var dx = -w; dx <= w; dx++)
+        {
+            for (var dy = -1; dy <= 1; dy++)
+            {
+                var dist = MathF.Abs(dx) / (w + 0.5f) + MathF.Abs(dy) * 0.45f;
+                if (dist < 1.0f) BlendPx(bmp, c.X + dx, c.Y + dy, soft, (1f - dist) * 0.62f);
+            }
+        }
+        for (var i = -w + 1; i <= w - 1; i += 3)
+        {
+            BlendPx(bmp, c.X + i, c.Y - 1, pink, 0.82f);
+            BlendPx(bmp, c.X + i - 1, c.Y, pink, 0.85f);
+        }
+    }
+
+    private static void DrawMouth(SKBitmap bmp, MouthBox m, SpriteSpec f, MouthMode mode)
+    {
+        for (var y = m.Cy - m.Ry - 1; y <= m.Cy + m.Ry + 1; y++)
+        {
+            for (var x = m.Cx - m.Rx - 1; x <= m.Cx + m.Rx + 1; x++)
+            {
+                var nx = (x - m.Cx) / (float)(m.Rx + 1.0f);
+                var ny = (y - m.Cy) / (float)(m.Ry + 1.0f);
+                if (nx * nx + ny * ny <= 1.0f) SetPx(bmp, x, y, f.Skin);
+            }
+        }
+
+        var lip = new SKColor(0xA6, 0x52, 0x60);
+        var inside = new SKColor(0xEC, 0x82, 0x8E);
+        var tongue = new SKColor(0xFF, 0xA8, 0xB0);
+
+        switch (mode)
+        {
+            case MouthMode.Closed:
+            {
+                var hw = Math.Max(2, m.Rx - 2);
+                for (var dx = -hw; dx <= hw; dx++)
+                {
+                    var dy = Math.Abs(dx) == hw ? -1 : 0;
+                    SetPx(bmp, m.Cx + dx, m.Cy + dy, lip);
+                }
+                break;
+            }
+            case MouthMode.MidOpen:
+            {
+                var rx = Math.Max(2, m.Rx / 2);
+                var ry = Math.Max(2, m.Ry - 1);
+                for (var y = -ry; y <= ry; y++)
+                {
+                    for (var x = -rx; x <= rx; x++)
+                    {
+                        var d = (x * x) / (float)(rx * rx + 0.5f) + (y * y) / (float)(ry * ry + 0.5f);
+                        if (d <= 0.55f) SetPx(bmp, m.Cx + x, m.Cy + y, y > 0 ? tongue : inside);
+                        else if (d <= 1.05f) SetPx(bmp, m.Cx + x, m.Cy + y, lip);
+                    }
+                }
+                break;
+            }
+            case MouthMode.SmileOpen:
+            {
+                var rx = Math.Max(3, m.Rx);
+                var ry = Math.Max(2, m.Ry + 1);
+                for (var y = -1; y <= ry; y++)
+                {
+                    for (var x = -rx; x <= rx; x++)
+                    {
+                        var nx = x / (float)(rx + 0.3f);
+                        var ny = (y + 0.5f) / (float)(ry + 0.8f);
+                        if (nx * nx + ny * ny <= 1.0f)
+                            SetPx(bmp, m.Cx + x, m.Cy + y, y == -1 ? lip : (y >= ry - 1 ? tongue : inside));
+                    }
+                }
+                break;
+            }
+            case MouthMode.WavyCat:
+            {
+                ReadOnlySpan<int> xs = [-3, -2, -1, 0, 1, 2, 3];
+                ReadOnlySpan<int> ys = [0, 1, 1, 0, 1, 1, 0];
+                for (var i = 0; i < xs.Length; i++)
+                    SetPx(bmp, m.Cx + xs[i], m.Cy + ys[i], lip);
+                break;
+            }
+        }
+    }
+
+    private static void DrawSweatdrop(SKBitmap bmp, (int X, int Y) p)
+    {
+        var outline = new SKColor(0x1E, 0x4B, 0x7A);
+        var fill = new SKColor(0x6D, 0xE8, 0xFF);
+        var hi = new SKColor(0xFF, 0xFF, 0xFF);
+        string[] rows =
+        [
+            "..#..",
+            ".#.#.",
+            ".#f#.",
+            "#fhf#",
+            "#fff#",
+            ".###."
+        ];
+        for (var r = 0; r < rows.Length; r++)
+        {
+            for (var c = 0; c < rows[r].Length; c++)
+            {
+                var ch = rows[r][c];
+                if (ch == '.') continue;
+                var col = ch == '#' ? outline : ch == 'h' ? hi : fill;
+                var px = p.X + c - 2;
+                var py = p.Y + r;
+                if ((uint)px < (uint)bmp.Width && (uint)py < (uint)bmp.Height)
+                    bmp.SetPixel(px, py, col);
+            }
+        }
+    }
+}
