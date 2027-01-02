@@ -558,6 +558,7 @@ internal sealed class AppWindowExtensionBridges : IDisposable
                 if (bg.HasLiveSession && bg.Current.Remote.State.Busy)
                     runningIds.Add(bg.Current.Session.Id);
             }
+            var importMap = host.Manager.Metadata.MapSessionImportsBySessionId();
             var entries = ordered.Select(c => new SessionListEntry(
                 c.Record.Id,
                 SessionTitles.Display(c.Record),
@@ -568,7 +569,8 @@ internal sealed class AppWindowExtensionBridges : IDisposable
                 c.Summary.Count,
                 c.Summary.Preview,
                 c.Record.ParentSessionId,
-                runningIds.Contains(c.Record.Id))).ToArray();
+                runningIds.Contains(c.Record.Id),
+                importMap.GetValueOrDefault(c.Record.Id)?.SourceAgent)).ToArray();
             return new SessionHostSnapshot(project.Path, current.Id, entries);
         }
 

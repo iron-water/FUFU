@@ -24,6 +24,7 @@ public sealed class SettingsSystemView : UserControl
     {
         var body = new StackPanel { Spacing = 0 };
         body.Children.Add(BuildStorage());
+        body.Children.Add(BuildStorageImports());
         body.Children.Add(BuildPerformanceMemory());
         body.Children.Add(BuildNotifications());
         body.Children.Add(BuildBackground());
@@ -36,6 +37,14 @@ public sealed class SettingsSystemView : UserControl
         content.Bind(ContentControl.ContentProperty, new Binding("StorageContent"));
         content.Bind(IsVisibleProperty, new Binding("ShowStorage"));
         return content;
+    }
+
+    private static Control BuildStorageImports()
+    {
+        var view = new SessionImportSettingsView();
+        view.Bind(DataContextProperty, new Binding("SessionImport"));
+        view.Bind(IsVisibleProperty, new Binding("ShowStorageImports"));
+        return view;
     }
 
     private static Control BuildPerformanceMemory()

@@ -30,7 +30,7 @@ internal sealed record FuiChoice(string Value, string Label, string? Detail = nu
     public string? DetailOptionsHeader { get; init; }
     public IReadOnlyList<FuiDetailOption>? DetailOptions { get; init; }
 }
-internal enum FuiOverlayKind { Picker, Slash, Outline, Transcript, Copy, Context, Capabilities, Extensions, Mcp, Jobs, Help }
+internal enum FuiOverlayKind { Picker, Slash, Outline, Transcript, Copy, Context, Capabilities, Extensions, Mcp, Jobs, Help, Imports }
 internal sealed record FuiOverlay(string Title, string Query, IReadOnlyList<FuiChoice> Items, int Selected,
     string? Message = null, string? Footer = null, FuiOverlayKind Kind = FuiOverlayKind.Picker,
     string? DetailSelectedOption = null, int DetailScroll = 0, bool DetailAutoReveal = false);

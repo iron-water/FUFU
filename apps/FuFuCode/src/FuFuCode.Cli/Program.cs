@@ -4,7 +4,6 @@ using System.Text.Json;
 using FuFuCode.Core;
 using FuFuCode.Core.Backend;
 using FuFuCode.Core.Hosting;
-using FuFuCode.Imports;
 
 namespace FuFuCode.Cli;
 
@@ -288,8 +287,9 @@ public static class Program
                     goal, trust, options.Json, Console.Out, cancellationToken);
                 return 0;
             }
-            case "sessions" when args.Count >= 1 && sub == "import-claude":
-                return await ImportClaudeAsync(layout, options, args);
+            case "sessions" when args.Count >= 1 && sub == "import":
+                return await CliImportCommands.RunAsync(layout, options.ProjectPath, options.ProjectSpecified,
+                    options.Json, args, Console.Out, cancellationToken);
             case "dirs":
                 return await DirsCommandAsync(active, options, cancellationToken);
             case "settings":
@@ -357,6 +357,7 @@ public static class Program
             sessions = own.Concat(bound.Where(s => seen.Add(s.Id))).ToArray();
         }
         var dirMap = metadata.ListSessionDirectoriesMap(sessions.Select(s => s.Id));
+        var importMap = metadata.MapSessionImportsBySessionId();
         var projCache = new Dictionary<string, string>(StringComparer.Ordinal);
         string ResolveProjPath(string projId)
         {
@@ -374,12 +375,14 @@ public static class Program
             Console.Out.WriteLine(JsonSerializer.Serialize(sessions.Select(session =>
             {
                 var extras = dirMap.GetValueOrDefault(session.Id) ?? [];
+                var imported = importMap.GetValueOrDefault(session.Id);
                 return new
                 {
                     id = session.Id, name = session.Name, projectId = session.ProjectId,
                     project = ResolveProjPath(session.ProjectId),
                     additionalDirectories = extras.Select(d => new { path = d.Path, access = d.AccessCode, alias = d.Alias }).ToArray(),
                     backend = BackendCapabilities.StorageId(session.Backend),
+                    source = imported?.SourceAgent,
                     lastOpenedUtc = session.LastOpened, active = session.WasActive
                 };
             })));
@@ -389,95 +392,10 @@ public static class Program
         {
             var extras = dirMap.GetValueOrDefault(session.Id);
             var extraTag = extras is { Count: > 0 } ? $"  (+{extras.Count} dirs)" : "";
-            Console.Out.WriteLine($"{session.Id}  {BackendCapabilities.StorageId(session.Backend),-6}  {(session.Name ?? "(unnamed)")}{extraTag}  {session.LastOpened.ToLocalTime():g}{(session.WasActive ? "  [interrupted]" : "")}");
+            var sourceTag = importMap.TryGetValue(session.Id, out var imp) ? $" [{imp.SourceAgent}]" : "";
+            Console.Out.WriteLine($"{session.Id}  {BackendCapabilities.StorageId(session.Backend),-6}  {(session.Name ?? "(unnamed)")}{sourceTag}{extraTag}  {session.LastOpened.ToLocalTime():g}{(session.WasActive ? "  [interrupted]" : "")}");
         }
         return 0;
-    }
-
-    /// <summary>
-    /// 把 Claude Code 的历史会话导入本机 FuFuCode 会话库。
-    /// 默认只扫描 <c>%USERPROFILE%\.claude\projects</c>；原始 jsonl 只读，重复执行幂等。
-    /// </summary>
-    private static async Task<int> ImportClaudeAsync(AppDataLayout layout, CliOptions options,
-        IReadOnlyList<string> args)
-    {
-        var sources = new List<string>();
-        var dryRun = false;
-        var includeNested = false;
-        var force = false;
-        var all = false;
-        for (var index = 1; index < args.Count; index++)
-        {
-            switch (args[index])
-            {
-                case "--from" when index + 1 < args.Count:
-                    sources.Add(args[++index]);
-                    break;
-                case "--dry-run":
-                    dryRun = true;
-                    break;
-                case "--include-nested":
-                    includeNested = true;
-                    break;
-                case "--force":
-                    force = true;
-                    break;
-                case "--all":
-                    all = true;
-                    break;
-                default:
-                    throw new ArgumentException(
-                        "Usage: sessions import-claude [--from <dir>]... [--all] [--dry-run] [--include-nested] [--force] [--project <path>] [--json].");
-            }
-        }
-
-        // 默认只收当前项目之下的历史；--from/--all 表示用户显式要别处的会话。
-        string? scope = null;
-        if (options.ProjectSpecified) scope = options.ProjectPath;
-        else if (!all && sources.Count == 0) scope = options.ProjectPath;
-        var importOptions = new ClaudeImportOptions(
-            sources.Count > 0 ? sources : null,
-            // 只有显式 --project 才把整批历史挂到同一个项目；默认项目目录不代表用户选择。
-            options.ProjectSpecified ? options.ProjectPath : null,
-            dryRun, includeNested, Force: force, ScopePath: scope);
-        var metadata = new DesktopMetadataStore(layout);
-        var report = ClaudeCodeSessionImport.Run(layout, metadata, importOptions);
-        if (report.Entries.Count == 0)
-        {
-            if (options.Json)
-            {
-                await Console.Out.WriteLineAsync(JsonSerializer.Serialize(new
-                {
-                    dryRun, imported = 0, skipped = 0, failed = 0, entries = Array.Empty<object>()
-                }));
-            }
-            else await Console.Out.WriteLineAsync("No Claude Code transcripts found.");
-            return 0;
-        }
-
-        if (options.Json)
-        {
-            await Console.Out.WriteLineAsync(JsonSerializer.Serialize(new
-            {
-                dryRun, imported = report.Imported, skipped = report.Skipped, failed = report.Failed,
-                entries = report.Entries.Select(entry => new
-                {
-                    transcript = entry.TranscriptPath, id = entry.SessionId, project = entry.ProjectPath,
-                    originalProject = entry.OriginalProjectPath, messages = entry.MessageCount,
-                    bytes = entry.Bytes, status = entry.Status, detail = entry.Detail
-                })
-            }));
-        }
-        else
-        {
-            foreach (var entry in report.Entries)
-                await Console.Out.WriteLineAsync(
-                    $"{entry.Status,-8} {entry.MessageCount,6} msg  {entry.SessionId ?? "-",-34}  {entry.ProjectPath ?? "-"}" +
-                    (entry.Detail is { Length: > 0 } detail ? $"  ({detail})" : ""));
-            await Console.Out.WriteLineAsync(
-                $"{(dryRun ? "[dry-run] " : "")}imported {report.Imported}, skipped {report.Skipped}, failed {report.Failed}.");
-        }
-        return report.Failed == 0 ? 0 : RuntimeError;
     }
 
     private static async Task<int> ThinkingCommandAsync(RemoteAppSession? active, CliOptions options, CancellationToken cancellationToken)

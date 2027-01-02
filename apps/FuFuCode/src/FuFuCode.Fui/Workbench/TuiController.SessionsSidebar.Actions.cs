@@ -168,6 +168,14 @@ internal sealed partial class TuiController
             Dirty = true;
             return true;
         }
+        if (rest == "import")
+        {
+            _sessionsSidebarError = null;
+            _sidePanelFocused = false;
+            _rightPanelFocused = false;
+            RunImportCommand("");
+            return true;
+        }
         if (rest == "new")
         {
             _sessionsSidebarError = null;

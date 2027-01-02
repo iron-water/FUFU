@@ -132,7 +132,7 @@ internal sealed partial class TerminalLayout
             ? Math.Min(Math.Max(6, (height * 3) / 4), panelRoom)
             : overlay is { Kind: FuiOverlayKind.Outline or FuiOverlayKind.Transcript or FuiOverlayKind.Copy
             or FuiOverlayKind.Context or FuiOverlayKind.Capabilities or FuiOverlayKind.Extensions
-            or FuiOverlayKind.Mcp or FuiOverlayKind.Jobs or FuiOverlayKind.Help }
+            or FuiOverlayKind.Mcp or FuiOverlayKind.Jobs or FuiOverlayKind.Help or FuiOverlayKind.Imports }
             ? panelRoom
             : overlay is { Kind: FuiOverlayKind.Slash }
             ? Math.Min(Math.Max(14, (height * 2) / 3), panelRoom)

@@ -19,6 +19,6 @@ public partial class MainWindow
             try { _ = OpenFolderAsync(path); }
             catch (System.Exception error) { _storageManager.Status = "打开目录失败：" + error.Message; }
         });
-        _storagePage = new(_storageManager);
+        _storagePage = new(_storageManager, () => _vm?.Settings.NavigateTo("storage.imports"));
     }
 }

@@ -24,6 +24,7 @@ internal static class Program
             new("timeline-history", false, checks => { TestUiHost.PumpTask(TimelineHistorySelfTest.RunAsync(m => checks.Check(true, m), m => checks.Check(false, m))); return 0; }),
             new("provider-protocol", false, checks => { TestUiHost.PumpTask(ProviderProtocolSelfTest.RunAsync(m => checks.Check(true, m), m => checks.Check(false, m))); return 0; }),
             new("session-directories", false, checks => { TestUiHost.PumpTask(SessionDirectoriesAppTests.RunAsync(checks)); return 0; }),
+            new("session-imports", false, checks => { TestUiHost.PumpTask(SessionImportsAppTests.RunAsync(checks)); return 0; }),
         ];
 
         var requested = new List<string>();

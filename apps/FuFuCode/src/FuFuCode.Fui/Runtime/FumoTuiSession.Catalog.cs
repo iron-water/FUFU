@@ -40,6 +40,7 @@ internal sealed partial class FumoTuiSession
             cards.Where(c => (c.Resumable || string.Equals(c.Record.Id, Id, StringComparison.Ordinal)) &&
                              SessionAttention.IsOwnProject(c.Record, project)),
             Id);
+        var importMap = _runtime.Metadata.MapSessionImportsBySessionId();
         var entries = ordered.Select(c => new SessionListEntry(
             c.Record.Id,
             SessionTitles.Display(c.Record),
@@ -49,7 +50,8 @@ internal sealed partial class FumoTuiSession
             c.Resumable,
             c.Summary.Count,
             c.Summary.Preview,
-            c.Record.ParentSessionId)).ToArray();
+            c.Record.ParentSessionId,
+            SourceAgent: importMap.GetValueOrDefault(c.Record.Id)?.SourceAgent)).ToArray();
         return new SessionHostSnapshot(Project, Id, entries);
     }
 

@@ -88,8 +88,8 @@ internal static class SessionDirectoriesHostTests
                 Assert(Convert.ToInt32(ver.ExecuteScalar()) == DesktopMetadataStore.SchemaVersion,
                     "database migrated to schema version 6");
             }
-            Assert(Directory.GetFiles(Path.GetDirectoryName(layout.DatabasePath)!, "*.before-v6-*.bak").Length == 1,
-                "v5->v6 migration wrote pre-migration backup");
+            Assert(Directory.GetFiles(Path.GetDirectoryName(layout.DatabasePath)!, $"*.before-v{DesktopMetadataStore.SchemaVersion}-*.bak").Length == 1,
+                "pre-migration backup written during schema upgrade");
 
             store.AddSessionDirectory("s1", new SessionDirectoryBinding(extraA, SessionDirectoryAccess.ReadOnly, "ref"));
             store.AddSessionDirectory("s1", new SessionDirectoryBinding(extraB, SessionDirectoryAccess.ReadWrite, null));

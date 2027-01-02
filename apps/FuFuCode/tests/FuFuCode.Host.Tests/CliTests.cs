@@ -426,17 +426,18 @@ internal static class CliTests
                   teamLockDoc.RootElement.GetProperty("team.completion-delivery.locked").GetBoolean(),
                 "settings get fumo.*.locked and team.*.locked reflect persisted locks");
 
-        // 3. Empty sessions import-claude JSON consistency & host log --json with open writer lock
+        // 3. Empty sessions import JSON consistency & host log --json with open writer lock
         var emptyClaude = Path.Combine(work, "empty-claude");
         Directory.CreateDirectory(emptyClaude);
-        var importEmpty = await RunAsync("sessions", "import-claude", "--from", emptyClaude, "--project", project, "--app-data", work, "--json");
-        Check(importEmpty.Code == 0, "sessions import-claude empty exits 0");
+        var importEmpty = await RunAsync("sessions", "import", "--source", "claude", "--from", emptyClaude, "--project", project, "--app-data", work, "--json");
+        Check(importEmpty.Code == 0, "sessions import empty exits 0");
         using (var impDoc = JsonDocument.Parse(importEmpty.Out))
             Check(impDoc.RootElement.TryGetProperty("imported", out var impProp) && impProp.GetInt32() == 0 &&
+                  impDoc.RootElement.TryGetProperty("updated", out _) &&
                   impDoc.RootElement.TryGetProperty("skipped", out _) &&
                   impDoc.RootElement.TryGetProperty("failed", out _) &&
                   impDoc.RootElement.GetProperty("entries").GetArrayLength() == 0,
-                "sessions import-claude empty --json matches populated schema");
+                "sessions import empty --json matches populated schema");
 
         var hostLogDir = HostEndpointFile.DirectoryOf(layout);
         Directory.CreateDirectory(hostLogDir);
@@ -902,9 +903,9 @@ internal static class CliTests
             {
                 var names = doc.RootElement.GetProperty("commands").EnumerateArray()
                     .Select(c => c.GetProperty("name").GetString()).ToArray();
-                Check(doc.RootElement.GetProperty("language").GetString() == "zh" && names.Length == 23 &&
-                      names.Distinct(StringComparer.Ordinal).Count() == 23 && names.Contains("projects"),
-                    "fufucode help --json returns zh language and all 23 distinct commands including projects");
+                Check(doc.RootElement.GetProperty("language").GetString() == "zh" && names.Length == 24 &&
+                      names.Distinct(StringComparer.Ordinal).Count() == 24 && names.Contains("projects") && names.Contains("shells"),
+                    "fufucode help --json returns zh language and all 24 distinct commands including projects and shells");
             }
 
             // 5. Validation errors remain exit 2 on stderr

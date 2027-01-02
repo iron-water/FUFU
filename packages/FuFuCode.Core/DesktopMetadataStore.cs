@@ -13,6 +13,19 @@ public sealed record SessionRecord(string Id, string ProjectId, string? FilePath
     public bool IsFork => ParentSessionId is not null;
 }
 
+public sealed record SessionImportRecord(
+    string SessionId,
+    string SourceAgent,
+    string ExternalId,
+    string BranchId,
+    string SourcePath,
+    string SourceFingerprint,
+    string? OriginalWorkspace,
+    string ImportMode,
+    long ImportedEventSeq,
+    DateTimeOffset ImportedUtc,
+    string? SourceModel = null);
+
 /// <summary>索引改挂的结果；FileClaimed 与 NotFound 必须区分，否则收养会把悬空行当成已修复。</summary>
 internal enum SessionRepointOutcome
 {
@@ -31,7 +44,7 @@ public sealed class MetadataSchemaTooNewException(int version)
 /// <summary>项目与会话索引、草稿和通用偏好。对话历史以事件日志为准，不依赖旧版展示偏好。</summary>
 public sealed class DesktopMetadataStore
 {
-    public const int SchemaVersion = 6;
+    public const int SchemaVersion = 7;
     /// <summary>Read-only reports tolerate every schema that still has the session/project tables.</summary>
     public const int MinimumReadOnlySchemaVersion = 2;
     private readonly string _path;
@@ -143,6 +156,28 @@ public sealed class DesktopMetadataStore
                   PRIMARY KEY (session_id, path_key)
                 );
                 CREATE INDEX IF NOT EXISTS idx_session_directories_path_key ON session_directories(path_key);
+                """);
+        }
+        if (version < 7)
+        {
+            Execute(connection, tx, """
+                CREATE TABLE IF NOT EXISTS session_imports (
+                  session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+                  source_agent TEXT NOT NULL,
+                  external_id TEXT NOT NULL,
+                  branch_id TEXT NOT NULL DEFAULT '',
+                  source_path TEXT NOT NULL,
+                  source_fingerprint TEXT NOT NULL,
+                  original_workspace TEXT,
+                  import_mode TEXT NOT NULL,
+                  imported_event_seq INTEGER NOT NULL DEFAULT 0,
+                  imported_utc TEXT NOT NULL,
+                  source_model TEXT
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_session_imports_origin
+                  ON session_imports(source_agent, external_id, branch_id);
+                CREATE INDEX IF NOT EXISTS idx_session_imports_source_agent
+                  ON session_imports(source_agent);
                 """);
         }
         Execute(connection, tx, $"PRAGMA user_version={SchemaVersion}");
@@ -1283,5 +1318,196 @@ public sealed class DesktopMetadataStore
         var sessions = new List<SessionRecord>();
         while (reader.Read()) sessions.Add(ReadSession(reader));
         return sessions;
+    }
+
+    private const string SelectSessionImports =
+        "SELECT session_id, source_agent, external_id, branch_id, source_path, source_fingerprint, original_workspace, import_mode, imported_event_seq, imported_utc, source_model FROM session_imports";
+
+    private static SessionImportRecord ReadSessionImport(SqliteDataReader reader) => new(
+        SessionId: reader.GetString(0),
+        SourceAgent: reader.GetString(1),
+        ExternalId: reader.GetString(2),
+        BranchId: reader.GetString(3),
+        SourcePath: reader.GetString(4),
+        SourceFingerprint: reader.GetString(5),
+        OriginalWorkspace: reader.IsDBNull(6) ? null : reader.GetString(6),
+        ImportMode: reader.GetString(7),
+        ImportedEventSeq: reader.GetInt64(8),
+        ImportedUtc: DateTimeOffset.TryParse(reader.GetString(9), CultureInfo.InvariantCulture,
+            DateTimeStyles.RoundtripKind, out var utc) ? utc : DateTimeOffset.UnixEpoch,
+        SourceModel: reader.IsDBNull(10) ? null : reader.GetString(10));
+
+    public SessionImportRecord? GetSessionImport(string sessionId)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId)) return null;
+        using var connection = Open();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = SelectSessionImports + " WHERE session_id=$id LIMIT 1";
+        cmd.Parameters.AddWithValue("$id", sessionId.Trim());
+        using var reader = cmd.ExecuteReader();
+        return reader.Read() ? ReadSessionImport(reader) : null;
+    }
+
+    public SessionImportRecord? FindSessionImport(string sourceAgent, string externalId, string branchId = "")
+    {
+        if (string.IsNullOrWhiteSpace(sourceAgent) || string.IsNullOrWhiteSpace(externalId)) return null;
+        using var connection = Open();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = SelectSessionImports +
+            " WHERE source_agent=$agent AND external_id=$ext AND branch_id=$branch LIMIT 1";
+        cmd.Parameters.AddWithValue("$agent", sourceAgent.Trim().ToLowerInvariant());
+        cmd.Parameters.AddWithValue("$ext", externalId.Trim());
+        cmd.Parameters.AddWithValue("$branch", branchId ?? "");
+        using var reader = cmd.ExecuteReader();
+        return reader.Read() ? ReadSessionImport(reader) : null;
+    }
+
+    public IReadOnlyList<SessionImportRecord> ListSessionImports(string? sourceAgent = null)
+    {
+        using var connection = Open();
+        using var cmd = connection.CreateCommand();
+        if (string.IsNullOrWhiteSpace(sourceAgent))
+        {
+            cmd.CommandText = SelectSessionImports + " ORDER BY imported_utc DESC";
+        }
+        else
+        {
+            cmd.CommandText = SelectSessionImports + " WHERE source_agent=$agent ORDER BY imported_utc DESC";
+            cmd.Parameters.AddWithValue("$agent", sourceAgent.Trim().ToLowerInvariant());
+        }
+        using var reader = cmd.ExecuteReader();
+        var list = new List<SessionImportRecord>();
+        while (reader.Read()) list.Add(ReadSessionImport(reader));
+        return list;
+    }
+
+    public Dictionary<string, SessionImportRecord> MapSessionImportsBySessionId()
+    {
+        var map = new Dictionary<string, SessionImportRecord>(StringComparer.Ordinal);
+        foreach (var record in ListSessionImports())
+            map[record.SessionId] = record;
+        return map;
+    }
+
+    /// <summary>单事务原子登记全新导入会话及其外部溯源记录（可选：duplicate 副本写入时传 <paramref name="recordOrigin"/>=false 避免冲突唯一键，或由调用方带独立 branchId）。</summary>
+    public void RegisterImportedSession(
+        string sessionId,
+        string projectId,
+        string filePath,
+        string? name,
+        DateTimeOffset lastOpenedUtc,
+        SessionImportRecord? importRecord)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
+        var fullFile = Path.GetFullPath(filePath);
+        using var connection = Open();
+        using var tx = connection.BeginTransaction();
+
+        using (var ins = connection.CreateCommand())
+        {
+            ins.Transaction = tx;
+            ins.CommandText = """
+                INSERT INTO sessions(id,project_id,file_path,name,last_opened_utc,was_active,backend_id,backend_session_id)
+                VALUES($id,$project,$file,$name,$opened,0,'fumo',$id)
+                """;
+            ins.Parameters.AddWithValue("$id", sessionId);
+            ins.Parameters.AddWithValue("$project", projectId);
+            ins.Parameters.AddWithValue("$file", fullFile);
+            ins.Parameters.AddWithValue("$name", string.IsNullOrWhiteSpace(name) ? DBNull.Value : name.Trim());
+            ins.Parameters.AddWithValue("$opened", lastOpenedUtc.ToUniversalTime().ToString("O"));
+            ins.ExecuteNonQuery();
+        }
+
+        if (importRecord is not null)
+            UpsertSessionImportCore(connection, tx, importRecord with { SessionId = sessionId });
+
+        tx.Commit();
+    }
+
+    /// <summary>单事务原地更新已导入但尚未续聊的会话（保留用户自定义标题与附加目录绑定）。</summary>
+    public void UpdateImportedSession(
+        string sessionId,
+        string projectId,
+        string filePath,
+        DateTimeOffset lastOpenedUtc,
+        SessionImportRecord importRecord,
+        string? fallbackName = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
+        ArgumentNullException.ThrowIfNull(importRecord);
+        var fullFile = Path.GetFullPath(filePath);
+        using var connection = Open();
+        using var tx = connection.BeginTransaction();
+
+        using (var upd = connection.CreateCommand())
+        {
+            upd.Transaction = tx;
+            upd.CommandText = """
+                UPDATE sessions
+                SET project_id=$project,
+                    file_path=$file,
+                    last_opened_utc=$opened,
+                    name=CASE WHEN name IS NULL OR trim(name)='' THEN $fallback ELSE name END
+                WHERE id=$id
+                """;
+            upd.Parameters.AddWithValue("$id", sessionId);
+            upd.Parameters.AddWithValue("$project", projectId);
+            upd.Parameters.AddWithValue("$file", fullFile);
+            upd.Parameters.AddWithValue("$opened", lastOpenedUtc.ToUniversalTime().ToString("O"));
+            upd.Parameters.AddWithValue("$fallback", string.IsNullOrWhiteSpace(fallbackName) ? DBNull.Value : fallbackName.Trim());
+            if (upd.ExecuteNonQuery() != 1)
+                throw new KeyNotFoundException($"Session {sessionId} does not exist.");
+        }
+
+        UpsertSessionImportCore(connection, tx, importRecord with { SessionId = sessionId });
+        tx.Commit();
+    }
+
+    public void UpsertSessionImport(SessionImportRecord record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        using var connection = Open();
+        using var tx = connection.BeginTransaction();
+        UpsertSessionImportCore(connection, tx, record);
+        tx.Commit();
+    }
+
+    private static void UpsertSessionImportCore(SqliteConnection connection, SqliteTransaction tx, SessionImportRecord record)
+    {
+        using var cmd = connection.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            INSERT INTO session_imports(
+              session_id, source_agent, external_id, branch_id, source_path, source_fingerprint,
+              original_workspace, import_mode, imported_event_seq, imported_utc, source_model)
+            VALUES($sid, $agent, $ext, $branch, $path, $fp, $orig, $mode, $seq, $utc, $model)
+            ON CONFLICT(session_id) DO UPDATE SET
+              source_agent = excluded.source_agent,
+              external_id = excluded.external_id,
+              branch_id = excluded.branch_id,
+              source_path = excluded.source_path,
+              source_fingerprint = excluded.source_fingerprint,
+              original_workspace = excluded.original_workspace,
+              import_mode = excluded.import_mode,
+              imported_event_seq = excluded.imported_event_seq,
+              imported_utc = excluded.imported_utc,
+              source_model = excluded.source_model
+            """;
+        cmd.Parameters.AddWithValue("$sid", record.SessionId);
+        cmd.Parameters.AddWithValue("$agent", record.SourceAgent.Trim().ToLowerInvariant());
+        cmd.Parameters.AddWithValue("$ext", record.ExternalId.Trim());
+        cmd.Parameters.AddWithValue("$branch", record.BranchId ?? "");
+        cmd.Parameters.AddWithValue("$path", record.SourcePath);
+        cmd.Parameters.AddWithValue("$fp", record.SourceFingerprint);
+        cmd.Parameters.AddWithValue("$orig", string.IsNullOrWhiteSpace(record.OriginalWorkspace) ? DBNull.Value : record.OriginalWorkspace);
+        cmd.Parameters.AddWithValue("$mode", record.ImportMode);
+        cmd.Parameters.AddWithValue("$seq", record.ImportedEventSeq);
+        cmd.Parameters.AddWithValue("$utc", record.ImportedUtc.ToUniversalTime().ToString("O"));
+        cmd.Parameters.AddWithValue("$model", string.IsNullOrWhiteSpace(record.SourceModel) ? DBNull.Value : record.SourceModel);
+        cmd.ExecuteNonQuery();
     }
 }

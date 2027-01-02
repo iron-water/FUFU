@@ -49,6 +49,8 @@ internal static class PickerPanel
         }
         if (overlay.Kind == FuiOverlayKind.Slash)
             return Math.Max(desired, 14);
+        if (overlay.Kind == FuiOverlayKind.Imports)
+            return Math.Max(desired, 16);
         return overlay.Kind != FuiOverlayKind.Picker ? Math.Max(desired, 9) : desired;
     }
 
@@ -181,6 +183,7 @@ internal static class PickerPanel
             FuiOverlayKind.Extensions => "扩展 · 详情",
             FuiOverlayKind.Mcp => "MCP · 详情",
             FuiOverlayKind.Jobs => "作业 · 详情",
+            FuiOverlayKind.Imports => "会话导入 · 预览",
             _ => "详情"
         };
 
@@ -205,6 +208,8 @@ internal static class PickerPanel
             : [];
         var detailText = jobsView
             ? TerminalText.Clean(overlay.Message ?? selectedChoice.Detail ?? "尚无后台命令")
+            : overlay.Kind == FuiOverlayKind.Imports
+                ? TerminalText.Clean(rawDetailBody)
             : isSlashDocs
                 ? TerminalText.Clean(Label(selectedChoice, rightWidth) +
                     (rawDetailBody.Length > 0 ? "\n\n" + rawDetailBody : ""))

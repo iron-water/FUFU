@@ -260,6 +260,19 @@ internal static class FuiCommandDocs
             ["/resume", "/resume all"],
             Shortcut: "Ctrl+Alt+O"),
 
+        ["import"] = new(
+            "扫描并导入外部 Agent 会话历史（Claude Code / Codex CLI / Kimi Code / FuFuCode 老会话）到当前 FuFuCode。",
+            "/import [sources | claude | codex | kimicode | fufucode | --all | --from <路径> | --mode <standard|transcript-only> | --on-conflict <skip|update|duplicate>]",
+            [
+                "不带参数：打开交互式双栏会话导入面板，自动通过 FumoHost 扫描本机来源并在右侧懒加载对话预览。",
+                "快捷键：Space 勾选/取消 · Tab 切换来源 · F2 切换当前项目/全部项目 · F3 切换保真模式 · F4 切换冲突策略 · F5 重扫 · Alt+A/F6 全选可导入 · F7 切换是否统一归入当前项目 · Enter 执行导入。",
+                "sources：列出本机探测到的全部外部会话来源目录与估算会话数。",
+                "--from <路径>：直接扫描指定外部会话文件或目录（支持 .jsonl / .jsonl.zst / .json / .zip）。",
+                "导入完成后可在结果面板按 Enter 立即打开目标会话，外部源文件全程只读不改。"
+            ],
+            ["/import", "/import --all", "/import claude", "/import sources", "/import --from C:\\backup\\session.zip"],
+            Tip: "也可在命令行使用 fufucode sessions import 执行批处理或 --dry-run 预演。"),
+
         ["fork"] = new(
             "从当前会话的某条历史消息分叉出一条新分支继续探索。",
             "/fork [节点]",

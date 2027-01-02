@@ -12,6 +12,7 @@ using Avalonia.Styling;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using FuFuCode.App.Features.Extensions;
+using FuFuCode.App.Features.Imports;
 using FuFuCode.App.Features.SettingsExperience;
 using FuFuCode.App.Integration;
 using FuFuCode.Core;
@@ -255,8 +256,13 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
             : null;
 
     public bool ShowStorage => SelectedCategory?.Id == "storage" && CurrentPageId.Length == 0;
+    public bool ShowStorageImports => SelectedCategory?.Id == "storage" && CurrentPageId == "storage.imports";
+    public SessionImportSettingsViewModel SessionImport { get; } = new();
     public bool ShowPerformanceMemory => SelectedCategory?.Id == "performance";
     [ObservableProperty] private Avalonia.Controls.Control? _storageContent;
+
+    [RelayCommand]
+    public void OpenStorageImports() => NavigateTo("storage.imports");
 
     public bool ShowOtherHub => SelectedCategory?.Id == OtherHubId;
     public bool ShowModelRow => ShowModels && MatchesOption("模型与思考 模型 默认 model");
@@ -339,7 +345,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
                      nameof(IsProviderPageOpen), nameof(ProviderSummary),
                      nameof(ShowAgent), nameof(ShowTeam), nameof(ShowSecurity),
                      nameof(ShowAgentMemory), nameof(ShowNetwork), nameof(ShowNotifications), nameof(ShowBackground),
-                     nameof(ShowAbout), nameof(ShowStorage), nameof(ShowPerformanceMemory),
+                     nameof(ShowAbout), nameof(ShowStorage), nameof(ShowStorageImports), nameof(ShowPerformanceMemory),
                      nameof(ShowShortcuts), nameof(ShowOtherHub), nameof(OtherHubItems), nameof(ShowModelRow),
                      nameof(ShowThinkingRow), nameof(ShowProxyRow), nameof(ShowEndpointRow), nameof(ShowEndpointForm),
                      nameof(ShowMarketplace), nameof(ShowMarketplaceInstalled), nameof(ShowMarketplaceGroup),
@@ -398,7 +404,10 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
         Action<string?>? ModelApplied = null,
         bool UsesEndpointModelIds = false,
         Func<bool>? SessionModelOnly = null,
-        Func<string?>? CurrentThinkingLevel = null)
+        Func<string?>? CurrentThinkingLevel = null,
+        ISessionImportClient? ImportClient = null,
+        Func<string, Task>? OpenImportedSession = null,
+        Action? SessionsImported = null)
     {
         internal bool RuntimeOnly => SessionModelOnly?.Invoke() == true;
         internal string? ModelSelection => RuntimeOnly ? CurrentModel() : Store.Current.SelectedModel;
@@ -477,6 +486,11 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
         SyncPlugins(context.DataRoot);
         RefreshStaticCapabilities();
         AttachMemory(context);
+        SessionImport.Attach(
+            context.IsMock ? null : context.ImportClient,
+            () => ResolveActiveProjectPath(),
+            context.OpenImportedSession,
+            context.SessionsImported);
 
         _suppressDraftTracking = true;
         _suppressThemeApply = true;

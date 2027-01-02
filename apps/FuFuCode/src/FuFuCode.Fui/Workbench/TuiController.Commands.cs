@@ -171,6 +171,7 @@ internal sealed partial class TuiController
             case "dir": RunDirCommand(argument); break;
             case "handover": RunHandoverCommand(argument); break;
             case "projects": RunProjectsCommand(argument); break;
+            case "import": RunImportCommand(argument); break;
             case "panel": RunPanelCommand(argument); break;
             case "settings": RunSettingsCommand(argument); break;
             case "math-syntax": RunMathSyntaxCommand(argument); break;

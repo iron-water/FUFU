@@ -36,6 +36,10 @@ public static class HostProtocol
         public const string ProjectTrust = "host.project.trust";
         public const string ProjectList = "host.project.list";
         public const string ProjectRelocate = "host.project.relocate";
+        public const string ImportsSources = "imports.sources";
+        public const string ImportsScan = "imports.scan";
+        public const string ImportsPreview = "imports.preview";
+        public const string ImportsRun = "imports.run";
         public const string List = "sessions.list";
         public const string Team = "team.command";
         // A host that ignores unknown JSON fields must never turn a check into a Git commit.
@@ -866,7 +870,12 @@ public sealed record HostWelcome(int Protocol, string HostEpoch, int Pid, string
 }
 
 public sealed record HostSessionInfo(string Id, string ProjectId, string ProjectPath, string? Name, string Backend,
-    string? ParentSessionId = null, IReadOnlyList<SessionDirectoryBinding>? AdditionalDirectories = null);
+    string? ParentSessionId = null, IReadOnlyList<SessionDirectoryBinding>? AdditionalDirectories = null)
+{
+    /// <summary>若该会话源自外部 Agent 导入，记录来源标识（如 claude / codex / kimicode / fufucode）。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SourceAgent { get; init; }
+}
 
 public sealed record HostSent(string Client, string Text, HostDelivery Delivery, int Images);
 

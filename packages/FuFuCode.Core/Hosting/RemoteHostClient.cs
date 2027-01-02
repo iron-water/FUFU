@@ -140,6 +140,18 @@ public sealed class RemoteHostClient(RemoteSessionOptions options)
     public Task<ProjectRelocationResult> RelocateProjectAsync(HostProjectRelocateArgs args, CancellationToken ct = default) =>
         RemoteSession.QueryAsync<ProjectRelocationResult>(Options, HostProtocol.Ops.ProjectRelocate, args, ct);
 
+    public Task<IReadOnlyList<HostImportSourceInfo>> ImportSourcesAsync(CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<IReadOnlyList<HostImportSourceInfo>>(Options, HostProtocol.Ops.ImportsSources, null, ct);
+
+    public Task<HostImportScanResult> ImportScanAsync(HostImportScanArgs args, CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<HostImportScanResult>(Options, HostProtocol.Ops.ImportsScan, args, ct);
+
+    public Task<HostImportPreviewResult> ImportPreviewAsync(HostImportPreviewArgs args, CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<HostImportPreviewResult>(Options, HostProtocol.Ops.ImportsPreview, args, ct);
+
+    public Task<HostImportRunResult> ImportRunAsync(HostImportRunArgs args, CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<HostImportRunResult>(Options, HostProtocol.Ops.ImportsRun, args, ct);
+
     public Task<HostPendingApprovalsSnapshot> ListApprovalsAsync(string? sessionId = null, CancellationToken ct = default) =>
         RemoteSession.QueryAsync<HostPendingApprovalsSnapshot>(Options, HostProtocol.Ops.ApprovalsList,
             new HostApprovalsListArgs(sessionId), ct);

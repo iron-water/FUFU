@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using FuFuCode.App.Abstractions;
 using FuFuCode.Core;
+using FuFuCode.Core.Hosting;
 using FuFuCode.Core.Security;
 
 namespace FuFuCode.Fui;
@@ -104,7 +105,9 @@ internal sealed partial class TuiController
         string? NewTabId = null,
         FuiRelaunchRequest? Relaunch = null,
         FuiHostElevationSnapshot? HostElevation = null,
-        LabmemResponse? Labmem = null);
+        LabmemResponse? Labmem = null,
+        HostImportScanResult? ImportScan = null,
+        HostImportRunResult? ImportRun = null);
     private sealed record Job(string Id, Task<Result> Task, CancellationTokenSource Lifetime, bool Cancellable)
     {
         public bool PreemptedByApproval { get; set; }
@@ -153,6 +156,9 @@ internal sealed partial class TuiController
             "ext-lock-detail" => "权限锁详情",
             "dir-switch" => "热切换主工作区",
             "dir-handover" => "跨项目留档交接",
+            "import-sources" => "探测外部会话源",
+            "import-scan" => "扫描外部会话",
+            "import-run" => "导入外部会话",
             _ => "读取上下文"
         };
 
@@ -205,6 +211,7 @@ internal sealed partial class TuiController
 
     private void UpdateWorkbench()
     {
+        PollImportPreview();
         var releasing = _release is not null;
         Observe(ref _release, () => { _deferred = null; });
         if (releasing && _release is null && _deferred is { } deferred && _job is null)
@@ -257,6 +264,10 @@ internal sealed partial class TuiController
             }
             if (done.Lifetime.IsCancellationRequested) return;
             if (result.Labmem is { } response && !done.PreemptedByApproval) ApplyLabmem(response);
+            if (result.ImportScan is { } importScan && !done.PreemptedByApproval)
+                ApplyImportScanResult(importScan, result.Query ?? "", result.SelectedValue);
+            if (result.ImportRun is { } importRun && !done.PreemptedByApproval)
+                ApplyImportRunResult(importRun);
             if (result.ProviderModels is { } providerModels && _providerSetup is { } setup)
                 setup.Models = providerModels;
             if (result.Runtime is { } runtime) _runtimeCatalog = runtime;

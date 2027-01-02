@@ -25,6 +25,7 @@ public static class SettingsRelatedSettings
         ("network", "config", "端点与配置可整体导入导出"),
         ("models", "shortcuts", "切换模型可绑定快捷键"),
         ("storage", "about", "缓存与日志目录在关于页可打开"),
+        ("storage", "functions", "会话历史导入与消息显示设置"),
         ("security", "storage", "备份与审计保存在应用数据目录"),
         ("browser", "network", "浏览器下载与代理走网络设置"),
         ("notifications", "functions", "通知渠道与会话消息显示相关"),

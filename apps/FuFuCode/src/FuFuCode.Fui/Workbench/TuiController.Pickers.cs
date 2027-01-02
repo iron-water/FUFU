@@ -44,6 +44,7 @@ internal sealed partial class TuiController
         _helpScroll = 0;
         _outlineGeneration = -1;
         _pendingLargePasteToken = null;
+        CancelImportPreview();
         if (!preserveNavigation) ResetExtensionNavigation();
         ClearModelEffortPreview();
         CloseCompletion();
@@ -268,6 +269,10 @@ internal sealed partial class TuiController
             {
                 AcceptPickerCurrent();
             }
+            else if (HandleImportPickerKey(key))
+            {
+                // Handled interactive /import panel shortcut (Space/Tab/F2-F7/Alt+A).
+            }
             else if (_pickerAction == "model" &&
                      key.Key is ConsoleKey.LeftArrow or ConsoleKey.RightArrow &&
                      (_picker.View.Query.Length == 0 || key.Modifiers.HasFlag(ConsoleModifiers.Shift)))
@@ -349,11 +354,15 @@ internal sealed partial class TuiController
             {
                 var beforeQuery = _pickerAction == "settings" ? _picker.View.Query : null;
                 var beforeSelected = _picker.View.Selected;
+                var beforeCurrentValue = _picker.Current?.Value;
                 _picker.Edit(key, Math.Max(1, pageSize));
-                if (_picker.View.Selected != beforeSelected)
+                if (_picker.View.Selected != beforeSelected ||
+                    !string.Equals(_picker.Current?.Value, beforeCurrentValue, StringComparison.Ordinal))
                 {
                     _pickerDetailScroll = 0;
                     _pickerDetailAutoReveal = false;
+                    if (_pickerAction == "import")
+                        EnsureFocusedImportPreview();
                 }
                 if (_pickerAction == "settings" && _settingsCategory is null && beforeQuery is not null &&
                          (beforeQuery.Length == 0) != (_picker.View.Query.Length == 0))
@@ -581,6 +590,12 @@ internal sealed partial class TuiController
                 return;
             case "dir-handover":
                 AcceptHandoverTrustChoice(choice);
+                return;
+            case "import":
+                AcceptImportChoice(choice);
+                return;
+            case "import-result":
+                AcceptImportResultChoice(choice);
                 return;
             case "panel":
                 ApplyPanelPickerChoice(choice.Value);

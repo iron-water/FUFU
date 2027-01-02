@@ -27,6 +27,7 @@ internal static class FuiCommands
         new("team", "Labmem 协作拓扑与收件箱", "会话与内核", CommandKind.Session, "[summon 目标|detach [团队ID] [成员ID]]"),
         new("new", "新建会话", "会话与内核", CommandKind.Session),
         new("resume", "恢复会话", "会话与内核", CommandKind.Session, "[ID|all]", Picker: true),
+        new("import", "导入外部会话（Claude / Codex / Kimi / FuFu 老会话）", "会话与内核", CommandKind.Local, "[sources|claude|codex|kimicode|fufucode|--all|--from <路径>]", Picker: true),
         new("fork", "从历史消息分叉", "会话与内核", CommandKind.Session, "[节点]", Picker: true),
         new("rename", "重命名会话（按命名模式执行，或 /rename <名称> / /rename auto）", "会话与内核", CommandKind.Session, "[名称|auto|manual]"),
         new("dir", "管理会话绑定目录（热切换主目录 / 跨项目交接 / 附加目录）", "会话与内核", CommandKind.Local, "[switch [--keep-old] [--trust] <路径或别名>|handover [--goal 目标] <路径或别名>|add [--ro|--rw] [--alias 名] <路径>|rm <路径或别名>|toggle <路径或别名>|clear]", Picker: true),

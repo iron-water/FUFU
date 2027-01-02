@@ -299,8 +299,36 @@ public partial class SidebarSessionsView : UserControl
 
         var topGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 6 };
         topGrid.Children.Add(indicator);
-        Grid.SetColumn(titleTb, 1);
-        topGrid.Children.Add(titleTb);
+        var sourceBadge = FormatSourceBadge(entry.SourceAgent);
+        if (sourceBadge.Length > 0)
+        {
+            var badgeText = new TextBlock
+            {
+                Text = sourceBadge,
+                VerticalAlignment = VerticalAlignment.Center,
+                [!TextBlock.FontSizeProperty] = new DynamicResourceExtension("AppFontSizeCaption"),
+                [!TextBlock.ForegroundProperty] = new DynamicResourceExtension("AppTextSecondary"),
+            };
+            var badgePill = new Border
+            {
+                Child = badgeText,
+                Padding = new Thickness(5, 0),
+                CornerRadius = new CornerRadius(3),
+                VerticalAlignment = VerticalAlignment.Center,
+                [!Border.BackgroundProperty] = new DynamicResourceExtension("AppSubtleBackground"),
+            };
+            var titleGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 6 };
+            titleGrid.Children.Add(titleTb);
+            Grid.SetColumn(badgePill, 1);
+            titleGrid.Children.Add(badgePill);
+            Grid.SetColumn(titleGrid, 1);
+            topGrid.Children.Add(titleGrid);
+        }
+        else
+        {
+            Grid.SetColumn(titleTb, 1);
+            topGrid.Children.Add(titleTb);
+        }
         Grid.SetColumn(rightSlot, 2);
         topGrid.Children.Add(rightSlot);
 
@@ -514,6 +542,16 @@ public partial class SidebarSessionsView : UserControl
 
         return card;
     }
+
+    private static string FormatSourceBadge(string? sourceAgent) => sourceAgent?.Trim().ToLowerInvariant() switch
+    {
+        "claude" or "cc" => "CC",
+        "codex" => "Codex",
+        "kimicode" or "kimi" => "Kimi",
+        "fufucode" or "fufu" => "FuFu",
+        { Length: > 0 } other => other,
+        _ => string.Empty,
+    };
 
     private static Button CreateRowActionButton(string iconKey, string tip, string automationId)
     {

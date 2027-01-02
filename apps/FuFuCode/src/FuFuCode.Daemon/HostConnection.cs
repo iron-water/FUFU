@@ -223,6 +223,23 @@ internal sealed partial class HostConnection(HostRuntime runtime, WebSocket sock
                 return hub.ListProjects();
             case HostProtocol.Ops.ProjectRelocate:
                 return await hub.RelocateProjectAsync(Args<HostProjectRelocateArgs>(request), token).ConfigureAwait(false);
+            case HostProtocol.Ops.ImportsSources:
+                token.ThrowIfCancellationRequested();
+                return hub.ListImportSources(token);
+            case HostProtocol.Ops.ImportsScan:
+                return await hub.ScanImportsAsync(
+                    request.Args is { ValueKind: System.Text.Json.JsonValueKind.Object }
+                        ? Args<HostImportScanArgs>(request)
+                        : new HostImportScanArgs(),
+                    token).ConfigureAwait(false);
+            case HostProtocol.Ops.ImportsPreview:
+                return await hub.PreviewImportAsync(Args<HostImportPreviewArgs>(request), token).ConfigureAwait(false);
+            case HostProtocol.Ops.ImportsRun:
+                return await hub.RunImportsAsync(
+                    request.Args is { ValueKind: System.Text.Json.JsonValueKind.Object }
+                        ? Args<HostImportRunArgs>(request)
+                        : new HostImportRunArgs(),
+                    token).ConfigureAwait(false);
             case HostProtocol.Ops.Team:
             case HostProtocol.Ops.TeamExportCheck:
             {

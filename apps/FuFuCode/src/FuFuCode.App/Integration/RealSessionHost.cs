@@ -185,6 +185,8 @@ public sealed class RealSessionHost : IAsyncDisposable
         }
     }
 
+    public RemoteHostClient HostClient => _hostClient;
+
     public IReadOnlyList<SessionDirectoryBinding> AdditionalDirectories => _current.Remote.AdditionalDirectories;
 
     public Task<HostSessionState> AddDirectoryAsync(string path,

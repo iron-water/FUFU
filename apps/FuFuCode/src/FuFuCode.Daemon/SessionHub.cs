@@ -12,7 +12,7 @@ namespace FuFuCode.Daemon;
 /// 且闲置超过宽限期才卸载。单会话装卸按 <c>sessionId</c> 分片串行（多会话重启重连可完全并发装载），
 /// 跨会话/全局操作（项目重定位、团队重绑、宿主退出）通过读写屏障独占互斥。
 /// </summary>
-internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
+internal sealed partial class SessionHub : IAsyncDisposable, IBrowserSessionHost
 {
     private readonly HostServices services;
     private readonly TimeSpan idleGrace;
@@ -599,6 +599,7 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
         }
 
         var dirMap = metadata.ListSessionDirectoriesMap(rows.Select(r => r.Session.Id));
+        var importMap = metadata.MapSessionImportsBySessionId();
         return rows.Select(r => new HostSessionInfo(
             r.Session.Id,
             r.Project.Id,
@@ -606,7 +607,10 @@ internal sealed class SessionHub : IAsyncDisposable, IBrowserSessionHost
             SessionTitles.Display(r.Session),
             BackendCapabilities.StorageId(r.Session.Backend),
             r.Session.ParentSessionId,
-            dirMap.GetValueOrDefault(r.Session.Id)))
+            dirMap.GetValueOrDefault(r.Session.Id))
+        {
+            SourceAgent = importMap.GetValueOrDefault(r.Session.Id)?.SourceAgent,
+        })
             .ToArray();
     }
 

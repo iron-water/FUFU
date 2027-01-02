@@ -11,7 +11,8 @@ public sealed record SessionListEntry(
     int MessageCount = 0,
     string? Preview = null,
     string? ParentSessionId = null,
-    bool IsRunning = false);
+    bool IsRunning = false,
+    string? SourceAgent = null);
 
 /// <summary>当前项目活跃与可恢复会话快照（由宿主按注意力顺序提供）。</summary>
 public sealed record SessionHostSnapshot(

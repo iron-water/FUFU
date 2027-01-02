@@ -301,11 +301,14 @@ internal static class CliHelp
                 new("sessions export <ID> [--format md|json] [-o 路径]", "导出为 Markdown 或 JSON", "Export session as Markdown or JSON"),
                 new("sessions rename <ID> <新名称>", "给会话改名", "Rename a session"),
                 new("sessions delete <ID>", "删除会话历史（拒绝删除正在运行中的会话）", "Delete a closed session"),
-                new("sessions import-claude [选项]", "导入旧 Claude 会话（支持 --from/--all/--dry-run/--include-nested/--force）", "Import Claude session logs"),
+                new("sessions import [sources|scan|preview] [选项]", "统一导入外部 Agent 会话历史（支持 claude / codex / kimicode / fufucode，支持双层保真与增量同步）", "Import external agent sessions (claude, codex, kimicode, fufucode) with dual-layer fidelity & incremental sync"),
             ],
             Options:
             [
-                new("--all", "list / import-claude 时涵盖全部项目", "Include all projects"),
+                new("--all", "list / import 时涵盖全部项目", "Include all projects"),
+                new("--source <id>", "import 指定源：auto / claude / codex / kimicode / fufucode", "Import source: auto / claude / codex / kimicode / fufucode"),
+                new("--mode <档位>", "import 保真档位：standard（默认双层保真）或 transcript-only", "Import fidelity: standard (default) or transcript-only"),
+                new("--on-conflict <策略>", "import 冲突策略：skip（默认）/ update（刷新未续聊副本）/ duplicate（另存新会话）", "Conflict policy: skip (default), update, or duplicate"),
                 new("--live / --offline", "show 时选择直连宿主或离线读盘", "Read live host state or offline disk"),
                 new("--format <md|json>", "export 输出格式", "Export format"),
                 new("-o <路径>", "export 写入指定新文件", "Write export to a new file"),

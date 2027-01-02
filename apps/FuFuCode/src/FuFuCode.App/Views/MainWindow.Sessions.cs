@@ -58,6 +58,7 @@ public partial class MainWindow
             _extensionUiWiredSession = null;
             Appearance.DetachCustomizationSession();
             Drafts.DetachDraftPersistence();
+            _vm.Settings.SessionImport.Dispose();
             _vm.Input.Dispose();
             _vm.Timeline.Dispose();
         }
@@ -166,7 +167,14 @@ public partial class MainWindow
             CopyText: text => Clipboard is { } clipboard
                 ? Avalonia.Input.Platform.ClipboardExtensions.SetTextAsync(clipboard, text)
                 : Task.CompletedTask,
-            UsesEndpointModelIds: bound?.Session.Backend == BackendId.NativeCSharp);
+            UsesEndpointModelIds: bound?.Session.Backend == BackendId.NativeCSharp,
+            ImportClient: host is null || _options.Mode == AppSessionMode.Mock
+                ? null
+                : new Features.Imports.RemoteHostSessionImportClient(host.HostClient),
+            OpenImportedSession: host is null || _options.Mode == AppSessionMode.Mock
+                ? null
+                : sessionId => SwitchSessionAsync(sessionId),
+            SessionsImported: () => Integration.SessionChangeBus.Publish(null));
         vm.Settings.ExtensionRuntimeAccessor = () => _extensionHost?.Runtime;
         vm.Settings.Attach(context);
         // 后台常驻跟随真实设置存储（host.Manager.Settings）；设置页保存后立即生效。

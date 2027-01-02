@@ -37,6 +37,7 @@ internal sealed partial class TuiController
         var toolbar = new (string Label, string Action, Ink Ink)[]
         {
             ("+新建", SessionsActionPrefix + "new", Ink.Header),
+            ("导入", SessionsActionPrefix + "import", Ink.Info),
             (hasFilter ? "筛选*" : "筛选", SessionsActionPrefix + "filter", hasFilter ? Ink.ToolWarn : Ink.Info),
             ("↻", SessionsActionPrefix + "refresh", Ink.Quiet)
         };
@@ -127,24 +128,29 @@ internal sealed partial class TuiController
         var mark = isRunning ? "◉ " : (isCurrent ? "● " : "○ ");
         var markInk = isRunning ? Ink.ToolWarn : (isCurrent ? Ink.Assistant : Ink.Quiet);
         var forkPrefix = string.IsNullOrWhiteSpace(entry.ParentSessionId) ? "" : "⑂";
+        var sourceTag = FuiImportWorkbench.FormatSourceBadge(entry.SourceAgent) is { Length: > 0 } badge ? $"[{badge}] " : "";
         var age = FormatSessionRelativeTime(entry.LastOpened);
         var markW = TerminalText.Width(mark);
         var forkW = TerminalText.Width(forkPrefix);
+        var sourceW = TerminalText.Width(sourceTag);
         var ageW = TerminalText.Width(age);
-        var showAge = innerWidth >= markW + forkW + 6 + ageW + 1;
-        var titleBudget = Math.Max(1, innerWidth - markW - forkW - (showAge ? ageW + 1 : 0));
+        var showSource = sourceW > 0 && innerWidth >= markW + forkW + sourceW + 6;
+        if (!showSource) { sourceTag = ""; sourceW = 0; }
+        var showAge = innerWidth >= markW + forkW + sourceW + 6 + ageW + 1;
+        var titleBudget = Math.Max(1, innerWidth - markW - forkW - sourceW - (showAge ? ageW + 1 : 0));
         var title = TerminalText.Clip(SessionDisplayTitle(entry), titleBudget);
         var titleW = TerminalText.Width(title);
 
-        var spans = new List<StyledSpan>(5)
+        var spans = new List<StyledSpan>(6)
         {
             new(mark, markInk)
         };
         if (forkW > 0) spans.Add(new(forkPrefix, Ink.Quiet));
+        if (sourceW > 0) spans.Add(new(sourceTag, Ink.Info));
         spans.Add(new(title, isCurrent ? Ink.Header : Ink.Plain));
         if (showAge)
         {
-            var pad = Math.Max(1, innerWidth - markW - forkW - titleW - ageW);
+            var pad = Math.Max(1, innerWidth - markW - forkW - sourceW - titleW - ageW);
             spans.Add(new(new string(' ', pad), Ink.Plain));
             spans.Add(new(age, Ink.Quiet));
         }
@@ -213,10 +219,12 @@ internal sealed partial class TuiController
         actions.Add(openAction);
         zones.Add(null);
 
-        // Metadata row: #shortId · message count · status badge
+        // Metadata row: #shortId · source · message count · status badge
         var shortId = TerminalLayout.SessionLabel(entry.Id);
-        var metaParts = new List<string>(3);
+        var metaParts = new List<string>(4);
         if (shortId.Length > 0) metaParts.Add("#" + shortId);
+        if (FuiImportWorkbench.FormatSourceBadge(entry.SourceAgent) is { Length: > 0 } metaBadge)
+            metaParts.Add("导入:" + metaBadge);
         if (entry.MessageCount > 0) metaParts.Add($"{entry.MessageCount}条");
         if (isRunning) metaParts.Add("运行中");
         else if (isCurrent) metaParts.Add("当前");

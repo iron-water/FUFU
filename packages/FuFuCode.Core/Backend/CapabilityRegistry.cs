@@ -1380,7 +1380,7 @@ public static partial class CapabilityRegistry
             "安全 防护 规则 文件 命令 写入隔离 沙箱 sandbox 可写目录 网络 敏感 密钥 注入 审批 放行 审计 约束 security permissions secrets audit allowlist",
             "ShieldCheckmark", "Green");
         AddPage("storage", "储存", "Basic",
-            "空间 占用 缓存 日志 保留 清理 storage cache logs",
+            "空间 占用 缓存 日志 保留 清理 导入 会话历史 外部 Agent Claude Code Codex Kimi Code 老会话 迁移 storage cache logs import history",
             "Folder", "Neutral");
         AddPage("performance", "性能与内存", "Basic",
             "内存 优化 软件渲染 GPU 动画 玻璃 终端 回滚 performance memory render gpu software",
@@ -1452,6 +1452,7 @@ public static partial class CapabilityRegistry
         AddSubPage("security.prompts", "系统提示约束", "提示 约束 prompt review");
         AddSubPage("security.allowlist", "始终允许放行表", "始终允许 放行 审批 allowlist approval");
         AddSubPage("security.audit", "审计账本", "审计 日志 提权 audit");
+        AddSubPage("storage.imports", "会话导入", "导入 会话历史 外部 Agent Claude Code Codex Kimi Code 老会话 迁移 import history");
 
         return Array.AsReadOnly(list.ToArray());
     }

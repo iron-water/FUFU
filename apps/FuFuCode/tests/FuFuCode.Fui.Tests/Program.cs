@@ -44,6 +44,7 @@ FuiAudioPlayer.SuppressPlaybackForTests = true;
     ("self-update", "self-update & in-place relaunch", true, true, SelfUpdateFuiTests.RunAsync),
     ("session-directories", "multi-directory bindings", false, true, SessionDirectoriesFuiTests.RunAsync),
     ("project-relocation", "project relocation command", false, true, ProjectRelocationFuiTests.RunAsync),
+    ("session-imports", "external session import panel", false, true, SessionImportsFuiTests.RunAsync),
     ("adaptive-caps", "adaptive caps & mechanisms", false, true, AdaptiveCapsAndMechanismTests.RunAsync),
 ];
 

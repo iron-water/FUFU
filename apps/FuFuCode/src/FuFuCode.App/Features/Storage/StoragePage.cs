@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Data;
@@ -20,13 +21,15 @@ namespace FuFuCode.App.Features.Storage;
 public sealed class StoragePage : UserControl
 {
     private readonly StorageManagerViewModel _vm;
+    private readonly Action? _openSessionImports;
     private StackPanel? _sections;
     private Button? _cleanButton;
     private bool _siteDataConfirmed;
 
-    public StoragePage(StorageManagerViewModel viewModel)
+    public StoragePage(StorageManagerViewModel viewModel, Action? openSessionImports = null)
     {
         _vm = viewModel ?? throw new ArgumentNullException(nameof(viewModel));
+        _openSessionImports = openSessionImports;
         Infrastructure.ScopedStyles.Attach(this, "SettingsStyles.axaml");
         Build();
         _vm.ViewChanged += () => Dispatcher.UIThread.Post(RenderSections);
@@ -136,7 +139,15 @@ public sealed class StoragePage : UserControl
         if (_sections is null) return;
         _sections.Children.Clear();
 
-        _sections.Children.Add(SettingsLayout.GroupHeader("占用"));
+        if (_openSessionImports is { } openImports)
+        {
+            var importRow = SettingsLayout.ChevronRow("会话导入", null, openImports, "History");
+            AutomationProperties.SetAutomationId(importRow, "storage-open-imports");
+            _sections.Children.Add(SettingsLayout.GroupHeader("迁移与导入", first: true));
+            _sections.Children.Add(SettingsLayout.Group(importRow));
+        }
+
+        _sections.Children.Add(SettingsLayout.GroupHeader("占用", first: _openSessionImports is null));
         _sections.Children.Add(SettingsLayout.Group(_vm.Areas.Select(BuildAreaRow).ToArray()));
         if (_vm.HasMeasurement) _sections.Children.Add(SettingsLayout.Note(_vm.MeasuredText));
 

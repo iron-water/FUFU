@@ -533,7 +533,8 @@ public static class PromptSectionEngine
     {
         if (string.IsNullOrEmpty(content)) return false;
         var span = content.AsSpan();
-        if (span.StartsWith("【跨宿主交接】", StringComparison.Ordinal))
+        if (span.StartsWith("【跨宿主交接】", StringComparison.Ordinal) ||
+            span.StartsWith("【外部会话导入】", StringComparison.Ordinal))
             return true;
         if (span[0] != '【')
             return false;
@@ -577,6 +578,7 @@ public static class PromptSectionEngine
         title.Equals("候选渲染器已拒收", StringComparison.Ordinal) ||
         title.Equals("渲染策略已退回默认", StringComparison.Ordinal) ||
         title.Equals("跨宿主交接", StringComparison.Ordinal) ||
+        title.Equals("外部会话导入", StringComparison.Ordinal) ||
         title.StartsWith("工具手册：", StringComparison.Ordinal) ||
         title.StartsWith("工具手册已更新：", StringComparison.Ordinal) ||
         (title.StartsWith("扩展提示（", StringComparison.Ordinal) && title.EndsWith("）已更新", StringComparison.Ordinal)) ||

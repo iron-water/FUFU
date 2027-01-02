@@ -104,8 +104,11 @@ internal static class SessionsSidebarTests
         var initialText = string.Join('\n', panel.Lines.Select(l => l.Text));
         Require(initialText.Contains("主线开发", StringComparison.Ordinal) &&
                 initialText.Contains("修复粘贴", StringComparison.Ordinal) &&
-                initialText.Contains("文档整理", StringComparison.Ordinal),
-            "sessions sidebar displays all own-project sessions");
+                initialText.Contains("文档整理", StringComparison.Ordinal) &&
+                initialText.Contains("[CC]", StringComparison.Ordinal),
+            "sessions sidebar displays all own-project sessions and imported source badge");
+        Require(CollectZoneActions(panel).Contains("sess:import"),
+            "sessions sidebar toolbar exposes import action chip");
         Require(!initialText.Contains('╭') && !initialText.Contains("新建空白会话", StringComparison.Ordinal),
             "sessions start collapsed and omit old non-clickable placeholder line");
         AssertPanelLinesAndZonesClean(panel, env.LeftInnerWidth(frame));
@@ -477,7 +480,7 @@ internal static class SessionsSidebarTests
                 new(CurrentId, "主线开发", project, now, IsCurrent: true, IsResumable: true, MessageCount: 8),
                 new(OtherId, "修复粘贴", project, now.AddMinutes(-15), IsCurrent: false, IsResumable: true,
                     MessageCount: 12, Preview: "剪贴板图片预览未清理", ParentSessionId: CurrentId),
-                new(ThirdId, "文档整理", project, now.AddHours(-3), IsCurrent: false, IsResumable: true, MessageCount: 4)
+                new(ThirdId, "文档整理", project, now.AddHours(-3), IsCurrent: false, IsResumable: true, MessageCount: 4, SourceAgent: "claude")
             ];
         }
 

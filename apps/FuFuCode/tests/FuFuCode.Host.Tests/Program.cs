@@ -32,7 +32,7 @@ internal static class Program
         if (args.Contains("--a13-only")) { await A13ContractTests.RunAsync(root); return 0; }
         if (args.Contains("--adoption-only")) { SessionAdoptionTests.Run(root); ReviewRegressionTests.Run(root); return 0; }
         if (args.Contains("--attention-only")) { SessionAttentionTests.Run(root); return 0; }
-        if (args.Contains("--import-only")) { ClaudeImportTests.Run(root); return 0; }
+        if (args.Contains("--import-only")) { await SessionImportTests.RunAsync(root); return 0; }
         if (args.Contains("--review-fixes-only")) { ReviewRegressionTests.Run(root); return 0; }
         if (args.Contains("--settings-only"))
         {
@@ -54,7 +54,7 @@ internal static class Program
         TopCase[] topCases =
         [
             new("history", Heavy: false, ParallelSafe: true, () => { HistoryMappingTests.Run(); return Task.CompletedTask; }),
-            new("claude-import", Heavy: false, ParallelSafe: true, () => { ClaudeImportTests.Run(root); return Task.CompletedTask; }),
+            new("claude-import", Heavy: false, ParallelSafe: true, () => SessionImportTests.RunAsync(root)),
             new("adoption", Heavy: false, ParallelSafe: true, () => { SessionAdoptionTests.Run(root); return Task.CompletedTask; }),
             new("attention", Heavy: false, ParallelSafe: true, () => { SessionAttentionTests.Run(root); return Task.CompletedTask; }),
             new("review-fixes", Heavy: false, ParallelSafe: true, () => { ReviewRegressionTests.Run(root); return Task.CompletedTask; }),
@@ -152,6 +152,11 @@ internal static class Program
                 {
                     runDaemon = true;
                     daemonFilters.Add("labmem:");
+                }
+                else if (raw == "session-imports" || raw == "imports")
+                {
+                    if (topByName.TryGetValue("claude-import", out var impCase))
+                        selectedTop.Add(impCase);
                 }
                 else
                 {
