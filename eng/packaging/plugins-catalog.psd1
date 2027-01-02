@@ -39,6 +39,15 @@
             Keep = @()
         }
         @{
+            Id = 'backend.acp'
+            Project = 'extensions/fufucode/backend-acp/FuFuCode.Extensions.Acp.csproj'
+            Dll = 'FuFuCode.Extensions.Acp.dll'
+            StageSubdir = 'ext/backend.acp'
+            BundledInNativeSetup = $false
+            AlsoDistZip = $true
+            Keep = @()
+        }
+        @{
             Id = 'backend.antigravity'
             Project = 'extensions/fufucode/backend-antigravity/FuFuCode.Extensions.Antigravity.csproj'
             Dll = 'FuFuCode.Extensions.Antigravity.dll'

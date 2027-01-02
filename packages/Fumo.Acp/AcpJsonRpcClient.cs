@@ -33,6 +33,28 @@ public sealed class AcpProtocolException : Exception
     }
 }
 
+public sealed record AcpConfigOptionValue(
+    string Value,
+    string? Name = null,
+    string? Description = null);
+
+public sealed record AcpConfigOption(
+    string Id,
+    string? Name,
+    string? Category,
+    string? Type,
+    string? CurrentValue,
+    IReadOnlyList<AcpConfigOptionValue> Values);
+
+public sealed record AcpSessionSummary(
+    string SessionId,
+    string? Cwd,
+    string? Title = null);
+
+public sealed record AcpSessionListResult(
+    IReadOnlyList<AcpSessionSummary> Sessions,
+    string? NextCursor);
+
 public sealed record AcpInitializeResult(
     int ProtocolVersion,
     string? AgentName,
@@ -43,13 +65,28 @@ public sealed record AcpInitializeResult(
     bool SupportsAdditionalDirectories,
     JsonElement? AgentMeta,
     IReadOnlyList<ExternalAgentAuthMethod> AuthMethods,
-    JsonElement Raw);
+    JsonElement Raw)
+{
+    public bool SupportsListSessions { get; init; }
+    public bool SupportsFork { get; init; }
+    public bool SupportsDelete { get; init; }
+    public bool SupportsConfigOptions { get; init; }
+    public bool SupportsHttpMcp { get; init; }
+    public bool SupportsSseMcp { get; init; }
+    public bool SupportsAcpMcp { get; init; }
+    public bool SupportsSteering { get; init; }
+    public bool SupportsImagePrompt { get; init; }
+    public bool SupportsEmbeddedContext { get; init; }
+}
 
 public sealed record AcpSessionInfo(
     string SessionId,
     string? CurrentModel,
     string? CurrentMode,
-    JsonElement Raw);
+    JsonElement Raw)
+{
+    public IReadOnlyList<AcpConfigOption> ConfigOptions { get; init; } = [];
+}
 
 public sealed record AcpPromptOutcome(
     string? StopReason,
@@ -138,7 +175,7 @@ public sealed class AcpJsonRpcClient : IAsyncDisposable
         }
     }
 
-    /// <summary>拦截 Windows .cmd/.bat shim 的换行/NUL 注入并按 cmd.exe 规则安全转发。</summary>
+    /// <summary>拦截 Windows .cmd/.bat shim 的换行/NUL 注入；对标准 npm node shim 直接解析为 node.exe，避开 cmd.exe 8191 字符 PATH 截断与转义风险。</summary>
     private static (string File, IReadOnlyList<string> Args) ResolveLaunch(string executablePath, IReadOnlyList<string> arguments)
     {
         if (executablePath.IndexOfAny(['\0', '\r', '\n']) >= 0)
@@ -151,10 +188,69 @@ public sealed class AcpJsonRpcClient : IAsyncDisposable
             (executablePath.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) ||
              executablePath.EndsWith(".bat", StringComparison.OrdinalIgnoreCase)))
         {
+            if (TryResolveNpmNodeShim(executablePath, out var nodeExe, out var scriptPath))
+                return (nodeExe, [scriptPath, .. arguments]);
             var comSpec = Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe";
             return (comSpec, ["/d", "/s", "/c", executablePath, .. arguments]);
         }
         return (executablePath, arguments);
+    }
+
+    private static bool TryResolveNpmNodeShim(string shimPath, out string nodeExe, out string scriptPath)
+    {
+        nodeExe = "";
+        scriptPath = "";
+        try
+        {
+            var info = new FileInfo(shimPath);
+            if (!info.Exists || info.Length > 16 * 1024) return false;
+            var content = File.ReadAllText(shimPath);
+            if (!content.Contains("\"_prog=node\"", StringComparison.OrdinalIgnoreCase) &&
+                !content.Contains("_prog=node", StringComparison.OrdinalIgnoreCase))
+                return false;
+            var match = System.Text.RegularExpressions.Regex.Match(
+                content,
+                "\"%_prog%\"\\s+\"%dp0%\\\\([^\"\\r\\n\\0]+\\.(?:m|c)?js)\"\\s+%\\*",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (!match.Success) return false;
+            var shimDir = Path.GetFullPath(Path.GetDirectoryName(shimPath)!);
+            var shimDirPrefix = shimDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            var candidateScript = Path.GetFullPath(Path.Combine(shimDir, match.Groups[1].Value));
+            if (!candidateScript.StartsWith(shimDirPrefix, StringComparison.OrdinalIgnoreCase) ||
+                !File.Exists(candidateScript) ||
+                candidateScript.IndexOfAny(['\0', '\r', '\n']) >= 0)
+                return false;
+            var resolvedNode = FindNodeExecutable(shimDir);
+            if (resolvedNode is null) return false;
+            nodeExe = resolvedNode;
+            scriptPath = candidateScript;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static string? FindNodeExecutable(string shimDir)
+    {
+        var beside = Path.Combine(shimDir, "node.exe");
+        if (File.Exists(beside)) return Path.GetFullPath(beside);
+        var pathVar = Environment.GetEnvironmentVariable("PATH") ?? "";
+        foreach (var rawDir in pathVar.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var dir = rawDir.Trim('"');
+            if (dir.Length == 0) continue;
+            var candidate = Path.Combine(dir, "node.exe");
+            if (File.Exists(candidate)) return Path.GetFullPath(candidate);
+        }
+        var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        if (!string.IsNullOrWhiteSpace(programFiles))
+        {
+            var fallback = Path.Combine(programFiles, "nodejs", "node.exe");
+            if (File.Exists(fallback)) return Path.GetFullPath(fallback);
+        }
+        return null;
     }
 
     public void SetHandlers(
@@ -185,7 +281,11 @@ public sealed class AcpJsonRpcClient : IAsyncDisposable
             .ConfigureAwait(false);
         var caps = raw.TryGetProperty("agentCapabilities", out var c) && c.ValueKind == JsonValueKind.Object ? c : default;
         var sessCaps = TryObject(caps, "sessionCapabilities") ?? TryObject(caps, "session_capabilities");
+        var mcpCaps = TryObject(caps, "mcpCapabilities") ?? TryObject(caps, "mcp_capabilities");
+        var promptCaps = TryObject(caps, "promptCapabilities") ?? TryObject(caps, "prompt_capabilities");
         var meta = TryObject(caps, "_meta");
+        var rootMeta = TryObject(raw, "_meta");
+        var steering = TryObject(rootMeta, "steering") ?? TryObject(meta, "steering");
         var agentInfo = TryObject(raw, "agentInfo");
 
         var authMethods = new List<ExternalAgentAuthMethod>();
@@ -209,7 +309,19 @@ public sealed class AcpJsonRpcClient : IAsyncDisposable
             SupportsAdditionalDirectories: HasProperty(sessCaps, "additionalDirectories"),
             AgentMeta: meta?.Clone(),
             AuthMethods: authMethods,
-            Raw: raw.Clone());
+            Raw: raw.Clone())
+        {
+            SupportsListSessions = HasProperty(sessCaps, "list"),
+            SupportsFork = HasProperty(sessCaps, "fork"),
+            SupportsDelete = HasProperty(sessCaps, "delete"),
+            SupportsConfigOptions = HasProperty(sessCaps, "options"),
+            SupportsHttpMcp = OptionalBool(mcpCaps, "http") == true,
+            SupportsSseMcp = OptionalBool(mcpCaps, "sse") == true,
+            SupportsAcpMcp = OptionalBool(mcpCaps, "acp") == true,
+            SupportsSteering = OptionalBool(steering, "supported") == true,
+            SupportsImagePrompt = OptionalBool(promptCaps, "image") == true,
+            SupportsEmbeddedContext = OptionalBool(promptCaps, "embeddedContext") == true,
+        };
     }
 
     public async Task<AcpSessionInfo> NewSessionAsync(
@@ -238,8 +350,61 @@ public sealed class AcpJsonRpcClient : IAsyncDisposable
         payload["sessionId"] = sessionId;
         var raw = await RequestAsync("session/load", payload, _options.RequestTimeout ?? TimeSpan.FromSeconds(45), cancellationToken)
             .ConfigureAwait(false);
-        var parsed = ParseSessionInfo(raw, fallbackSessionId: sessionId);
-        return parsed;
+        return ParseSessionInfo(raw, fallbackSessionId: sessionId);
+    }
+
+    public async Task<AcpSessionInfo> ResumeSessionAsync(
+        string sessionId,
+        string workingDirectory,
+        IReadOnlyList<ExternalMcpServerSpec>? mcpServers = null,
+        IReadOnlyList<string>? additionalDirs = null,
+        JsonObject? meta = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        var payload = BuildSessionParams(workingDirectory, mcpServers, additionalDirs, meta);
+        payload["sessionId"] = sessionId;
+        var raw = await RequestAsync("session/resume", payload, _options.RequestTimeout ?? TimeSpan.FromSeconds(45), cancellationToken)
+            .ConfigureAwait(false);
+        return ParseSessionInfo(raw, fallbackSessionId: sessionId);
+    }
+
+    public async Task<AcpSessionListResult> ListSessionsAsync(
+        string? workingDirectory = null,
+        string? cursor = null,
+        CancellationToken cancellationToken = default)
+    {
+        var payload = new JsonObject();
+        if (!string.IsNullOrWhiteSpace(workingDirectory)) payload["cwd"] = workingDirectory;
+        if (!string.IsNullOrWhiteSpace(cursor)) payload["cursor"] = cursor;
+        var raw = await RequestAsync("session/list", payload, _options.RequestTimeout ?? TimeSpan.FromSeconds(30), cancellationToken)
+            .ConfigureAwait(false);
+        var items = new List<AcpSessionSummary>();
+        if (raw.TryGetProperty("sessions", out var arr) && arr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in arr.EnumerateArray())
+            {
+                var id = OptionalString(item, "sessionId") ?? OptionalString(item, "session_id");
+                if (string.IsNullOrWhiteSpace(id)) continue;
+                items.Add(new(id, OptionalString(item, "cwd"), OptionalString(item, "title")));
+            }
+        }
+        return new AcpSessionListResult(items, OptionalString(raw, "nextCursor") ?? OptionalString(raw, "next_cursor"));
+    }
+
+    public async Task<IReadOnlyList<AcpConfigOption>> SetConfigOptionAsync(
+        string sessionId,
+        string configId,
+        string value,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(configId);
+        ArgumentNullException.ThrowIfNull(value);
+        var raw = await RequestAsync("session/set_config_option",
+            new JsonObject { ["sessionId"] = sessionId, ["configId"] = configId, ["value"] = value },
+            _options.RequestTimeout ?? TimeSpan.FromSeconds(15), cancellationToken).ConfigureAwait(false);
+        return ParseConfigOptions(raw);
     }
 
     public async Task<AcpPromptOutcome> PromptAsync(
@@ -348,11 +513,60 @@ public sealed class AcpJsonRpcClient : IAsyncDisposable
             throw new AcpProtocolException("ACP 会话响应缺少 sessionId。");
         var models = TryObject(raw, "models");
         var modes = TryObject(raw, "modes");
-        return new AcpSessionInfo(
-            sessionId,
-            OptionalString(models, "currentModelId") ?? OptionalString(models, "current_model_id") ?? OptionalString(raw, "model"),
-            OptionalString(modes, "currentModeId") ?? OptionalString(modes, "current_mode_id") ?? OptionalString(raw, "mode"),
-            raw.Clone());
+        var configOptions = ParseConfigOptions(raw);
+        var currentModel = OptionalString(models, "currentModelId") ?? OptionalString(models, "current_model_id")
+            ?? OptionalString(raw, "model")
+            ?? configOptions.FirstOrDefault(o => string.Equals(o.Id, "model", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(o.Category, "model", StringComparison.OrdinalIgnoreCase))?.CurrentValue;
+        var currentMode = OptionalString(modes, "currentModeId") ?? OptionalString(modes, "current_mode_id")
+            ?? OptionalString(raw, "mode")
+            ?? configOptions.FirstOrDefault(o => string.Equals(o.Id, "mode", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(o.Category, "mode", StringComparison.OrdinalIgnoreCase))?.CurrentValue;
+        return new AcpSessionInfo(sessionId, currentModel, currentMode, raw.Clone())
+        {
+            ConfigOptions = configOptions,
+        };
+    }
+
+    public static IReadOnlyList<AcpConfigOption> ParseConfigOptions(JsonElement raw)
+    {
+        if (raw.ValueKind != JsonValueKind.Object) return [];
+        if (!raw.TryGetProperty("configOptions", out var arr) && !raw.TryGetProperty("config_options", out arr))
+            return [];
+        if (arr.ValueKind != JsonValueKind.Array) return [];
+        var result = new List<AcpConfigOption>();
+        foreach (var item in arr.EnumerateArray())
+        {
+            var id = OptionalString(item, "id");
+            if (string.IsNullOrWhiteSpace(id)) continue;
+            var values = new List<AcpConfigOptionValue>();
+            if (item.TryGetProperty("options", out var opts) && opts.ValueKind == JsonValueKind.Array)
+                CollectConfigOptionValues(opts, values);
+            result.Add(new AcpConfigOption(
+                id,
+                OptionalString(item, "name"),
+                OptionalString(item, "category"),
+                OptionalString(item, "type"),
+                OptionalString(item, "currentValue") ?? OptionalString(item, "current_value"),
+                values));
+        }
+        return result;
+    }
+
+    private static void CollectConfigOptionValues(JsonElement array, List<AcpConfigOptionValue> target)
+    {
+        foreach (var entry in array.EnumerateArray())
+        {
+            if (entry.ValueKind != JsonValueKind.Object) continue;
+            if (entry.TryGetProperty("options", out var grouped) && grouped.ValueKind == JsonValueKind.Array)
+            {
+                CollectConfigOptionValues(grouped, target);
+                continue;
+            }
+            var val = OptionalString(entry, "value");
+            if (val is null) continue;
+            target.Add(new AcpConfigOptionValue(val, OptionalString(entry, "name"), OptionalString(entry, "description")));
+        }
     }
 
     /// <summary>解析 ACP session/update 通知为统一 ExternalAgentEvent（忽略未知扩展帧）。</summary>

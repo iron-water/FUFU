@@ -21,8 +21,9 @@ internal static class ExternalAgentFoundationTests
         await TestAcpAuthRequiredAsync(checks).ConfigureAwait(false);
         await TestMemberMcpPipeAndSecurityAsync(checks).ConfigureAwait(false);
         await TestExternalMemberLifecycleAsync(checks).ConfigureAwait(false);
+        await TestUnifiedAcpPluginEndToEndAsync(checks, repoRoot).ConfigureAwait(false);
         await TestRealAgyAcpInitializeSmokeAsync(checks).ConfigureAwait(false);
-        _ = repoRoot;
+        await TestRealOmpAndDshAcpInitializeSmokeAsync(checks).ConfigureAwait(false);
     }
 
     private static void TestErrorClassifier(Checks checks)
@@ -73,6 +74,10 @@ internal static class ExternalAgentFoundationTests
             checks.Equal(1, init.ProtocolVersion, "ACP initialize protocolVersion");
             checks.Equal("Mock ACP Server", init.AgentName, "ACP initialize agentName");
             checks.Check(init.SupportsLoadSession && init.SupportsResume && init.SupportsClose, "ACP initialize capabilities");
+            checks.Check(init.SupportsListSessions && init.SupportsFork && init.SupportsConfigOptions &&
+                init.SupportsHttpMcp && init.SupportsSseMcp && init.SupportsAcpMcp &&
+                init.SupportsSteering && init.SupportsImagePrompt && init.SupportsEmbeddedContext,
+                "ACP initialize extended capability flags");
             checks.Check(init.AuthMethods.Any(m => m.Id == "oauth-personal"), "ACP initialize authMethods");
 
             var events = new List<ExternalAgentEvent>();
@@ -102,6 +107,19 @@ internal static class ExternalAgentFoundationTests
 
             await client.SetModelAsync(session.SessionId, "mock-model-x");
             await client.SetModeAsync(session.SessionId, "accept-edits");
+
+            var list = await client.ListSessionsAsync(work);
+            checks.Equal(1, list.Sessions.Count, "ACP session/list returns session summary");
+            checks.Equal("sess-100", list.Sessions[0].SessionId, "ACP session/list sessionId");
+            checks.Equal("cur-1", list.NextCursor, "ACP session/list nextCursor");
+
+            var resumed = await client.ResumeSessionAsync(session.SessionId, work, [mcp]);
+            checks.Equal("sess-100", resumed.SessionId, "ACP session/resume returns sessionId");
+            checks.Equal(2, resumed.ConfigOptions.Count, "ACP session/resume parses configOptions");
+            checks.Equal(2, resumed.ConfigOptions[0].Values.Count, "ACP configOptions flattens grouped choices");
+
+            var updatedOpts = await client.SetConfigOptionAsync(session.SessionId, "model", "m-2");
+            checks.Equal("m-2", updatedOpts.First(o => o.Id == "model").CurrentValue, "ACP session/set_config_option returns updated options");
 
             var outcome = await client.PromptAsync(session.SessionId, "hello acp");
             checks.Equal("end_turn", outcome.StopReason, "ACP prompt stopReason");
@@ -412,6 +430,177 @@ internal static class ExternalAgentFoundationTests
         }
     }
 
+    private static async Task TestUnifiedAcpPluginEndToEndAsync(Checks checks, string repoRoot)
+    {
+        var stagedDir = Path.Combine(repoRoot, "out", "ext", "backend.acp");
+        if (!File.Exists(Path.Combine(stagedDir, "manifest.json")))
+        {
+            Console.WriteLine("skip unified backend.acp plugin e2e (out/ext/backend.acp not built)");
+            return;
+        }
+        var root = Directory.CreateTempSubdirectory("fufu-acp-ext-").FullName;
+        var extRoot = Directory.CreateTempSubdirectory("fufu-acp-extroot-").FullName;
+        var work = Directory.CreateTempSubdirectory("fufu-acp-extwork-").FullName;
+        try
+        {
+            var dest = Path.Combine(extRoot, "backend.acp");
+            Directory.CreateDirectory(dest);
+            foreach (var file in Directory.GetFiles(stagedDir, "*", SearchOption.AllDirectories))
+            {
+                var rel = Path.GetRelativePath(stagedDir, file);
+                var target = Path.Combine(dest, rel);
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                File.Copy(file, target, overwrite: true);
+            }
+
+            var (exe, prefix) = SelfLaunch();
+            var dataDir = Path.Combine(root, "extensions", "backend.acp");
+            Directory.CreateDirectory(dataDir);
+            var profilesJson = new JsonObject
+            {
+                ["profiles"] = new JsonArray
+                {
+                    new JsonObject { ["id"] = "codex", ["enabled"] = false },
+                    new JsonObject { ["id"] = "fumo", ["executables"] = new JsonArray(exe) },
+                    new JsonObject { ["id"] = "bad-ps1", ["executables"] = new JsonArray("bad.ps1") },
+                    new JsonObject
+                    {
+                        ["id"] = "mock-strict",
+                        ["displayName"] = "Strict Mock ACP",
+                        ["executables"] = new JsonArray(exe),
+                        ["arguments"] = new JsonArray(prefix.Concat(["--mock-acp-server", "config-strict"]).Select(s => (JsonNode)s).ToArray()),
+                    },
+                },
+            };
+            await File.WriteAllTextAsync(Path.Combine(dataDir, "profiles.json"), profilesJson.ToJsonString());
+
+            await using var runtime = new FuFuCode.Core.Extensions.ExtensionRuntime(new FuFuCode.Core.Extensions.ExtensionRuntimeOptions
+            {
+                DataRoot = root,
+                Roots = [extRoot],
+                WatchState = false,
+            });
+            runtime.State.SetEnabled("backend.acp", true);
+            await runtime.StartAsync(work);
+
+            var status = runtime.Status("backend.acp")!;
+            checks.Equal(FuFuCode.Core.Extensions.ExtensionPhase.Active, status.Phase, $"backend.acp activates cleanly (error={status.Error})");
+
+            var factories = runtime.Services.All<IExternalAgentAdapterFactory>()
+                .ToDictionary(f => f.BackendId, StringComparer.OrdinalIgnoreCase);
+            checks.Check(factories.ContainsKey("omp") && factories.ContainsKey("dsh") &&
+                factories.ContainsKey("claude") && factories.ContainsKey("mock-strict"),
+                "backend.acp registers omp, dsh, claude, and custom mock-strict");
+            checks.Check(!factories.ContainsKey("codex") && !factories.ContainsKey("fumo") &&
+                !factories.ContainsKey("bad-ps1") && !factories.ContainsKey("pi") && !factories.ContainsKey("antigravity"),
+                "backend.acp honors disabled override, rejects fumo/.ps1, omits pi/antigravity");
+
+            var panel = runtime.Panels.Items.Single(p => p.PanelId == "backend-acp").BuildSnapshot();
+            checks.Check(panel.Rows.Any(r => r.Contains("fumo")) && panel.Rows.Any(r => r.Contains(".ps1")),
+                "backend.acp panel surfaces profiles.json rejection diagnostics");
+
+            await using var adapter = factories["mock-strict"].Create();
+            var r1 = await adapter.RunTurnAsync(new ExternalAgentTurnRequest(
+                Prompt: "strict-turn-1",
+                WorkingDirectory: work,
+                Model: "m-2",
+                Effort: "high",
+                Mode: "accept-edits",
+                AdditionalDirs: [work]));
+            checks.Equal(ExternalAgentTurnStatus.Completed, r1.Status, $"strict ACP turn 1 completed (err={r1.Error})");
+            checks.Equal("strict-sess-1", r1.ExternalSessionId, "strict ACP turn 1 returns sessionId");
+            checks.Check(r1.Text.Contains("model=m-2") && r1.Text.Contains("effort=high") && r1.Text.Contains("resumed=false"),
+                $"strict ACP turn 1 uses set_config_option without additionalDirectories/set_mode (text={r1.Text})");
+
+            var r2 = await adapter.RunTurnAsync(new ExternalAgentTurnRequest(
+                Prompt: "strict-turn-2",
+                WorkingDirectory: work,
+                ExternalSessionId: r1.ExternalSessionId));
+            checks.Equal(ExternalAgentTurnStatus.Completed, r2.Status, $"strict ACP turn 2 completed (err={r2.Error})");
+            checks.Check(r2.Text.Contains("resumed=true"), $"strict ACP turn 2 uses session/resume instead of session/load (text={r2.Text})");
+
+            checks.Check(await adapter.SwitchModelAsync(r1.ExternalSessionId!, "m-1", "low"),
+                "strict ACP SwitchModelAsync succeeds via set_config_option");
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+            try { Directory.Delete(extRoot, recursive: true); } catch { }
+            try { Directory.Delete(work, recursive: true); } catch { }
+        }
+    }
+
+    private static async Task TestRealOmpAndDshAcpInitializeSmokeAsync(Checks checks)
+    {
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        var omp = Path.Combine(local, "Tern", "omp", "bin", "omp.exe");
+        var dsh = Path.Combine(roaming, "npm", "dsh.cmd");
+        var work = Directory.CreateTempSubdirectory("fufu-acp-live-").FullName;
+        try
+        {
+            if (File.Exists(omp))
+            {
+                await using var client = AcpJsonRpcClient.Start(new AcpClientOptions(
+                    omp, ["acp"], work, ClientName: "fufucode-smoke",
+                    RequestTimeout: TimeSpan.FromSeconds(20), ShutdownTimeout: TimeSpan.FromSeconds(3)));
+                var init = await client.InitializeAsync();
+                checks.Equal(1, init.ProtocolVersion, "real omp acp protocolVersion");
+                checks.Check(init.SupportsResume && init.SupportsFork && init.SupportsListSessions && init.SupportsClose && init.SupportsSteering,
+                    "real omp acp advertises list/fork/resume/close/steering");
+                Console.WriteLine($"ok   real omp acp handshake: {init.AgentName} {init.AgentVersion}");
+            }
+            else
+            {
+                Console.WriteLine("skip real omp acp initialize (omp.exe not installed)");
+            }
+
+            if (File.Exists(dsh))
+            {
+                await using var client = AcpJsonRpcClient.Start(new AcpClientOptions(
+                    dsh, ["--profile", "acp"], work, ClientName: "fufucode-smoke",
+                    RequestTimeout: TimeSpan.FromSeconds(20), ShutdownTimeout: TimeSpan.FromSeconds(3)));
+                var init = await client.InitializeAsync();
+                checks.Equal(1, init.ProtocolVersion, "real dsh acp protocolVersion");
+                checks.Check(init.SupportsResume && init.SupportsListSessions && init.SupportsClose &&
+                    !init.SupportsLoadSession && !init.SupportsAdditionalDirectories && init.SupportsHttpMcp,
+                    "real dsh acp advertises minimal resume/list/close/http-mcp without load/additionalDirectories");
+                Console.WriteLine($"ok   real dsh acp handshake: {init.AgentName} {init.AgentVersion}");
+            }
+            else
+            {
+                Console.WriteLine("skip real dsh acp initialize (dsh.cmd not installed)");
+            }
+
+            var claudeAcp = Path.Combine(roaming, "npm", "claude-agent-acp.cmd");
+            var claudeExe = Path.Combine(roaming, "npm", "claude.exe");
+            if (File.Exists(claudeAcp))
+            {
+                var env = File.Exists(claudeExe)
+                    ? new Dictionary<string, string> { ["CLAUDE_CODE_EXECUTABLE"] = claudeExe }
+                    : null;
+                await using var client = AcpJsonRpcClient.Start(new AcpClientOptions(
+                    claudeAcp, [], work, EnvironmentVariables: env, ClientName: "fufucode-smoke",
+                    RequestTimeout: TimeSpan.FromSeconds(20), ShutdownTimeout: TimeSpan.FromSeconds(3)));
+                var init = await client.InitializeAsync();
+                checks.Equal(1, init.ProtocolVersion, "real claude-agent-acp protocolVersion");
+                checks.Check(init.SupportsLoadSession && init.SupportsResume && init.SupportsFork &&
+                    init.SupportsDelete && init.SupportsListSessions && init.SupportsConfigOptions &&
+                    init.SupportsAdditionalDirectories && init.SupportsSteering && init.SupportsAcpMcp,
+                    "real claude-agent-acp advertises full session/steering/acp-mcp surface");
+                Console.WriteLine($"ok   real claude-agent-acp handshake: {init.AgentName} {init.AgentVersion}");
+            }
+            else
+            {
+                Console.WriteLine("skip real claude-agent-acp initialize (claude-agent-acp.cmd not installed)");
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(work, recursive: true); } catch { }
+        }
+    }
+
     private static async Task TestRealAgyAcpInitializeSmokeAsync(Checks checks)
     {
         var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
@@ -507,6 +696,9 @@ internal static class ExternalAgentFoundationTests
         await using var writer = new StreamWriter(Console.OpenStandardOutput(), utf8) { AutoFlush = true };
         long nextPermId = 900;
         var pendingPerms = new Dictionary<long, TaskCompletionSource<string>>();
+        string? strictModel = "m-1";
+        string? strictEffort = "low";
+        bool strictResumed = false;
         if (mode == "sleep") { await Task.Delay(TimeSpan.FromSeconds(30)); return; }
         if (mode == "leased")
         {
@@ -539,7 +731,10 @@ internal static class ExternalAgentFoundationTests
             var id = root.TryGetProperty("id", out var reqId) ? reqId.GetRawText() : null;
             if (method == "initialize" && id != null)
             {
-                await writer.WriteLineAsync("""{"jsonrpc":"2.0","id":__ID__,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{},"close":{},"additionalDirectories":{}}},"agentInfo":{"name":"Mock ACP Server","version":"0.1.0"},"authMethods":[{"id":"oauth-personal","name":"Google"}]}}""".Replace("__ID__", id));
+                var caps = mode == "config-strict"
+                    ? """{"jsonrpc":"2.0","id":__ID__,"result":{"protocolVersion":1,"agentCapabilities":{"mcpCapabilities":{"http":true},"promptCapabilities":{"image":false,"embeddedContext":false},"sessionCapabilities":{"list":{},"resume":{},"close":{}}},"agentInfo":{"name":"Strict Mock ACP","version":"0.1.0"},"authMethods":[]}}"""
+                    : """{"jsonrpc":"2.0","id":__ID__,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true,"sse":true,"acp":true},"promptCapabilities":{"image":true,"embeddedContext":true},"sessionCapabilities":{"list":{},"fork":{},"resume":{},"close":{},"options":{},"additionalDirectories":{}}},"agentInfo":{"name":"Mock ACP Server","version":"0.1.0"},"authMethods":[{"id":"oauth-personal","name":"Google"}],"_meta":{"steering":{"supported":true}}}}""";
+                await writer.WriteLineAsync(caps.Replace("__ID__", id));
             }
             else if (method == "session/new" && id != null)
             {
@@ -549,6 +744,17 @@ internal static class ExternalAgentFoundationTests
                     continue;
                 }
                 var p = root.GetProperty("params");
+                if (mode == "config-strict")
+                {
+                    if (p.TryGetProperty("additionalDirectories", out _))
+                    {
+                        await writer.WriteLineAsync($$$"""{"jsonrpc":"2.0","id":{{{id}}},"error":{"code":-32602,"message":"additionalDirectories is not supported"}}""");
+                        continue;
+                    }
+                    strictResumed = false;
+                    await writer.WriteLineAsync($$$"""{"jsonrpc":"2.0","id":{{{id}}},"result":{"sessionId":"strict-sess-1","configOptions":[{"id":"model","category":"model","type":"select","currentValue":"{{{strictModel}}}","options":[{"group":"default","options":[{"value":"m-1","name":"M1"},{"value":"m-2","name":"M2"}]}]},{"id":"reasoning_effort","category":"thought_level","type":"select","currentValue":"{{{strictEffort}}}","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}]}}""");
+                    continue;
+                }
                 var mcpName = p.GetProperty("mcpServers")[0].GetProperty("name").GetString();
                 var metaAppend = p.GetProperty("_meta").GetProperty("vendor").GetProperty("systemPrompt").GetProperty("append").GetString();
                 await writer.WriteLineAsync(new JsonObject
@@ -563,12 +769,70 @@ internal static class ExternalAgentFoundationTests
                     },
                 }.ToJsonString());
             }
+            else if (method == "session/load" && id != null && mode == "config-strict")
+            {
+                await writer.WriteLineAsync($$$"""{"jsonrpc":"2.0","id":{{{id}}},"error":{"code":-32601,"message":"session/load unsupported"}}""");
+            }
+            else if (method == "session/list" && id != null)
+            {
+                await writer.WriteLineAsync($$$"""{"jsonrpc":"2.0","id":{{{id}}},"result":{"sessions":[{"sessionId":"sess-100","cwd":"C:\\TMP"}],"nextCursor":"cur-1"}}""");
+            }
+            else if (method == "session/resume" && id != null)
+            {
+                var p = root.GetProperty("params");
+                if (mode == "config-strict" && p.TryGetProperty("additionalDirectories", out _))
+                {
+                    await writer.WriteLineAsync($$$"""{"jsonrpc":"2.0","id":{{{id}}},"error":{"code":-32602,"message":"additionalDirectories is not supported"}}""");
+                    continue;
+                }
+                strictResumed = true;
+                var sid = mode == "config-strict" ? "strict-sess-1" : "sess-100";
+                await writer.WriteLineAsync($$$"""{"jsonrpc":"2.0","id":{{{id}}},"result":{"sessionId":"{{{sid}}}","configOptions":[{"id":"model","category":"model","type":"select","currentValue":"{{{strictModel}}}","options":[{"group":"default","options":[{"value":"m-1","name":"M1"},{"value":"m-2","name":"M2"}]}]},{"id":"reasoning_effort","category":"thought_level","type":"select","currentValue":"{{{strictEffort}}}","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}]}}""");
+            }
+            else if (method == "session/set_config_option" && id != null)
+            {
+                var p = root.GetProperty("params");
+                var cid = p.GetProperty("configId").GetString();
+                var val = p.GetProperty("value").GetString();
+                if (cid == "model") strictModel = val;
+                else if (cid == "reasoning_effort") strictEffort = val;
+                await writer.WriteLineAsync($$$"""{"jsonrpc":"2.0","id":{{{id}}},"result":{"configOptions":[{"id":"model","category":"model","type":"select","currentValue":"{{{strictModel}}}","options":[{"value":"m-1","name":"M1"},{"value":"m-2","name":"M2"}]},{"id":"reasoning_effort","category":"thought_level","type":"select","currentValue":"{{{strictEffort}}}","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}]}}""");
+            }
+            else if (method is "session/set_mode" && id != null && mode == "config-strict")
+            {
+                await writer.WriteLineAsync($$$"""{"jsonrpc":"2.0","id":{{{id}}},"error":{"code":-32601,"message":"modes unsupported"}}""");
+            }
             else if (method is "session/set_model" or "session/set_mode" or "session/close" && id != null)
             {
                 await writer.WriteLineAsync($$$"""{"jsonrpc":"2.0","id":{{{id}}},"result":{}}""");
             }
             else if (method == "session/prompt" && id != null)
             {
+                if (mode == "config-strict")
+                {
+                    var text = $"model={strictModel};effort={strictEffort};resumed={(strictResumed ? "true" : "false")}";
+                    await writer.WriteLineAsync(new JsonObject
+                    {
+                        ["jsonrpc"] = "2.0",
+                        ["method"] = "session/update",
+                        ["params"] = new JsonObject
+                        {
+                            ["sessionId"] = "strict-sess-1",
+                            ["update"] = new JsonObject
+                            {
+                                ["sessionUpdate"] = "agent_message_chunk",
+                                ["content"] = new JsonObject { ["text"] = text },
+                            },
+                        },
+                    }.ToJsonString());
+                    await writer.WriteLineAsync(new JsonObject
+                    {
+                        ["jsonrpc"] = "2.0",
+                        ["id"] = JsonNode.Parse(id),
+                        ["result"] = new JsonObject { ["stopReason"] = "end_turn" },
+                    }.ToJsonString());
+                    continue;
+                }
                 var promptId = id;
                 var permId = nextPermId++;
                 var waiter = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);

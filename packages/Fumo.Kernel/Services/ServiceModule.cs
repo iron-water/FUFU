@@ -11,7 +11,7 @@ public sealed record ServiceModule(string Id, IReadOnlyList<ServiceSlot> Provide
 /// <summary>依赖在激活边界冻结；本次发布的实现和订阅随作用域逆序撤回。</summary>
 public sealed class ServiceLifetime : IAsyncDisposable
 {
-    private readonly Dictionary<Type, object> _provided = [];
+    private readonly Dictionary<Type, List<object>> _provided = [];
     private readonly Dictionary<Type, object[]> _inputs;
     private readonly IReadOnlyList<ServiceSlot> _slots;
     private readonly Stack<Func<ValueTask>> _cleanup = [];
@@ -30,10 +30,16 @@ public sealed class ServiceLifetime : IAsyncDisposable
     public void Provide<T>(T value) where T : class => Provide(typeof(T), value);
     public void Provide(Type contract, object value)
     {
-        if (!_slots.Any(s => s.Contract == contract) || !contract.IsInstanceOfType(value)) throw new ArgumentException("服务与声明的契约不符：" + contract);
-        _provided.Add(contract, value);
+        var slot = _slots.FirstOrDefault(s => s.Contract == contract);
+        if (slot is null || !contract.IsInstanceOfType(value)) throw new ArgumentException("服务与声明的契约不符：" + contract);
+        if (!_provided.TryGetValue(contract, out var list))
+            _provided[contract] = list = [];
+        else if (slot.Cardinality != ServiceCardinality.Collection)
+            throw new ArgumentException("非集合服务槽不可重复提供：" + contract);
+        list.Add(value);
     }
-    internal object Instance(Type contract) => _provided[contract];
+    internal object Instance(Type contract) => _provided[contract][^1];
+    internal IReadOnlyList<object> Instances(Type contract) => _provided.TryGetValue(contract, out var list) ? list : [];
     public void On<T>(Func<T, CancellationToken, ValueTask> callback) where T : notnull => OnDispose(Events.On(callback).DisposeAsync);
     public void OnDispose(Func<ValueTask> action) => _cleanup.Push(action);
     internal IDisposable Lease(bool selected = false)

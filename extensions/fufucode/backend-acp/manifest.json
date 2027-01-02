@@ -1,0 +1,17 @@
+{
+  "sdk": 2,
+  "id": "backend.acp",
+  "version": "1.0.0",
+  "name": "统一 ACP 后端",
+  "description": "基于 Fumo.Acp 标准 ACP v1 协议的统一外部代理扩展。默认预置 omp（omp acp）、dsh（dsh --profile acp）、claude（claude-agent-acp）与 codex（codex-acp），并支持在扩展数据目录 profiles.json 中增改自定义 ACP 服务。不读取凭据、不做账号切换，仅使用各 CLI 自身登录态与物理工作区/CLI 沙箱。注：pi 暂无原生 ACP 或本地桥，留待独立 RPC 扩展；antigravity 继续由 backend.antigravity 负责（含 agy -p 兜底）。",
+  "category": "backend",
+  "author": "FuFuCode",
+  "enabledByDefault": false,
+  "permissions": [
+    "启动用户本机已安装的官方 ACP CLI 或桥接子进程",
+    "按会话向 ACP 代理注入受限 MCP 工具通道",
+    "读取扩展数据目录下的 profiles.json 自定义配置",
+    "网络访问（由各外部 CLI 自身运行时发起）"
+  ],
+  "fumo": "FuFuCode.Extensions.Acp.dll"
+}

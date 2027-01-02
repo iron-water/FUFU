@@ -152,12 +152,14 @@ public sealed class KernelServices : IAsyncDisposable
                 var inputs = Depends(n).ToDictionary(t => t, Resolve);
                 if (n.Life is not null && inputs.Any(p => !p.Value.SequenceEqual(n.Inputs[p.Key]))) { await Stop(n); changed = true; }
                 if (n.Life is not null || failed.Contains(n) || n.Module.Requires.Any(t => inputs[t].Length == 0)) continue;
-                var life = new ServiceLifetime(n.Module.Provides, inputs.ToDictionary(p => p.Key, p => p.Value.Select(v => v.Life!.Instance(p.Key)).ToArray()), Events);
+                var life = new ServiceLifetime(n.Module.Provides,
+                    inputs.ToDictionary(p => p.Key, p => p.Value.SelectMany(v => v.Life!.Instances(p.Key)).ToArray()), Events);
                 try
                 {
                     using var timeout = CancellationTokenSource.CreateLinkedTokenSource(life.Token); timeout.CancelAfter(TimeSpan.FromSeconds(10));
                     await n.Module.Activate(life, timeout.Token).AsTask().WaitAsync(timeout.Token).ConfigureAwait(false);
-                    foreach (var declared in n.Module.Provides) _ = life.Instance(declared.Contract);
+                    foreach (var declared in n.Module.Provides)
+                        if (declared.Cardinality != ServiceCardinality.Collection) _ = life.Instance(declared.Contract);
                     n.Inputs = inputs; n.Life = life; n.Error = null; n.State = ModuleState.Active; changed = true;
                 }
                 catch (Exception e) { n.Error = e.Message; failed.Add(n); await life.DisposeAsync(); }
@@ -170,7 +172,7 @@ public sealed class KernelServices : IAsyncDisposable
     private void Publish()
     {
         var next = _nodes.Values.SelectMany(n => n.Module.Provides).Select(s => s.Contract).Distinct().ToDictionary(t => t,
-            t => Resolve(t).Select(n => (n.Life!.Instance(t), n.Life!)).ToArray());
+            t => Resolve(t).SelectMany(n => n.Life!.Instances(t).Select(value => (value, n.Life!))).ToArray());
         lock (_publication) _snapshot = next;
         _status = _nodes.Values.Select(n => new ModuleStatus(n.Module.Id, n.State, n.Error)).ToArray();
     }

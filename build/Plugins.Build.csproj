@@ -23,6 +23,7 @@
     <ProjectReference Include="..\extensions\fufucode\diagram-plantuml\FuFuCode.Extensions.DiagramPlantUml.csproj" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\extensions\fufucode\diagram-drawio\FuFuCode.Extensions.DiagramDrawio.csproj" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\extensions\fufucode\antifufu\FuFuCode.Extensions.AntiFuFu.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\extensions\fufucode\backend-acp\FuFuCode.Extensions.Acp.csproj" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\extensions\fufucode\backend-antigravity\FuFuCode.Extensions.Antigravity.csproj" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\extensions\fufucode\headless-ui\FuFuCode.HeadlessUi.csproj" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\extensions\fufucode\sidebar-sessions\Core\FuFuCode.Extensions.SidebarSessions.csproj" ReferenceOutputAssembly="false" Private="false" />
